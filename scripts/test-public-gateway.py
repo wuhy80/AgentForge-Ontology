@@ -134,6 +134,8 @@ func main() {
                 ('GET', '/api/metadata/definitions/test?review_marker='+synthetic, '/metadata/definitions/test?review_marker='+synthetic),
                 ('GET', '/api/metadata/definitions/test/dependencies?view=draft', '/metadata/definitions/test/dependencies?view=draft'),
                 ('POST', '/api/metadata/auth/login', '/metadata/auth/login'),
+                ('GET', '/api/data/csv-imports?schemaId=sample', '/data/csv-imports?schemaId=sample'),
+                ('GET', '/api/data/csv-imports/aa/failed-chunk', '/data/csv-imports/aa/failed-chunk'),
                 ('POST', '/api/ontoapp-ontology/metadata/auth/login', '/metadata/auth/login'),
                 ('GET', '/api/ontoapp-ontology/metadata/auth/session', '/metadata/auth/session'),
                 ('GET', '/api/ontoapp-ontology/metadata/auth/mention-accounts?prefix=review', '/metadata/auth/mention-accounts?prefix=review'),

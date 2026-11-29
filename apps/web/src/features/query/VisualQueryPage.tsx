@@ -3,6 +3,7 @@ import { ArrowDownWideNarrow, ArrowRight, Check, ChevronRight, Columns3, Databas
 import { ApiClient, ApiError } from '../../lib/api';
 import type { DefinitionRecord, Organization, QueryResult, QuerySpec } from '../../lib/types';
 import { InstanceDialog } from './InstanceDialog';
+import { CSVImportDialog } from './CSVImportDialog';
 import { useSchemaWrites } from './useSchemaWrites';
 import { RelatedInstances } from './RelatedInstances';
 import { aggregateFields, compileQuery, errorMessage, newGroup, propertyValueText } from './query';
@@ -106,6 +107,8 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [dialog, setDialog] = useState<{ id?: string }>();
+  const [importOpen, setImportOpen] = useState(false);
+  const importIntents = useRef(new Map<string, string>());
   const [relatedId, setRelatedId] = useState<string>();
   const request = useRef<{ controller: AbortController; sequence: number } | undefined>(undefined);
   const sequence = useRef(0);
@@ -299,7 +302,8 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
     {error && <div className="notice notice-error query-status" role="alert">{error}<span>请检查输入或权限后重试。</span></div>}
     {notice && <div className="notice query-status" role="status">{notice}</div>}
     <section className="card query-results" aria-label="查询结果" aria-busy={busy}>
-      <div className="query-section-heading"><div><Rows3 size={18} /><h2>查询结果</h2>{result && <span className="badge">本页 {rowCount} 条</span>}</div>
+      <div className="query-section-heading"><div><Rows3 size={18} /><h2>查询结果</h2>{result && <span className="badge">本页 {rowCount} 条</span>}
+        {!binding && schema.definition.schema?.mode === 'schema_2_db' && <button type="button" className="button subtle" onClick={() => setImportOpen(true)}>CSV 导入任务</button>}</div>
         {editor.aggregate || result?.aggregateMode || association || !writes.allowed('create') ? <span className="muted">{editor.aggregate || result?.aggregateMode ? '分组汇总' : association ? '关联明细 · 只读结果' : '写入能力由当前权限与来源状态决定'}</span> : <button className="button" type="button" onClick={() => setDialog({})}><Plus size={16} />新建实例</button>}
       </div>
       {stale && result && <div className="query-stale" role="status"><span className="query-stale-dot" />结果已过期：配置或数据已改变，请重新运行查询。<span>续页已停用</span></div>}
@@ -315,6 +319,7 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
         <button className="button" type="button" disabled={busy || stale || !executed.result.hasMore || !executed.result.nextCursor} onClick={nextPage}>下一页<ArrowRight size={15} /></button></div>}
     </section>
     {dialog && <InstanceDialog key={dialog.id ?? 'new'} api={api} schema={schema} instanceId={dialog.id} createIntents={createIntents} onClose={() => setDialog(undefined)} onChanged={changed} onForbidden={forbidden} />}
+    {importOpen && <CSVImportDialog api={api} schema={schema} allowCreate={writes.allowed('create')} intents={importIntents.current} onClose={() => setImportOpen(false)} />}
     {relatedId && <RelatedInstances key={relatedId} api={api} schema={schema} instanceId={relatedId} onClose={() => setRelatedId(undefined)} onForbidden={forbidden} />}
   </>;
 }

@@ -45,9 +45,11 @@ func RunCSVImportWorker(ctx context.Context, cfg Config) {
 
 func (h *handler) registerCSVImports(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/csv-imports", h.csvImportHTTP)
+	mux.HandleFunc("GET /data/csv-imports", h.csvImportHTTP)
 	mux.HandleFunc("GET /data/csv-imports/{job}", h.csvImportHTTP)
 	mux.HandleFunc("DELETE /data/csv-imports/{job}", h.csvImportHTTP)
 	mux.HandleFunc("PUT /data/csv-imports/{job}/failed-chunk", h.csvImportHTTP)
+	mux.HandleFunc("GET /data/csv-imports/{job}/failed-chunk", h.csvImportHTTP)
 }
 
 func validateCSVChunk(schema, etag string, chunk []c.TransactionOperation) error {
@@ -92,6 +94,19 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	id := strings.ToLower(r.PathValue("job"))
 	switch {
+	case r.Method == http.MethodGet && id == "":
+		schema := r.URL.Query().Get("schemaId")
+		if !uuidPattern.MatchString(schema) {
+			writeError(w, problem(422, "invalid_csv_import", "请选择导入模型"))
+			return
+		}
+		items, err := h.listCSVImports(ctx, p, schema)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, items)
+		return
 	case r.Method == http.MethodPost:
 		job, err = h.createCSVImport(w, r, p, fingerprint)
 		status = http.StatusAccepted
@@ -104,6 +119,13 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &correction); err == nil {
 			job, err = h.changeCSVImport(ctx, p, id, &correction, false)
 		}
+	case strings.HasSuffix(r.URL.Path, "/failed-chunk"):
+		repair, repairErr := h.csvImportRepair(ctx, p, id)
+		if repairErr == nil {
+			writeJSON(w, 200, repair)
+			return
+		}
+		err = repairErr
 	default:
 		job, err = readCSVImport(h.cfg.Engine.DB().QueryRowContext(ctx, csvImportStatusSQL, p.TenantID, p.Subject, id))
 	}
@@ -115,6 +137,55 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, status, job)
+}
+
+func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema string) ([]c.CSVImportSummary, error) {
+	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,error_json
+		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND schema_id=?
+		ORDER BY status IN ('queued','failed') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []c.CSVImportSummary{}
+	for rows.Next() {
+		var item c.CSVImportSummary
+		var raw []byte
+		if err := rows.Scan(&item.ID, &item.SchemaID, &item.Status, &item.Completed, &item.Total, &item.Revision, &raw); err != nil {
+			return nil, err
+		}
+		if len(raw) != 0 {
+			if err := json.Unmarshal(raw, &item.Error); err != nil {
+				return nil, err
+			}
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string) (c.CSVImportRepair, error) {
+	var repair c.CSVImportRepair
+	var index int
+	var raw []byte
+	err := h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT schema_id,schema_etag,revision,next_chunk,chunk_data
+		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=? AND status='failed' AND expires_at>UTC_TIMESTAMP(6)
+		AND revision<100 AND (JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.clientKey'))<>'' OR JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.code'))='constraint_conflict')`,
+		p.TenantID, p.Subject, id).Scan(&repair.SchemaID, &repair.ETag, &repair.Revision, &index, &raw)
+	if err != nil {
+		return repair, err
+	}
+	var chunks [][]c.TransactionOperation
+	if err := json.Unmarshal(raw, &chunks); err != nil {
+		return repair, err
+	}
+	if index < 0 || index >= len(chunks) {
+		return repair, errors.New("invalid stored CSV repair index")
+	}
+	for _, row := range chunks[index] {
+		repair.ClientKeys = append(repair.ClientKeys, row.ClientKey)
+	}
+	return repair, nil
 }
 
 const csvImportStatusSQL = "SELECT id,status,next_chunk,total_chunks,revision,error_json FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"
@@ -227,7 +298,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		var schema, etag string
 		var raw []byte
 		err = tx.QueryRowContext(ctx, `SELECT schema_id,schema_etag,chunk_data FROM af_data_csv_imports
- WHERE tenant_id=? AND subject_id=? AND id=?`, p.TenantID, p.Subject, id).Scan(&schema, &etag, &raw)
+ WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`, p.TenantID, p.Subject, id).Scan(&schema, &etag, &raw)
 		if err != nil {
 			return err
 		}

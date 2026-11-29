@@ -133,9 +133,11 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 | 方法与路径 | 用途 |
 | --- | --- |
 | `POST /data/csv-imports` | 以 UUID `Idempotency-Key` 和 `CSVImportRequest` 提交，返回 202。相同用户、键及正文重放返回原任务，改正文返回 409。 |
+| `GET /data/csv-imports?schemaId={id}` | 按模型列出本人任务状态，待处理任务在前，最多 50 条。 |
 | `GET /data/csv-imports/{id}` | 查看本人任务状态与分块进度。 |
 | `DELETE /data/csv-imports/{id}` | 取消排队或失败任务。保留此前已提交的块。 |
 | `PUT /data/csv-imports/{id}/failed-chunk` | 用 `CSVImportCorrection` 修正已确认回滚且可修正的当前块。保留记录键和次序，成功后排队。 |
+| `GET /data/csv-imports/{id}/failed-chunk` | 获取可修正块的模型、修订号和有序记录键。 |
 
 类型见 [公共合约](../../contracts/csv_imports.go)，命令与会话行为见 [数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。运行前显式应用 Data 迁移 `026_data_csv_import_owners` 和 `027_data_csv_imports`。Data 服务进程负责后台处理。单机网关通过工作台同源 API 提供这些路由。
 

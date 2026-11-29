@@ -22,3 +22,15 @@ type CSVImportStatus struct {
 	Revision  int    `json:"revision"`
 	Error     *Error `json:"error,omitempty"`
 }
+
+type CSVImportSummary struct {
+	CSVImportStatus
+	SchemaID string `json:"schemaId"`
+}
+
+type CSVImportRepair struct {
+	SchemaID   string   `json:"schemaId"`
+	ETag       string   `json:"schemaEtag"`
+	Revision   int      `json:"revision"`
+	ClientKeys []string `json:"clientKeys"`
+}

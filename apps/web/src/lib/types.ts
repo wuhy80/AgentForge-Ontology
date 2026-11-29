@@ -75,6 +75,18 @@ export interface LifecycleStage {
   name: string
 }
 
+export interface CSVImportSummary {
+  id: string
+  schemaId: string
+  status: string
+  completedChunks: number
+  totalChunks: number
+  error?: { code: string; message: string; clientKey?: string }
+}
+
+export interface CSVImportRepair { schemaId: string; schemaEtag: string; revision: number; clientKeys: string[] }
+export interface CSVImportRow { schemaId: string; schemaEtag: string; operation: 'create'; clientKey: string; values: Values }
+
 export interface RecordLifecycle {
   stageId: string
   stageUnknown?: boolean

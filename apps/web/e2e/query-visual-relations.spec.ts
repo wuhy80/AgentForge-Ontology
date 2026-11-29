@@ -175,6 +175,47 @@ async function addCustomer(page: Page, left = false) {
   await page.getByRole('button', { name: left ? '保留无匹配的主对象 · 路径 1' : '采用关联路径 1', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: '客户.名称', exact: true })).toBeVisible()
 }
+
+for (const width of [1440, 390]) test(`CSV 导入任务在 ${width}px 重开后可修正失败块`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const state = await fixture(page)
+  let status = 'failed'
+  const tasks = '**/api/data/csv-imports'
+  await page.route('**/api/data/schemas/orders/write-capabilities', (route) => route.fulfill({ json: {
+    schemaId: 'orders', operations: [{ name: 'create', allowed: true, writeFields: ['*'] }],
+  } }))
+  await page.route(tasks + '?schemaId=orders', (route) => route.fulfill({ json: [
+    { id: 'import-job', schemaId: 'orders', status, completedChunks: 1, totalChunks: 2,
+      ...(status === 'failed' ? { error: { code: 'constraint_conflict', message: '记录冲突' } } : {}) },
+  ] }))
+  await page.route(tasks + '/import-job/failed-chunk', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { schemaId: 'orders', schemaEtag: 'orders', revision: 1, clientKeys: ['row-101'] } })
+    expect(route.request().postDataJSON()).toEqual({ revision: 1, chunk: [{
+      schemaId: 'orders', schemaEtag: 'orders', clientKey: 'row-101', operation: 'create', values: { amount: '123.456' },
+    }] })
+    status = 'queued'
+    return route.fulfill({ json: {} })
+  })
+  await page.goto('/#query')
+  await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    status = 'failed'
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: 'CSV 导入任务' }).click()
+    const dialog = page.getByRole('dialog', { name: 'CSV 导入任务' })
+    const repair = dialog.getByRole('button', { name: '修正失败块' })
+    await repair.focus()
+    await expect(repair).toBeFocused()
+    await page.keyboard.press('Enter')
+    await dialog.getByRole('region', { name: '修正失败块' }).getByLabel('CSV 文件').setInputFiles({ name: 'repair.csv', mimeType: 'text/csv', buffer: Buffer.from('金额\r\n123.456\r\n') })
+    await dialog.getByRole('button', { name: '提交修正并继续' }).click()
+    await expect(dialog.getByText(/处理中.*1 \/ 2/)).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  }
+  isolated(state)
+})
 const isolated = (state: Awaited<ReturnType<typeof fixture>>) => { expect(state.errors).toEqual([]); expect(state.unexpected).toEqual([]) }
 async function setSQL(page: Page, text: string) { await page.getByLabel('OntologySQL 编辑器', { exact: true }).click(); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.insertText(text) }
 async function editorText(page: Page) { return (await page.getByLabel('OntologySQL 编辑器', { exact: true }).locator('.cm-line').allTextContents()).join('\n') }

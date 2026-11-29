@@ -7,7 +7,7 @@ import type {
   SchemaLink, LinkInstance, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
-  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact, RecordLifecycle,
+  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -408,6 +408,21 @@ export class ApiClient {
   }
   getRecordLifecycle(schemaId: string, id: string, signal?: AbortSignal): Promise<RecordLifecycle> {
     return this.request(this.recordLifecyclePath(schemaId, id), { signal })
+  }
+  listCSVImports(schemaId: string, signal?: AbortSignal): Promise<CSVImportSummary[]> {
+    return this.request(`/api/data/csv-imports?schemaId=${encodeURIComponent(schemaId)}`, { signal })
+  }
+  createCSVImport(schemaId: string, schemaEtag: string, chunks: CSVImportRow[][], idempotencyKey: string): Promise<unknown> {
+    return this.request('/api/data/csv-imports', { method: 'POST', body: { schemaId, schemaEtag, chunks }, idempotencyKey })
+  }
+  cancelCSVImport(id: string): Promise<unknown> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+  getCSVImportRepair(id: string): Promise<CSVImportRepair> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`)
+  }
+  repairCSVImport(id: string, revision: number, chunk: CSVImportRow[]): Promise<unknown> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, chunk } })
   }
   transitionRecord(schemaId: string, id: string, transitionId: string, signal?: AbortSignal): Promise<void> {
     return this.request(`${this.recordLifecyclePath(schemaId, id)}/transitions`, { method: 'POST', body: { transitionId }, signal })

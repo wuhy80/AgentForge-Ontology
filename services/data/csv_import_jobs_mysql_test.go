@@ -3,6 +3,7 @@ package data
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,7 +41,7 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 		return c.Session{User: c.User{ID: f.p.Subject, TenantID: f.p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
 	})
 	api := NewHandler(cfg)
-	call := func(principal c.Principal, method, route, key string, body any, want int) c.CSVImportStatus {
+	request := func(principal c.Principal, method, route, key string, body any, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, route, bytes.NewReader(mustMutationJSON(t, body)))
 		r = r.WithContext(platform.WithPrincipal(r.Context(), principal))
@@ -51,6 +52,11 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("%s %s: got %d want %d: %s", method, route, w.Code, want, w.Body.String())
 		}
+		return w
+	}
+	call := func(principal c.Principal, method, route, key string, body any, want int) c.CSVImportStatus {
+		t.Helper()
+		w := request(principal, method, route, key, body, want)
 		if want >= 400 {
 			return c.CSVImportStatus{}
 		}
@@ -86,6 +92,20 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	failed := call(f.p, "GET", path+"/"+id, "", nil, 200)
 	if failed.Completed != 1 || failed.Status != "failed" || f.transactionCounts()[1] != 1 {
 		t.Fatalf("failed chunk did not roll back: %+v", failed)
+	}
+	listPath := path + "?schemaId=" + input.SchemaID
+	var jobs []c.CSVImportSummary
+	if err := json.Unmarshal(request(f.p, "GET", listPath, "", nil, 200).Body.Bytes(), &jobs); err != nil || len(jobs) != 1 || jobs[0].ID != id || jobs[0].Completed != 1 {
+		t.Fatalf("incorrect import history: %+v, %v", jobs, err)
+	}
+	if got := strings.TrimSpace(request(outside, "GET", listPath, "", nil, 200).Body.String()); got != "[]" {
+		t.Fatalf("foreign user received import history: %s", got)
+	}
+	repairPath := path + "/" + id + "/failed-chunk"
+	call(outside, "GET", repairPath, "", nil, 404)
+	var repair c.CSVImportRepair
+	if err := json.Unmarshal(request(f.p, "GET", repairPath, "", nil, 200).Body.Bytes(), &repair); err != nil || strings.Join(repair.ClientKeys, ",") != "2,3" || repair.Revision != failed.Revision {
+		t.Fatalf("incorrect repair metadata: %+v, %v", repair, err)
 	}
 	correction := map[string]any{"revision": failed.Revision, "chunk": []c.TransactionOperation{create("2", "TWO"), create("3", "THREE")}}
 	call(f.p, "PUT", path+"/"+id+"/failed-chunk", "", correction, 200)
