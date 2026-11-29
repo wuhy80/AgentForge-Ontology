@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import type { DefinitionRecord, QueryResult, QuerySpec, SchemaLink } from '../src/lib/types'
 
 // Every API request stays inside this fixture. Preview must never write business data.
-async function fixture(page: Page) {
+async function fixture(page: Page, hierarchy = false) {
   const tenantId = 'model-preview-fixture'
   const base = { tenantId, groupId: 'knowledge-group', categoryId: 'knowledge' }
   const current: DefinitionRecord[] = [
@@ -31,6 +31,13 @@ async function fixture(page: Page) {
     { linkRef: { id: 'unbound' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'tags', name: '推荐标签', cardinality: 'N:M' },
   ]
   const queries: QuerySpec[] = []
+  if (hierarchy) {
+    current.push({ status: 'active', etag: 'hierarchy', definition: { ...base, id: 'hierarchy', kind: 'link', name: '笔记层级', link: {
+      sourceSchemaId: 'notes', targetSchemaId: 'notes', forwardName: '子笔记', reverseName: '父笔记',
+      cardinality: '1:N', onDelete: 'restrict', topology: 'tree', storageBinding: { mode: 'managed' },
+    } } })
+    links.unshift({ linkRef: { id: 'hierarchy' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '子笔记', cardinality: '1:N' })
+  }
   const writes: string[] = []
   const unhandled: string[] = []
   await page.route('**/api/**', async (route) => {
@@ -81,6 +88,42 @@ async function fixture(page: Page) {
   })
   return { queries, writes, unhandled }
 }
+
+for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层浏览`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 })
+  await fixture(page, true)
+  let denied = false
+  await page.route('**/api/data/links/hierarchy/neighborhood?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('instanceId')).toBe('note-1')
+    expect(params.get('direction')).toBe('out')
+    expect(params.get('depth')).toBe('4')
+    if (denied) return route.fulfill({ status: 403, json: { code: 'forbidden', message: '当前无权读取关系' } })
+    return route.fulfill({ json: {
+      nodes: [{ id: 'note-1', depth: 0 }, { id: 'note-child', depth: 1 }, { id: 'note-leaf', depth: 2 }],
+      edges: [{ sourceId: 'note-1', targetId: 'note-child' }, { sourceId: 'note-child', targetId: 'note-leaf' }], truncated: false,
+    } })
+  })
+  await page.goto('/#models/notes')
+  await page.getByRole('tab', { name: '数据预览', exact: true }).click()
+  await page.getByRole('button', { name: '预览记录 note-1', exact: true }).click()
+  const graph = page.getByRole('region', { name: '后代关系图', exact: true })
+  await graph.getByRole('combobox', { name: '遍历层数' }).selectOption('4')
+  const run = graph.getByRole('button', { name: '查看后代关系图' })
+  await run.focus()
+  await expect(run).toBeFocused()
+  await page.keyboard.press('Enter')
+  await graph.getByText('查看记录标识和关系', { exact: true }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await expect(graph.getByText('note-leaf', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  denied = true
+  await run.click()
+  await expect(graph.getByRole('alert')).toContainText('当前无权读取关系')
+  await expect(graph.locator('canvas')).toHaveCount(0)
+})
 
 test('数据预览自动读取当前数据，按记录查询双向 Link 并独立分页且保持只读', async ({ page }) => {
   const state = await fixture(page)

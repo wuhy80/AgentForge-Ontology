@@ -4,7 +4,7 @@ import type {
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
-  SchemaLink, LinkInstance,
+  SchemaLink, LinkInstance, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact,
@@ -398,6 +398,10 @@ export class ApiClient {
   }
   createLinkInstance(linkId: string, sourceId: string, targetId: string): Promise<LinkInstance> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId } })
+  }
+  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal): Promise<LinkNeighborhood> {
+    const params = new URLSearchParams({ instanceId, direction, depth: String(depth), limit: '40' })
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/neighborhood?${params}`, { signal })
   }
   deleteLinkInstance(linkId: string, id: string, etag: string): Promise<void> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances/${encodeURIComponent(id)}`, { method: 'DELETE', etag })

@@ -1,0 +1,54 @@
+package data
+
+import (
+	"net/http/httptest"
+	"testing"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+)
+
+func TestMySQLManagedLinkNeighborhood(t *testing.T) {
+	f, link := newTransactionLinkTopologyFixture(t, "N:M", "dag")
+	anchor, hidden, alternate, leaf := f.create("ANCHOR"), f.create("HIDDEN"), f.create("ALTERNATE"), f.create("LEAF")
+	body := c.WriteTransactionRequest{IdempotencyKey: c.NewID()}
+	for _, edge := range [][3]string{{"a", anchor.ID, hidden.ID}, {"b", hidden.ID, leaf.ID}, {"c", anchor.ID, alternate.ID}, {"d", alternate.ID, leaf.ID}} {
+		body.Links = append(body.Links, c.TransactionLinkCreate{LinkID: link.Definition.ID, ClientKey: edge[0],
+			Source: c.TransactionEndpoint{ID: edge[1]}, Target: c.TransactionEndpoint{ID: edge[2]}})
+	}
+	if result := f.transaction(body, false, 200); !result.Committed {
+		t.Fatalf("fixture edges failed: %+v", result.Error)
+	}
+	get := func(id, direction, bounds string, status int) c.LinkNeighborhood {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/data/links/"+link.Definition.ID+"/neighborhood?instanceId="+id+"&direction="+direction+bounds, nil)
+		r = r.WithContext(platform.WithPrincipal(r.Context(), f.p))
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("unexpected neighborhood status: %d %s", w.Code, w.Body)
+		}
+		if status != 200 {
+			return c.LinkNeighborhood{}
+		}
+		return mutationDecode[c.LinkNeighborhood](t, w)
+	}
+	out := get(anchor.ID, "out", "&depth=2&limit=10", 200)
+	if len(out.Nodes) != 4 || len(out.Edges) != 4 || out.Nodes[3].ID != leaf.ID || out.Nodes[3].Depth != 2 {
+		t.Fatalf("DAG merge did not preserve edges and deduplicate nodes: %+v", out)
+	}
+	if bounded := get(anchor.ID, "out", "&depth=1&limit=1", 200); len(bounded.Nodes) != 2 || !bounded.Truncated {
+		t.Fatal("node budget not applied")
+	}
+	if bounded := get(anchor.ID, "out", "&depth=1&limit=10", 200); len(bounded.Nodes) != 3 || bounded.Truncated {
+		t.Fatal("depth budget not applied")
+	}
+	filter := &c.Expression{Op: "ne", Field: testFieldCode, Value: raw("HIDDEN")}
+	f.policy["instance.query"] = c.Decision{Allow: true, State: "filtered", ReadFields: []string{"*"}, RowFilter: filter}
+	out = get(leaf.ID, "in", "&depth=2&limit=10", 200)
+	if len(out.Nodes) != 3 || len(out.Edges) != 2 || out.Nodes[1].ID != alternate.ID || out.Nodes[2].ID != anchor.ID {
+		t.Fatalf("reverse traversal included hidden neighbor or lost visible alternate path: %+v", out)
+	}
+	get(hidden.ID, "in", "&depth=2&limit=10", 404)
+	get(anchor.ID, "out", "&depth=9&limit=10", 422)
+}

@@ -3,6 +3,7 @@ import { ArrowRight, Link2, LoaderCircle, RefreshCw } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, Property, QueryResult, QuerySpec, SchemaLink } from '../../lib/types'
 import { errorMessage, propertyValueText } from '../query/query'
+import { LinkNeighborhoodPreview } from './LinkNeighborhoodPreview'
 
 function previewFields(properties: Property[]) {
   const ordinary = properties.filter((property) => property.dataType !== 'longtext')
@@ -82,7 +83,10 @@ function LinkPreviewCard({ api, schemaId, navigation, instanceId }: {
     {loading && <p className="muted" role="status">正在读取关系映射…</p>}
     {error && <div className="notice notice-error" role="alert">{error}<button type="button" className="button subtle" onClick={() => setRefresh((value) => value + 1)}>重新读取关系</button></div>}
     {model && (!model.link.definition.link!.storageBinding ? <div className="notice"><strong>尚未配置关系数据映射</strong><p>此 Link 当前只有定义，配置并发布关联表或外键映射后才能预览真实关联数据。</p><a href={`#models/${encodeURIComponent(navigation.linkRef.id)}`}>配置“{model.link.definition.name}”</a></div>
-      : <LinkPreviewQuery key={`${model.link.etag}:${model.target.etag}`} api={api} navigation={navigation} instanceId={instanceId} target={model.target} />)}
+      : <div key={`${model.link.etag}:${model.target.etag}`}>
+        <LinkPreviewQuery api={api} navigation={navigation} instanceId={instanceId} target={model.target} />
+        {model.link.definition.link!.topology && <LinkNeighborhoodPreview api={api} linkId={navigation.linkRef.id} instanceId={instanceId} direction={navigation.direction} />}
+      </div>)}
   </section>
 }
 

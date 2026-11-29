@@ -16,6 +16,7 @@ import (
 func (h *handler) registerLinks(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/links/{linkId}/instances", h.createLinkInstance)
 	mux.HandleFunc("GET /data/links/{linkId}/instances", h.listLinkInstances)
+	mux.HandleFunc("GET /data/links/{linkId}/neighborhood", h.linkNeighborhood)
 	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.deleteLinkInstance)
 }
 

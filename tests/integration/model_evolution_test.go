@@ -304,6 +304,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		if blocked.Code != "link_topology_conflict" {
 			t.Fatalf("cycle returned %s", blocked.Code)
 		}
+		var graph c.LinkNeighborhood
+		admin.request("GET", dataServer.URL+"/data/links/"+link.Definition.ID+"/neighborhood?direction=in&depth=2&limit=10&instanceId="+child.ID,
+			nil, nil, 200, &graph)
+		if len(graph.Nodes) != 2 || graph.Nodes[1].ID != parent.ID || graph.Nodes[1].Depth != 1 || len(graph.Edges) != 1 || graph.Edges[0].SourceID != parent.ID {
+			t.Fatalf("unexpected ancestor graph: %+v", graph)
+		}
 	})
 	if mappedSource != nil {
 		verifyMappedLinkLifecycle(t, de, admin, outsider, dataServer.URL, definitionURL, publish, tenant, *mappedSource)

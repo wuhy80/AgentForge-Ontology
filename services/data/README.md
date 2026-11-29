@@ -122,6 +122,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 托管自关联 Link 可声明 `tree` 或 `dag`。普通和事务建边都在同一 Link 存储门内复核完整边集，最多 4096 条。事务换父复用现有删除及创建计划。详见 [Link](../../docs/模块/Link.md#首批托管拓扑约束)。
 
+`GET /data/links/{linkId}/neighborhood` 返回单条拓扑关系的授权祖先或后代子图。请求预算及路径裁剪见 [Link](../../docs/模块/Link.md#有界祖先和后代查询)。
+
 ## 虚拟计算属性
 
 默认托管单表的实例详情和单模型 QuerySpec 可投影虚拟 decimal。读取时复核计算字段和输入字段的列权限。虚拟字段不进入建表、存储映射或写入计划。字段声明与支持范围见 [Schema](../../docs/模块/Schema.md#首批虚拟计算属性)。

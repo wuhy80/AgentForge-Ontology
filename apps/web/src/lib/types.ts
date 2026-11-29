@@ -238,6 +238,11 @@ export interface SchemaLink {
   cardinality: Link['cardinality']
 }
 export interface LinkInstance { id: string; linkId: string; sourceId: string; targetId: string; etag: string }
+export interface LinkNeighborhood {
+  nodes: { id: string; depth: number }[]
+  edges: { sourceId: string; targetId: string }[]
+  truncated: boolean
+}
 export interface LinkTraversal { linkId: string; direction: 'out' | 'in'; instanceId: string }
 export interface Callable {
   input?: Property[]
