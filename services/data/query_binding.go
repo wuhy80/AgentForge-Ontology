@@ -141,7 +141,10 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 		fields = compiled.Projection
 		q.From = c.Source{SchemaID: current.Definition.ID}
 		for i, key := range q.Select {
-			property, _ := findProperty(current.Definition.Schema, key)
+			property, _ := findProjectionProperty(current.Definition.Schema, key)
+			if q.Relation != nil && property.Calculation != nil {
+				return out, problem(422, "unsupported_calculation", "关联查询暂不支持计算属性")
+			}
 			q.Select[i] = property.ID
 		}
 		for i, order := range q.OrderBy {

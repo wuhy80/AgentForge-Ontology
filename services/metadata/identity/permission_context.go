@@ -160,7 +160,7 @@ func validateObjectReferences(ctx context.Context, tx *sql.Tx, tenant string, e 
 		}
 		source, exists := contextProperty(schema, ref.FieldID)
 		target, targetExists := targets[e.Field]
-		if !exists || !targetExists {
+		if !exists || source.Calculation != nil || !targetExists {
 			return problem(422, "invalid_context_field", "取值来源字段已失效")
 		}
 		if source.DataType != target.DataType || (source.DataType == "decimal" && (source.Precision != target.Precision || source.Scale != target.Scale)) {
@@ -172,7 +172,7 @@ func validateObjectReferences(ctx context.Context, tx *sql.Tx, tenant string, e 
 			}
 		} else {
 			match, exists := contextProperty(schema, ref.MatchFieldID)
-			if !exists {
+			if !exists || match.Calculation != nil {
 				return problem(422, "invalid_context_field", "用户匹配字段已失效")
 			}
 			if err := validateUserReference(match, c.PermissionValueRef{Source: "user", Attribute: ref.MatchUserAttribute}); err != nil {

@@ -40,6 +40,9 @@ func validateSchema(d c.Definition) error {
 	if d.Kind != c.KindSchema || d.Schema == nil {
 		return problem(422, "unsupported", "该定义不是可存储 Schema")
 	}
+	if err := c.ValidateCalculations(d.Schema); err != nil {
+		return problem(422, "invalid_calculation", err.Error())
+	}
 	if d.Schema.StorageBinding != nil {
 		for _, p := range d.Schema.Properties {
 			if p.FileKind != "" {
@@ -96,6 +99,9 @@ func validateSchema(d c.Definition) error {
 		if _, err := sqlType(p); err != nil {
 			return err
 		}
+		if p.Calculation != nil {
+			continue
+		}
 		switch p.DataType {
 		case "string":
 			rowBytes += 1022
@@ -141,6 +147,10 @@ func validateSchema(d c.Definition) error {
 }
 
 func findProperty(s *c.Schema, key string) (c.Property, bool) {
+	field, ok := findProjectionProperty(s, key)
+	return field, ok && field.Calculation == nil
+}
+func findProjectionProperty(s *c.Schema, key string) (c.Property, bool) {
 	var found c.Property
 	matched := false
 	for _, p := range s.Properties {
@@ -184,7 +194,7 @@ func ddl(d c.Definition) (string, error) {
 		return "", err
 	}
 	cols := []string{"`tenant_id` varbinary(128) NOT NULL", "`id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`etag` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL"}
-	for _, p := range d.Schema.Properties {
+	for _, p := range storedProperties(d.Schema.Properties) {
 		t, _ := sqlType(p)
 		if p.DataType == "uuid" {
 			t += " CHARACTER SET ascii COLLATE ascii_bin"
@@ -214,7 +224,7 @@ func ddl(d c.Definition) (string, error) {
 // an explicit additive plan for supported changes and rejects all other DDL.
 func storageSignature(d c.Definition) string {
 	s := *d.Schema
-	s.Properties = append([]c.Property(nil), s.Properties...)
+	s.Properties = storedProperties(s.Properties)
 	s.Indexes = append([]c.Index(nil), s.Indexes...)
 	for i := range s.Properties {
 		s.Properties[i].Name = ""

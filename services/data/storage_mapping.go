@@ -126,7 +126,7 @@ func defaultStorageMapping(ctx context.Context, tx *sql.Tx, d c.Definition, out 
 		return err
 	}
 	out.Primary = primary
-	for _, property := range d.Schema.Properties {
+	for _, property := range storedProperties(d.Schema.Properties) {
 		name := columnName(property.ID)
 		databaseType, exists := columns[name]
 		out.Properties = append(out.Properties, c.StoragePropertyMapping{

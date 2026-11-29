@@ -178,7 +178,7 @@ func validateRelocationManifest(items []c.StorageRelocation) error {
 		logical.Schema.StorageBinding = nil
 		for i, property := range logical.Schema.Properties {
 			mapping := property.Mapping
-			if mapping.DataSourceID != source || mapping.Table != "" && mapping.Table != binding.Table || mapping.Namespace != "" && mapping.Namespace != binding.Namespace || mapping.KeyColumn != "" && mapping.KeyColumn != "id" || mapping.TenantColumn != "" || mapping.Column == "id" {
+			if mapping == nil || property.Calculation != nil || mapping.DataSourceID != source || mapping.Table != "" && mapping.Table != binding.Table || mapping.Namespace != "" && mapping.Namespace != binding.Namespace || mapping.KeyColumn != "" && mapping.KeyColumn != "id" || mapping.TenantColumn != "" || mapping.Column == "id" {
 				return fmt.Errorf("relocation properties must map only to their dedicated primary table")
 			}
 			logical.Schema.Properties[i].Mapping = nil

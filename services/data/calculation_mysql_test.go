@@ -1,0 +1,78 @@
+package data
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+)
+
+func TestVirtualCalculationNullRoundingAndOverflow(t *testing.T) {
+	field := c.Property{ID: "output", DataType: "decimal", Precision: 3, Scale: 2, Nullable: true,
+		Calculation: &c.Calculation{Expression: c.CalculationExpression{Op: "multiply",
+			Args: []c.CalculationField{{FieldID: "price"}, {FieldID: "count"}}}}}
+	values := map[string]json.RawMessage{"price": raw("-0.335"), "count": raw("3")}
+	if result, err := calculateProperty(field, values); err != nil || string(result) != `"-1.01"` {
+		t.Fatalf("unexpected negative rounding: %s, %v", result, err)
+	}
+	values["count"] = json.RawMessage("null")
+	if result, err := calculateProperty(field, values); err != nil || string(result) != "null" {
+		t.Fatalf("expected null: %s, %v", result, err)
+	}
+	values["count"] = raw("100")
+	var detail *apiError
+	if _, err := calculateProperty(field, values); !errors.As(err, &detail) || detail.code != "calculation_overflow" {
+		t.Fatalf("expected range failure: %v", err)
+	}
+}
+
+func TestMySQLVirtualCalculationProjection(t *testing.T) {
+	f := newPlatformMigrationFixture(t)
+	row, original := f.create("VIRTUAL", "virtual-1")
+	next := cloneMigrationDefinition(f.d)
+	calculated := c.Property{ID: c.NewID(), Name: "价格合计", DataType: "decimal", Scale: 3, Precision: 20, ReadOnly: true, Nullable: true,
+		Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "add",
+			Args: []c.CalculationField{{FieldID: testFieldPrice}, {FieldID: testFieldPrice}}}}}
+	next.Schema.Properties = append(next.Schema.Properties, calculated)
+	invalid := cloneMigrationDefinition(next)
+	invalid.Schema.Properties[len(invalid.Schema.Properties)-1].Calculation.Expression.Args[0].FieldID = calculated.ID
+	f.expect(f.call("POST", "/internal/publications/preview", c.PrepareRequest{
+		OperationID: c.NewID(), Definition: invalid, PreviousDigest: digest(f.d), Digest: digest(invalid),
+	}, ""), 422)
+	req := c.PrepareRequest{OperationID: c.NewID(), Definition: next, PreviousDigest: digest(f.d), Digest: digest(next)}
+	preview := f.call("POST", "/internal/publications/preview", req, "")
+	f.expect(preview, 200)
+	var plan c.PrepareResult
+	if err := json.Unmarshal(preview.Body.Bytes(), &plan); err != nil || len(plan.Statements) != 0 {
+		t.Fatal("virtual-only publication must not schedule DDL")
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+	f.activate(req)
+	instancePath := "/data/schemas/" + next.ID + "/instances"
+	got := f.call("GET", instancePath+"/"+row.ID, nil, "")
+	f.expect(got, 200)
+	var after c.Instance
+	if err := json.Unmarshal(got.Body.Bytes(), &after); err != nil || after.ETag != row.ETag || string(after.Values[calculated.ID]) != `"18014398509481986.002"` {
+		t.Fatalf("unexpected calculated record: %+v", after)
+	}
+	q := c.QuerySpec{From: c.Source{SchemaID: next.ID}, Select: []string{calculated.ID}, Page: c.Page{Limit: 1}}
+	result := f.call("POST", "/data/query", q, "")
+	f.expect(result, 200)
+	var page c.QueryResult
+	if err := json.Unmarshal(result.Body.Bytes(), &page); err != nil || len(page.Data) != 1 ||
+		len(page.Data[0].Values) != 1 || string(page.Data[0].Values[calculated.ID]) != string(after.Values[calculated.ID]) {
+		t.Fatal("query failed to project only the calculated field")
+	}
+	if _, err := compileQuery(next, req.Digest, c.Principal{TenantID: f.d.TenantID, Subject: "test"},
+		c.Decision{ReadFields: []string{calculated.ID}}, q, f.secret); err == nil {
+		t.Fatal("calculation exposed an unauthorized operand")
+	}
+	q.OrderBy = []c.Order{{Field: calculated.ID, Direction: "asc"}}
+	f.expect(f.call("POST", "/data/query", q, ""), 422)
+	if _, err := buildValues(next.Schema, map[string]json.RawMessage{calculated.ID: raw("10.000")}, nil, []string{"*"}, false); err == nil {
+		t.Fatal("calculated field accepted a write")
+	}
+	f.create("AFTER", "virtual-2")
+	f.expect(f.call("POST", instancePath, original, ""), 200)
+}

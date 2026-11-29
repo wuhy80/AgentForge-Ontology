@@ -262,6 +262,26 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("VirtualCalculation", func(t *testing.T) {
+		base, quantity, total := c.NewID(), c.NewID(), c.NewID()
+		model := publish(c.Definition{Kind: c.KindSchema, Name: "Virtual calculation fixture", Schema: &c.Schema{
+			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{
+				{ID: base, Name: "单价", DataType: "decimal", Precision: 18, Scale: 3},
+				{ID: quantity, Name: "数量", DataType: "int64"},
+				{ID: total, Name: "合计", DataType: "decimal", Precision: 18, Scale: 2, ReadOnly: true, Nullable: true,
+					Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "multiply",
+						Args: []c.CalculationField{{FieldID: base}, {FieldID: quantity}}}}},
+			},
+		}})
+		instances := dataServer.URL + "/data/schemas/" + model.Definition.ID + "/instances"
+		var row c.Instance
+		admin.request("POST", instances, c.WriteRequest{IdempotencyKey: c.NewID(),
+			Values: map[string]json.RawMessage{base: json.RawMessage(`"0.335"`), quantity: json.RawMessage(`"3"`)}}, nil, 201, &row)
+		admin.request("GET", instances+"/"+row.ID, nil, nil, 200, &row)
+		if string(row.Values[total]) != `"1.01"` {
+			t.Fatalf("unexpected calculated result: %s", row.Values[total])
+		}
+	})
 	if mappedSource != nil {
 		verifyMappedLinkLifecycle(t, de, admin, outsider, dataServer.URL, definitionURL, publish, tenant, *mappedSource)
 	} else {

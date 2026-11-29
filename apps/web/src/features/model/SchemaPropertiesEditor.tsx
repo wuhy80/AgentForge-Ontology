@@ -32,6 +32,9 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   const isCurrent = (property: Property) => currentPropertyIds ? currentPropertyIds.includes(property.id) : !!property.id
   const propertyLocked = !!editing && locked && (!allowAppend || !editing.adding && isCurrent(schema.properties[editing.index]))
   const nullableAppendOnly = allowAppend && !!binding
+  const calculation = editing?.property.calculation
+  const operands = schema.properties.filter((field) => field.id && field.id !== editing?.property.id &&
+    !field.calculation && (field.dataType === 'int64' || field.dataType === 'decimal'))
 
   useEffect(() => {
     if (!active) { setEditing(undefined); return }
@@ -94,10 +97,10 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         return <tr key={property.id || `new-${index}`}>
           <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong></td>
           <td>{typeLabels[property.dataType] ?? property.dataType}{property.dataType === 'decimal' && <span className="muted"> ({property.precision ?? 18}, {property.scale ?? 0})</span>}</td>
-          <td>{constraints}</td>
-          <td title={source?.name}>{binding ? source?.name || (sourceId ? '当前绑定数据源' : '待配置') : '平台默认存储'}</td>
-          <td title={location}><code>{location || '待配置'}</code></td>
-          <td title={mapping?.column}><code>{binding ? mapping?.column || '待配置' : '自动映射'}</code></td>
+          <td>{property.calculation ? '虚拟计算 · 只读' : constraints}</td>
+          <td title={source?.name}>{property.calculation ? '读取时计算' : binding ? source?.name || (sourceId ? '当前绑定数据源' : '待配置') : '平台默认存储'}</td>
+          <td title={location}><code>{property.calculation ? '—' : location || '待配置'}</code></td>
+          <td title={mapping?.column}><code>{property.calculation ? '—' : binding ? mapping?.column || '待配置' : '自动映射'}</code></td>
           <td><div className="model-property-row-actions"><button type="button" className="button subtle" aria-label={`编辑对象属性第${index + 1}项`} disabled={disabled} onClick={() => open(index)}><Pencil size={13} />编辑</button>{canRemove && <button type="button" className="button subtle model-icon-button" aria-label={`删除对象属性第${index + 1}项`} disabled={disabled} onClick={() => remove(index)}><Trash2 size={14} /></button>}</div></td>
         </tr>
       })}</tbody>
@@ -107,18 +110,32 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         <fieldset className="model-property-dialog-fields" disabled={disabled}>
           <section><h3>基本信息</h3><div className="form-grid">
             <label>业务名称<input className="field" aria-label={`对象属性第${editing.index + 1}项名称`} value={editing.property.name} maxLength={128} placeholder="例如：设备名称" onChange={(event) => update({ name: event.target.value })} /></label>
-            <label>数据类型<select className="field" aria-label={`对象属性第${editing.index + 1}项类型`} disabled={propertyLocked} value={editing.property.dataType} onChange={(event) => {
+            <label>数据类型<select className="field" aria-label={`对象属性第${editing.index + 1}项类型`} disabled={propertyLocked || !!calculation} value={editing.property.dataType} onChange={(event) => {
               const dataType = event.target.value as DataType
               update({ dataType, precision: dataType === 'decimal' ? 18 : undefined, scale: dataType === 'decimal' ? 2 : undefined, enumId: undefined, default: undefined })
             }}>{Object.entries(typeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             {editing.property.dataType === 'decimal' && <>
               <label>总位数<input className="field" type="number" aria-label={`对象属性第${editing.index + 1}项总位数`} disabled={propertyLocked} min={1} max={38} value={editing.property.precision ?? 18} onChange={(event) => update({ precision: Number(event.target.value) })} /></label>
-              <label>小数位<input className="field" type="number" aria-label={`对象属性第${editing.index + 1}项小数位`} disabled={propertyLocked} min={0} max={editing.property.precision ?? 18} value={editing.property.scale ?? 0} onChange={(event) => update({ scale: Number(event.target.value) })} /></label>
+              <label>小数位<input className="field" type="number" aria-label={`对象属性第${editing.index + 1}项小数位`} disabled={propertyLocked} min={0} max={Math.min(editing.property.precision ?? 18, calculation ? 30 : 38)} value={editing.property.scale ?? 0} onChange={(event) => update({ scale: Number(event.target.value) })} /></label>
             </>}
           </div>
+          {!binding && schema.mode === 'schema_2_db' && <label className="model-checkbox">
+            <input type="checkbox" checked={!!calculation} disabled={propertyLocked || (!calculation && operands.length === 0)} onChange={(event) => update(event.target.checked
+              ? { calculation: { strategy: 'virtual', expression: { op: 'add', args: [{ fieldId: '' }, { fieldId: '' }] } },
+                  dataType: 'decimal', readOnly: true, nullable: true, required: false, precision: 18, scale: 2, enumId: undefined, default: undefined }
+              : { calculation: undefined, readOnly: false })} />虚拟计算
+          </label>}
+          {calculation && <div className="form-grid">
+            <label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
+              calculation: { ...calculation, expression: { ...calculation.expression, op: event.target.value as typeof calculation.expression.op } },
+            })}><option value="add">加</option><option value="subtract">减</option><option value="multiply">乘</option></select></label>
+            {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked} value={arg.fieldId} onChange={(event) => update({
+              calculation: { ...calculation, expression: { ...calculation.expression, args: calculation.expression.args.map((item, position) => position === index ? { fieldId: event.target.value } : item) } },
+            })}><option value="">选择数值属性</option>{operands.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}</select></label>)}
+          </div>}
           <div className="model-property-options model-property-dialog-options">
-            <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly} checked={!!editing.property.required} onChange={(event) => update({ required: event.target.checked })} />必须提供</label>
-            <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly} checked={!!editing.property.nullable} onChange={(event) => update({ nullable: event.target.checked })} />允许空值</label>
+            <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly || !!calculation} checked={!!editing.property.required} onChange={(event) => update({ required: event.target.checked })} />必须提供</label>
+            <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly || !!calculation} checked={!!editing.property.nullable} onChange={(event) => update({ nullable: event.target.checked })} />允许空值</label>
             {editing.property.readOnly && <span className="badge">只读</span>}
             {editing.property.dataType === 'string' && <label>枚举<select className="field" aria-label={`对象属性第${editing.index + 1}项枚举`} disabled={propertyLocked} value={editing.property.enumId ?? ''} onChange={(event) => update({ enumId: event.target.value || undefined, enumValues: undefined, enumEtag: undefined, default: undefined })}>
               <option value="">不绑定枚举</option>
@@ -126,14 +143,14 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
               {enums.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
             </select></label>}
           </div>
-          <PropertyDefaultEditor property={editing.property} label={`对象属性第${editing.index + 1}项默认值`} disabled={propertyLocked} enumValues={enums.find((entry) => entry.definition.id === editing.property.enumId)?.definition.enum?.values} onChange={update} />
+          {!calculation && <PropertyDefaultEditor property={editing.property} label={`对象属性第${editing.index + 1}项默认值`} disabled={propertyLocked} enumValues={enums.find((entry) => entry.definition.id === editing.property.enumId)?.definition.enum?.values} onChange={update} />}
           {editing.property.dataType === 'longtext' && <p className="muted">最多 4 MiB（UTF-8 字节），不支持索引或排序。</p>}
           {propertyLocked && <p className="muted">属性已生效，可修改业务名称；数据类型、约束和映射的变更需通过迁移处理。</p>}
-          {allowAppend && !propertyLocked && <p className="muted">{nullableAppendOnly ? '为已生效映射模型新增属性时，必须允许空值。' : '新增属性须允许空值，或设置合法的非空默认值。发布后为已有记录补齐默认值或 NULL，保留实例 ID；发布前打开的记录需刷新后再修改。'}</p>}
+          {allowAppend && !propertyLocked && !calculation && <p className="muted">{nullableAppendOnly ? '为已生效映射模型新增属性时，必须允许空值。' : '新增属性须允许空值，或设置合法的非空默认值。发布后为已有记录补齐默认值或 NULL，保留实例 ID；发布前打开的记录需刷新后再修改。'}</p>}
           </section>
-          <section><h3>数据源与列映射</h3>{binding ? <PropertyMappingEditor catalog={catalog} active={active} forward={schema.mode === 'schema_2_db'} index={editing.index} property={editing.property} binding={binding} sources={sources} locked={propertyLocked} onChange={(mapping) => update({ mapping })} /> : <p className="muted">当前使用平台自动映射。如需指定数据源、表和字段，请先在基础信息中选择主数据源和主表。</p>}
+          {!calculation && <section><h3>数据源与列映射</h3>{binding ? <PropertyMappingEditor catalog={catalog} active={active} forward={schema.mode === 'schema_2_db'} index={editing.index} property={editing.property} binding={binding} sources={sources} locked={propertyLocked} onChange={(mapping) => update({ mapping })} /> : <p className="muted">当前使用平台自动映射。如需指定数据源、表和字段，请先在基础信息中选择主数据源和主表。</p>}
             {currentId && editing.property.id ? <PropertyStorageStatus key={`${currentId}:${currentETag}:${editing.property.id}`} api={api} schemaId={currentId} currentETag={currentETag} propertyId={editing.property.id} explicit={!!binding} draft={draft} /> : <p className="muted model-storage-explanation">此属性尚未生效，发布后可核对实际数据库字段。</p>}
-          </section>
+          </section>}
         </fieldset>
       </div>
       <div className="dialog-actions"><button type="button" className="button" disabled={disabled} onClick={() => setEditing(undefined)}>取消</button><button type="button" className="button primary" disabled={disabled} onClick={apply}>{editing.adding ? '添加属性' : '应用修改'}</button></div>

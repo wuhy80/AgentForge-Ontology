@@ -86,7 +86,7 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 	cols := []string{"`tenant_id`", "`id`", "`etag`"}
 	marks := []string{"?", "?", "?"}
 	args := []any{s.p.TenantID, out.ID, out.ETag}
-	for _, property := range s.current.Definition.Schema.Properties {
+	for _, property := range storedProperties(s.current.Definition.Schema.Properties) {
 		value, err := typedValue(property, out.Values[property.ID])
 		if err != nil {
 			return err

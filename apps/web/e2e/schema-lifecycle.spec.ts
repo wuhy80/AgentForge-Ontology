@@ -1,5 +1,46 @@
 import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
+import type { Definition } from '../src/lib/types'
+
+for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按稳定字段保存`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const record = fixture.current.find((entry) => entry.definition.id === 'tags')!
+  record.definition.schema!.properties.push(
+    { id: 'amount', name: '金额', dataType: 'decimal', precision: 18, scale: 2 },
+    { id: 'count', name: '数量', dataType: 'int64' },
+  )
+  await page.route('**/api/metadata/capabilities', (route) => route.fulfill({ json: { schemaMigrations: { addFields: true, addIndexes: true } } }))
+  let saved: Definition | undefined
+  await page.route('**/api/metadata/definitions/tags/draft', async (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { definition: { ...record.definition, ...saved }, status: 'draft', hasCurrent: true, etag: 'saved' } })
+  })
+  await page.goto('/#models/tags')
+  await page.getByRole('tab', { name: '属性配置' }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '添加属性', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '添加属性' })
+    await dialog.getByRole('textbox', { name: '对象属性第4项名称' }).fill('总金额')
+    const virtual = dialog.getByRole('checkbox', { name: '虚拟计算' })
+    await virtual.focus()
+    await expect(virtual).toBeFocused()
+    await page.keyboard.press('Space')
+    await dialog.getByRole('combobox', { name: '运算', exact: true }).selectOption('multiply')
+    await dialog.getByRole('combobox', { name: '输入属性 1' }).selectOption('amount')
+    await dialog.getByRole('combobox', { name: '输入属性 2' }).selectOption('count')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    if (theme === '精密白') await dialog.getByRole('button', { name: '取消' }).click()
+    else await dialog.getByRole('button', { name: '添加属性', exact: true }).click()
+  }
+  await expect(page.getByText('虚拟计算 · 只读')).toBeVisible()
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await expect.poll(() => saved?.schema?.properties.at(-1)?.calculation).toEqual({
+    strategy: 'virtual', expression: { op: 'multiply', args: [{ fieldId: 'amount' }, { fieldId: 'count' }] },
+  })
+})
 
 for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置并随草稿保存`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })

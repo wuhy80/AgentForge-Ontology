@@ -293,7 +293,7 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 			decision   c.Decision
 			historical c.Instance
 		}{{link.plan.source, link.sourceDecision, history.Source}, {link.plan.target, link.targetDecision, history.Target}} {
-			for _, property := range endpoint.current.Definition.Schema.Properties {
+			for _, property := range storedProperties(endpoint.current.Definition.Schema.Properties) {
 				if _, exists := endpoint.historical.Values[property.ID]; !exists {
 					return nil, problem(409, "definition_changed", "端点模型已改变，不能交付旧关系回执")
 				}

@@ -43,7 +43,7 @@ func projectInstance(in c.Instance, allowed []string) c.Instance {
 }
 
 func selectInstance(ctx context.Context, tx *sql.Tx, d c.Definition, tenant, id string, filter *c.Expression, lock bool) (c.Instance, error) {
-	return selectInstanceFields(ctx, tx, d, d.Schema.Properties, tenant, id, filter, lock)
+	return selectInstanceFields(ctx, tx, d, storedProperties(d.Schema.Properties), tenant, id, filter, lock)
 }
 
 func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, fields []c.Property, tenant, id string, filter *c.Expression, lock bool) (c.Instance, error) {
@@ -113,7 +113,7 @@ func buildValues(s *c.Schema, input map[string]json.RawMessage, base map[string]
 	}
 	bound := map[string]bool{}
 	for key, raw := range input {
-		p, ok := findProperty(s, key)
+		p, ok := findProjectionProperty(s, key)
 		if !ok {
 			return nil, problem(422, "unknown_field", "写入包含未知属性")
 		}
@@ -136,7 +136,7 @@ func buildValues(s *c.Schema, input map[string]json.RawMessage, base map[string]
 		out[p.ID] = raw
 	}
 	if creating {
-		for _, p := range s.Properties {
+		for _, p := range storedProperties(s.Properties) {
 			if _, ok := out[p.ID]; ok {
 				continue
 			}
@@ -179,7 +179,7 @@ func checkRowFilter(ctx context.Context, tx *sql.Tx, s *c.Schema, values map[str
 	}
 	cols := []string{}
 	args := []any{}
-	for _, p := range s.Properties {
+	for _, p := range storedProperties(s.Properties) {
 		raw, ok := values[p.ID]
 		if !ok {
 			return problem(422, "missing_field", "新行属性不完整")
@@ -277,8 +277,19 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	visible := projectInstance(out, dec.ReadFields)
+	for _, field := range current.Definition.Schema.Properties {
+		if field.Calculation != nil && readableCalculation(field, dec.ReadFields) {
+			value, err := calculateProperty(field, out.Values)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			visible.Values[field.ID] = value
+		}
+	}
 	w.Header().Set("ETag", `"`+out.ETag+`"`)
-	writeJSON(w, 200, projectInstance(out, dec.ReadFields))
+	writeJSON(w, 200, visible)
 }
 
 func (h *handler) patch(w http.ResponseWriter, r *http.Request)  { h.change(w, r, false) }
@@ -392,6 +403,7 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 				return err
 			}
 			item := c.Instance{ID: dbString(values[0]), ETag: dbString(values[1]), SchemaID: current.Definition.ID, Values: map[string]json.RawMessage{}}
+			scanned := make(map[string]json.RawMessage, len(compiled.ScanFields))
 			for i, f := range compiled.ScanFields {
 				raw, e := rawDatabaseValue(f, values[i+2])
 				if e != nil {
@@ -400,12 +412,18 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 				if compiled.Sort != nil && f.ID == compiled.Sort.ID {
 					lastValue = raw
 				}
-				for _, selected := range compiled.Projection {
-					if selected.ID == f.ID {
-						item.Values[f.ID] = raw
-						break
-					}
+				scanned[f.ID] = raw
+			}
+			for _, selected := range compiled.Projection {
+				if selected.Calculation == nil {
+					item.Values[selected.ID] = scanned[selected.ID]
+					continue
 				}
+				raw, err := calculateProperty(selected, scanned)
+				if err != nil {
+					return err
+				}
+				item.Values[selected.ID] = raw
 			}
 			if err = budget.add(item); err != nil {
 				return err

@@ -117,7 +117,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 	tenant := p.TenantID
 	var pub publicationRow
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT IGNORE INTO af_meta_tenant_guards (tenant_id) VALUES (?)", tenant); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO af_meta_tenant_guards (tenant_id) VALUES (?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenant); err != nil {
 			return err
 		}
 		var active string

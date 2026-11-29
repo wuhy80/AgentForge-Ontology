@@ -49,6 +49,7 @@ export interface Property {
   enumEtag?: string
   default?: JsonValue
   mapping?: PropertyMapping
+  calculation?: { strategy: 'virtual'; expression: { op: 'add' | 'subtract' | 'multiply'; args: { fieldId: string }[] } }
 }
 export interface Index {
   id: string

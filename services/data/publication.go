@@ -216,7 +216,7 @@ func verifyTable(ctx context.Context, db schemaCatalog, d c.Definition) error {
 		collation string
 	}
 	columns := map[string]expected{"tenant_id": {kind: "varbinary(128)"}, "id": {kind: "char(36)", collation: "ascii_bin"}, "etag": {kind: "char(36)", collation: "ascii_bin"}}
-	for _, p := range d.Schema.Properties {
+	for _, p := range storedProperties(d.Schema.Properties) {
 		t, _ := sqlType(p)
 		collation := ""
 		if p.DataType == "string" || p.DataType == "text" || p.DataType == "longtext" {

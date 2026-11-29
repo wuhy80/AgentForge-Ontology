@@ -87,7 +87,7 @@ func (d mutationDecisions) relevant(operation string) []c.Decision {
 
 func mutationReadFields(schema *c.Schema, decisions []c.Decision) []string {
 	fields := []string{}
-	for _, property := range schema.Properties {
+	for _, property := range storedProperties(schema.Properties) {
 		allowed := true
 		for _, decision := range decisions {
 			allowed = allowed && fieldAllowed(decision.ReadFields, property.ID)
@@ -615,7 +615,7 @@ func replayMutation(ctx context.Context, store mutationStore, current c.CurrentD
 	if authorization["enumContext"] != c.EnumContextDigest(current.Definition) {
 		return c.WriteResult{}, problem(409, "enum_changed", "枚举已改变，不能交付旧写入回执；请先核对原对象")
 	}
-	for _, property := range current.Definition.Schema.Properties {
+	for _, property := range storedProperties(current.Definition.Schema.Properties) {
 		if _, exists := item.Instance.Values[property.ID]; !exists {
 			return c.WriteResult{}, problem(409, "definition_changed", "模型字段已改变，不能交付缺少新字段的历史回执；请先核对原对象")
 		}

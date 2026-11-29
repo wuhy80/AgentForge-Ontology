@@ -119,6 +119,14 @@ export function validateDefinition(definition: Definition): string | undefined {
     if ((definition.schema.indexes?.length ?? 0) > MAX_SCHEMA_INDEXES) return `对象模型最多支持 ${MAX_SCHEMA_INDEXES} 个索引。`
     const propertyError = validateProperties(definition.schema.properties, '属性')
     if (propertyError) return propertyError
+    for (const field of schema.properties) {
+      if (!field.calculation) continue
+      if (binding || schema.mode !== 'schema_2_db' || field.calculation.expression.args.length !== 2 ||
+        field.calculation.expression.args.some(({ fieldId }) => !fieldId || !schema.properties.some((arg) =>
+          arg.id === fieldId && !arg.calculation && (arg.dataType === 'int64' || arg.dataType === 'decimal')))) {
+        return `请为“${field.name}”选择两个已保存的数值属性。`
+      }
+    }
     const names = new Set<string>()
     for (const index of definition.schema.indexes ?? []) {
       if (!index.name.trim()) return '请填写索引名称。'
@@ -126,7 +134,8 @@ export function validateDefinition(definition: Definition): string | undefined {
       if (names.has(name)) return '索引名称不能重复。'
       names.add(name)
       if (index.fieldIds.length < 1 || index.fieldIds.length > 2 || new Set(index.fieldIds).size !== index.fieldIds.length || index.fieldIds.some((id) => !definition.schema!.properties.some((property) => property.id && property.id === id))) return '每个索引请选择 1–2 个不同的已保存属性。'
-      if (index.fieldIds.some((id) => definition.schema!.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持索引。'
+      if (index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && property.calculation))) return '虚拟计算属性不支持索引。'
+      if (index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持索引。'
     }
     const lifecycleError = validateLifecycle(schema)
     if (lifecycleError) return lifecycleError

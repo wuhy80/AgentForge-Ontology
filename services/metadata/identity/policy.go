@@ -373,8 +373,8 @@ func validateCondition(expression *contracts.Expression, fields map[string]contr
 		return nil
 	}
 	field, ok := fields[expression.Field]
-	if !ok {
-		return problem(422, "invalid_policy_field", "行条件必须绑定当前模型的属性")
+	if !ok || field.Calculation != nil {
+		return problem(422, "invalid_policy_field", "行条件必须绑定当前模型的存储属性")
 	}
 	if expression.Op == "isNull" || expression.Op == "isNotNull" {
 		return nil

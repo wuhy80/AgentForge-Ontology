@@ -18,6 +18,8 @@
 
 2026-11-08补齐字符串字段的 Enum 查询支持：字段描述提供授权范围内的当前 `enumValues/enumEtag`，查询常量及结果继续使用稳定 code，废弃编码可用于读取旧数据。相关 Enum 依赖进入普通、映射、导航与关联行查询的游标及交付复核；编码、选项预算与变更语义唯一见[Enum](../模块/Enum.md#当前实现协议2026-11-08)。
 
+普通单模型 QuerySpec 的 `select` 可投影已授权的[虚拟计算属性](../模块/Schema.md#首批虚拟计算属性)，绑定仍使用稳定属性 ID。
+
 ### 公共单模型聚合（2026-11-08，本批实现）
 
 用户确认按“保存与复用查询 → 公共聚合能力”继续开发。聚合沿同一 `POST /data/query` 和 QuerySpec 执行，协议见[aggregate_query.go](../../contracts/aggregate_query.go)；OntologySQL和可视化均生成该计划。首批为默认平台MySQL的单Schema，拒绝 `rows`、`via` 和显式映射，未认证的组合不能绕到SQL入口执行。

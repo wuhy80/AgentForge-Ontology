@@ -52,6 +52,7 @@ func platformAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, e
 	if err = validateSchema(next); err != nil {
 		return addition, nil, err
 	}
+	addition.Properties = storedProperties(addition.Properties)
 	table := quote(tableName(next.ID))
 	statements := []string{}
 	sets := []string{}

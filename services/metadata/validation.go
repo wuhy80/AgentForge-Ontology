@@ -70,6 +70,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if err := validateProperties(s.Properties, assignIDs); err != nil {
 			return err
 		}
+		if err := contracts.ValidateCalculations(s); err != nil {
+			return problem(422, "invalid_calculation", err.Error())
+		}
 		for _, p := range s.Properties {
 			if p.FileKind != "" && (s.Mode != "schema_2_db" || s.StorageBinding != nil || p.Mapping != nil ||
 				!p.FileKind.Valid() ||
@@ -215,6 +218,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 			return err
 		}
 		for _, p := range append(append([]contracts.Property(nil), c.Input...), c.Output...) {
+			if p.Calculation != nil {
+				return problem(422, "invalid_calculation", "调用参数不能声明计算属性")
+			}
 			if p.FileKind != "" {
 				return problem(422, "invalid_file_property", "调用参数不能声明文件属性")
 			}

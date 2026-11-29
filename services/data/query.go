@@ -85,9 +85,12 @@ func (b *expressionCompiler) compile(e *c.Expression, depth int) (string, []any,
 	if len(e.Args) > 0 {
 		return bad()
 	}
-	p, ok := findProperty(b.schema, e.Field)
+	p, ok := findProjectionProperty(b.schema, e.Field)
 	if !ok {
 		return "", nil, problem(422, "unknown_field", "表达式引用未知属性")
+	}
+	if p.Calculation != nil {
+		return "", nil, problem(422, "unsupported_calculation", "计算属性暂不支持筛选或权限行条件")
 	}
 	if !fieldAllowed(b.allowed, p.ID) {
 		return "", nil, problem(403, "forbidden_field", "不允许使用该属性查询")
@@ -262,9 +265,17 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		return result, problem(422, "budget_exceeded", "需显式投影、每页 1..100 条且至多一个排序字段")
 	}
 	selected := map[string]bool{}
+	scanned := map[string]bool{}
 	cols := []string{"`id`", "`etag`"}
+	scan := func(f c.Property) {
+		if !scanned[f.ID] {
+			scanned[f.ID] = true
+			result.ScanFields = append(result.ScanFields, f)
+			cols = append(cols, quote(columnName(f.ID)))
+		}
+	}
 	for _, key := range q.Select {
-		f, ok := findProperty(d.Schema, key)
+		f, ok := findProjectionProperty(d.Schema, key)
 		if !ok {
 			return result, problem(422, "unknown_field", "投影引用未知属性")
 		}
@@ -276,8 +287,20 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		}
 		selected[f.ID] = true
 		result.Projection = append(result.Projection, f)
-		result.ScanFields = append(result.ScanFields, f)
-		cols = append(cols, quote(columnName(f.ID)))
+		if f.Calculation == nil {
+			scan(f)
+		} else {
+			if relation != nil {
+				return result, problem(422, "unsupported_calculation", "关联查询暂不支持计算属性")
+			}
+			if !readableCalculation(f, dec.ReadFields) {
+				return result, problem(403, "forbidden_field", "无权读取该属性")
+			}
+			for _, arg := range f.Calculation.Expression.Args {
+				dependency, _ := findProperty(d.Schema, arg.FieldID)
+				scan(dependency)
+			}
+		}
 	}
 	compiler := expressionCompiler{schema: d.Schema, allowed: dec.ReadFields}
 	user, args, err := compiler.compile(q.Where, 0)
@@ -300,9 +323,12 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 	order := "`id` ASC"
 	descending := false
 	if len(q.OrderBy) == 1 {
-		f, ok := findProperty(d.Schema, q.OrderBy[0].Field)
+		f, ok := findProjectionProperty(d.Schema, q.OrderBy[0].Field)
 		if !ok {
 			return result, problem(422, "unknown_field", "排序引用未知属性")
+		}
+		if f.Calculation != nil {
+			return result, problem(422, "unsupported_calculation", "计算属性暂不支持排序")
 		}
 		if !fieldAllowed(dec.ReadFields, f.ID) {
 			return result, problem(403, "forbidden_field", "无权使用该属性排序")
@@ -317,10 +343,7 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		descending = direction == "desc"
 		result.Sort = &f
 		order = quote(columnName(f.ID)) + " " + strings.ToUpper(direction) + ", `id` ASC"
-		if !selected[f.ID] {
-			result.ScanFields = append(result.ScanFields, f)
-			cols = append(cols, quote(columnName(f.ID)))
-		}
+		scan(f)
 	}
 	bound := q
 	bound.Page.Cursor = ""

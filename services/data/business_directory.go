@@ -193,7 +193,8 @@ func (h *handler) formDefinitionHTTP(w http.ResponseWriter, r *http.Request) {
 	write := decisions["instance."+operation]
 	operationAllowed := canWrite("instance." + operation)
 	for _, property := range d.Schema.Properties {
-		if !fieldAllowed(query.ReadFields, property.ID) {
+		if !fieldAllowed(query.ReadFields, property.ID) ||
+			property.Calculation != nil && !readableCalculation(property, query.ReadFields) {
 			continue
 		}
 		out.Definition.Schema.Properties = append(out.Definition.Schema.Properties, c.FormField{ID: property.ID, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind,

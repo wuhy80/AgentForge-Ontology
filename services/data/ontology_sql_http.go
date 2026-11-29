@@ -173,7 +173,7 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 	filteredSchema := *definition.Schema
 	filteredSchema.Properties = []c.Property{}
 	for _, property := range definition.Schema.Properties {
-		if fieldAllowed(dec.ReadFields, property.ID) {
+		if property.Calculation == nil && fieldAllowed(dec.ReadFields, property.ID) {
 			filteredSchema.Properties = append(filteredSchema.Properties, property)
 		}
 	}
@@ -269,6 +269,9 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 // Logical capability checks do not open sources or inspect business values.
 // Execution additionally validates authoritative catalogs and publication gates.
 func primarySQLProperty(d c.Definition, p c.Property) bool {
+	if p.Calculation != nil {
+		return false
+	}
 	if d.Schema.StorageBinding == nil {
 		return true
 	}
@@ -556,7 +559,8 @@ func (h *handler) ontologySQLContext(r *http.Request, p c.Principal, categoryID,
 func queryContextModel(d c.Definition, decision c.Decision, category string) c.QueryContextModel {
 	model := c.QueryContextModel{SchemaID: d.ID, CategoryID: d.CategoryID, Category: category, Name: d.Name, Fields: []c.QueryContextField{}}
 	for _, property := range d.Schema.Properties {
-		if !fieldAllowed(decision.ReadFields, property.ID) {
+		if !fieldAllowed(decision.ReadFields, property.ID) ||
+			property.Calculation != nil && !readableCalculation(property, decision.ReadFields) {
 			continue
 		}
 		filterable := primarySQLProperty(d, property)

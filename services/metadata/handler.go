@@ -210,7 +210,9 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p contrac
 
 func (h *handler) withTenantTx(ctx context.Context, tenant, publicationID string, fn func(*sql.Tx) error) error {
 	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT IGNORE INTO af_meta_tenant_guards (tenant_id) VALUES (?)", tenant); err != nil {
+		// Acquire the write lock before reading the guard. INSERT IGNORE can
+		// share a duplicate-key lock and deadlock when both callers upgrade it.
+		if _, err := tx.ExecContext(ctx, "INSERT INTO af_meta_tenant_guards (tenant_id) VALUES (?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenant); err != nil {
 			return err
 		}
 		var active string

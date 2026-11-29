@@ -254,6 +254,9 @@ func rowKey(node rowQueryNode) (string, string) {
 	return column, "?"
 }
 func rowFieldColumn(node rowQueryNode, property c.Property, comparison bool) (string, error) {
+	if property.Calculation != nil {
+		return "", problem(422, "unsupported_calculation", "关联查询暂不支持计算属性")
+	}
 	column := columnName(property.ID)
 	if !node.platformStorage() {
 		if !primarySQLProperty(node.current.Definition, property) {

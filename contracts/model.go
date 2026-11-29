@@ -81,10 +81,11 @@ type Property struct {
 	EnumID    string           `json:"enumId,omitempty"`
 	// EnumValues and EnumETag are derived read metadata. Definition writes may
 	// provide only EnumID; services resolve these from the current tenant Enum.
-	EnumValues []EnumValue      `json:"enumValues,omitempty"`
-	EnumETag   string           `json:"enumEtag,omitempty"`
-	Default    json.RawMessage  `json:"default,omitempty"`
-	Mapping    *PropertyMapping `json:"mapping,omitempty"`
+	EnumValues  []EnumValue      `json:"enumValues,omitempty"`
+	EnumETag    string           `json:"enumEtag,omitempty"`
+	Default     json.RawMessage  `json:"default,omitempty"`
+	Mapping     *PropertyMapping `json:"mapping,omitempty"`
+	Calculation *Calculation     `json:"calculation,omitempty"`
 }
 
 type Index struct {
