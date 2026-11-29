@@ -263,6 +263,9 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 			schema.StorageLayout != "single" || schema.StorageBinding != nil {
 			return problem(409, "invalid_import_schema", "导入需要相同的当前平台托管单表 Schema")
 		}
+		if err := h.gate(ctx, tx, p, current); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO af_data_csv_imports
  (tenant_id,subject_id,id,schema_id,schema_etag,request_hash,fingerprint,chunk_data,total_chunks,expires_at)
  VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 24 HOUR)`, p.TenantID, p.Subject, id, input.SchemaID, input.ETag, hash, fingerprint, raw, len(input.Chunks)); err != nil {

@@ -96,6 +96,43 @@ func TestMySQLManagedSchemaLifecycle(t *testing.T) {
 		t.Fatalf("budget failure changed storage gate: status=%q err=%v", status, err)
 	}
 	clearBudgetRows()
+	job := c.NewID()
+	importTx, err := f.engine.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer importTx.Rollback()
+	if err := f.core.gate(ctx, importTx, f.p, f.current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importTx.ExecContext(ctx, `INSERT INTO af_data_csv_imports
+		(tenant_id,subject_id,id,schema_id,schema_etag,request_hash,fingerprint,total_chunks,expires_at)
+		VALUES (?,?,?,?,?,'','',1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, f.p.TenantID, f.p.Subject, job, id, f.current.ETag); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- invoke(false, false, 409) }()
+	select {
+	case <-done:
+		t.Fatal("schema pause bypassed the import gate")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := importTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case w := <-done:
+		if !bytes.Contains(w.Body.Bytes(), []byte("definition_csv_import_in_use")) {
+			t.Fatalf("pause missed a newly submitted import: %s", w.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("schema pause did not proceed after import committed")
+	}
+	if w := invoke(false, true, 409); !bytes.Contains(w.Body.Bytes(), []byte("definition_csv_import_in_use")) {
+		t.Fatalf("pending import did not block preview: %s", w.Body)
+	}
+	if _, err := f.engine.DB().ExecContext(ctx, "DELETE FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, job); err != nil {
+		t.Fatal(err)
+	}
 	if w := invoke(false, true, 204); w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("lifecycle preview must not be cached")
 	}

@@ -117,6 +117,16 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			if hasData {
 				return problem(409, "definition_data_in_use", "定义仍有实例")
 			}
+			if schema {
+				var pending bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_data_csv_imports
+					WHERE tenant_id=? AND schema_id=? AND status IN ('queued','failed') AND expires_at>UTC_TIMESTAMP(6))`, tenant, id).Scan(&pending); err != nil {
+					return err
+				}
+				if pending {
+					return problem(409, "definition_csv_import_in_use", "模型仍有未处理的 CSV 导入任务")
+				}
+			}
 			if deletionCheck && (schema || mappedSchema) {
 				for _, table := range []string{
 					"af_data_property_files", "af_data_record_comments", "af_data_comment_reply_reads", "af_data_record_follows",
