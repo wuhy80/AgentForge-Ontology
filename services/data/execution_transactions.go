@@ -60,6 +60,7 @@ func (h *handler) executionTransactionHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	// Execution only needs durable commit evidence, never historical row values.
 	result.Results = []c.WriteResult{}
+	result.LinkResults, result.LinkDeleteResults = nil, nil
 	writeJSON(w, 200, result)
 }
 
@@ -91,11 +92,6 @@ func transactionCallable(d c.Definition) *c.Callable {
 }
 
 func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, body c.ExecutionTransactionRequest) error {
-	// Callable dataWrite declarations only bound Schema mutations. Until Link
-	// capabilities have an explicit contract the internal bridge must reject them.
-	if len(body.Transaction.Links)+len(body.Transaction.LinkDeletes) != 0 {
-		return problem(403, "data_scope_denied", "调用定义尚不支持声明关系事务写入")
-	}
 	root, err := h.current(ctx, p.TenantID, body.DefinitionID)
 	if err != nil {
 		return err
@@ -117,7 +113,7 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 	if rootCall.RecordRead != nil {
 		guard := body.RecordRead
 		if c.ValidateActionRecordRead(root.Definition) != nil || guard == nil || !uuidPattern.MatchString(guard.InstanceID) ||
-			guard.ETag == "" || guard.Authorization == "" || len(body.Transaction.Operations) != 1 {
+			guard.ETag == "" || guard.Authorization == "" || len(body.Transaction.Operations) != 1 || len(body.Transaction.Links)+len(body.Transaction.LinkDeletes) != 0 {
 			return problem(403, "data_scope_denied", "缺少有效的当前记录写入约束")
 		}
 		op := body.Transaction.Operations[0]
@@ -157,19 +153,12 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 			return problem(422, "unsupported_authorization", "调用权限不能包含行或参数投影")
 		}
 	}
-	for _, operation := range body.Transaction.Operations {
-		for _, call := range []*c.Callable{rootCall, implCall} {
-			allowed := false
-			for _, grant := range call.DataWrite {
-				if grant.SchemaID == operation.SchemaID {
-					for _, name := range grant.Operations {
-						if name == operation.Operation {
-							allowed = true
-						}
-					}
-				}
-			}
-			if !allowed {
+	for _, call := range []*c.Callable{rootCall, implCall} {
+		if !call.AllowsLinkPlan(body.Transaction.Links, body.Transaction.LinkDeletes) {
+			return problem(403, "data_scope_denied", "事务超出调用定义声明的关系写入范围")
+		}
+		for _, operation := range body.Transaction.Operations {
+			if !call.AllowsDataWrite(operation.SchemaID, "", operation.Operation) {
 				return problem(403, "data_scope_denied", "事务超出调用定义声明的数据写入范围")
 			}
 		}

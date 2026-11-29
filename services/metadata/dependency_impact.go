@@ -63,7 +63,7 @@ func definitionReferenceReasons(d contracts.Definition) map[string][]string {
 			add(id, "action-target")
 		}
 		for _, item := range c.DataWrite {
-			add(item.SchemaID, "data-write")
+			add(item.TargetID(), "data-write")
 		}
 		if c.RecordRead != nil {
 			add(c.RecordRead.SchemaID, "record-read")

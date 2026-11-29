@@ -20,9 +20,9 @@ Metadata 的 function 模块保存一份当前定义、输入输出及实现引�
 
 ### 声明范围的事务写入（2026-11-08）
 
-Function及直接源码Action可以使用`sideEffects=dataWrite`，并在正文声明`dataWrite:[{schemaId,operations}]`。每份声明须包含1～32个不同的Schema，每个Schema至少一种操作且仅允许`create/update/delete/upsert`；不接受bulk操作名称，SDK批量方法展开后沿用对应基本操作声明。Schema及操作是集合，保存时排序，引用必须是同租户已经生效的Schema；保存草稿与发布分别校验，写入对象也登记为定义依赖。`none`及`externalWrite`不得附带该声明，`externalWrite`仍不执行。实际合约见[事务契约](../../contracts/transactions.go)和[定义契约](../../contracts/model.go)。
+Function及直接源码Action可以使用`sideEffects=dataWrite`，并在正文声明 `dataWrite`。每份声明包含 1～32 个不同目标，每项只能指定 `schemaId` 或 `linkId`。Schema 允许 `create/update/delete/upsert`，托管 Link 允许 `create/delete`。不接受bulk操作名称，SDK批量方法展开后沿用对应基本操作声明。保存时按目标及操作排序。草稿和发布都验证目标为同租户当前生效定义，目标登记为定义依赖。`none`及`externalWrite`不得附带该声明，`externalWrite`仍不执行。实际合约见[事务契约](../../contracts/transactions.go)和[定义契约](../../contracts/model.go)。
 
-声明限定代码可以提出的写入范围，不授予业务权限。正式调用仍要求原用户会话、定义调用资格及每条操作当前有效的行列写权限；MCP及外部Bearer不能运行dataWrite定义，其调用目录不暴露这类可调用项。绑定Action与Function的副作用、写入Schema及操作集合必须完全相同，中文输入输出签名仍按原规则一致。权限主说明见[权限设计](../权限/权限设计.md)。
+声明限定代码可以提出的写入范围，不授予业务权限。正式调用仍要求原用户会话、定义调用资格及每条操作当前有效的行列写权限；MCP及外部Bearer不能运行dataWrite定义，其调用目录不暴露这类可调用项。绑定Action与Function的副作用、写入目标及操作集合必须完全相同，中文输入输出签名仍按原规则一致。权限主说明见[权限设计](../权限/权限设计.md)。
 
 工作台“实现声明”可选择副作用，并按中文对象名称配置写入范围和四种操作，保存稳定Schema ID。切换回纯计算会清除写入声明；默认模板同时切换入口参数，自编源码保留原文，由作者调整签名。已生效定义继续锁定输入输出结构、副作用及写入范围，可通过草稿更新源码、语言、入口和超时；改变能力范围须新建定义，不借源码更新扩大权限。数据写入草稿的试运行按钮禁用，后端同样拒绝；纯计算草稿行为保持原规则。
 
@@ -69,12 +69,12 @@ Execution 在启动前通过 Data 预取授权字段。容器仅收到字段值�
 
 独立源码 Action 可同时声明 `recordRead`、`sideEffects=dataWrite` 及同一 Schema 的单项 `update` 写入能力。每次调用可暂存一次更新，记录 ID 必须与读取参数一致。三语言沿用现有 update SDK 签名，If-Match 参数可传完整带引号的占位字符串 `"current-record"`，Execution 持久化计划前以实际读取的强 ETag 替换该参数。Data 在事务内验证并发凭证与当前写入权限，提交前复核读取授权。状态查询与原请求重试复用持久化计划和原事务回执，避免脚本重跑。
 
-### 受控数据能力扩展（2026-11-16，候选）
+### 托管关系写入
 
-用户已确认按独立能力评估继续开发，本批先实现上述三语言结果ID引用并补事务实库验证。当前外部TypeScript DataSet SDK已经可以查询，但隔离运行器SDK仍只收集对象写计划；两者不是同一运行环境。以下继续作为后续候选，尚无新增接口：
+Python 和 JavaScript 使用 `ctx.data.create_link(linkId, source, target, clientKey)` 与 `ctx.data.delete_link(linkId, id, ifMatch, clientKey)`。Go 使用 `ctx.Data.CreateLink(linkId, source, target, clientKey)` 与 `ctx.Data.DeleteLink(linkId, id, ifMatch, clientKey)`，端点类型为 `OntologyLinkEndpoint{ID, ClientKey}`。Python 和 JavaScript 端点为 `{id}` 或 `{clientKey}`，后者指向已暂存的 create 或 upsert 结果。删除使用已知关系实例 ID 和带双引号的强 ETag。
 
-1. 关系计划须先设计独立的Link能力声明、根Action与实现Function的兼容校验、保存/发布依赖及当前调用授权，再开放SDK构造。现有仅Schema的dataWrite声明和内部桥继续拒绝非空关系计划，不因直接Data事务支持关系就自动扩权；普通边实际范围引用[Link](Link.md#当前关系数据库实现2026-11-07)。
-2. 在已交付的无副作用独立 Action 预取上，后续评估支持按权限读取后提交受控写入计划，复用 Data 并发凭证并明确读取失效条件。
+对象操作与关系增删共用 100 项预算和唯一 clientKey；删除旧边、写对象、创建新边复用同一 Data 事务。根定义与实际实现须分别声明每项关系写入，运行者仍须拥有当前关系操作及两端记录权限。已声明关系参与停用与删除依赖检查。当前记录读取后的单项更新仍限原记录。运行器不返回边 ID 或业务记录，状态恢复使用原计划。Go 部署须同步更新可信运行器镜像。普通边约束见 [Link](Link.md#当前关系数据库实现2026-11-07)。
+绑定 Function 的记录读取声明匹配仍待评估。
 
 读取涉及的当前会话、行列授权、声明范围、结果交付和撤权由[权限设计](../权限/权限设计.md)统一确定，不能仅在SDK方法中检查。预取数据是读取时的值，不保证提交时仍有效；读取后写入须沿Data并发凭证及明确的前置条件检查，不把预取、脚本和写计划提交描述为一笔数据库快照事务。对应跨服务身份及隔离协议由[执行与调度](../执行与调度.md)维护。验收需分别覆盖三语言真实容器、真实Data事务、越权/撤权、并发变化和未知提交恢复，不能只以生成JSON计划通过视为完成。
 

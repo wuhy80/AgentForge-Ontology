@@ -212,15 +212,13 @@ func (h *handler) checkManagedLinkLifecycle(ctx context.Context, tx *sql.Tx, d c
 		return nil
 	}
 	if !restore {
-		if d.Kind == c.KindSchema {
-			definitions, err := readImpactSnapshot(ctx, tx, d.TenantID)
-			if err != nil {
-				return err
-			}
-			for _, definition := range definitions {
-				if len(definition.refs[d.ID]) != 0 {
-					return problem(409, "definition_in_use", "当前或草稿定义仍引用此对象模型")
-				}
+		definitions, err := readImpactSnapshot(ctx, tx, d.TenantID)
+		if err != nil {
+			return err
+		}
+		for _, definition := range definitions {
+			if len(definition.refs[d.ID]) != 0 {
+				return problem(409, "definition_in_use", "当前或草稿定义仍引用此定义")
 			}
 		}
 		if err := checkPolicy(false); err != nil {

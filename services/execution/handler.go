@@ -541,12 +541,12 @@ func (h *handler) invoke(w http.ResponseWriter, r *http.Request, p c.Principal) 
 	}
 	runCtx, stop := context.WithTimeout(r.Context(), time.Duration(runtime.TimeoutSeconds)*time.Second)
 	var output map[string]json.RawMessage
-	var operations []c.TransactionOperation
+	var executionPlan c.ScriptExecutionResult
 	var runErr error
 	if rootCallable.SideEffects == "dataWrite" {
 		var execution c.ScriptExecutionResult
 		execution, runErr = h.cfg.Runner.(DataRunner).RunWithData(runCtx, runtime, runnerInput, imageID)
-		output, operations = execution.Output, execution.Operations
+		output, executionPlan = execution.Output, execution
 	} else {
 		output, runErr = h.cfg.Runner.Run(runCtx, runtime, runnerInput, imageID)
 	}
@@ -572,8 +572,8 @@ func (h *handler) invoke(w http.ResponseWriter, r *http.Request, p c.Principal) 
 		} else {
 			record.Invocation.Status = "succeeded"
 			record.Invocation.Output = values
-			if rootCallable.SideEffects == "dataWrite" && len(operations) > 0 {
-				return h.prepareDataTransaction(w, r, p, record, operations)
+			if rootCallable.SideEffects == "dataWrite" && len(executionPlan.Operations)+len(executionPlan.Links)+len(executionPlan.LinkDeletes) > 0 {
+				return h.prepareDataTransaction(w, r, p, record, executionPlan)
 			}
 		}
 	}

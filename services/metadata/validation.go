@@ -355,7 +355,7 @@ func dependencyIDs(d contracts.Definition) []string {
 				seen[id] = true
 			}
 			for _, item := range c.DataWrite {
-				seen[item.SchemaID] = true
+				seen[item.TargetID()] = true
 			}
 			if c.FunctionID != "" {
 				seen[c.FunctionID] = true

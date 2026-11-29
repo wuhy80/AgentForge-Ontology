@@ -12,7 +12,10 @@ export function collectCallableTargets({ definition }: DefinitionRecord): Defini
     references.set(JSON.stringify([targetId, label]), { targetId, label, kind })
   }
   for (const id of callable.targetSchemaIds ?? []) add(id, '作用对象')
-  for (const target of callable.dataWrite ?? []) add(target.schemaId, '声明写入')
+  for (const target of callable.dataWrite ?? []) {
+    const id = target.linkId ?? target.schemaId
+    if (id) add(id, '声明写入')
+  }
   if (callable.recordRead) add(callable.recordRead.schemaId, '声明读取')
   if (callable.functionId) add(callable.functionId, '绑定函数', 'function')
   const runtime = callable.runtime

@@ -56,12 +56,16 @@ func TestInvalidDataWriteDeclarationsFailClosed(t *testing.T) {
 		"external carries writes": func(body *c.Callable) { body.SideEffects = "externalWrite" },
 		"duplicate schema":        func(body *c.Callable) { body.DataWrite = append(body.DataWrite, body.DataWrite[0]) },
 		"empty schema":            func(body *c.Callable) { body.DataWrite[0].SchemaID = "" },
-		"padded schema":           func(body *c.Callable) { body.DataWrite[0].SchemaID = " schema" },
-		"control schema":          func(body *c.Callable) { body.DataWrite[0].SchemaID = "schema\n" },
-		"missing operations":      func(body *c.Callable) { body.DataWrite[0].Operations = nil },
-		"duplicate operation":     func(body *c.Callable) { body.DataWrite[0].Operations = []string{"create", "create"} },
-		"bulk declaration":        func(body *c.Callable) { body.DataWrite[0].Operations = []string{"bulk_create"} },
-		"unknown operation":       func(body *c.Callable) { body.DataWrite[0].Operations = []string{"query"} },
+		"ambiguous target":        func(body *c.Callable) { body.DataWrite[0].LinkID = "link" },
+		"unsupported link operation": func(body *c.Callable) {
+			body.DataWrite[0] = c.DataWriteCapability{LinkID: "link", Operations: []string{"update"}}
+		},
+		"padded schema":       func(body *c.Callable) { body.DataWrite[0].SchemaID = " schema" },
+		"control schema":      func(body *c.Callable) { body.DataWrite[0].SchemaID = "schema\n" },
+		"missing operations":  func(body *c.Callable) { body.DataWrite[0].Operations = nil },
+		"duplicate operation": func(body *c.Callable) { body.DataWrite[0].Operations = []string{"create", "create"} },
+		"bulk declaration":    func(body *c.Callable) { body.DataWrite[0].Operations = []string{"bulk_create"} },
+		"unknown operation":   func(body *c.Callable) { body.DataWrite[0].Operations = []string{"query"} },
 		"schema budget": func(body *c.Callable) {
 			for i := 0; i < 33; i++ {
 				body.DataWrite = append(body.DataWrite, c.DataWriteCapability{SchemaID: c.NewID(), Operations: []string{"create"}})

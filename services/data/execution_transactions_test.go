@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,7 +82,7 @@ func TestExecutionTransactionPrincipalRechecksCSRFAndLiveSession(t *testing.T) {
 }
 
 func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *testing.T) {
-	fn := c.Definition{ID: "function", TenantID: "tenant", Kind: c.KindFunction, Function: &c.Callable{SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: "schema", Operations: []string{"create"}}}, Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", Source: "def main(inputs,ctx): return {}", TimeoutSeconds: 5}}}
+	fn := c.Definition{ID: "function", TenantID: "tenant", Kind: c.KindFunction, Function: &c.Callable{SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: "schema", Operations: []string{"create"}}, {LinkID: "link", Operations: []string{"create"}}}, Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", Source: "def main(inputs,ctx): return {}", TimeoutSeconds: 5}}}
 	action := c.Definition{ID: "action", TenantID: "tenant", Kind: c.KindAction, Action: &c.Callable{FunctionID: fn.ID, SideEffects: "dataWrite", DataWrite: fn.Function.DataWrite}}
 	definitions := map[string]c.Definition{fn.ID: fn, action.ID: action}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,11 +99,11 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 		return c.Decision{Allow: r.Operation != denied, State: "state"}, nil
 	})}, client: server.Client()}
 	p := c.Principal{TenantID: "tenant", Subject: "user"}
-	valid := c.ExecutionTransactionRequest{DefinitionID: action.ID, ImplementationID: fn.ID, DefinitionDigest: digest(action), ImplementationDigest: digest(fn), Transaction: c.WriteTransactionRequest{Operations: []c.TransactionOperation{{SchemaID: "schema", Operation: "create"}}}}
+	valid := c.ExecutionTransactionRequest{DefinitionID: action.ID, ImplementationID: fn.ID, DefinitionDigest: digest(action), ImplementationDigest: digest(fn), Transaction: c.WriteTransactionRequest{Operations: []c.TransactionOperation{{SchemaID: "schema", Operation: "create"}}, Links: []c.TransactionLinkCreate{{LinkID: "link", ClientKey: "edge"}}}}
 	if err := h.checkExecutionTransaction(context.Background(), p, valid); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"root_invoke", "function_invoke", "snapshot", "scope", "unbound"} {
+	for _, name := range []string{"root_invoke", "function_invoke", "snapshot", "scope", "undeclared_link", "undeclared_link_delete", "unbound"} {
 		t.Run(name, func(t *testing.T) {
 			raw, _ := json.Marshal(valid)
 			var body c.ExecutionTransactionRequest
@@ -118,6 +117,10 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 				body.ImplementationDigest = "old"
 			case "scope":
 				body.Transaction.Operations[0].Operation = "delete"
+			case "undeclared_link":
+				body.Transaction.Links[0].LinkID = "other"
+			case "undeclared_link_delete":
+				body.Transaction.LinkDeletes = []c.TransactionLinkDelete{{LinkID: "link"}}
 			case "unbound":
 				body.ImplementationID = action.ID
 				body.ImplementationDigest = digest(action)
@@ -127,20 +130,5 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 			}
 			denied = ""
 		})
-	}
-}
-
-func TestExecutionTransactionRejectsUndeclaredLinkPlans(t *testing.T) {
-	body := c.ExecutionTransactionRequest{Transaction: c.WriteTransactionRequest{Links: []c.TransactionLinkCreate{{ClientKey: "edge"}}}}
-	err := (&handler{}).checkExecutionTransaction(context.Background(), c.Principal{TenantID: "tenant", Subject: "user"}, body)
-	var api *apiError
-	if !errors.As(err, &api) || api.status != 403 || api.code != "data_scope_denied" {
-		t.Fatal("Schema-only callable declaration admitted Link mutations")
-	}
-	body.Transaction.Links = nil
-	body.Transaction.LinkDeletes = []c.TransactionLinkDelete{{ClientKey: "edge"}}
-	err = (&handler{}).checkExecutionTransaction(context.Background(), c.Principal{TenantID: "tenant", Subject: "user"}, body)
-	if !errors.As(err, &api) || api.status != 403 {
-		t.Fatal("Schema-only declaration admitted Link deletion")
 	}
 }

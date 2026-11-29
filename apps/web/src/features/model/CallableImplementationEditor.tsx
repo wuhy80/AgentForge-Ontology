@@ -4,13 +4,14 @@ import { PythonRuntimeEditor } from './PythonRuntimeEditor'
 import { DataWriteCapabilitiesEditor } from './DataWriteCapabilitiesEditor'
 import { dataWriteTemplates, initialRuntime, runtimeTemplates } from '../../lib/runtime-language'
 
-export function CallableImplementationEditor({ callable, kind, locked, disabled, functions, schemas = [], onChange, diagnostics, diagnosticFocus, api, definitionId }: {
+export function CallableImplementationEditor({ callable, kind, locked, disabled, functions, schemas = [], links = [], onChange, diagnostics, diagnosticFocus, api, definitionId }: {
   callable: Callable
   kind: 'function' | 'action'
   locked: boolean
   disabled: boolean
   functions: DefinitionRecord[]
   schemas?: DefinitionRecord[]
+  links?: DefinitionRecord[]
   onChange: (callable: Callable) => void
   diagnostics?: SourceDiagnostic[]
   diagnosticFocus?: SourceDiagnostic
@@ -36,7 +37,7 @@ export function CallableImplementationEditor({ callable, kind, locked, disabled,
       </div>
       {kind === 'action' && callable.functionId && <p className="muted">绑定动作的输入、输出中文名称、类型、副作用及业务写入范围须与函数完全一致。</p>}
     </section>
-    <DataWriteCapabilitiesEditor callable={callable} schemas={schemas} disabled={locked || disabled} onChange={onChange} />
+    <DataWriteCapabilitiesEditor callable={callable} schemas={schemas} links={links} disabled={locked || disabled} onChange={onChange} />
     <PythonRuntimeEditor callable={callable} kind={kind} locked={locked} disabled={disabled} onChange={onChange} diagnostics={diagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definitionId} />
   </>
 }

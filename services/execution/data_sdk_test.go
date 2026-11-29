@@ -35,6 +35,8 @@ var sdkSources = map[string]string{
     d.bulk_update(s, [{"clientKey": "bulk-update", "id": id, "values": values, "ifMatch": tag}])
     d.bulk_delete(s, [{"clientKey": "bulk-delete", "id": id, "ifMatch": tag}])
     d.bulk_upsert(s, [{"clientKey": "bulk-upsert", "match": {"indexId": inputs["index"], "values": values}, "values": values}], "overwrite")
+    d.create_link(s, {"clientKey": "create"}, {"id": id}, "edge")
+    d.delete_link(s, id, tag, "remove-edge")
     values[f] = "changed after staging"
     return {"精确值": inputs["amount"], "暂存": True}
 `,
@@ -48,6 +50,8 @@ var sdkSources = map[string]string{
   d.bulk_update(s,[{clientKey:'bulk-update',id,values,ifMatch:tag}]);
   d.bulk_delete(s,[{clientKey:'bulk-delete',id,ifMatch:tag}]);
   d.bulk_upsert(s,[{clientKey:'bulk-upsert',match:{indexId:inputs.index,values},values}],'overwrite');
+  d.create_link(s,{clientKey:'create'},{id},'edge');
+  d.delete_link(s,id,tag,'remove-edge');
   values[f]='changed after staging';
   return {精确值:inputs.amount,暂存:true};
 }`,
@@ -63,6 +67,8 @@ func Main(inputs map[string]any,ctx *OntologyContext) map[string]any {
   d.BulkUpdate(s,[]OntologyWriteItem{{ClientKey:"bulk-update",ID:id,Values:values,IfMatch:tag}})
   d.BulkDelete(s,[]OntologyWriteItem{{ClientKey:"bulk-delete",ID:id,IfMatch:tag}})
   d.BulkUpsert(s,[]OntologyWriteItem{{ClientKey:"bulk-upsert",Match:&OntologyMatch{IndexID:inputs["index"].(string),Values:values},Values:values}},"overwrite")
+  d.CreateLink(s,OntologyLinkEndpoint{ClientKey:"create"},OntologyLinkEndpoint{ID:id},"edge")
+  d.DeleteLink(s,id,tag,"remove-edge")
   values[f]="changed after staging"
   return map[string]any{"精确值":inputs["amount"],"暂存":true}
 }`,
@@ -88,6 +94,11 @@ func TestDockerDataSDKStagesEightOperationsAndPreservesExactValues(t *testing.T)
 			}
 			if len(result.Operations) != 8 || string(result.Output["精确值"]) != `"9007199254740993.1000"` || string(result.Output["暂存"]) != "true" {
 				t.Fatalf("SDK lost complete plan or exact scalar output: %s", mustJSON(result))
+			}
+			if len(result.Links) != 1 || result.Links[0].Source.ClientKey != "create" || result.Links[0].Target.ID == "" ||
+				len(result.LinkDeletes) != 1 || result.LinkDeletes[0].ID != result.Links[0].Target.ID ||
+				result.LinkDeletes[0].IfMatch != `"complete-row-state"` {
+				t.Fatalf("SDK changed managed link intent: %s", mustJSON(result))
 			}
 			for i, item := range result.Operations {
 				if item.Operation != []string{"create", "update", "delete", "upsert"}[i%4] || item.SchemaID != "10000000-0000-4000-8000-000000000001" {

@@ -68,7 +68,7 @@ Execution在请求Data前持久保存计划及待交付输出，以`committing`�
 
 2026-11-16补齐三语言SDK的可选结果ID引用参数及批量条目valueRefs（Go为ValueRefs），旧调用可省略；完整签名与构造示例唯一见[Function](../../docs/模块/Function.md#声明范围的事务写入2026-11-08)。复用2026-11-15的Data事务DTO，Execution持久计划与恢复保留原引用，不用解析后的UUID替换原意图；声明范围与原会话/CSRF校验继续适用。真实容器、隔离MySQL事务及完整会话/OPA恢复测试分项见[项目总览](../../docs/项目总览.md#当前实现与验证2026-11-06)。Go须显式重建可信启动器镜像后使用，不在服务启动或请求时构建。
 
-同日Data直接HTTP事务增加managed Link创建数组links及删除数组linkDeletes；现有Callable.dataWrite未声明Link能力，Data内部执行桥明确拒绝非空links/linkDeletes（含恢复核对），不能借共享DTO扩大执行授权。运行器信封及三语言SDK仍只构造Schema操作，本批不扩展Action/Function业务范围。
+三语言 SDK 支持按 `dataWrite` 的 `linkId` 声明暂存托管 Link 创建和删除，与对象写入共用原事务及回执恢复。部署须同步升级 Metadata、Data、Execution 及 Go 运行器镜像。签名与权限见 [Function](../../docs/模块/Function.md)。
 
 Data内部桥接独立验证服务身份及原用户会话/CSRF、当前调用定义与声明，再复用逐项业务权限。容器不接收任何凭据或数据库句柄；不通过改写Origin调用公共Data接口。需显式Data迁移009和更新Go镜像，Execution记录沿既有JSON列保存，不增加自动迁移。能力`dataWriteTransactions`表示运行器、持久准备与Data客户端已配置；`dataWriteDraftInvocation=false`。
 

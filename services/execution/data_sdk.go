@@ -6,7 +6,7 @@ package execution
 // catches the exception. Execution and Data still validate the entire plan.
 const pythonDataSDK = `def __ontology_data_context():
     import math, re, types
-    plan, keys = [], {}
+    plan, links, deletes, keys = [], [], [], {}
     poisoned = False
     uuid = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     def require(condition):
@@ -50,7 +50,7 @@ const pythonDataSDK = `def __ontology_data_context():
     def stage(operation, schema, item, policy="check"):
         nonlocal poisoned
         try:
-            require(not poisoned and len(plan) < 100)
+            require(not poisoned and len(keys) < 100)
             identifier(schema)
             require(type(item) is dict)
             allowed = {"create": {"clientKey", "values", "valueRefs"}, "update": {"clientKey", "id", "values", "valueRefs", "ifMatch"}, "delete": {"clientKey", "id", "ifMatch"}, "upsert": {"clientKey", "match", "values", "valueRefs", "ifMatch"}}[operation]
@@ -83,12 +83,23 @@ const pythonDataSDK = `def __ontology_data_context():
     def bulk(operation, schema, items, policy="check"):
         nonlocal poisoned
         try:
-            require(type(items) is list and 0 < len(items) <= 100 and len(plan) + len(items) <= 100)
+            require(type(items) is list and 0 < len(items) <= 100 and len(keys) + len(items) <= 100)
             for item in items:
                 stage(operation, schema, item, policy)
         except BaseException:
             poisoned = True
             raise
+    def endpoint(value):
+        require(type(value) is dict)
+        if set(value) == {"id"}:
+            return {"id": identifier(value["id"])}
+        require(set(value) == {"clientKey"} and type(value["clientKey"]) is str and keys.get(value["clientKey"]) in ("create", "upsert"))
+        return {"clientKey": value["clientKey"]}
+    def link_key(link_id, key):
+        require(not poisoned and len(keys) < 100)
+        identifier(link_id)
+        require(type(key) is str and 0 < len(key.encode("utf-8")) <= 128 and all(ord(ch) >= 32 and not 127 <= ord(ch) <= 159 for ch in key) and key not in keys)
+        return {"linkId": link_id, "clientKey": key}
     class Data:
         def __getattr__(self, name):
             nonlocal poisoned
@@ -102,6 +113,12 @@ const pythonDataSDK = `def __ontology_data_context():
             stage("delete", schema_id, {"id": id, "ifMatch": if_match, "clientKey": client_key})
         def upsert(self, schema_id, match, values, if_match, client_key, conflict_policy="check", value_refs=None):
             stage("upsert", schema_id, {"match": match, "values": values, "ifMatch": if_match, "clientKey": client_key, **({"valueRefs": value_refs} if value_refs is not None else {})}, conflict_policy)
+        def create_link(self, link_id, source, target, client_key):
+            links.append({**link_key(link_id, client_key), "source": endpoint(source), "target": endpoint(target)})
+            keys[client_key] = "link"
+        def delete_link(self, link_id, id, if_match, client_key):
+            deletes.append({**link_key(link_id, client_key), "id": identifier(id), "ifMatch": etag(if_match, True)})
+            keys[client_key] = "link"
         def bulk_create(self, schema_id, items):
             bulk("create", schema_id, items)
         def bulk_update(self, schema_id, items):
@@ -119,14 +136,14 @@ const pythonDataSDK = `def __ontology_data_context():
                 poisoned = True
                 raise
         return invoke
-    for name in ("create", "update", "delete", "upsert", "bulk_create", "bulk_update", "bulk_delete", "bulk_upsert"):
+    for name in ("create", "update", "delete", "upsert", "bulk_create", "bulk_update", "bulk_delete", "bulk_upsert", "create_link", "delete_link"):
         setattr(Data, name, guard(getattr(Data, name)))
     def finish(output):
         require(not poisoned)
         require(type(output) is dict and all(type(key) is str for key in output))
         for value in output.values():
             require(value is None or type(value) in (str, bool, int) or type(value) is float and math.isfinite(value))
-        return {"output": output, "operations": plan}
+        return {"output": output, "operations": plan, "links": links, "linkDeletes": deletes}
     return types.SimpleNamespace(data=Data()), finish
 `
 
@@ -135,7 +152,7 @@ const pythonDataSDK = `def __ontology_data_context():
 const javascriptDataSDK = `
 const __ontologyWriteState = (() => {
   let poisoned = false;
-  const plan = [], keys = new Map();
+  const plan = [], links = [], deletes = [], keys = new Map();
   const require = value => { if (!value) throw new Error('invalid data write plan'); };
   const identifier = value => { require(typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)); return value; };
   const object = value => {
@@ -178,7 +195,7 @@ const __ontologyWriteState = (() => {
   };
   const stage = (operation,schema,item,policy='check') => {
     try {
-      require(!poisoned && plan.length < 100); identifier(schema);
+      require(!poisoned && keys.size < 100); identifier(schema);
       const v = object(item), allowed = {create:['clientKey','values','valueRefs'],update:['clientKey','id','values','valueRefs','ifMatch'],delete:['clientKey','id','ifMatch'],upsert:['clientKey','match','values','valueRefs','ifMatch']}[operation];
       require(Object.keys(v).every(key => allowed.includes(key)));
       require(typeof v.clientKey === 'string' && v.clientKey.length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(v.clientKey) && encodeURIComponent(v.clientKey).replace(/%[A-F\d]{2}/gi,'x').length <= 128 && !keys.has(v.clientKey));
@@ -191,20 +208,37 @@ const __ontologyWriteState = (() => {
     } catch (failure) { poisoned=true; throw failure; }
   };
   const bulk = (operation,schema,items,policy='check') => {
-    try { require(Array.isArray(items) && items.length > 0 && items.length <= 100 && plan.length+items.length <= 100); for(const item of items) stage(operation,schema,item,policy); }
+    try { require(Array.isArray(items) && items.length > 0 && items.length <= 100 && keys.size+items.length <= 100); for(const item of items) stage(operation,schema,item,policy); }
     catch(failure) { poisoned=true; throw failure; }
+  };
+  const endpoint = value => {
+    const v = object(value);
+    require(Object.keys(v).length === 1);
+    if (Object.hasOwn(v,'id')) return {id:identifier(v.id)};
+    require(Object.hasOwn(v,'clientKey') && ['create','upsert'].includes(keys.get(v.clientKey)));
+    return {clientKey:v.clientKey};
+  };
+  const link = (target,linkId,clientKey,fields) => {
+    try {
+      require(!poisoned && keys.size < 100);
+      identifier(linkId);
+      require(typeof clientKey === 'string' && clientKey.length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(clientKey) && encodeURIComponent(clientKey).replace(/%[A-F\d]{2}/gi,'x').length <= 128 && !keys.has(clientKey));
+      target.push({linkId,clientKey,...fields()}); keys.set(clientKey,'link');
+    } catch (failure) { poisoned=true; throw failure; }
   };
   const data = Object.freeze({
     create(schema,values,clientKey,valueRefs={}) { stage('create',schema,{values,clientKey,valueRefs}); },
     update(schema,id,values,ifMatch,clientKey,valueRefs={}) { stage('update',schema,{id,values,ifMatch,clientKey,valueRefs}); },
     delete(schema,id,ifMatch,clientKey) { stage('delete',schema,{id,ifMatch,clientKey}); },
     upsert(schema,match,values,ifMatch,clientKey,conflictPolicy='check',valueRefs={}) { stage('upsert',schema,{match,values,ifMatch,clientKey,valueRefs},conflictPolicy); },
+    create_link(linkId,source,target,clientKey) { link(links,linkId,clientKey,()=>({source:endpoint(source),target:endpoint(target)})); },
+    delete_link(linkId,id,ifMatch,clientKey) { link(deletes,linkId,clientKey,()=>({id:identifier(id),ifMatch:etag(ifMatch,true)})); },
     bulk_create(schema,items) { bulk('create',schema,items); },
     bulk_update(schema,items) { bulk('update',schema,items); },
     bulk_delete(schema,items) { bulk('delete',schema,items); },
     bulk_upsert(schema,items,conflictPolicy='check') { bulk('upsert',schema,items,conflictPolicy); }
   });
   const checkedData = new Proxy(data,{get(target,key,receiver) { if (!Reflect.has(target,key)) { poisoned=true; throw new Error('unsupported data operation'); } return Reflect.get(target,key,receiver); }});
-  return Object.freeze({context:Object.freeze({data:checkedData}),finish(outputJSON) { require(!poisoned); return JSON.stringify({output:JSON.parse(outputJSON),operations:plan}); }});
+  return Object.freeze({context:Object.freeze({data:checkedData}),finish(outputJSON) { require(!poisoned); return JSON.stringify({output:JSON.parse(outputJSON),operations:plan,links,linkDeletes:deletes}); }});
 })();
 `

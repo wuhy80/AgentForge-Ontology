@@ -287,7 +287,7 @@ func main() {
     if __ontologyCallError != nil || __ontologyOutput == nil || __ontologyData.__ontologyPoisoned { __ontologyFail(__ontologyEntryLine) }
     for _, __ontologyValue := range __ontologyOutput { switch __ontologyValue.(type) { case nil,string,bool,int,int8,int16,int32,int64,uint,uint8,uint16,uint32,uint64,float32,float64,__ontologyJSON.Number: default: __ontologyFail(0) } }
     var __ontologyResult any = __ontologyOutput
-    if __ontologyDataMode { __ontologyResult=map[string]any{"output":__ontologyOutput,"operations":__ontologyData.__ontologyOperations} }
+    if __ontologyDataMode { __ontologyResult=map[string]any{"output":__ontologyOutput,"operations":__ontologyData.__ontologyOperations,"links":__ontologyData.__ontologyLinks,"linkDeletes":__ontologyData.__ontologyLinkDeletes} }
     __ontologyEncoded, __ontologyEncodeError := __ontologyJSON.Marshal(__ontologyResult)
     if __ontologyEncodeError != nil || len(__ontologyEncoded)>262144 { __ontologyFail(0) }
     _, _ = __ontologyOut.Write(__ontologyEncoded)
@@ -325,6 +325,8 @@ type __ontologyOperation struct {
 }
 type OntologyData struct {
     __ontologyOperations []__ontologyOperation
+    __ontologyLinks []map[string]any
+    __ontologyLinkDeletes []map[string]any
     __ontologyKeys map[string]string
     __ontologyPoisoned bool
 }
@@ -376,7 +378,7 @@ func (data *OntologyData) __ontologyRefArgument(refs []map[string]OntologyResult
 }
 func (data *OntologyData) __ontologyStage(operation,schema string,item OntologyWriteItem,policy string) {
     defer func(){if failure:=recover();failure!=nil {data.__ontologyPoisoned=true;panic(failure)}}()
-    __ontologyRequire(!data.__ontologyPoisoned && len(data.__ontologyOperations)<100)
+    __ontologyRequire(!data.__ontologyPoisoned && len(data.__ontologyKeys)<100)
     __ontologyID(schema)
     switch operation {
     case "create": __ontologyRequire(item.ID=="" && item.IfMatch=="" && item.Match==nil)
@@ -401,13 +403,34 @@ func (data *OntologyData) __ontologyStage(operation,schema string,item OntologyW
     if data.__ontologyKeys==nil {data.__ontologyKeys=make(map[string]string)}
     data.__ontologyOperations=append(data.__ontologyOperations,out);data.__ontologyKeys[item.ClientKey]=operation
 }
+type OntologyLinkEndpoint struct { ID string; ClientKey string }
+func (data *OntologyData) __ontologyEndpoint(v OntologyLinkEndpoint) map[string]string {
+    if v.ID!="" { __ontologyRequire(v.ClientKey=="");return map[string]string{"id":__ontologyID(v.ID)} }
+    op:=data.__ontologyKeys[v.ClientKey];__ontologyRequire(op=="create"||op=="upsert")
+    return map[string]string{"clientKey":v.ClientKey}
+}
+func (data *OntologyData) __ontologyLinkKey(link,key string) map[string]any {
+    __ontologyRequire(!data.__ontologyPoisoned && len(data.__ontologyKeys)<100 && len(key)>0 && len(key)<=128 && data.__ontologyKeys[key]=="")
+    for _,ch:=range key { __ontologyRequire(ch>=32 && (ch<127||ch>159)) }
+    return map[string]any{"linkId":__ontologyID(link),"clientKey":key}
+}
+func (data *OntologyData) CreateLink(link string, source,target OntologyLinkEndpoint,key string) {
+    defer func(){if failure:=recover();failure!=nil {data.__ontologyPoisoned=true;panic(failure)}}()
+    item:=data.__ontologyLinkKey(link,key);item["source"]=data.__ontologyEndpoint(source);item["target"]=data.__ontologyEndpoint(target)
+    data.__ontologyLinks=append(data.__ontologyLinks,item);data.__ontologyKeys[key]="link"
+}
+func (data *OntologyData) DeleteLink(link,id,ifMatch,key string) {
+    defer func(){if failure:=recover();failure!=nil {data.__ontologyPoisoned=true;panic(failure)}}()
+    item:=data.__ontologyLinkKey(link,key);item["id"]=__ontologyID(id);item["ifMatch"]=__ontologyETag(ifMatch,true)
+    data.__ontologyLinkDeletes=append(data.__ontologyLinkDeletes,item);data.__ontologyKeys[key]="link"
+}
 func (data *OntologyData) Create(schema string,values map[string]any,clientKey string,valueRefs ...map[string]OntologyResultReference) {data.__ontologyStage("create",schema,OntologyWriteItem{Values:values,ClientKey:clientKey,ValueRefs:data.__ontologyRefArgument(valueRefs)},"")}
 func (data *OntologyData) Update(schema,id string,values map[string]any,ifMatch,clientKey string,valueRefs ...map[string]OntologyResultReference) {data.__ontologyStage("update",schema,OntologyWriteItem{ID:id,Values:values,IfMatch:ifMatch,ClientKey:clientKey,ValueRefs:data.__ontologyRefArgument(valueRefs)},"")}
 func (data *OntologyData) Delete(schema,id,ifMatch,clientKey string) {data.__ontologyStage("delete",schema,OntologyWriteItem{ID:id,IfMatch:ifMatch,ClientKey:clientKey},"")}
 func (data *OntologyData) Upsert(schema string,match OntologyMatch,values map[string]any,ifMatch,clientKey,conflictPolicy string,valueRefs ...map[string]OntologyResultReference) {data.__ontologyStage("upsert",schema,OntologyWriteItem{Match:&match,Values:values,IfMatch:ifMatch,ClientKey:clientKey,ValueRefs:data.__ontologyRefArgument(valueRefs)},conflictPolicy)}
 func (data *OntologyData) __ontologyBulk(operation,schema string,items []OntologyWriteItem,policy string) {
     defer func(){if failure:=recover();failure!=nil {data.__ontologyPoisoned=true;panic(failure)}}()
-    __ontologyRequire(len(items)>0 && len(items)<=100 && len(data.__ontologyOperations)+len(items)<=100)
+    __ontologyRequire(len(items)>0 && len(items)<=100 && len(data.__ontologyKeys)+len(items)<=100)
     for _,item:=range items {data.__ontologyStage(operation,schema,item,policy)}
 }
 func (data *OntologyData) BulkCreate(schema string,items []OntologyWriteItem) {data.__ontologyBulk("create",schema,items,"")}

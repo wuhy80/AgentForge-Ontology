@@ -348,7 +348,7 @@ func (d *DockerRunner) RunWithData(ctx context.Context, runtime *c.ScriptRuntime
 	var result c.ScriptExecutionResult
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err != nil || decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || result.Output == nil || result.Operations == nil || len(result.Operations) > 100 {
+	if err != nil || decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || result.Output == nil || result.Operations == nil || len(result.Operations)+len(result.Links)+len(result.LinkDeletes) > 100 {
 		return c.ScriptExecutionResult{}, &RunError{"failed", "invalid_output", "运行器必须返回合法输出与完整写入计划"}
 	}
 	for _, value := range result.Output {

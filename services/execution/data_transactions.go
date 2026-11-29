@@ -93,13 +93,13 @@ func supportedSideEffects(callable *c.Callable) bool {
 	}
 	seen := map[string]bool{}
 	for _, grant := range callable.DataWrite {
-		if !validID(grant.SchemaID) || seen[grant.SchemaID] || len(grant.Operations) == 0 || len(grant.Operations) > 4 {
+		if (grant.SchemaID == "") == (grant.LinkID == "") || !validID(grant.TargetID()) || seen[grant.TargetID()] || len(grant.Operations) == 0 || len(grant.Operations) > 4 {
 			return false
 		}
-		seen[grant.SchemaID] = true
+		seen[grant.TargetID()] = true
 		operations := map[string]bool{}
 		for _, operation := range grant.Operations {
-			if operations[operation] || (operation != "create" && operation != "update" && operation != "delete" && operation != "upsert") {
+			if operations[operation] || !grant.Allows(operation) {
 				return false
 			}
 			operations[operation] = true
@@ -112,35 +112,21 @@ func sameDataWrite(a, b []c.DataWriteCapability) bool {
 	normalize := func(in []c.DataWriteCapability) []c.DataWriteCapability {
 		out := make([]c.DataWriteCapability, len(in))
 		for i, v := range in {
-			out[i] = c.DataWriteCapability{SchemaID: v.SchemaID, Operations: append([]string{}, v.Operations...)}
+			out[i] = c.DataWriteCapability{SchemaID: v.SchemaID, LinkID: v.LinkID, Operations: append([]string{}, v.Operations...)}
 			sort.Strings(out[i].Operations)
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].SchemaID < out[j].SchemaID })
+		sort.Slice(out, func(i, j int) bool { return out[i].TargetID() < out[j].TargetID() })
 		return out
 	}
 	return digest(normalize(a)) == digest(normalize(b))
 }
 
-func allowsDataWrite(callable *c.Callable, op c.TransactionOperation) bool {
-	if callable == nil || !supportedSideEffects(callable) || callable.SideEffects != "dataWrite" {
-		return false
-	}
-	for _, grant := range callable.DataWrite {
-		if grant.SchemaID == op.SchemaID {
-			for _, name := range grant.Operations {
-				if name == op.Operation {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func (h *handler) prepareDataTransaction(w http.ResponseWriter, r *http.Request, p c.Principal, record Record, operations []c.TransactionOperation) error {
+func (h *handler) prepareDataTransaction(w http.ResponseWriter, r *http.Request, p c.Principal, record Record, result c.ScriptExecutionResult) error {
+	operations := result.Operations
+	operationCount := len(operations) + len(result.Links) + len(result.LinkDeletes)
 	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		read := record.Root.Action.RecordRead
-		if len(operations) != 1 || operations[0].Operation != "update" || operations[0].SchemaID != read.SchemaID ||
+		if operationCount != 1 || len(operations) != 1 || operations[0].Operation != "update" || operations[0].SchemaID != read.SchemaID ||
 			operations[0].ID != actionRecordInstanceID(record) || record.RecordReadETag == "" || record.RecordReadAuthorization == "" {
 			record.Invocation.Status, record.Invocation.Output = "failed", nil
 			record.Invocation.Error = &c.Error{Code: "data_scope_denied", Message: "读取后写入仅允许更新本次读取的记录"}
@@ -148,25 +134,32 @@ func (h *handler) prepareDataTransaction(w http.ResponseWriter, r *http.Request,
 		}
 		operations[0].IfMatch = `"` + record.RecordReadETag + `"`
 	}
-	if len(operations) > c.MaxBulkWriteItems {
+	if operationCount > c.MaxBulkWriteItems {
 		record.Invocation.Status, record.Invocation.Output = "failed", nil
 		record.Invocation.Error = &c.Error{Code: "invalid_write_plan", Message: "事务最多包含100个写操作"}
 		return h.finish(w, r, p, record, 201)
 	}
 	for _, operation := range operations {
-		if !allowsDataWrite(definitionCallable(record.Root), operation) || !allowsDataWrite(definitionCallable(record.Implementation), operation) {
+		if !definitionCallable(record.Root).AllowsDataWrite(operation.SchemaID, "", operation.Operation) || !definitionCallable(record.Implementation).AllowsDataWrite(operation.SchemaID, "", operation.Operation) {
 			record.Invocation.Status, record.Invocation.Output = "failed", nil
 			record.Invocation.Error = &c.Error{Code: "data_scope_denied", Message: "写入计划超出定义声明的数据操作范围，未提交任何写入"}
 			return h.finish(w, r, p, record, 201)
 		}
 	}
-	record.Transaction = &c.WriteTransactionRequest{IdempotencyKey: "execution:" + record.Invocation.ID, Operations: operations}
+	for _, call := range []*c.Callable{definitionCallable(record.Root), definitionCallable(record.Implementation)} {
+		if !call.AllowsLinkPlan(result.Links, result.LinkDeletes) {
+			record.Invocation.Status, record.Invocation.Output = "failed", nil
+			record.Invocation.Error = &c.Error{Code: "data_scope_denied", Message: "写入计划超出定义声明的关系操作范围"}
+			return h.finish(w, r, p, record, 201)
+		}
+	}
+	record.Transaction = &c.WriteTransactionRequest{IdempotencyKey: "execution:" + record.Invocation.ID, Operations: operations, Links: result.Links, LinkDeletes: result.LinkDeletes}
 	if err := h.checkRecord(r.Context(), r, p, record); err != nil {
 		return err
 	}
 	record.PreparedOutput, record.Invocation.Output = record.Invocation.Output, nil
 	record.Invocation.Status = "committing"
-	record.Invocation.Transaction = &c.InvocationTransaction{Status: "pending", OperationCount: len(operations)}
+	record.Invocation.Transaction = &c.InvocationTransaction{Status: "pending", OperationCount: operationCount}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	saved, err := h.cfg.Store.(PreparingStore).Prepare(ctx, record)
 	cancel()
@@ -216,7 +209,7 @@ func (h *handler) resolveDataTransaction(w http.ResponseWriter, r *http.Request,
 	if result.Status != "committed" && result.Status != "failed" {
 		return problem(503, "transaction_pending", "事务尚无可确认终态")
 	}
-	record.Invocation.Transaction = &c.InvocationTransaction{Status: result.Status, Committed: result.Committed, OperationCount: len(record.Transaction.Operations)}
+	record.Invocation.Transaction = &c.InvocationTransaction{Status: result.Status, Committed: result.Committed, OperationCount: len(record.Transaction.Operations) + len(record.Transaction.Links) + len(record.Transaction.LinkDeletes)}
 	record.Invocation.Error = nil
 	if result.Committed {
 		record.Invocation.Status, record.Invocation.Output = "succeeded", record.PreparedOutput

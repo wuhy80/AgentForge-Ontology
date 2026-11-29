@@ -153,9 +153,10 @@ export function validateDefinition(definition: Definition): string | undefined {
       if (!callable.dataWrite?.length || callable.dataWrite.length > 32) return '业务写入须声明 1–32 个对象及允许操作。'
       const schemas = new Set<string>()
       for (const item of callable.dataWrite) {
-        if (!item.schemaId.trim() || item.schemaId.trim() !== item.schemaId || schemas.has(item.schemaId.toLowerCase())) return '写入对象不能为空或重复。'
-        schemas.add(item.schemaId.toLowerCase())
-        if (!item.operations.length || item.operations.length > 4 || new Set(item.operations).size !== item.operations.length || item.operations.some((name) => !['create', 'update', 'delete', 'upsert'].includes(name))) return '每个写入对象须选择不重复的创建、更新、删除或创建更新操作。'
+        const id = item.linkId ?? item.schemaId ?? ''
+        if ((!!item.linkId && !!item.schemaId) || !id.trim() || id.trim() !== id || schemas.has(id.toLowerCase())) return '写入目标不能为空或重复。'
+        schemas.add(id.toLowerCase())
+        if (!item.operations.length || item.operations.length > 4 || new Set(item.operations).size !== item.operations.length || item.operations.some((name) => !(item.linkId ? ['create', 'delete'] : ['create', 'update', 'delete', 'upsert']).includes(name))) return '每个写入对象须选择不重复的创建、更新、删除或创建更新操作。'
       }
     }
     if (callable.runtime) {

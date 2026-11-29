@@ -122,19 +122,24 @@ func verifyDataWriteTransactionsHTTP(t *testing.T, admin, other *executionHTTP, 
 		t.Fatal("public transaction duplicated writes")
 	}
 
+	link := publish(c.Definition{Kind: c.KindLink, Name: "执行事务托管关系", Link: &c.Link{
+		SourceSchemaID: a.ID, TargetSchemaID: b.ID, ForwardName: "执行明细", ReverseName: "执行主记录",
+		Cardinality: "1:N", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+	}}).Definition
+
 	for _, language := range []string{"python", "javascript", "go"} {
 		entry, source := "main", ""
 		switch language {
 		case "python":
-			source = fmt.Sprintf("def main(inputs, ctx):\n    ctx.data.create(%q, {%q: inputs['代码']}, 'a')\n    ctx.data.create(%q, {%q: 'collision' if inputs['碰撞'] else inputs['代码']}, 'b', value_refs={%q: {'clientKey': 'a'}})\n    return {'完成': True}\n", a.ID, af, b.ID, bf, parentField)
+			source = fmt.Sprintf("def main(inputs, ctx):\n    ctx.data.create(%q, {%q: inputs['代码']}, 'a')\n    ctx.data.create(%q, {%q: 'collision' if inputs['碰撞'] else inputs['代码']}, 'b', value_refs={%q: {'clientKey': 'a'}})\n    ctx.data.create_link(%q, {'clientKey':'a'}, {'clientKey':'b'}, 'edge')\n    return {'完成': True}\n", a.ID, af, b.ID, bf, parentField, link.ID)
 		case "javascript":
-			source = fmt.Sprintf("function main(inputs, ctx) { ctx.data.create(%q, {[%q]: inputs['代码']}, 'a'); ctx.data.create(%q, {[%q]: inputs['碰撞'] ? 'collision' : inputs['代码']}, 'b', {[%q]: {clientKey:'a'}}); return {完成: true}; }", a.ID, af, b.ID, bf, parentField)
+			source = fmt.Sprintf("function main(inputs, ctx) { ctx.data.create(%q, {[%q]: inputs['代码']}, 'a'); ctx.data.create(%q, {[%q]: inputs['碰撞'] ? 'collision' : inputs['代码']}, 'b', {[%q]: {clientKey:'a'}}); ctx.data.create_link(%q,{clientKey:'a'},{clientKey:'b'},'edge'); return {完成: true}; }", a.ID, af, b.ID, bf, parentField, link.ID)
 		case "go":
 			entry = "Main"
-			source = fmt.Sprintf("package main\nfunc Main(inputs map[string]any, ctx *OntologyContext) map[string]any { ctx.Data.Create(%q,map[string]any{%q:inputs[\"代码\"]},\"a\");code:=inputs[\"代码\"];if inputs[\"碰撞\"]==true{code=\"collision\"};ctx.Data.Create(%q,map[string]any{%q:code},\"b\",map[string]OntologyResultReference{%q:{ClientKey:\"a\"}});return map[string]any{\"完成\":true} }", a.ID, af, b.ID, bf, parentField)
+			source = fmt.Sprintf("package main\nfunc Main(inputs map[string]any, ctx *OntologyContext) map[string]any { ctx.Data.Create(%q,map[string]any{%q:inputs[\"代码\"]},\"a\");code:=inputs[\"代码\"];if inputs[\"碰撞\"]==true{code=\"collision\"};ctx.Data.Create(%q,map[string]any{%q:code},\"b\",map[string]OntologyResultReference{%q:{ClientKey:\"a\"}});ctx.Data.CreateLink(%q,OntologyLinkEndpoint{ClientKey:\"a\"},OntologyLinkEndpoint{ClientKey:\"b\"},\"edge\");return map[string]any{\"完成\":true} }", a.ID, af, b.ID, bf, parentField, link.ID)
 		}
 		newCallable := func() *c.Callable {
-			return &c.Callable{SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: a.ID, Operations: []string{"create"}}, {SchemaID: b.ID, Operations: []string{"create"}}}, Input: []c.Property{{Name: "代码", DataType: "string", Required: true}, {Name: "碰撞", DataType: "boolean", Required: true}}, Output: []c.Property{{Name: "完成", DataType: "boolean", Required: true}}, Runtime: &c.ScriptRuntime{Language: language, Source: source, Entrypoint: entry, TimeoutSeconds: 30}}
+			return &c.Callable{SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: a.ID, Operations: []string{"create"}}, {SchemaID: b.ID, Operations: []string{"create"}}, {LinkID: link.ID, Operations: []string{"create"}}}, Input: []c.Property{{Name: "代码", DataType: "string", Required: true}, {Name: "碰撞", DataType: "boolean", Required: true}}, Output: []c.Property{{Name: "完成", DataType: "boolean", Required: true}}, Runtime: &c.ScriptRuntime{Language: language, Source: source, Entrypoint: entry, TimeoutSeconds: 30}}
 		}
 		fn := publish(c.Definition{Kind: c.KindFunction, Name: language + "事务函数", Function: newCallable()})
 		inline := publish(c.Definition{Kind: c.KindAction, Name: language + "事务动作", Action: newCallable()})
@@ -153,7 +158,7 @@ func verifyDataWriteTransactionsHTTP(t *testing.T, admin, other *executionHTTP, 
 				key := c.NewID()
 				var invocation c.Invocation
 				admin.request("POST", execURL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": key}, 201, &invocation)
-				if invocation.Transaction == nil || invocation.Transaction.OperationCount != 2 {
+				if invocation.Transaction == nil || invocation.Transaction.OperationCount != 3 {
 					t.Fatal("missing transaction evidence")
 				}
 				if fail {
@@ -168,6 +173,11 @@ func verifyDataWriteTransactionsHTTP(t *testing.T, admin, other *executionHTTP, 
 					if string(detail.Values[parentField]) != string(raw(master.ID)) {
 						t.Fatal("SDK reference did not resolve to the actual created master ID")
 					}
+					var edges struct{ Data []c.LinkInstance }
+					admin.request("GET", dataURL+"/data/links/"+link.ID+"/instances?direction=out&limit=2&instanceId="+master.ID, nil, nil, 200, &edges)
+					if len(edges.Data) != 1 || edges.Data[0].TargetID != detail.ID {
+						t.Fatal("SDK did not create the managed relation between transaction results")
+					}
 				}
 				var replay c.Invocation
 				admin.request("POST", execURL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": key}, 200, &replay)
@@ -179,5 +189,32 @@ func verifyDataWriteTransactionsHTTP(t *testing.T, admin, other *executionHTTP, 
 				}
 			}
 		}
+	}
+	master := rows(a, af, "direct")[0]
+	detail := rows(b, bf, "direct")[0]
+	var edge c.LinkInstance
+	edgeURL := dataURL + "/data/links/" + link.ID + "/instances"
+	headers := admin.request("POST", edgeURL, c.LinkWriteRequest{SourceID: master.ID, TargetID: detail.ID}, nil, 201, &edge)
+	deleteFn := publish(c.Definition{Kind: c.KindFunction, Name: "执行事务删除关系", Function: &c.Callable{
+		SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{LinkID: link.ID, Operations: []string{"delete"}}},
+		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 10,
+			Source: fmt.Sprintf("def main(inputs,ctx):\n    ctx.data.delete_link(%q,%q,%q,'remove-edge')\n    return {}\n", link.ID, edge.ID, headers.Get("ETag"))},
+	}})
+	intent := c.InvocationRequest{DefinitionID: deleteFn.Definition.ID, Input: map[string]json.RawMessage{}}
+	key := map[string]string{"Idempotency-Key": c.NewID()}
+	var deleted c.Invocation
+	admin.request("POST", execURL+"/execution/invocations", intent, key, 201, &deleted)
+	if deleted.Status != "succeeded" || deleted.Transaction == nil || !deleted.Transaction.Committed {
+		t.Fatalf("link-only execution failed: %+v", deleted.Error)
+	}
+	var edges struct{ Data []c.LinkInstance }
+	admin.request("GET", edgeURL+"?direction=out&limit=2&instanceId="+master.ID, nil, nil, 200, &edges)
+	if len(edges.Data) != 0 {
+		t.Fatal("relation remains after execution delete")
+	}
+	var replay c.Invocation
+	admin.request("POST", execURL+"/execution/invocations", intent, key, 200, &replay)
+	if replay.ID != deleted.ID || replay.Status != "succeeded" {
+		t.Fatal("link-only deletion did not recover its original receipt")
 	}
 }

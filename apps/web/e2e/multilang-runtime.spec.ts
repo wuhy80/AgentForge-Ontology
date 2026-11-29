@@ -19,6 +19,11 @@ async function fixture(page: Page, language: Language, kind: 'function' | 'actio
       testCases: [{ id: 'mixed', name: '混合大小写', input: { original: '中文 mixedCase' } }] },
   } }
   let draft: DefinitionRecord | undefined, result: Invocation | undefined
+  const managedLink: DefinitionRecord = { status: 'active', etag: 'link', definition: {
+    id: 'managed-edge', tenantId, categoryId: 'knowledge', groupId: 'calculations', kind: 'link', name: '托管明细',
+    link: { sourceSchemaId: 'schema', targetSchemaId: 'schema', forwardName: '明细', reverseName: '主条目',
+      cardinality: '1:N', onDelete: 'restrict', storageBinding: { mode: 'managed' } },
+  } }
   let denied = false
   const calls: { definitionId: string; input: Values; draftEtag?: string }[] = []
   const keys: string[] = []
@@ -33,7 +38,7 @@ async function fixture(page: Page, language: Language, kind: 'function' | 'actio
     if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
     if (path === '/api/metadata/categories') return reply({ data: [{ id: 'knowledge', tenantId, name: '知识库' }], hasMore: false })
     if (path === '/api/metadata/groups') return reply({ data: [{ id: 'calculations', tenantId, categoryId: 'knowledge', name: '计算能力' }], hasMore: false })
-    if (path === '/api/metadata/definitions') return reply({ data: url.searchParams.get('view') === 'draft' ? draft ? [draft] : [] : [current], hasMore: false })
+    if (path === '/api/metadata/definitions') return reply({ data: url.searchParams.get('view') === 'draft' ? draft ? [draft] : [] : [current, managedLink], hasMore: false })
     if (path === `/api/metadata/definitions/${id}/draft`) {
       if (method === 'PUT') {
         const definition = request.postDataJSON() as Definition
@@ -79,6 +84,27 @@ async function fixture(page: Page, language: Language, kind: 'function' | 'actio
   })
   return { id, calls, keys, writes, tools, unhandled, deny: () => { denied = true } }
 }
+
+for (const width of [1440, 390]) test(`托管关系写入声明在 ${width}px 可通过键盘配置`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  await fixture(page, 'javascript', 'function')
+  await page.goto('/#models/new?kind=function')
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('combobox', { name: '副作用', exact: true }).selectOption('dataWrite')
+    const add = page.getByRole('button', { name: '添加写入关系', exact: true })
+    await add.focus()
+    await expect(add).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.getByRole('combobox', { name: '写入关系1' }).selectOption('managed-edge')
+    const grant = page.getByRole('group', { name: '写入关系 1' })
+    await grant.getByRole('checkbox', { name: '创建', exact: true }).check()
+    await expect(grant.getByRole('checkbox', { name: '更新', exact: true })).toHaveCount(0)
+    await expect(grant.getByRole('checkbox', { name: '删除', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await grant.getByRole('button', { name: '移除此写入关系' }).click()
+  }
+})
 
 test('事务写入正式调用：草稿禁用、提交中隐藏结果，查询后以原参数和键恢复', async ({ page }) => {
   const state = await fixture(page, 'javascript', 'function', ['python', 'javascript', 'go'], true)

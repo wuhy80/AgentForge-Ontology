@@ -143,6 +143,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const authorizedEntries = entries.filter((entry) => !definition.tenantId || entry.definition.tenantId === definition.tenantId)
   const currentSchemas = activeEntries(authorizedEntries, 'schema')
   const currentEnums = (currentEntries ?? authorizedEntries).filter((entry) => entry.status === 'active' && entry.definition.kind === 'enum' && (!definition.tenantId || entry.definition.tenantId === definition.tenantId))
+  const currentManagedLinks = activeEntries(authorizedEntries, 'link').filter((entry) => entry.definition.link?.storageBinding?.mode === 'managed')
   const currentFunctions = (currentEntries ?? authorizedEntries).filter((entry) => entry.status === 'active' && entry.definition.kind === 'function' && (!definition.tenantId || entry.definition.tenantId === definition.tenantId))
   const allowAppend = locked && !!currentRecord && definition.schema?.storageLayout === 'single' && definition.schema.mode === 'schema_2_db' && (!!definition.schema.storageBinding || !!schemaMigrations?.addFields)
   const allowIndexAppend = allowAppend && (!!definition.schema?.storageBinding || !!schemaMigrations?.addIndexes)
@@ -483,7 +484,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           const callable = definition[key]!
           return <>
             {definition.action && <ActionTargetsEditor selected={callable.targetSchemaIds ?? []} schemas={currentSchemas} categories={categories} onChange={(targetSchemaIds) => update({ action: { ...callable, targetSchemaIds: targetSchemaIds.length ? targetSchemaIds : undefined } })} />}
-            <CallableImplementationEditor callable={callable} kind={key} locked={locked} disabled={disabled} functions={currentFunctions} schemas={currentSchemas} onChange={(value) => update({ [key]: value })} diagnostics={visibleDiagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definition.id} />
+            <CallableImplementationEditor callable={callable} kind={key} locked={locked} disabled={disabled} functions={currentFunctions} schemas={currentSchemas} links={currentManagedLinks} onChange={(value) => update({ [key]: value })} diagnostics={visibleDiagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definition.id} />
             <PropertyEditor title="输入参数" properties={callable.input ?? []} enums={currentEnums} locked={locked} onChange={(input) => update({ [key]: { ...callable, input } })} />
             {definition.action && (recordReadAvailable || callable.recordRead) && <ActionRecordReadEditor action={callable} schemas={currentSchemas} locked={locked} onChange={(recordRead) => update({
               action: { ...callable, recordRead, ...(recordRead && callable.sideEffects === 'dataWrite' ? {

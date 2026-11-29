@@ -5,8 +5,51 @@ import "encoding/json"
 // DataWriteCapability bounds a callable's write plan. It grants no authority:
 // every operation also requires the invoking user's current row/field rights.
 type DataWriteCapability struct {
-	SchemaID   string   `json:"schemaId"`
+	SchemaID   string   `json:"schemaId,omitempty"`
+	LinkID     string   `json:"linkId,omitempty"`
 	Operations []string `json:"operations"`
+}
+
+func (d DataWriteCapability) TargetID() string {
+	if d.LinkID != "" {
+		return d.LinkID
+	}
+	return d.SchemaID
+}
+
+func (d DataWriteCapability) Allows(operation string) bool {
+	return operation == "create" || operation == "delete" ||
+		d.LinkID == "" && (operation == "update" || operation == "upsert")
+}
+
+func (c *Callable) AllowsDataWrite(schemaID, linkID, operation string) bool {
+	if c == nil || c.SideEffects != "dataWrite" {
+		return false
+	}
+	for _, grant := range c.DataWrite {
+		if grant.SchemaID == schemaID && grant.LinkID == linkID && grant.Allows(operation) {
+			for _, allowed := range grant.Operations {
+				if allowed == operation {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *Callable) AllowsLinkPlan(links []TransactionLinkCreate, deletes []TransactionLinkDelete) bool {
+	for _, link := range links {
+		if link.LinkID == "" || !c.AllowsDataWrite("", link.LinkID, "create") {
+			return false
+		}
+	}
+	for _, link := range deletes {
+		if link.LinkID == "" || !c.AllowsDataWrite("", link.LinkID, "delete") {
+			return false
+		}
+	}
+	return true
 }
 
 // TransactionOperation is a logical mutation, never SQL. Conditions and values
@@ -86,8 +129,10 @@ type WriteTransactionResult struct {
 // database handles enter the sandbox; Execution validates this plan then asks
 // Data to commit it once, after validating the declared function output.
 type ScriptExecutionResult struct {
-	Output     map[string]json.RawMessage `json:"output"`
-	Operations []TransactionOperation     `json:"operations"`
+	Output      map[string]json.RawMessage `json:"output"`
+	Operations  []TransactionOperation     `json:"operations"`
+	Links       []TransactionLinkCreate    `json:"links,omitempty"`
+	LinkDeletes []TransactionLinkDelete    `json:"linkDeletes,omitempty"`
 }
 
 // ExecutionTransactionRequest is confined to an authenticated internal route.
