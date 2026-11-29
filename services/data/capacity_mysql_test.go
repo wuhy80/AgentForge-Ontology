@@ -63,18 +63,20 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	publishRowDefinition(t, f, link)
 	table := quote(linkTableName(link.ID))
 	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TABLE IF EXISTS " + table) })
-	ids, err := f.engine.DB().QueryContext(f.ctx, "SELECT id FROM "+quote(tableName(schema.ID))+" WHERE tenant_id=? ORDER BY id", f.tenant)
+	ids, err := f.engine.DB().QueryContext(f.ctx, "SELECT id,"+quote(columnName(entity.Select[0]))+" FROM "+quote(tableName(schema.ID))+" WHERE tenant_id=? ORDER BY id", f.tenant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ids.Close()
 	var ordered []string
+	var rootGroups []string
 	for ids.Next() {
-		var id string
-		if err := ids.Scan(&id); err != nil {
+		var id, group string
+		if err := ids.Scan(&id, &group); err != nil {
 			t.Fatal(err)
 		}
 		ordered = append(ordered, id)
+		rootGroups = append(rootGroups, group)
 	}
 	if ids.Err() != nil || len(ordered) != rowCount {
 		t.Fatalf("unexpected capacity seed: %d rows, %v", len(ordered), ids.Err())
@@ -116,9 +118,57 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	grouped.Rows = &c.RowQuery{Nodes: fixed.Rows.Nodes[:2], Joins: fixed.Rows.Joins[:1]}
 	grouped.Select = nil
 	grouped.Aggregate = &c.AggregateQuery{GroupBy: fixed.Select, Measures: []c.AggregateMeasure{{ID: "mEdges", Op: "count"}}}
-	if mode := os.Getenv("ONTOLOGY_TEST_CAPACITY_RELATION_AGGREGATE"); mode == "1" || mode == "2" {
-		if mode == "2" {
-			grouped.Rows = fixed.Rows
+	if mode := os.Getenv("ONTOLOGY_TEST_CAPACITY_RELATION_AGGREGATE"); mode != "" {
+		hops, err := strconv.Atoi(mode)
+		if err != nil || hops < 1 || hops > maxRowQueryJoins {
+			t.Fatal("aggregate capacity requires 1 to 4 hops")
+		}
+		path := &c.RowQuery{Nodes: fixed.Rows.Nodes[:1]}
+		for i := 1; i <= hops; i++ {
+			node := fmt.Sprintf("n%d", i)
+			path.Nodes = append(path.Nodes, c.RowQueryNode{ID: node, SchemaID: schema.ID, Alias: node})
+			path.Joins = append(path.Joins, c.RowQueryJoin{From: fmt.Sprintf("n%d", i-1), To: node, LinkID: link.ID, Direction: "out"})
+		}
+		grouped.Rows = path
+		if hops == 4 {
+			detail := fixed
+			detail.Rows = path
+			detail.Page.Limit = 10
+			first := f.query(detail, 200)
+			if len(first.Rows) != 10 || first.NextCursor == "" {
+				t.Fatal("four-hop detail did not produce a continuation")
+			}
+			detail.Page.Cursor = first.NextCursor
+			second := f.query(detail, 200)
+			seen := map[string]bool{}
+			for _, page := range []c.QueryResult{first, second} {
+				if len(page.Rows) != 10 {
+					t.Fatal("four-hop detail page was incomplete")
+				}
+				for _, row := range page.Rows {
+					if len(row.Entities) != 5 || seen[row.ID] {
+						t.Fatal("four-hop detail lost a role or repeated a row")
+					}
+					seen[row.ID] = true
+				}
+			}
+			detail.Page.Cursor = ""
+			detail.Where = &c.Expression{Op: "eq", Field: "n4." + entity.Select[0], Value: raw("group-00")}
+			last := f.query(detail, 200)
+			if len(last.Rows) != 10 {
+				t.Fatal("four-hop terminal filter did not return a full page")
+			}
+		}
+		grouped.Aggregate.Measures = append(grouped.Aggregate.Measures,
+			c.AggregateMeasure{ID: "mTargets", Op: "countDistinct", Field: path.Nodes[hops].ID})
+		targets := map[string]map[int]bool{}
+		for i, group := range rootGroups {
+			if targets[group] == nil {
+				targets[group] = map[int]bool{}
+			}
+			for distance := hops; distance <= hops*fanout; distance++ {
+				targets[group][(i+distance)%rowCount] = true
+			}
 		}
 		for _, filtered := range []bool{true, false} {
 			spec := grouped
@@ -126,7 +176,7 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 				spec.Where = nil
 			}
 			t.Run(fmt.Sprintf("filtered=%t", filtered), func(t *testing.T) {
-				measureRelationAggregateCapacity(t, f, link.ID, spec, rowCount, fanout)
+				measureRelationAggregateCapacity(t, f, link.ID, spec, rowCount, fanout, targets)
 			})
 		}
 		return
@@ -162,7 +212,7 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	}
 }
 
-func measureRelationAggregateCapacity(t *testing.T, f *mappedIntegrationFixture, linkID string, spec c.QuerySpec, rowCount, fanout int) {
+func measureRelationAggregateCapacity(t *testing.T, f *mappedIntegrationFixture, linkID string, spec c.QuerySpec, rowCount, fanout int, targets map[string]map[int]bool) {
 	t.Helper()
 	stats := func() (fetches uint64) {
 		t.Helper()
@@ -215,6 +265,20 @@ FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA=DATA
 				t.Fatal(err)
 			}
 			total += n
+			if raw := group.Values["mTargets"]; raw != nil {
+				var distinct string
+				if err := json.Unmarshal(raw, &distinct); err != nil {
+					t.Fatal(err)
+				}
+				var key string
+				if err := json.Unmarshal(group.Values[spec.Aggregate.GroupBy[0]], &key); err != nil {
+					t.Fatal(err)
+				}
+				unique, err := strconv.Atoi(distinct)
+				if err != nil || unique != len(targets[key]) {
+					t.Fatalf("distinct endpoint count for %s: got %q, want %d", key, distinct, len(targets[key]))
+				}
+			}
 		}
 		if total != wantTotal {
 			t.Fatalf("aggregate count got %d, want %d", total, wantTotal)

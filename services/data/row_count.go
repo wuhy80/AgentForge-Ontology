@@ -33,7 +33,16 @@ func rowCountFields(q c.QuerySpec) ([]c.Property, error) {
 		}
 		name := m.Name
 		if name == "" {
-			name = m.ID
+			name = "路径数"
+			for _, node := range q.Rows.Nodes {
+				if node.ID == m.Field {
+					name = node.Alias + " · 路径数"
+					if m.Op == "countDistinct" {
+						name = node.Alias + " · 对象去重数"
+					}
+					break
+				}
+			}
 		}
 		fields = append(fields, c.Property{ID: m.ID, Name: name, DataType: "int64", ReadOnly: true})
 		seen[m.ID] = true

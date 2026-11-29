@@ -154,6 +154,8 @@ test('可视化配置左关联去重计数并续页与切换 SQL', async ({ page
   await page.getByLabel('查询结果类型').selectOption('aggregate')
   await page.getByRole('checkbox', { name: '订单.金额', exact: true }).check()
   await page.getByLabel('指标1汇总方式').selectOption('countDistinct')
+  await expect(page.getByRole('option', { name: '对象去重计数', exact: true })).toBeAttached()
+  await expect(page.getByRole('option', { name: '路径计数', exact: true })).toBeAttached()
   await page.getByLabel('指标1计数对象').selectOption('n1')
   await page.getByLabel('指标1显示名称').fill('客户数')
   await expect(page.getByLabel('排序字段')).toHaveCount(0)

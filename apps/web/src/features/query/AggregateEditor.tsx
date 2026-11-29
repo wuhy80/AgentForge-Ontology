@@ -15,11 +15,11 @@ export function AggregateEditor({ aggregate, properties, nodes, onChange }: { ag
         const source = available.find((field) => field.id === measure.field);
         const field = nodes ? measure.field : source && (!['sum', 'avg'].includes(op) || ['int64', 'decimal'].includes(source.dataType)) && (!['min', 'max'].includes(op) || source.dataType !== 'boolean') ? source.id : undefined;
         onChange({ ...aggregate, measures: aggregate.measures.map((item) => item.id === measure.id ? { ...item, op, field } : item) });
-      }}>{Object.entries(aggregateLabels).filter(([op]) => !nodes || op === "count" || op === "countDistinct").map(([op, label]) => <option value={op} key={op}>{label}</option>)}</select></label>
+      }}>{Object.entries(aggregateLabels).filter(([op]) => !nodes || op === "count" || op === "countDistinct").map(([op, label]) => <option value={op} key={op}>{nodes ? (op === 'count' ? '路径计数' : '对象去重计数') : label}</option>)}</select></label>
       <label>{nodes ? "计数对象" : "计算属性"}<select aria-label={`指标${index + 1}${nodes ? "计数对象" : "计算属性"}`} value={measure.field ?? ''} onChange={(event) => onChange({ ...aggregate, measures: aggregate.measures.map((item) => item.id === measure.id ? { ...item, field: event.target.value || undefined } : item) })}><option value="">{measure.op === 'count' ? (nodes ? '全部关联行 COUNT(*)' : '全部记录 COUNT(*)') : (nodes ? '选择对象角色' : '选择属性')}</option>{nodes ? nodes.map((node) => <option key={node.id} value={node.id}>{node.alias}</option>) : (measure.op === 'count' ? properties : available).filter((field) => (!['sum', 'avg'].includes(measure.op) || ['int64', 'decimal'].includes(field.dataType)) && (!['min', 'max'].includes(measure.op) || field.dataType !== 'boolean')).map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}</select></label>
       <label>显示名称<input aria-label={`指标${index + 1}显示名称`} value={measure.name ?? ''} maxLength={128} placeholder="例如：合计金额" onChange={(event) => onChange({ ...aggregate, measures: aggregate.measures.map((item) => item.id === measure.id ? { ...item, name: event.target.value } : item) })} /></label>
       <button type="button" className="button subtle query-icon-button" aria-label={`删除指标${index + 1}`} onClick={() => onChange({ ...aggregate, measures: aggregate.measures.filter((item) => item.id !== measure.id) })}><Trash2 size={15} /></button>
     </div>)}
-    <p className="muted">计数忽略空值，全部记录计数包含所有匹配记录；数值按精确字符串返回。超过组数预算时请缩小筛选范围。</p>
+    <p className="muted">{nodes ? '全部关联行按匹配路径计数。选择对象角色后，路径计数只统计该角色有实例的路径，对象去重计数按该角色的实例 ID 去重。' : '计数忽略空值，全部记录计数包含所有匹配记录。'}超过组数预算时请缩小筛选范围。</p>
   </section>;
 }
