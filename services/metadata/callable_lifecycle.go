@@ -118,7 +118,10 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 					err = tx.QueryRowContext(ctx, `SELECT
  EXISTS (SELECT 1 FROM af_meta_dependencies WHERE tenant_id=? AND target_id=?) OR
  EXISTS (SELECT 1 FROM af_meta_definitions WHERE tenant_id=? AND kind='action' AND draft_json IS NOT NULL
- AND JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.action.functionId'))=?)`, p.TenantID, id, p.TenantID, id).Scan(&referenced)
+ AND JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.action.functionId'))=?) OR
+ EXISTS (SELECT 1 FROM af_meta_definitions WHERE tenant_id=? AND kind='schema' AND draft_json IS NOT NULL
+ AND JSON_CONTAINS(draft_json, JSON_OBJECT('computeFunctionId', ?), '$.schema.lifecycle.stages'))`,
+						p.TenantID, id, p.TenantID, id, p.TenantID, id).Scan(&referenced)
 					if err != nil {
 						return err
 					}

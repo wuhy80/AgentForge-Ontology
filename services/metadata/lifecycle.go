@@ -1,6 +1,9 @@
 package metadata
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,6 +38,12 @@ func canonicalLifecycle(s *contracts.Schema) error {
 			return problem(400, "invalid_lifecycle", "阶段标识为空、格式不合法或重复")
 		}
 		stageIDs[stage.ID] = true
+		if stage.ComputeFunctionID != "" {
+			stage.ComputeFunctionID = strings.ToLower(stage.ComputeFunctionID)
+			if !lifecycleID.MatchString(stage.ComputeFunctionID) {
+				return problem(422, "invalid_lifecycle_function", "阶段计算函数须使用有效 UUID")
+			}
+		}
 		if len(stage.NotifyAccountIDs) > contracts.MaxLifecycleStageRecipients {
 			return problem(400, "invalid_lifecycle", "每个阶段最多配置 20 个通知账号")
 		}
@@ -81,6 +90,49 @@ func canonicalLifecycle(s *contracts.Schema) error {
 		transition.Name, transitionNames[key] = name, true
 		if !stageIDs[transition.From] || !stageIDs[transition.To] || transition.From == transition.To {
 			return problem(400, "invalid_lifecycle", "流转必须连接两个不同的已声明阶段")
+		}
+	}
+	return nil
+}
+
+func lifecycleFunctions(d contracts.Definition) []string {
+	var ids []string
+	if d.Schema != nil && d.Schema.Lifecycle != nil {
+		for _, stage := range d.Schema.Lifecycle.Stages {
+			if stage.ComputeFunctionID != "" {
+				ids = append(ids, stage.ComputeFunctionID)
+			}
+		}
+	}
+	return ids
+}
+
+func validateLifecycleFunction(target contracts.Definition) error {
+	fn := target.Function
+	if target.Kind != contracts.KindFunction || fn == nil || fn.SideEffects != "none" ||
+		fn.RecordRead != nil || len(fn.DataWrite) != 0 || len(fn.Input) != 0 || fn.ArtifactRef != "" ||
+		fn.FunctionID != "" || contracts.ValidateScriptRuntime(fn.Runtime) != nil {
+		return problem(422, "invalid_lifecycle_function", "阶段计算须引用同租户已生效的无参数纯计算函数")
+	}
+	return nil
+}
+
+func validateLifecycleFunctionReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
+	for _, id := range lifecycleFunctions(d) {
+		var raw sql.NullString
+		err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND status='active'", d.TenantID, id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return validateLifecycleFunction(contracts.Definition{})
+		}
+		if err != nil {
+			return err
+		}
+		target, err := parseDefinition(raw)
+		if err != nil {
+			return err
+		}
+		if err := validateLifecycleFunction(target); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -250,6 +250,11 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 		}
 		refs[id] = ref
 	}
+	for _, id := range lifecycleFunctions(d) {
+		if err := validateLifecycleFunction(refs[id]); err != nil {
+			return err
+		}
+	}
 	if d.Action != nil {
 		if read := d.Action.RecordRead; read != nil {
 			if err := validateActionRecordFields(refs[read.SchemaID].Schema, read); err != nil {

@@ -226,6 +226,27 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	function := create(executableFunction())
 	publish(function, 200)
 	functionPath := "/metadata/definitions/" + function.Definition.ID
+	computeDefinition := executableFunction()
+	computeDefinition.Name = "阶段计算函数"
+	computeDefinition.Function.Input = nil
+	compute := create(computeDefinition)
+	computePath := "/metadata/definitions/" + compute.Definition.ID
+	stageDefinition := lifecycleSchema()
+	stageDefinition.ID, stageDefinition.TenantID = "", ""
+	stageDefinition.CategoryID, stageDefinition.GroupID = category.ID, group.ID
+	stageDefinition.Name = "阶段计算验收对象"
+	stage := &stageDefinition.Schema.Lifecycle.Stages[1]
+	stage.ComputeFunctionID = compute.Definition.ID
+	request("POST", "/metadata/definitions", "", stageDefinition, 422, nil)
+	publish(compute, 200)
+	stage.ComputeFunctionID = c.NewID()
+	request("POST", "/metadata/definitions", "", stageDefinition, 422, nil)
+	stage.ComputeFunctionID = compute.Definition.ID
+	stageSchema := create(stageDefinition)
+	request("GET", computePath+"/disable-preview", compute.ETag, nil, 409, nil)
+	publish(stageSchema, 200)
+	request("POST", computePath+"/disable", compute.ETag, nil, 409, nil)
+
 	lifecycleDefinition := validSchema()
 	lifecycleDefinition.Name = "生命周期验收对象"
 	lifecycleSchema := create(lifecycleDefinition)

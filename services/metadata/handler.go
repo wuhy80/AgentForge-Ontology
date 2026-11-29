@@ -397,6 +397,9 @@ func (h *handler) createDefinition(w http.ResponseWriter, r *http.Request, p con
 		if err := validateActionFunctionReference(r.Context(), tx, d); err != nil {
 			return err
 		}
+		if err := validateLifecycleFunctionReferences(r.Context(), tx, d); err != nil {
+			return err
+		}
 		if err := validateActionTargetReferences(r.Context(), tx, d); err != nil {
 			return err
 		}
@@ -520,6 +523,9 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 			return err
 		}
 		if err := validateActionFunctionReference(r.Context(), tx, d); err != nil {
+			return err
+		}
+		if err := validateLifecycleFunctionReferences(r.Context(), tx, d); err != nil {
 			return err
 		}
 		if err := validateActionTargetReferences(r.Context(), tx, d); err != nil {

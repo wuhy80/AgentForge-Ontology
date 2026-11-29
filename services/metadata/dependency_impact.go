@@ -49,6 +49,9 @@ func definitionReferenceReasons(d contracts.Definition) map[string][]string {
 	if d.Schema != nil {
 		props(d.Schema.Properties)
 	}
+	for _, id := range lifecycleFunctions(d) {
+		add(id, "lifecycle-compute")
+	}
 	if d.Link != nil {
 		add(d.Link.SourceSchemaID, "link-source")
 		add(d.Link.TargetSchemaID, "link-target")

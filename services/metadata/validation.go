@@ -342,6 +342,9 @@ func validateProperties(ps []contracts.Property, assignIDs bool) error {
 
 func dependencyIDs(d contracts.Definition) []string {
 	seen := map[string]bool{}
+	for _, id := range lifecycleFunctions(d) {
+		seen[id] = true
+	}
 	addProps := func(ps []contracts.Property) {
 		for _, p := range ps {
 			if p.EnumID != "" {

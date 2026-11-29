@@ -102,9 +102,16 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		payload, err := json.Marshal(c.RecordTransitionEvent{
+		event := c.RecordTransitionEvent{
 			RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject,
-		})
+		}
+		for _, stage := range l.Stages {
+			if stage.ID == move.To {
+				event.ComputeFunctionID = stage.ComputeFunctionID
+				break
+			}
+		}
+		payload, err := json.Marshal(event)
 		if err != nil {
 			return err
 		}

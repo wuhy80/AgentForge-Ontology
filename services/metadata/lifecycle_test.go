@@ -27,6 +27,26 @@ func lifecycleSchema() contracts.Definition {
 	return d
 }
 
+func TestLifecycleComputeDeclaration(t *testing.T) {
+	d := lifecycleSchema()
+	d.Schema.Lifecycle.Stages[1].ComputeFunctionID = strings.ToUpper(lifecycleDone)
+	if err := canonicalDefinition(&d, false); err != nil {
+		t.Fatal(err)
+	}
+	if ids := dependencyIDs(d); len(ids) != 1 || ids[0] != lifecycleDone {
+		t.Fatalf("unexpected lifecycle dependency: %v", ids)
+	}
+	target := executableFunction()
+	target.Function.Input = nil
+	if err := validateLifecycleFunction(target); err != nil {
+		t.Fatal(err)
+	}
+	target.Function.Input = []contracts.Property{{Name: "输入", DataType: "string"}}
+	if validateLifecycleFunction(target) == nil {
+		t.Fatal("stage accepted a function requiring input")
+	}
+}
+
 func TestLifecycleKeepsStableIDsAndNormalizesNames(t *testing.T) {
 	d := lifecycleSchema()
 	d.Schema.Lifecycle.Stages[1].NotifyAccountIDs = []string{strings.ToUpper(lifecycleDone), lifecycleDraft}

@@ -24,9 +24,10 @@ type SchemaLifecycle struct {
 // LifecycleStage is one named stage. Order in the definition is the declared
 // display order; it does not constrain transitions.
 type LifecycleStage struct {
-	NotifyAccountIDs []string `json:"notifyAccountIds,omitempty"`
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
+	ComputeFunctionID string   `json:"computeFunctionId,omitempty"`
+	NotifyAccountIDs  []string `json:"notifyAccountIds,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
 }
 
 // LifecycleTransition is one directed, named transition between two stages.
@@ -40,11 +41,12 @@ type LifecycleTransition struct {
 // RecordTransitionEvent is stored with the transition, without record values,
 // free-form notes or session credentials.
 type RecordTransitionEvent struct {
-	RunID        string `json:"runId"`
-	TransitionID string `json:"transitionId"`
-	FromStageID  string `json:"fromStageId"`
-	ToStageID    string `json:"toStageId"`
-	ActorID      string `json:"actorId"`
+	ComputeFunctionID string `json:"computeFunctionId,omitempty"`
+	RunID             string `json:"runId"`
+	TransitionID      string `json:"transitionId"`
+	FromStageID       string `json:"fromStageId"`
+	ToStageID         string `json:"toStageId"`
+	ActorID           string `json:"actorId"`
 }
 
 // RecordLifecycle is the authorized view of one managed record's current stage,

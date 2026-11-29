@@ -50,7 +50,11 @@ func (f *mutationFixture) lifecycle(record string, status int) c.RecordLifecycle
 }
 
 func TestMySQLRecordLifecycleTransitions(t *testing.T) {
-	f := lifecycleFixture(t)
+	functionID := c.NewID()
+	f := newMutationFixture(t, func(d *c.Definition) {
+		d.Schema.Lifecycle = lifecycleDeclaration()
+		d.Schema.Lifecycle.Stages[1].ComputeFunctionID = functionID
+	})
 	row := f.create("LIFECYCLE-1")
 	actor := f.p.Subject
 	follower := c.NewID()
@@ -124,7 +128,7 @@ func TestMySQLRecordLifecycleTransitions(t *testing.T) {
 		t.Fatalf("expected one event for concurrent move: %d, %v", eventCount, err)
 	}
 	var event c.RecordTransitionEvent
-	wantEvent := c.RecordTransitionEvent{RunID: run.ID, TransitionID: lifecycleSubmitMove, FromStageID: lifecycleDraftStage, ToStageID: lifecycleReviewStage, ActorID: actor}
+	wantEvent := c.RecordTransitionEvent{RunID: run.ID, TransitionID: lifecycleSubmitMove, FromStageID: lifecycleDraftStage, ToStageID: lifecycleReviewStage, ActorID: actor, ComputeFunctionID: functionID}
 	if err := json.Unmarshal([]byte(payload), &event); err != nil || event != wantEvent || strings.Contains(payload, "review") {
 		t.Fatalf("unexpected transition event: %+v, %v", event, err)
 	}
