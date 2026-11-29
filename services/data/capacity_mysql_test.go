@@ -105,6 +105,18 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	grouped.Rows = &c.RowQuery{Nodes: fixed.Rows.Nodes[:2], Joins: fixed.Rows.Joins[:1]}
 	grouped.Select = nil
 	grouped.Aggregate = &c.AggregateQuery{GroupBy: fixed.Select, Measures: []c.AggregateMeasure{{ID: "mEdges", Op: "count"}}}
+	if os.Getenv("ONTOLOGY_TEST_CAPACITY_RELATION_AGGREGATE") == "1" {
+		for _, filtered := range []bool{true, false} {
+			spec := grouped
+			if !filtered {
+				spec.Where = nil
+			}
+			t.Run(fmt.Sprintf("filtered=%t", filtered), func(t *testing.T) {
+				measureRelationAggregateCapacity(t, f, link.ID, spec, rowCount, fanout)
+			})
+		}
+		return
+	}
 	for _, workload := range []struct {
 		name string
 		spec c.QuerySpec
@@ -131,6 +143,74 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 			result := f.query(workload.spec, 200)
 			if len(result.Data)+len(result.Rows)+len(result.AggregateRows) != workload.want {
 				t.Fatalf("unexpected result size for %s", workload.name)
+			}
+		})
+	}
+}
+
+func measureRelationAggregateCapacity(t *testing.T, f *mappedIntegrationFixture, linkID string, spec c.QuerySpec, rowCount, fanout int) {
+	t.Helper()
+	stats := func() (fetches uint64) {
+		t.Helper()
+		err := f.engine.DB().QueryRowContext(f.ctx, `SELECT COALESCE(SUM(COUNT_FETCH),0)
+FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME IN (?,?)`,
+			linkTableName(linkID), tableName(spec.From.SchemaID)).Scan(&fetches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	before := stats()
+	defer func() {
+		after := stats()
+		if after == before {
+			t.Log("aggregate table fetch counters unavailable")
+		} else {
+			t.Logf("aggregate table fetches=%d", after-before)
+		}
+	}()
+	wantGroups, roots := 32, rowCount
+	if spec.Where != nil {
+		wantGroups, roots = 1, (rowCount+31)/32
+	}
+	wantTotal := roots * fanout
+	run := func() int {
+		response := f.request("POST", "/data/query", spec, false)
+		if response.Code == 504 {
+			requireBudgetError(t, response, 504, "request_timeout")
+			return response.Code
+		}
+		if response.Code != 200 {
+			t.Fatalf("aggregate HTTP %d: %s", response.Code, response.Body)
+		}
+		var result c.QueryResult
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.AggregateRows) != wantGroups {
+			t.Fatalf("unexpected groups: %d, %v", len(result.AggregateRows), err)
+		}
+		total := 0
+		for _, group := range result.AggregateRows {
+			var count string
+			if err := json.Unmarshal(group.Values["mEdges"], &count); err != nil {
+				t.Fatal(err)
+			}
+			n, err := strconv.Atoi(count)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += n
+		}
+		if total != wantTotal {
+			t.Fatalf("aggregate count got %d, want %d", total, wantTotal)
+		}
+		return response.Code
+	}
+	started := time.Now()
+	status := run()
+	t.Logf("probe HTTP %d: %s", status, time.Since(started))
+	if status == 200 {
+		measureDataCapacity(t, 3, 30, func() {
+			if run() != 200 {
+				t.Fatal("aggregate timed out during sampling")
 			}
 		})
 	}

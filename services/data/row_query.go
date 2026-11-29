@@ -478,7 +478,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 				continue
 			}
 			edgeIndex, targetIndex := "", ""
-			if binding.Mode == "managed" && len(plan.edges) > 1 && q.Aggregate == nil {
+			if binding.Mode == "managed" && (len(plan.edges) > 1 && q.Aggregate == nil || len(plan.edges) == 1 && q.Aggregate != nil) {
 				// Follow the bound endpoint through the tenant-prefixed indexes.
 				// A covering edge scan can otherwise be chosen for every root.
 				index := "edge_pair"
@@ -550,7 +550,11 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			columns = append(columns, expression)
 		}
 		compiled.Fields = append(groupFields, fields...)
-		statement := rowQuerySelect(plan.driver) + strings.Join(columns, ",") + " FROM " + from + " WHERE " + strings.Join(conditions, " AND ")
+		prefix := rowQuerySelect(plan.driver)
+		if plan.driver == "mysql" && len(plan.edges) == 1 && plan.edges[0].current.Definition.Link.StorageBinding.Mode == "managed" && plan.edges[0].join.Type != "left" {
+			prefix = "SELECT /*+ MAX_EXECUTION_TIME(10000) JOIN_FIXED_ORDER() */ "
+		}
+		statement := prefix + strings.Join(columns, ",") + " FROM " + from + " WHERE " + strings.Join(conditions, " AND ")
 		if len(groupColumns) > 0 {
 			statement += " GROUP BY " + strings.Join(groupColumns, ",")
 			order := make([]string, len(groupColumns))
