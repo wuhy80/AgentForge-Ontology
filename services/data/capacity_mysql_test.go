@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +28,13 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 		t.Fatal("MYSQL_TEST_DSN must point to an isolated database")
 	}
 	f, schema := newAggregateFixture(t)
+	if os.Getenv("ONTOLOGY_TEST_CAPACITY_REPLICAS") == "2" {
+		handlers := [2]http.Handler{f.app, NewHandler(f.config)}
+		var sequence atomic.Uint64
+		f.app = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers[sequence.Add(1)%2].ServeHTTP(w, r)
+		})
+	}
 	const warmup, samples = 10, 100
 	rowCount := 1000
 	if raw := os.Getenv("ONTOLOGY_TEST_CAPACITY_ROWS"); raw != "" {
@@ -198,8 +207,8 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 				spec.Where = nil
 			}
 			t.Run(fmt.Sprintf("filtered=%t", filtered), func(t *testing.T) {
-				if os.Getenv("ONTOLOGY_TEST_CAPACITY_MIXED") == "1" {
-					stop := mixCapacityWrites(t, f, schema, ordered)
+				if mixed := os.Getenv("ONTOLOGY_TEST_CAPACITY_MIXED"); mixed == "1" || mixed == "api" {
+					stop := mixCapacityWrites(t, f, schema, ordered, mixed == "api")
 					defer stop()
 				}
 				measureRelationAggregateCapacity(t, f, link.ID, spec, counts, targets)
@@ -238,12 +247,12 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	}
 }
 
-func mixCapacityWrites(t *testing.T, f *mappedIntegrationFixture, schema c.Definition, ids []string) func() {
+func mixCapacityWrites(t *testing.T, f *mappedIntegrationFixture, schema c.Definition, ids []string, publicAPI bool) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(f.ctx)
 	type outcome struct {
-		count int
-		err   error
+		count, throttled int
+		err              error
 	}
 	done := make(chan outcome, 1)
 	go func() {
@@ -258,7 +267,25 @@ func mixCapacityWrites(t *testing.T, f *mappedIntegrationFixture, schema c.Defin
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_, err := f.engine.DB().ExecContext(ctx, statement, f.tenant, ids[result.count%len(ids)])
+				var err error
+				if publicAPI {
+					response := f.request("POST", "/data/schemas/"+schema.ID+"/instances", c.WriteRequest{
+						IdempotencyKey: c.NewID(),
+						Values:         map[string]json.RawMessage{schema.Schema.Properties[0].ID: raw("isolated-write"), schema.Schema.Properties[3].ID: raw("allowed")},
+					}, false)
+					if response.Code == http.StatusTooManyRequests {
+						var failure c.Error
+						if json.Unmarshal(response.Body.Bytes(), &failure) == nil && failure.Code == "data_busy" {
+							result.throttled++
+							continue
+						}
+					}
+					if response.Code != 201 {
+						err = fmt.Errorf("capacity create returned HTTP %d: %s", response.Code, response.Body)
+					}
+				} else {
+					_, err = f.engine.DB().ExecContext(ctx, statement, f.tenant, ids[result.count%len(ids)])
+				}
 				if err != nil {
 					if ctx.Err() == nil {
 						result.err = err
@@ -275,7 +302,7 @@ func mixCapacityWrites(t *testing.T, f *mappedIntegrationFixture, schema c.Defin
 		if result.err != nil || result.count == 0 {
 			t.Errorf("mixed workload writes=%d err=%v", result.count, result.err)
 		}
-		t.Logf("mixed workload successful SQL updates=%d", result.count)
+		t.Logf("mixed workload successful writes=%d throttled=%d public_api=%t", result.count, result.throttled, publicAPI)
 	}
 }
 
