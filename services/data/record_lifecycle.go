@@ -102,6 +102,16 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		payload, err := json.Marshal(c.RecordTransitionEvent{
+			RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
+			runID, p.TenantID, schemaID, recordID, "record.lifecycle.transitioned", string(payload)); err != nil {
+			return err
+		}
 		_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
 		return err
 	})

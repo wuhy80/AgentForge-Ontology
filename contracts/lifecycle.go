@@ -37,6 +37,16 @@ type LifecycleTransition struct {
 	To   string `json:"to"`
 }
 
+// RecordTransitionEvent is stored with the transition, without record values,
+// free-form notes or session credentials.
+type RecordTransitionEvent struct {
+	RunID        string `json:"runId"`
+	TransitionID string `json:"transitionId"`
+	FromStageID  string `json:"fromStageId"`
+	ToStageID    string `json:"toStageId"`
+	ActorID      string `json:"actorId"`
+}
+
 // RecordLifecycle is the authorized view of one managed record's current stage,
 // the transitions the current account may run now, and its transition history.
 type RecordLifecycle struct {

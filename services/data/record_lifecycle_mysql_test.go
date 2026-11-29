@@ -3,6 +3,7 @@ package data
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -115,6 +116,18 @@ func TestMySQLRecordLifecycleTransitions(t *testing.T) {
 		t.Fatalf("transition did not commit one run: %+v", view)
 	}
 	run := view.History[0]
+	var eventCount int
+	var payload string
+	if err := f.engine.DB().QueryRow(`SELECT COUNT(*),COALESCE(MAX(payload),'') FROM af_data_outbox
+ WHERE tenant_id=? AND schema_id=? AND entity_id=? AND event_type='record.lifecycle.transitioned'`,
+		f.p.TenantID, row.SchemaID, row.ID).Scan(&eventCount, &payload); err != nil || eventCount != 1 {
+		t.Fatalf("expected one event for concurrent move: %d, %v", eventCount, err)
+	}
+	var event c.RecordTransitionEvent
+	wantEvent := c.RecordTransitionEvent{RunID: run.ID, TransitionID: lifecycleSubmitMove, FromStageID: lifecycleDraftStage, ToStageID: lifecycleReviewStage, ActorID: actor}
+	if err := json.Unmarshal([]byte(payload), &event); err != nil || event != wantEvent || strings.Contains(payload, "review") {
+		t.Fatalf("unexpected transition event: %+v, %v", event, err)
+	}
 	var revokedNotices int
 	if err := f.engine.DB().QueryRow("SELECT COUNT(*) FROM af_data_record_notices WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, revokedFollower, run.ID).Scan(&revokedNotices); err != nil || revokedNotices != 0 {
 		t.Fatalf("revoked follower received a notice: %d, %v", revokedNotices, err)
@@ -232,6 +245,28 @@ func TestMySQLRecordLifecycleNotifiesConfiguredStageAccount(t *testing.T) {
 		f.p.TenantID, account, view.History[0].ID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("expected one notice for configured account: count=%d err=%v", count, err)
 	}
+}
+
+func TestMySQLRecordLifecycleOutboxFailureRollsBackTransition(t *testing.T) {
+	f := lifecycleFixture(t)
+	row := f.create("LIFECYCLE-OUTBOX-FAILURE")
+	trigger := "lifecycle_outbox_" + strings.ReplaceAll(c.NewID(), "-", "")
+	if _, err := f.engine.DB().Exec("CREATE TRIGGER " + trigger + " BEFORE INSERT ON af_data_outbox FOR EACH ROW " +
+		"BEGIN IF NEW.entity_id='" + row.ID + "' AND NEW.event_type='record.lifecycle.transitioned' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture event failure'; END IF; END"); err != nil {
+		t.Fatal(err)
+	}
+	defer f.engine.DB().Exec("DROP TRIGGER IF EXISTS " + trigger)
+	path := "/instances/" + row.ID + "/lifecycle/transitions"
+	body := lifecycleTransitionBody(lifecycleSubmitMove, "")
+	f.call("POST", path, body, "", 500)
+	view := f.lifecycle(row.ID, 200)
+	if view.StageID != lifecycleDraftStage || len(view.History) != 0 {
+		t.Fatalf("event failure left a partial transition: %+v", view)
+	}
+	if _, err := f.engine.DB().Exec("DROP TRIGGER " + trigger); err != nil {
+		t.Fatal(err)
+	}
+	f.call("POST", path, body, "", 204)
 }
 
 func TestMySQLRecordLifecycleNoticeFailurePreservesTransition(t *testing.T) {
