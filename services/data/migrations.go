@@ -72,4 +72,11 @@ next_chunk int NOT NULL DEFAULT 0, total_chunks int NOT NULL, revision int NOT N
 retry_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
 expires_at datetime(6) NOT NULL,
 PRIMARY KEY(tenant_id,subject_id,id), KEY worker_queue(status,retry_at,id), KEY expiration(status,expires_at)) ENGINE=InnoDB`},
+	{ID: "028_data_lifecycle_computations", SQL: `CREATE TABLE af_data_lifecycle_computations (
+id char(36) NOT NULL PRIMARY KEY, fingerprint char(64) NOT NULL,
+expires_at datetime(6) NOT NULL, retry_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+status varchar(16) NOT NULL, invocation_id char(36) NOT NULL DEFAULT '',
+failure_code varchar(64) NOT NULL DEFAULT '',
+revision int NOT NULL DEFAULT 0, retry_generation int NOT NULL DEFAULT 0, KEY lifecycle_compute_queue(status,retry_at,id),
+FOREIGN KEY(id) REFERENCES af_data_outbox(id) ON DELETE CASCADE) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

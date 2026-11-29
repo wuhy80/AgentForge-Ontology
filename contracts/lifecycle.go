@@ -1,5 +1,7 @@
 package contracts
 
+import "time"
+
 // Record lifecycle definitions travel with the current Schema definition. Stage
 // and transition IDs are stable; names are display text only. Data keeps the
 // per-record stage and its history so a publication never rewrites history.
@@ -49,6 +51,22 @@ type RecordTransitionEvent struct {
 	ActorID           string `json:"actorId"`
 }
 
+// LifecycleComputeDelivery is the private Data-to-Execution task admission message.
+type LifecycleComputeDelivery struct {
+	Event              RecordTransitionEvent `json:"event"`
+	SchemaID           string                `json:"schemaId"`
+	SessionFingerprint string                `json:"sessionFingerprint"`
+	ExpiresAt          time.Time             `json:"expiresAt"`
+	Retry              int                   `json:"retry,omitempty"`
+}
+
+type LifecycleComputeStatus struct {
+	Status       string `json:"status"`
+	InvocationID string `json:"invocationId,omitempty"`
+	FailureCode  string `json:"failureCode,omitempty"`
+	RetryAllowed bool   `json:"retryAllowed,omitempty"`
+}
+
 // RecordLifecycle is the authorized view of one managed record's current stage,
 // the transitions the current account may run now, and its transition history.
 type RecordLifecycle struct {
@@ -66,14 +84,15 @@ type RecordLifecycle struct {
 // LifecycleRun is one committed transition. Name and note are display text; the
 // IDs remain authoritative even after the definition changes.
 type LifecycleRun struct {
-	ID                       string `json:"id"`
-	TransitionID             string `json:"transitionId"`
-	Name                     string `json:"name,omitempty"`
-	From                     string `json:"from"`
-	To                       string `json:"to"`
-	Note                     string `json:"note,omitempty"`
-	At                       string `json:"at"`
-	NotificationFailed       bool   `json:"notificationFailed,omitempty"`
-	NotificationFailureCode  string `json:"notificationFailureCode,omitempty"`
-	NotificationRetryAllowed bool   `json:"notificationRetryAllowed,omitempty"`
+	Compute                  *LifecycleComputeStatus `json:"compute,omitempty"`
+	ID                       string                  `json:"id"`
+	TransitionID             string                  `json:"transitionId"`
+	Name                     string                  `json:"name,omitempty"`
+	From                     string                  `json:"from"`
+	To                       string                  `json:"to"`
+	Note                     string                  `json:"note,omitempty"`
+	At                       string                  `json:"at"`
+	NotificationFailed       bool                    `json:"notificationFailed,omitempty"`
+	NotificationFailureCode  string                  `json:"notificationFailureCode,omitempty"`
+	NotificationRetryAllowed bool                    `json:"notificationRetryAllowed,omitempty"`
 }

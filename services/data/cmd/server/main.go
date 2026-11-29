@@ -68,6 +68,8 @@ func run() error {
 		defer cancel()
 		return data.InitializeMappedWrites(initializeCtx, config, *mappedTenant, *mappedSchema)
 	}
+	config.WorkerContext = ctx
+	config.ExecutionURL = os.Getenv("ONTOLOGY_EXECUTION_URL")
 	app := data.NewHandler(config)
 	addr := os.Getenv("ONTOLOGY_LISTEN")
 	if addr == "" {

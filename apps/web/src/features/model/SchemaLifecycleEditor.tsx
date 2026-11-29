@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react'
-import type { Schema, SchemaLifecycle } from '../../lib/types'
+import type { DefinitionRecord, Schema, SchemaLifecycle } from '../../lib/types'
 import { MAX_LIFECYCLE_NAME, MAX_LIFECYCLE_STAGES, MAX_LIFECYCLE_TRANSITIONS } from './model-helpers'
 
 const newID = () => crypto.randomUUID()
@@ -10,12 +10,18 @@ const newID = () => crypto.randomUUID()
  * record's current stage or its history. Records are never moved automatically:
  * removing a declared stage makes Data report that stage as unknown instead.
  */
-export function SchemaLifecycleEditor({ schema, disabled, onChange }: {
+export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = [] }: {
   schema: Schema
   disabled: boolean
   onChange: (schema: Schema) => void
+  functions?: DefinitionRecord[]
 }) {
   const lifecycle = schema.lifecycle
+  const computeFunctions = functions.filter(({ definition }) => {
+    const fn = definition.function
+    return fn?.runtime && fn.sideEffects === 'none' && !fn.input?.length && !fn.recordRead &&
+      !fn.dataWrite?.length && !fn.artifactRef && !fn.functionId
+  })
   if (schema.storageBinding) return <p className="model-inline-empty">外部映射模型的阶段由来源系统维护，暂不支持在此声明记录流程。</p>
   if (!lifecycle) return <>
     <div className="model-section-heading">
@@ -71,6 +77,15 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange }: {
         title={referenced.has(stage.id) ? '该阶段仍有流转引用，请先删除相关流转' : stage.id === lifecycle.initialStageId ? '初始阶段不能删除，请先切换初始阶段' : undefined}
         onClick={() => removeStage(index)}><Trash2 size={16} /></button>
     </div>
+      <label className="field">进入阶段后计算
+        <select aria-label={`阶段${index + 1}计算函数`} value={stage.computeFunctionId ?? ''} disabled={disabled}
+          onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined })}>
+          <option value="">不执行计算</option>
+          {stage.computeFunctionId && !computeFunctions.some(({ definition }) => definition.id === stage.computeFunctionId) &&
+            <option value={stage.computeFunctionId}>当前函数不可选</option>}
+          {computeFunctions.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
+        </select>
+      </label>
       <details>
         <summary>阶段{index + 1}通知账号</summary>
         {(stage.notifyAccountIds ?? []).map((id, position) => <div className="model-inline-actions" key={position}>

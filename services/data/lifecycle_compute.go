@@ -1,0 +1,180 @@
+package data
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+)
+
+func computeFingerprint(r *http.Request) string {
+	check, err := platform.SessionRequest(r)
+	if err != nil || check.Token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(check.Token))
+	return hex.EncodeToString(sum[:])
+}
+
+func saveLifecycleCompute(ctx context.Context, tx *sql.Tx, r *http.Request, id string) error {
+	fingerprint := computeFingerprint(r)
+	status, code := "pending", ""
+	if fingerprint == "" {
+		status, code = "failed", "browser_session_required"
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_lifecycle_computations
+		(id,fingerprint,expires_at,status,failure_code) VALUES (?,?,UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,?,?)`,
+		id, fingerprint, status, code)
+	return err
+}
+
+func (h *handler) deliverLifecycleComputations(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		runCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+		err := h.deliverLifecycleComputation(runCtx)
+		stop()
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
+			log.Printf("lifecycle computation delivery failed: %T", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
+	db := h.cfg.Engine.DB()
+	var delivery c.LifecycleComputeDelivery
+	var id, tenant, payload, invocationID string
+	var revision int
+	err := db.QueryRowContext(ctx, `SELECT q.id,o.tenant_id,o.schema_id,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
+		FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON o.id=q.id
+		WHERE q.status IN ('pending','queued','running') AND q.retry_at<=UTC_TIMESTAMP(6)
+		ORDER BY q.retry_at,q.id LIMIT 1`).Scan(&id, &tenant, &delivery.SchemaID, &payload, &delivery.SessionFingerprint,
+		&delivery.ExpiresAt, &revision, &invocationID, &delivery.Retry)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(payload), &delivery.Event); err != nil {
+		return err
+	}
+	result, err := h.sendLifecycleComputation(ctx, tenant, delivery)
+	if err != nil {
+		if time.Now().After(delivery.ExpiresAt.Add(time.Hour)) {
+			result.Status, result.FailureCode = "failed", "delivery_expired"
+		} else {
+			_, updateErr := db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations
+				SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 SECOND WHERE id=? AND revision=?`, id, revision)
+			return updateErr
+		}
+	}
+	if result.InvocationID == "" {
+		result.InvocationID = invocationID
+	}
+	_, err = db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations SET status=?,invocation_id=?,failure_code=?,
+		fingerprint=IF(?='succeeded','',fingerprint),
+		retry_at=UTC_TIMESTAMP(6)+INTERVAL 3 SECOND,revision=revision+1 WHERE id=? AND revision=?`,
+		result.Status, result.InvocationID, result.FailureCode, result.Status, id, revision)
+	return err
+}
+
+func (h *handler) sendLifecycleComputation(ctx context.Context, tenant string, delivery c.LifecycleComputeDelivery) (c.LifecycleComputeStatus, error) {
+	var result c.LifecycleComputeStatus
+	body, err := json.Marshal(delivery)
+	if err != nil {
+		return result, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(h.cfg.ExecutionURL, "/")+"/internal/lifecycle-computations", bytes.NewReader(body))
+	if err != nil {
+		return result, err
+	}
+	req.Header.Set("Authorization", "Bearer "+h.cfg.ServiceToken)
+	req.Header.Set("X-Tenant-ID", tenant)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return result, err
+	}
+	defer resp.Body.Close()
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4096))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if err := decoder.Decode(&result); err != nil {
+			return result, err
+		}
+		switch result.Status {
+		case "queued", "running", "succeeded", "failed", "timed_out", "canceled", "interrupted":
+			if result.InvocationID == delivery.Event.RunID {
+				return result, nil
+			}
+		}
+	case 401, 403, 404, 409, 422:
+		var failure c.Error
+		if decoder.Decode(&failure) == nil && failure.Code != "" && failure.Code != "unauthorized" && len(failure.Code) <= 64 {
+			return c.LifecycleComputeStatus{Status: "failed", FailureCode: failure.Code}, nil
+		}
+	}
+	return result, errors.New("lifecycle computation response unavailable")
+}
+
+func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) {
+	p, err := h.principal(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	schema, record, run := r.PathValue("schemaId"), r.PathValue("entityId"), r.PathValue("runId")
+	if !uuidPattern.MatchString(schema) || !uuidPattern.MatchString(record) || !uuidPattern.MatchString(run) {
+		writeError(w, problem(404, "not_found", "流转记录不可访问"))
+		return
+	}
+	fingerprint := computeFingerprint(r)
+	if fingerprint == "" {
+		writeError(w, problem(403, "browser_session_required", "请使用工作台会话重试阶段计算"))
+		return
+	}
+	user, _ := platform.SessionUser(r)
+	administrator := user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject
+	err = h.withLifecycleTarget(r.Context(), p, schema, record, true, func(tx *sql.Tx, _ c.Decision, _ c.Definition, _ *c.SchemaLifecycle) error {
+		result, err := tx.ExecContext(r.Context(), `UPDATE af_data_lifecycle_computations q
+			JOIN af_data_outbox o ON q.id=o.id
+			SET q.status='pending',q.failure_code='',q.fingerprint=IF(JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.actorId'))=?, ?, q.fingerprint),
+			q.expires_at=UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,q.retry_at=UTC_TIMESTAMP(6),q.revision=q.revision+1,
+			q.retry_generation=q.retry_generation+IF(q.invocation_id='',0,1)
+			WHERE q.id=? AND o.tenant_id=? AND o.schema_id=? AND o.entity_id=? AND q.status IN ('failed','timed_out','canceled','interrupted')
+			AND o.created_at>UTC_TIMESTAMP(6)-INTERVAL 29 DAY
+			AND (JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.actorId'))=? OR (? AND q.fingerprint<>''))`,
+			p.Subject, fingerprint, run, p.TenantID, schema, record, p.Subject, administrator)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n == 0 {
+			return problem(409, "compute_retry_unavailable", "此阶段计算暂不可重试")
+		}
+		return err
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

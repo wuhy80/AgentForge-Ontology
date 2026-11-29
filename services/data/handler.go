@@ -20,6 +20,8 @@ import (
 )
 
 type Config struct {
+	WorkerContext       context.Context
+	ExecutionURL        string
 	Engine              *storage.Engine
 	Authorizer          platform.Authorizer
 	SessionChecker      platform.SessionChecker
@@ -60,6 +62,9 @@ func NewHandler(cfg Config) http.Handler {
 	h := &handler{cfg: cfg, client: cfg.HTTPClient}
 	if h.client == nil {
 		h.client = &http.Client{Timeout: 10 * time.Second}
+	}
+	if cfg.WorkerContext != nil && cfg.ExecutionURL != "" && len(cfg.ServiceToken) >= 32 {
+		go h.deliverLifecycleComputations(cfg.WorkerContext)
 	}
 	mux := http.NewServeMux()
 	h.registerSources(mux)
@@ -110,6 +115,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/lifecycle", h.recordLifecycle)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/transitions", h.recordLifecycle)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/runs/{runId}/retry-notification", h.retryLifecycleNotice)
+	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/runs/{runId}/retry-compute", h.retryLifecycleCompute)
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		mux.HandleFunc(method+" /data/schemas/{schemaId}/instances/{entityId}/follow", h.recordFollow)
 	}

@@ -16,8 +16,9 @@ import (
 )
 
 type jobAdmission struct {
-	SessionFingerprint string    `json:"sessionFingerprint"`
-	ExpiresAt          time.Time `json:"expiresAt"`
+	Lifecycle          *lifecycleJob `json:"lifecycle,omitempty"`
+	SessionFingerprint string        `json:"sessionFingerprint"`
+	ExpiresAt          time.Time     `json:"expiresAt"`
 }
 
 func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Principal, key, hash string, initial plan, input map[string]json.RawMessage) error {
@@ -74,6 +75,12 @@ func (h *handler) jobPrincipal(ctx context.Context, record Record) (c.Principal,
 }
 
 func (h *handler) jobPlan(ctx context.Context, p c.Principal, record Record) error {
+	if record.Job.Lifecycle != nil {
+		binding := record.Job.Lifecycle
+		if err := h.checkLifecycleBinding(ctx, p, record.Root.ID, *binding); err != nil {
+			return err
+		}
+	}
 	current, err := h.plan(ctx, p, record.Root.ID)
 	if err != nil {
 		return err

@@ -1,0 +1,199 @@
+package execution
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+)
+
+type lifecycleJob struct {
+	SchemaID string `json:"schemaId"`
+	StageID  string `json:"stageId"`
+	Retry    int    `json:"retry,omitempty"`
+}
+
+func (h *handler) lifecycleCompute(w http.ResponseWriter, r *http.Request) {
+	token := h.cfg.ServiceToken
+	if len(token) < 32 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+		writeProblem(w, problem(401, "unauthorized", "内部服务凭据无效"))
+		return
+	}
+	var delivery c.LifecycleComputeDelivery
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	tenant := r.Header.Get("X-Tenant-ID")
+	if err := json.NewDecoder(r.Body).Decode(&delivery); err != nil || !validID(tenant) ||
+		!validID(delivery.Event.ActorID) || !validID(delivery.Event.RunID) || !validID(delivery.SchemaID) ||
+		!validID(delivery.Event.ToStageID) ||
+		!validID(delivery.Event.ComputeFunctionID) || !draftETagPattern.MatchString(delivery.SessionFingerprint) ||
+		delivery.Retry < 0 || delivery.ExpiresAt.After(time.Now().Add(16*time.Minute)) {
+		writeProblem(w, problem(422, "invalid_lifecycle_delivery", "流转任务投递参数无效"))
+		return
+	}
+	record, err := h.admitLifecycleCompute(r.Context(), tenant, delivery)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	status := c.LifecycleComputeStatus{InvocationID: record.Invocation.ID, Status: record.Invocation.Status}
+	if record.Invocation.Error != nil {
+		status.FailureCode = record.Invocation.Error.Code
+	}
+	writeJSON(w, 200, status)
+}
+
+func (h *handler) admitLifecycleCompute(ctx context.Context, tenant string, delivery c.LifecycleComputeDelivery) (Record, error) {
+	if h.jobs == nil {
+		return Record{}, problem(503, "async_unavailable", "持久任务尚未配置")
+	}
+	event := delivery.Event
+	key := "lifecycle/" + event.RunID
+	previous, err := h.cfg.Store.FindKey(ctx, tenant, event.ActorID, key)
+	if err == nil {
+		if !matchesLifecycleDelivery(previous, delivery) {
+			return Record{}, problem(409, "job_key_conflict", "流转任务标识冲突")
+		}
+		if delivery.Retry <= previous.Job.Lifecycle.Retry || previous.Invocation.Status == "succeeded" ||
+			previous.Invocation.Status == "queued" || previous.Invocation.Status == "running" {
+			return previous, nil
+		}
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Record{}, err
+	}
+	if errors.Is(err, sql.ErrNoRows) && delivery.Retry > 0 {
+		return Record{}, problem(409, "job_history_expired", "阶段计算记录已超过保留期限")
+	}
+	now := time.Now().UTC()
+	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry}
+	record := Record{TenantID: tenant, SubjectID: event.ActorID, RequestKey: key, RequestHash: digest(event),
+		DeadlineAt: now, Input: map[string]json.RawMessage{},
+		Job: &jobAdmission{SessionFingerprint: delivery.SessionFingerprint, ExpiresAt: delivery.ExpiresAt, Lifecycle: &binding}}
+	if !now.Before(delivery.ExpiresAt) {
+		return Record{}, problem(409, "job_expired", "流转任务授权已过期")
+	}
+	p, err := h.jobPrincipal(ctx, record)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := h.checkLifecycleBinding(ctx, p, event.ComputeFunctionID, binding); err != nil {
+		return Record{}, err
+	}
+	current, err := h.plan(ctx, p, event.ComputeFunctionID)
+	if err != nil {
+		return Record{}, err
+	}
+	if current.root.Kind != c.KindFunction || !pureJobCallable(current.root) || len(current.root.Function.Input) != 0 {
+		return Record{}, problem(422, "invalid_lifecycle_function", "阶段计算需要无参数纯计算函数")
+	}
+	record.Root, record.Implementation = current.root, current.implementation
+	record.Invocation = c.Invocation{ID: event.RunID, DefinitionID: current.root.ID, DefinitionName: current.root.Name,
+		Kind: c.KindFunction, Status: "queued", CreatedAt: now.Format(jobTimeLayout), Mode: c.InvocationModeCurrent,
+		CodeDigest: sourceDigest(current.root.Function.Runtime.Source)}
+	if previous.Job != nil {
+		store, ok := h.jobs.(interface {
+			retryLifecycleJob(context.Context, Record) error
+		})
+		if !ok {
+			return Record{}, problem(503, "async_unavailable", "持久任务尚未配置")
+		}
+		record.Invocation.CreatedAt = previous.Invocation.CreatedAt
+		if err := store.retryLifecycleJob(ctx, record); err != nil {
+			return Record{}, err
+		}
+		return h.cfg.Store.FindKey(ctx, tenant, event.ActorID, key)
+	}
+	claimed, err := h.jobs.admitJob(ctx, record)
+	if err != nil {
+		return Record{}, err
+	}
+	if !claimed {
+		previous, err := h.cfg.Store.FindKey(ctx, tenant, event.ActorID, key)
+		if err == nil && !matchesLifecycleDelivery(previous, delivery) {
+			return Record{}, problem(409, "job_key_conflict", "流转任务标识冲突")
+		}
+		return previous, err
+	}
+	return record, nil
+}
+
+func matchesLifecycleDelivery(record Record, delivery c.LifecycleComputeDelivery) bool {
+	return record.Job != nil && record.Job.Lifecycle != nil && record.Invocation.ID == delivery.Event.RunID &&
+		record.RequestHash == digest(delivery.Event) && record.Job.Lifecycle.SchemaID == delivery.SchemaID
+}
+
+func (h *handler) checkLifecycleBinding(ctx context.Context, p c.Principal, functionID string, binding lifecycleJob) error {
+	if h.cfg.Metadata == nil {
+		return problem(503, "metadata_unavailable", "定义服务未配置")
+	}
+	current, err := h.cfg.Metadata.Current(ctx, p.TenantID, binding.SchemaID)
+	if err != nil {
+		return err
+	}
+	d := current.Definition
+	if current.Status == "active" && d.ID == binding.SchemaID && d.TenantID == p.TenantID && d.Schema != nil && d.Schema.Lifecycle != nil {
+		for _, stage := range d.Schema.Lifecycle.Stages {
+			if stage.ID == binding.StageID && stage.ComputeFunctionID == functionID {
+				return nil
+			}
+		}
+	}
+	return problem(409, "lifecycle_binding_changed", "目标阶段的计算配置已变更")
+}
+
+func lifecycleJobGeneration(record Record) int {
+	if record.Job != nil && record.Job.Lifecycle != nil {
+		return record.Job.Lifecycle.Retry
+	}
+	return 0
+}
+
+func (s *SQLStore) retryLifecycleJob(ctx context.Context, record Record) error {
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
+		ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, record.TenantID); err != nil {
+		return err
+	}
+	previous, err := scanRecord(tx.QueryRowContext(ctx, `SELECT record_json FROM af_execution_invocations
+		WHERE tenant_id=? AND subject_id=? AND id=? AND `+retainedJob+` FOR UPDATE`,
+		record.TenantID, record.SubjectID, record.Invocation.ID))
+	if err != nil {
+		return err
+	}
+	switch previous.Invocation.Status {
+	case "failed", "timed_out", "canceled", "interrupted":
+		if lifecycleJobGeneration(previous) >= lifecycleJobGeneration(record) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	var pending int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_execution_invocations
+		WHERE tenant_id=? AND status IN ('queued','job_running')`, record.TenantID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending >= 32 {
+		return problem(429, "job_queue_full", "当前租户待处理任务已满，请稍后重试")
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE af_execution_invocations SET status='queued',job_attempt=0,
+		deadline_at=UTC_TIMESTAMP(6),job_purge_at=NULL,record_json=? WHERE tenant_id=? AND subject_id=? AND id=?`,
+		string(raw), record.TenantID, record.SubjectID, record.Invocation.ID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

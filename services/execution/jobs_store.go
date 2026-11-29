@@ -34,8 +34,9 @@ func (s *SQLStore) hasReadyJob(ctx context.Context) (bool, error) {
 func (s *SQLStore) jobActive(ctx context.Context, record Record) (bool, error) {
 	var active bool
 	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
-		WHERE tenant_id=? AND id=? AND status='job_running' AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6))`,
-		record.TenantID, record.Invocation.ID, record.Invocation.Attempt).Scan(&active)
+		WHERE tenant_id=? AND id=? AND status='job_running' AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)
+		AND COALESCE(JSON_EXTRACT(record_json,'$.job.lifecycle.retry'),0)=?)`,
+		record.TenantID, record.Invocation.ID, record.Invocation.Attempt, lifecycleJobGeneration(record)).Scan(&active)
 	return active, err
 }
 
@@ -124,8 +125,9 @@ func (s *SQLStore) finishJob(ctx context.Context, record Record) (bool, error) {
 	result, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations SET status=?,record_json=?,
 		deadline_at=UTC_TIMESTAMP(6)+INTERVAL ? SECOND,
 		job_purge_at=IF(?='queued',NULL,UTC_TIMESTAMP(6)+INTERVAL 30 DAY)
-		WHERE tenant_id=? AND id=? AND status='job_running' AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)`,
-		record.Invocation.Status, string(raw), delay, record.Invocation.Status, record.TenantID, record.Invocation.ID, record.Invocation.Attempt)
+		WHERE tenant_id=? AND id=? AND status='job_running' AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)
+		AND COALESCE(JSON_EXTRACT(record_json,'$.job.lifecycle.retry'),0)=?`,
+		record.Invocation.Status, string(raw), delay, record.Invocation.Status, record.TenantID, record.Invocation.ID, record.Invocation.Attempt, lifecycleJobGeneration(record))
 	if err != nil {
 		return false, err
 	}

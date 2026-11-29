@@ -52,9 +52,13 @@ function resultFor(query: QuerySpec) {
   }
   return query.rows ? { data: [], fields, rowMode: true, rows: [1, 2].map((index) => ({ id: `row-${index}`, values: values(index), entities: query.rows!.nodes.map((node) => ({ nodeId: node.id, schemaId: node.schemaId, instanceId: node.id === 'n0' ? 'same-root' : `${node.id}-${index}` })) })), hasMore: !query.page.cursor, ...(!query.page.cursor ? { nextCursor: 'row-cursor' } : {}) } : { data: [{ id: 'root', schemaId: query.from.schemaId, values: values(1), etag: 'instance' }], fields, hasMore: false }
 }
-async function fixture(page: Page, relationFilter = false) {
+async function fixture(page: Page, relationFilter = false, recordLifecycle = false) {
   const definitions: DefinitionRecord[] = models.map((model) => ({ etag: model.schemaId, status: 'active', definition: { id: model.schemaId, tenantId, categoryId, groupId: 'group', kind: 'schema', name: model.name, schema: { mode: 'schema_2_db', storageLayout: 'single', properties: model.fields } } }))
   const records = new Map<string, SavedQuery>()
+  if (recordLifecycle) definitions[0].definition.schema!.lifecycle = {
+    initialStageId: 'ready', stages: [{ id: 'ready', name: '待办' }, { id: 'done', name: '完成' }],
+    transitions: [{ id: 'move', name: '完成办理', from: 'ready', to: 'done' }],
+  }
   const state = { queries: [] as QuerySpec[], paths: [] as QueryPathsRequest[], creates: [] as SavedQueryInput[], executes: [] as { parameters: Record<string, unknown>; cursor?: string }[], errors: [] as string[], unexpected: [] as string[], deny: false, denyContext: false }
   page.on('pageerror', (error) => state.errors.push(error.message))
   await page.route('**/api/**', async (route) => {
@@ -120,6 +124,46 @@ async function fixture(page: Page, relationFilter = false) {
   })
   return state
 }
+
+for (const width of [1440, 390]) test(`实例详情在 ${width}px 下查看阶段计算并重试`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const state = await fixture(page, false, true)
+  const base = '**/api/data/schemas/orders/instances/root'
+  let status = 'failed'
+  await page.route(base, (route) => route.fulfill({ json: { id: 'root', schemaId: 'orders', etag: 'instance', values: { amount: '10.00' } } }))
+  await page.route(base + '/lifecycle', (route) => route.fulfill({ json: {
+    stageId: 'done', stages: [{ id: 'ready', name: '待办' }, { id: 'done', name: '完成' }],
+    history: [{ id: 'run', name: '完成办理', from: 'ready', to: 'done', at: '2026-11-29T00:00:00Z',
+      compute: { status, invocationId: 'run', ...(status === 'failed' ? { failureCode: 'python_error', retryAllowed: true } : {}) } }],
+  } }))
+  await page.route(base + '/lifecycle/runs/run/retry-compute', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture')
+    status = 'succeeded'
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/execution/invocations/run', (route) => route.fulfill({ json: { id: 'run', status, output: { result: '完成计算' } } }))
+  await page.goto('/#query')
+  await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+  await page.getByRole('checkbox', { name: '金额', exact: true }).check()
+  await page.getByRole('button', { name: '运行查询', exact: true }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    status = 'failed'
+    await page.getByRole('button', { name: '查看', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '实例详情' })
+    const retry = dialog.getByRole('button', { name: '重试计算' })
+    await retry.focus()
+    await expect(retry).toBeFocused()
+    await expect(dialog.getByText(/阶段计算 失败/)).toBeVisible()
+    await page.keyboard.press('Enter')
+    await dialog.getByRole('button', { name: '查看结果' }).click()
+    await expect(dialog.getByText(/完成计算/)).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+  }
+  isolated(state)
+})
 async function addCustomer(page: Page, left = false) {
   await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
   await page.getByRole('checkbox', { name: '金额', exact: true }).check()

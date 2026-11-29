@@ -265,6 +265,7 @@
 .query-instance-id code { font-size: 11px; overflow-wrap: anywhere; }
 .query-instance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 24px; padding: 8px 0 20px; }
 .query-instance-field { min-width: 0; }
+.query-lifecycle-result { white-space: pre-wrap; overflow-wrap: anywhere; }
 .query-field-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: space-between; margin-bottom: 9px; }
 .query-field-heading > label { font-size: 12px; font-weight: 600; }
 .query-field-tags { display: inline-flex; gap: 4px; flex-wrap: wrap; }

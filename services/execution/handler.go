@@ -88,6 +88,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /execution/invocations/{id}", h.wrap(h.get))
 	mux.HandleFunc("DELETE /execution/invocations/{id}", h.wrap(h.cancelJob))
 	mux.HandleFunc("GET /internal/definitions/{id}/execution-impact", h.definitionExecutionImpact)
+	mux.HandleFunc("POST /internal/lifecycle-computations", h.lifecycleCompute)
 	return mux
 }
 

@@ -6,6 +6,7 @@ import { Dialog } from '../../components/Dialog';
 import { buildWriteValues, errorMessage, initialDrafts, propertyValueText, writeIntentSignature } from './query';
 import type { FieldDrafts } from './query';
 import { useSchemaWrites } from './useSchemaWrites';
+import { RecordLifecyclePanel } from './RecordLifecyclePanel';
 
 type Props = {
   api: ApiClient;
@@ -226,6 +227,8 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
             <div className="query-actions"><button className="button query-danger" type="button" disabled={busy} onClick={() => void remove()}><Trash2 size={16} />确认删除</button>
               <button className="button subtle" type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>保留实例</button></div>
           </div>}
+          {record && !editing && schema.definition.schema?.lifecycle &&
+            <RecordLifecyclePanel key={`${schemaId}/${record.id}`} api={api} schemaId={schemaId} recordId={record.id} />}
           <div className="query-dialog-footer">
             <div>{record && writes.allowed('delete') && !editing && !confirmDelete && <button type="button" className="button subtle query-danger-text" disabled={busy} onClick={() => { setConfirmDelete(true); setSuccess(''); }}><Trash2 size={16} />删除实例</button>}{readOnly && <span className="muted">当前未开放此记录的写入操作</span>}</div>
             <div className="query-actions">

@@ -45,7 +45,7 @@ for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按�
 for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置并随草稿保存`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   await ontologyFixture(page)
-  let saved: { schema?: { lifecycle?: { initialStageId: string; stages: { id: string; name: string; notifyAccountIds?: string[] }[]; transitions?: { name: string; from: string; to: string }[] } } } | undefined
+  let saved: Definition | undefined
   await page.route('**/api/metadata/definitions/draft-only/draft', async (route) => {
     if (route.request().method() !== 'PUT') return route.fallback()
     saved = route.request().postDataJSON()
@@ -60,6 +60,11 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   await expect(page.getByLabel('阶段1名称')).toHaveValue('草稿')
   await page.getByRole('button', { name: '添加阶段' }).click()
   await page.getByLabel('阶段2名称').fill('审核中')
+  const compute = page.getByRole('combobox', { name: '阶段2计算函数' })
+  await compute.focus()
+  await expect(compute).toBeFocused()
+  await expect(compute.getByRole('option', { name: '摘要函数' })).toHaveCount(0)
+  await compute.selectOption('normalize')
   const account = 'f147fbc8-ba4d-455f-a158-b68d533941a3'
   await page.getByText('阶段2通知账号', { exact: true }).click()
   await page.getByRole('button', { name: '添加通知账号' }).click()
@@ -73,6 +78,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
     await expect(page.getByLabel('阶段2名称')).toHaveValue('审核中')
+    await expect(compute).toHaveValue('normalize')
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
   }
@@ -81,6 +87,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   await expect.poll(() => saved?.schema?.lifecycle?.stages?.length).toBe(2)
   const lifecycle = saved!.schema!.lifecycle!
   expect(lifecycle.stages[1].notifyAccountIds).toEqual([account])
+  expect(lifecycle.stages[1].computeFunctionId).toBe('normalize')
   expect(lifecycle.initialStageId).toBe(lifecycle.stages[0].id)
   expect(lifecycle.transitions).toHaveLength(1)
   expect(lifecycle.transitions![0]).toMatchObject({ name: '提交审核', from: lifecycle.stages[0].id, to: lifecycle.stages[1].id })

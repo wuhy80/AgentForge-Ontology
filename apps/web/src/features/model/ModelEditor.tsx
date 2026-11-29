@@ -454,7 +454,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
             </div>})}
           </section>
           <section className="model-editor-panel" {...panelProps('lifecycle')}>
-            <SchemaLifecycleEditor schema={definition.schema} disabled={disabled} onChange={(schema) => update({ schema })} />
+            <SchemaLifecycleEditor schema={definition.schema} disabled={disabled} functions={currentFunctions} onChange={(schema) => update({ schema })} />
           </section>
           <section className="model-editor-panel" {...panelProps('links')}><RelatedDefinitions kind="link" definition={definition} entries={authorizedEntries} currentEntries={currentEntries} categories={categories} /></section>
           <section className="model-editor-panel" {...panelProps('actions')}>

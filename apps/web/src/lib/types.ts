@@ -69,9 +69,28 @@ export interface Schema {
 }
 
 export interface LifecycleStage {
+  computeFunctionId?: string
   notifyAccountIds?: string[]
   id: string
   name: string
+}
+
+export interface RecordLifecycle {
+  stageId: string
+  stageUnknown?: boolean
+  stages: LifecycleStage[]
+  transitions?: LifecycleTransition[]
+  available?: string[]
+  truncated?: boolean
+  history: {
+    id: string
+    name?: string
+    from: string
+    to: string
+    at: string
+    note?: string
+    compute?: { status: string; invocationId?: string; failureCode?: string; retryAllowed?: boolean }
+  }[]
 }
 
 export interface LifecycleTransition {

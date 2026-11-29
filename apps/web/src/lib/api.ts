@@ -7,7 +7,7 @@ import type {
   SchemaLink, LinkInstance, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
-  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact,
+  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact, RecordLifecycle,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -405,6 +405,18 @@ export class ApiClient {
   }
   deleteLinkInstance(linkId: string, id: string, etag: string): Promise<void> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances/${encodeURIComponent(id)}`, { method: 'DELETE', etag })
+  }
+  getRecordLifecycle(schemaId: string, id: string, signal?: AbortSignal): Promise<RecordLifecycle> {
+    return this.request(this.recordLifecyclePath(schemaId, id), { signal })
+  }
+  transitionRecord(schemaId: string, id: string, transitionId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`${this.recordLifecyclePath(schemaId, id)}/transitions`, { method: 'POST', body: { transitionId }, signal })
+  }
+  retryRecordCompute(schemaId: string, id: string, runId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`${this.recordLifecyclePath(schemaId, id)}/runs/${encodeURIComponent(runId)}/retry-compute`, { method: 'POST', signal })
+  }
+  private recordLifecyclePath(schemaId: string, id: string): string {
+    return `/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/lifecycle`
   }
   getInstance(schemaId: string, id: string, signal?: AbortSignal): Promise<Instance> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}`, { signal })

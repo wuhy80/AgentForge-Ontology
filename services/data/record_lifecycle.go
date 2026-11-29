@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
 // record lifecycles keep the current stage and the committed transition history
@@ -66,7 +67,8 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 			} else {
 				view.Available = available
 			}
-			return readLifecycleHistory(ctx, tx, p, schemaID, recordID, l, &view)
+			user, _ := platform.SessionUser(r)
+			return readLifecycleHistory(ctx, tx, p, user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, schemaID, recordID, l, &view)
 		}
 		move, ok := lifecycleTransition(l, input.TransitionID)
 		if !ok {
@@ -118,6 +120,11 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
 			runID, p.TenantID, schemaID, recordID, "record.lifecycle.transitioned", string(payload)); err != nil {
 			return err
+		}
+		if event.ComputeFunctionID != "" {
+			if err := saveLifecycleCompute(ctx, tx, r, runID); err != nil {
+				return err
+			}
 		}
 		_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
 		return err
@@ -341,8 +348,11 @@ func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record 
 	return stageID, at.UTC().Format(time.RFC3339Nano), true, nil
 }
 
-func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
-	rows, err := tx.QueryContext(ctx, "SELECT id,transition_id,from_stage_id,to_stage_id,note,created_at,notification_failed,notification_failure_code,actor FROM af_data_record_lifecycle_runs WHERE "+lifecycleStageScope+" ORDER BY created_at DESC,id DESC LIMIT ?",
+func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, administrator bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,
+		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
+		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
+		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
 		p.TenantID, schema, record, c.MaxLifecycleHistory+1)
 	if err != nil {
 		return err
@@ -352,11 +362,22 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, schema
 		var run c.LifecycleRun
 		var at time.Time
 		var actor string
-		if err := rows.Scan(&run.ID, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.NotificationFailed, &run.NotificationFailureCode, &actor); err != nil {
+		var compute c.LifecycleComputeStatus
+		if err := rows.Scan(&run.ID, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.NotificationFailed, &run.NotificationFailureCode, &actor,
+			&compute.Status, &compute.InvocationID, &compute.FailureCode); err != nil {
 			return err
 		}
 		run.At = at.UTC().Format(time.RFC3339Nano)
 		run.NotificationRetryAllowed = run.NotificationFailed && actor == p.Subject && view.Available != nil
+		if compute.Status != "" {
+			compute.RetryAllowed = (compute.Status == "failed" || compute.Status == "timed_out" || compute.Status == "canceled" ||
+				compute.Status == "interrupted") && time.Since(at) < 29*24*time.Hour &&
+				(actor == p.Subject || administrator && compute.FailureCode != "browser_session_required") && view.Available != nil
+			if actor != p.Subject {
+				compute.InvocationID = ""
+			}
+			run.Compute = &compute
+		}
 		view.History = append(view.History, run)
 	}
 	if err := rows.Err(); err != nil {

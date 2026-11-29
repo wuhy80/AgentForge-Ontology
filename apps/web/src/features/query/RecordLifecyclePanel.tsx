@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ApiClient } from '../../lib/api'
+import type { Invocation, RecordLifecycle } from '../../lib/types'
+import { errorMessage } from './query'
+
+const statusLabel: Record<string, string> = {
+  pending: '等待投递', queued: '等待执行', running: '计算中', succeeded: '已完成',
+  failed: '失败', timed_out: '超时', canceled: '已取消', interrupted: '已中断',
+}
+
+const failureLabel: Record<string, string> = {
+  authorization_or_definition_changed: '会话、权限或定义已变更',
+  unauthenticated: '原操作者会话已失效',
+  forbidden: '原操作者无权调用当前函数',
+  browser_session_required: '需要原操作者通过工作台重试',
+  lifecycle_binding_changed: '目标阶段的计算绑定已变更',
+  delivery_expired: '投递服务长时间不可用',
+  job_expired: '本次任务的授权已过期',
+  job_retry_exhausted: '已达到任务时限或尝试次数',
+  job_history_expired: '任务记录已超过保留期限',
+  invalid_output: '函数输出不符合定义',
+  python_error: 'Python 源码执行失败',
+  runtime_unavailable: '运行器暂不可用',
+}
+
+export function RecordLifecyclePanel({ api, schemaId, recordId }: {
+  api: ApiClient
+  schemaId: string
+  recordId: string
+}) {
+  const [view, setView] = useState<RecordLifecycle>()
+  const [result, setResult] = useState<Invocation>()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  const actions = useRef<AbortController | null>(null)
+  useEffect(() => () => actions.current?.abort(), [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function load() {
+      try {
+        const current = await api.getRecordLifecycle(schemaId, recordId, controller.signal)
+        if (controller.signal.aborted) return
+        setView(current)
+        if (current.history.some(({ compute }) => compute && ['pending', 'queued', 'running'].includes(compute.status))) {
+          timer = setTimeout(() => void load(), 4000)
+        }
+      } catch (reason) {
+        if (!controller.signal.aborted) {
+          setView(undefined)
+          setResult(undefined)
+          setError(errorMessage(reason))
+        }
+      }
+    }
+    void load()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [api, schemaId, recordId, refresh])
+
+  async function act(operation: (signal: AbortSignal) => Promise<void>) {
+    if (actions.current) return
+    const controller = new AbortController()
+    actions.current = controller
+    setBusy(true)
+    setError('')
+    try {
+      await operation(controller.signal)
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(errorMessage(reason))
+    } finally {
+      if (!controller.signal.aborted) setBusy(false)
+      actions.current = null
+    }
+  }
+
+  function reload() {
+    setError('')
+    setResult(undefined)
+    setRefresh((value) => value + 1)
+  }
+
+  const stageName = (id: string) => view?.stages.find((stage) => stage.id === id)?.name ?? '未知阶段'
+  return <section aria-label="记录流程">
+    <div className="query-actions">
+      <h3>记录流程</h3>
+      <button type="button" className="button subtle" onClick={reload} disabled={busy}>刷新流程</button>
+    </div>
+    {error && <p role="alert" className="notice notice-error">{error}</p>}
+    {!view && !error && <p role="status" className="muted">正在读取流程…</p>}
+    {view && <>
+      <p>当前阶段 <strong>{stageName(view.stageId)}</strong></p>
+      <div className="query-actions">
+        {view.transitions?.filter(({ id }) => view.available?.includes(id)).map(({ id, name }) =>
+          <button key={id} type="button" className="button" disabled={busy} onClick={() => void act(async (signal) => {
+            await api.transitionRecord(schemaId, recordId, id, signal)
+            if (!signal.aborted) reload()
+          })}>{name}</button>)}
+      </div>
+      <h4>流转历史</h4>
+      {view.history.length === 0 && <p className="muted">暂无流转记录</p>}
+      {view.history.map((run) => <div className="query-instance-field" key={run.id}>
+        <p>{run.name ?? '阶段流转'} · {stageName(run.from)} → {stageName(run.to)}</p>
+        <time className="muted" dateTime={run.at}>{new Date(run.at).toLocaleString()}</time>
+        {run.note && <p>{run.note}</p>}
+        {run.compute && <div>
+          <p role="status">阶段计算 {statusLabel[run.compute.status] ?? run.compute.status}
+            {run.compute.failureCode && <>（{failureLabel[run.compute.failureCode] ?? run.compute.failureCode}）</>}</p>
+          {run.compute.retryAllowed && <button type="button" className="button subtle" disabled={busy} onClick={() => void act(async (signal) => {
+            await api.retryRecordCompute(schemaId, recordId, run.id, signal)
+            if (!signal.aborted) reload()
+          })}>重试计算</button>}
+          {run.compute.status === 'succeeded' && run.compute.invocationId &&
+            <button type="button" className="button subtle" disabled={busy} onClick={() => void act(async (signal) => {
+              setResult(undefined)
+              const invocation = await api.getInvocation(run.compute!.invocationId!, signal)
+              if (!signal.aborted) setResult(invocation)
+            })}>查看结果</button>}
+          {result?.id === run.compute.invocationId && result?.output && <pre className="query-value query-lifecycle-result">{JSON.stringify(result.output, null, 2)}</pre>}
+        </div>}
+      </div>)}
+      {view.truncated && <p className="muted">仅显示最近的流转记录</p>}
+    </>}
+  </section>
+}

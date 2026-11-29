@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,6 +130,11 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 				t.Error(err)
 			}
 			cleanupOntologyTenant(t, me, de, tenantID)
+			for _, table := range []string{"af_data_record_lifecycle_runs", "af_data_record_lifecycles"} {
+				if _, err := de.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenantID); err != nil {
+					t.Error(err)
+				}
+			}
 			for _, table := range []string{"af_identity_user_group_members", "af_identity_user_groups", "af_identity_sessions", "af_identity_audit", "af_identity_users", "af_identity_roles", "af_identity_tenants"} {
 				if _, err := me.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenantID); err != nil {
 					t.Error(err)
@@ -147,7 +153,12 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	metaMux := http.NewServeMux()
 	metaServer := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, true, accounts, metaMux))
 	defer metaServer.Close()
-	dataServer := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, accounts, data.NewHandler(data.Config{Engine: de, Authorizer: accounts, SessionChecker: accounts, MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client()})))
+	execMux := http.NewServeMux()
+	execServer := httptest.NewTLSServer(execMux)
+	defer execServer.Close()
+	dataConfig := data.Config{ExecutionURL: execServer.URL, Engine: de, Authorizer: accounts, SessionChecker: accounts,
+		MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client()}
+	dataServer := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, accounts, data.NewHandler(dataConfig)))
 	defer dataServer.Close()
 	metaMux.Handle("/metadata/auth/", accounts.NewHandler())
 	metaMux.Handle("/metadata/admin/", accounts.NewHandler())
@@ -205,11 +216,24 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	workerContext, stopWorker := context.WithCancel(ctx)
 	defer stopWorker()
-	execConfig := execution.Config{WorkerContext: workerContext, Store: &execution.SQLStore{DB: ee.DB()}, Authorizer: &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, Runner: runner, DataTransactions: &execution.RemoteDataTransactions{URL: dataServer.URL, ServiceToken: serviceToken, Client: dataServer.Client()}}
+	execConfig := execution.Config{WorkerContext: workerContext, ServiceToken: serviceToken, Store: &execution.SQLStore{DB: ee.DB()}, Authorizer: &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, Runner: runner, DataTransactions: &execution.RemoteDataTransactions{URL: dataServer.URL, ServiceToken: serviceToken, Client: dataServer.Client()}}
 	execApp := execution.NewHandler(execConfig)
 	execConfig.WorkerContext = nil
-	execServer := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, checker, execApp))
-	defer execServer.Close()
+	var dropFirstLifecycleReceipt atomic.Bool
+	var pauseLifecycleDelivery atomic.Bool
+	protectedExecution := platform.ProtectSessionRoutes(serviceToken, false, checker, execApp)
+	execMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/lifecycle-computations" && pauseLifecycleDelivery.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/internal/lifecycle-computations" && dropFirstLifecycleReceipt.CompareAndSwap(true, false) {
+			protectedExecution.ServeHTTP(httptest.NewRecorder(), r)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		protectedExecution.ServeHTTP(w, r)
+	})
 	roots.AddCert(execServer.Certificate())
 	var category, group c.Organization
 	admin.request("POST", metaServer.URL+"/metadata/categories", map[string]string{"name": "Python执行验收"}, nil, 201, &category)
@@ -249,6 +273,87 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("POST", metaServer.URL+"/metadata/admin/policy/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
 	}
 	savePolicy(policy.Current.Rules)
+	var lifecycleInvocationID string
+	t.Run("LifecycleCompute", func(t *testing.T) {
+		parent := admin.t
+		admin.t = t
+		defer func() { admin.t = parent }()
+		compute := publish(c.Definition{Kind: c.KindFunction, Name: "阶段计算", Function: &c.Callable{
+			Output: []c.Property{{Name: "结果", DataType: "string", Required: true}}, SideEffects: "none",
+			Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    raise ValueError('fixture')\n"},
+		}})
+		start, end, move := c.NewID(), c.NewID(), c.NewID()
+		schema := publish(c.Definition{Kind: c.KindSchema, Name: "计算流程", Schema: &c.Schema{
+			Mode: "schema_2_db", Properties: []c.Property{{Name: "标题", DataType: "string", Required: true}},
+			Lifecycle: &c.SchemaLifecycle{InitialStageID: start,
+				Stages:      []c.LifecycleStage{{ID: start, Name: "待办"}, {ID: end, Name: "完成", ComputeFunctionID: compute.Definition.ID}},
+				Transitions: []c.LifecycleTransition{{ID: move, Name: "完成办理", From: start, To: end}}},
+		}})
+		var record c.Instance
+		path := dataServer.URL + "/data/schemas/" + schema.Definition.ID + "/instances"
+		admin.request("POST", path, c.WriteRequest{Values: map[string]json.RawMessage{schema.Definition.Schema.Properties[0].ID: raw("验收")},
+			IdempotencyKey: c.NewID()}, nil, 201, &record)
+		path += "/" + record.ID + "/lifecycle"
+		dropFirstLifecycleReceipt.Store(true)
+		admin.request("POST", path+"/transitions", map[string]string{"transitionId": move}, nil, 204, nil)
+		waitFor := func(status string) c.LifecycleRun {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); ; {
+				var view c.RecordLifecycle
+				admin.request("GET", path, nil, nil, 200, &view)
+				if len(view.History) != 1 || view.History[0].Compute == nil {
+					t.Fatalf("missing lifecycle compute: %+v", view)
+				}
+				run := view.History[0]
+				if run.Compute.Status == status {
+					return run
+				}
+				if run.Compute.Status == "failed" || time.Now().After(deadline) {
+					t.Fatalf("lifecycle computation did not reach %s: %+v", status, run.Compute)
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+		}
+		waitFor("pending")
+		dataWorker, stopData := context.WithCancel(ctx)
+		defer stopData()
+		dataConfig.WorkerContext = dataWorker
+		data.NewHandler(dataConfig)
+		failed := waitFor("failed")
+		if !failed.Compute.RetryAllowed || failed.Compute.InvocationID != failed.ID || failed.Compute.FailureCode == "" {
+			t.Fatalf("unexpected lifecycle failure: %+v", failed.Compute)
+		}
+		functionPath := metaServer.URL + "/metadata/definitions/" + compute.Definition.ID
+		compute.Definition.Function.Runtime.Source = "def main(inputs):\n    return {'结果': '已完成'}\n"
+		headers := admin.request("PUT", functionPath+"/draft", compute.Definition, map[string]string{"If-Match": `"` + compute.ETag + `"`}, 200, nil)
+		admin.request("POST", functionPath+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
+		admin.request("POST", path+"/runs/"+failed.ID+"/retry-compute", nil, nil, 204, nil)
+		run := waitFor("succeeded")
+		lifecycleInvocationID = run.ID
+		var result c.Invocation
+		admin.request("GET", execServer.URL+"/execution/invocations/"+run.ID, nil, nil, 200, &result)
+		if run.Compute.InvocationID != run.ID || string(result.Output[compute.Definition.Function.Output[0].ID]) != string(raw("已完成")) {
+			t.Fatalf("unexpected lifecycle result: %+v", result)
+		}
+		var count int
+		if err := ee.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key=?", tenant, "lifecycle/"+run.ID).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("want one task for the event, count=%d err=%v", count, err)
+		}
+		revoked, _ := login(tenant, "admin")
+		revoked.t = t
+		collection := dataServer.URL + "/data/schemas/" + schema.Definition.ID + "/instances"
+		admin.request("POST", collection, c.WriteRequest{Values: map[string]json.RawMessage{schema.Definition.Schema.Properties[0].ID: raw("撤销会话")},
+			IdempotencyKey: c.NewID()}, nil, 201, &record)
+		path = collection + "/" + record.ID + "/lifecycle"
+		pauseLifecycleDelivery.Store(true)
+		revoked.request("POST", path+"/transitions", map[string]string{"transitionId": move}, nil, 204, nil)
+		revoked.request("POST", metaServer.URL+"/metadata/auth/logout", nil, nil, 204, nil)
+		pauseLifecycleDelivery.Store(false)
+		denied := waitFor("failed")
+		if denied.Compute.InvocationID != "" || denied.Compute.FailureCode != "unauthenticated" {
+			t.Fatalf("revoked session admitted a task: %+v", denied.Compute)
+		}
+	})
 	inputID, outputID := fn.Definition.Function.Input[0].ID, fn.Definition.Function.Output[0].ID
 	intent := c.InvocationRequest{DefinitionID: fn.Definition.ID, Input: map[string]json.RawMessage{inputID: raw("Hello知识")}}
 	async := intent
@@ -278,7 +383,17 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	other.request("GET", execServer.URL+jobHeaders.Get("Location"), nil, nil, 404, nil)
 	var jobs c.InvocationPage
 	admin.request("GET", execServer.URL+"/execution/invocations", nil, nil, 200, &jobs)
-	if len(jobs.Data) != 1 || jobs.Data[0].ID != job.ID || jobs.Data[0].Status != "succeeded" {
+	expectedJobs := map[string]bool{job.ID: true}
+	if lifecycleInvocationID != "" {
+		expectedJobs[lifecycleInvocationID] = true
+	}
+	for _, item := range jobs.Data {
+		if !expectedJobs[item.ID] || item.Status != "succeeded" {
+			t.Fatalf("unexpected own job history: %+v", jobs)
+		}
+		delete(expectedJobs, item.ID)
+	}
+	if len(expectedJobs) != 0 {
 		t.Fatalf("unexpected own job history: %+v", jobs)
 	}
 	other.request("GET", execServer.URL+"/execution/invocations", nil, nil, 200, &jobs)
