@@ -401,32 +401,44 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				}
 			}
 		}()
-		function := publish(c.Definition{Kind: c.KindFunction, Name: "Deletion function", Function: &c.Callable{SideEffects: "none"}})
-		path := definitionURL(function.Definition.ID)
-		match := map[string]string{"If-Match": `"` + function.ETag + `"`}
-		admin.request("POST", path+"/disable", nil, match, 200, nil)
-		admin.request("GET", path+"/delete-preview", nil, match, 204, nil)
-		// Model a durable claim arriving after preview from a caller that
-		// captured the old definition before the lifecycle change.
-		record := execution.Record{
-			TenantID: tenant, SubjectID: "fixture", RequestKey: c.NewID(), RequestHash: strings.Repeat("a", 64),
-			Implementation: function.Definition, DeadlineAt: time.Now().UTC().Add(time.Minute),
-			Invocation: c.Invocation{ID: c.NewID(), DefinitionID: c.NewID(), Kind: c.KindAction, Status: "running"},
+		target := publish(c.Definition{Kind: c.KindSchema, Name: "Write deletion target", Schema: &c.Schema{
+			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "Title", DataType: "string"}},
+		}})
+		for _, callable := range []*c.Callable{
+			{SideEffects: "none"},
+			{
+				SideEffects: "dataWrite",
+				DataWrite:   []c.DataWriteCapability{{SchemaID: target.Definition.ID, Operations: []string{"create"}}},
+				Runtime:     &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 10, Source: "def main(inputs,ctx):\n    return {}\n"},
+			},
+		} {
+			function := publish(c.Definition{Kind: c.KindFunction, Name: "Deletion function " + callable.SideEffects, Function: callable})
+			path := definitionURL(function.Definition.ID)
+			match := map[string]string{"If-Match": `"` + function.ETag + `"`}
+			admin.request("POST", path+"/disable", nil, match, 200, nil)
+			admin.request("GET", path+"/delete-preview", nil, match, 204, nil)
+			// Model a durable claim arriving after preview from a caller that
+			// captured the old definition before the lifecycle change.
+			record := execution.Record{
+				TenantID: tenant, SubjectID: "fixture", RequestKey: c.NewID(), RequestHash: strings.Repeat("a", 64),
+				Implementation: function.Definition, DeadlineAt: time.Now().UTC().Add(time.Minute),
+				Invocation: c.Invocation{ID: c.NewID(), DefinitionID: c.NewID(), Kind: c.KindAction, Status: "running"},
+			}
+			if claimed, err := execStore.Claim(ctx, record); err != nil || !claimed {
+				t.Fatal("create isolated in-flight invocation")
+			}
+			var blocker c.Error
+			admin.request("DELETE", path, nil, match, 409, &blocker)
+			if blocker.Code != "definition_execution_in_use" {
+				t.Fatalf("unexpected in-flight deletion blocker: %s", blocker.Code)
+			}
+			record.Invocation.Status = "failed"
+			if finished, err := execStore.Finish(ctx, record); err != nil || !finished {
+				t.Fatal("finalize isolated in-flight invocation")
+			}
+			admin.request("DELETE", path, nil, match, 204, nil)
+			admin.request("POST", path+"/restore", nil, match, 404, nil)
 		}
-		if claimed, err := execStore.Claim(ctx, record); err != nil || !claimed {
-			t.Fatal("create isolated in-flight invocation")
-		}
-		var blocker c.Error
-		admin.request("DELETE", path, nil, match, 409, &blocker)
-		if blocker.Code != "definition_execution_in_use" {
-			t.Fatalf("unexpected in-flight deletion blocker: %s", blocker.Code)
-		}
-		record.Invocation.Status = "failed"
-		if finished, err := execStore.Finish(ctx, record); err != nil || !finished {
-			t.Fatal("finalize isolated in-flight invocation")
-		}
-		admin.request("DELETE", path, nil, match, 204, nil)
-		admin.request("POST", path+"/restore", nil, match, 404, nil)
 	}
 	// Verify managed deletion through both services.
 	{

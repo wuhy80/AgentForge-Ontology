@@ -90,6 +90,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [draftDeleteAvailable, setDraftDeleteAvailable] = useState(false)
   const [disabledEnumDeleteAvailable, setDisabledEnumDeleteAvailable] = useState(false)
   const [disabledCallableDeleteAvailable, setDisabledCallableDeleteAvailable] = useState(false)
+  const [disabledWriteCallableDeleteAvailable, setDisabledWriteCallableDeleteAvailable] = useState(false)
   const [deleteETag, setDeleteETag] = useState<string>()
   const [confirmLifecycle, setConfirmLifecycle] = useState(false)
   const [error, setError] = useState('')
@@ -120,8 +121,11 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     : definition.schema.mode === 'schema_2_db' && managedDeleteAvailable)
   const canDeleteEnum = disabledEnumDeleteAvailable && suspended && record?.definition.kind === 'enum'
   const retainedCallable = record?.definition.action ?? record?.definition.function
-  const canDeleteCallable = disabledCallableDeleteAvailable && suspended && !!retainedCallable &&
-    (!retainedCallable.sideEffects || retainedCallable.sideEffects === 'none') && !retainedCallable.dataWrite?.length
+  const canDeleteCallable = suspended && !!retainedCallable && (
+    retainedCallable.sideEffects === 'dataWrite'
+      ? disabledWriteCallableDeleteAvailable && !!retainedCallable.dataWrite?.length
+      : disabledCallableDeleteAvailable && (!retainedCallable.sideEffects || retainedCallable.sideEffects === 'none') && !retainedCallable.dataWrite?.length
+  )
   const deleteKind = canDeleteManaged ? '模型' : canDeleteEnum ? '枚举' : canDeleteCallable ? kindLabels[definition.kind] : undefined
   const canDeleteDefinition = !!onDeleted && (!!deleteKind || (draftDeleteAvailable && record?.status === 'draft' && !locked))
   const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status)
@@ -163,6 +167,8 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     setManagedDeleteAvailable(false); setMappedDeleteAvailable(false)
     setDraftDeleteAvailable(false)
     setDisabledEnumDeleteAvailable(false)
+    setDisabledCallableDeleteAvailable(false)
+    setDisabledWriteCallableDeleteAvailable(false)
     setLifecycleAvailable(false)
     setLifecyclePreviewAvailable(false)
     setRecordReadAvailable(false)
@@ -175,6 +181,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       setMappedDeleteAvailable(capabilities.disabledMappedSchemaDelete === true)
       setDisabledEnumDeleteAvailable(capabilities.disabledEnumDelete === true)
       setDisabledCallableDeleteAvailable(capabilities.disabledCallableDelete === true)
+      setDisabledWriteCallableDeleteAvailable(capabilities.disabledWriteCallableDelete === true)
       setSchemaMigrations(capabilities.schemaMigrations)
       setLifecycleAvailable(definition.kind === 'enum' ? capabilities.enumLifecycle === true
         : managedSchema ? capabilities.managedSchemaLifecycle === true : mappedSchema ? capabilities.mappedSchemaLifecycle === true : writeCallable ? capabilities.writeCallableLifecycle === true : capabilities.callableLifecycle === 'pure-only')

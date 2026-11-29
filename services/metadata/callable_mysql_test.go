@@ -449,7 +449,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		request("POST", path+"/disable", item.ETag, nil, 503, nil)
 		executionImpact.Store(0)
 		request("POST", path+"/disable", item.ETag, nil, 200, nil)
-		request("GET", path+"/delete-preview", item.ETag, nil, 409, nil)
+		request("GET", path+"/delete-preview", item.ETag, nil, 204, nil)
 		request("GET", path+"/restore-preview", item.ETag, nil, 200, nil)
 		request("POST", path+"/restore", item.ETag, nil, 200, nil)
 		t.Run(string(definition.Kind)+" admission waits for lifecycle row", func(t *testing.T) {
@@ -491,6 +491,18 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		})
+		request("GET", path+"/delete-preview", item.ETag, nil, 204, nil)
+		executionImpact.Store(1)
+		request("DELETE", path, item.ETag, nil, 409, &blocked)
+		if blocked.Code != "definition_execution_in_use" {
+			t.Fatalf("unexpected write deletion blocker: %s", blocked.Code)
+		}
+		executionImpact.Store(3)
+		request("DELETE", path, item.ETag, nil, 503, nil)
+		executionImpact.Store(0)
+		request("DELETE", path, item.ETag, nil, 204, nil)
+		request("DELETE", path, item.ETag, nil, 204, nil)
+		request("POST", path+"/restore", item.ETag, nil, 404, nil)
 	}
 	enum := create(c.Definition{Kind: c.KindEnum, Name: "验收枚举", Enum: &c.Enum{Values: []c.EnumValue{{Code: "in", Label: "有效"}}}})
 	publish(enum, 200)

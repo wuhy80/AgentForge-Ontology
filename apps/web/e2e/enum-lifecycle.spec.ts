@@ -15,6 +15,7 @@ for (const kind of ['enum', 'link', 'junction', 'foreign_key', 'schema', 'mapped
     for (const property of schema.properties) property.mapping = { dataSourceId: 'source', column: 'name' }
   }
   const callable = record.definition.action ?? record.definition.function
+  const deleteLabel = callable ? (kind === 'write_action' ? '动作' : '函数') : '关系'
   if (callable) {
     callable.sideEffects = 'dataWrite'
     callable.dataWrite = [{ schemaId: 'notes', operations: ['create'] }]
@@ -26,7 +27,7 @@ for (const kind of ['enum', 'link', 'junction', 'foreign_key', 'schema', 'mapped
       : { mode: 'managed' }
   }
   await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: {
-    definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active', 'disabled'], enumLifecycle: true, managedLinkLifecycle: true, mappedLinkLifecycle: true, disabledMappedLinkDelete: true, managedSchemaLifecycle: true, mappedSchemaLifecycle: true, disabledMappedSchemaDelete: true, callableLifecyclePreview: true, writeCallableLifecycle: true,
+    definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active', 'disabled'], enumLifecycle: true, managedLinkLifecycle: true, mappedLinkLifecycle: true, disabledMappedLinkDelete: true, managedSchemaLifecycle: true, mappedSchemaLifecycle: true, disabledMappedSchemaDelete: true, callableLifecyclePreview: true, writeCallableLifecycle: true, disabledWriteCallableDelete: true,
   } }))
   await page.route(`**/api/metadata/definitions/${id}/*`, (route) => {
     const path = new URL(route.request().url()).pathname
@@ -50,19 +51,19 @@ for (const kind of ['enum', 'link', 'junction', 'foreign_key', 'schema', 'mapped
     if (mappedSchema) {
       await expect(page.getByRole('button', { name: '删除模型', exact: true })).toBeVisible()
     }
-    if (mapped) {
-      await page.getByRole('button', { name: '删除关系', exact: true }).click()
-      await expect(page.getByText('确认删除此已停用的关系？删除后无法恢复。')).toBeVisible()
+    if (mapped || callable) {
+      await page.getByRole('button', { name: `删除${deleteLabel}`, exact: true }).click()
+      await expect(page.getByText(`确认删除此已停用的${deleteLabel}？删除后无法恢复。`)).toBeVisible()
       const cancel = page.getByRole('button', { name: '取消', exact: true })
       await expect(cancel).toBeFocused()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-      if (theme === '深空蓝') await cancel.click()
+      await cancel.click()
     }
     await page.getByRole('button', { name: '恢复定义', exact: true }).click()
     await page.getByRole('button', { name: '确认恢复', exact: true }).click()
     await expect(page.getByText('定义已恢复。')).toBeVisible()
   }
-  if (mapped) {
+  if (mapped || callable) {
     await page.route(`**/api/metadata/definitions/${id}`, route => {
       if (route.request().method() !== 'DELETE') return route.fallback()
       fixture.current.splice(fixture.current.indexOf(record), 1)
@@ -70,7 +71,7 @@ for (const kind of ['enum', 'link', 'junction', 'foreign_key', 'schema', 'mapped
     })
     await page.getByRole('button', { name: '停用定义', exact: true }).click()
     await page.getByRole('button', { name: '确认停用', exact: true }).click()
-    await page.getByRole('button', { name: '删除关系', exact: true }).click()
+    await page.getByRole('button', { name: `删除${deleteLabel}`, exact: true }).click()
     const deleted = page.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith(`/definitions/${id}`))
     await page.getByRole('button', { name: '确认删除', exact: true }).click()
     expect((await deleted).status()).toBe(204)

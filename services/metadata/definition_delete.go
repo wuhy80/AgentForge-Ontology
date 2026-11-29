@@ -26,7 +26,11 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 		ctx, id := r.Context(), r.PathValue("id")
 		w.Header().Set("Cache-Control", "no-store")
 		check := func(tx *sql.Tx) error {
-			row, err := scanDefinition(tx.QueryRowContext(ctx, "SELECT "+definitionColumns+" FROM af_meta_definitions WHERE tenant_id=? AND id=?", p.TenantID, id))
+			statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
+			if !preview {
+				statement += " FOR UPDATE"
+			}
+			row, err := scanDefinition(tx.QueryRowContext(ctx, statement, p.TenantID, id))
 			if err != nil {
 				return err
 			}
@@ -55,6 +59,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			disabledEnum := row.status == disabledDefinition && row.d.Kind == c.KindEnum && row.current.Valid && !row.draft.Valid
 			var storedDefinition bool
 			var disabledCallable bool
+			var writeCallable bool
 			if row.status == disabledDefinition && row.current.Valid && !row.draft.Valid {
 				d, err := parseDefinition(row.current)
 				if err != nil {
@@ -62,7 +67,8 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 				}
 				storedDefinition = supportsStorageLifecycle(d) || supportsMappedSchemaLifecycle(d)
 				callable := callableBody(d)
-				disabledCallable = callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") && len(callable.DataWrite) == 0
+				writeCallable = supportsCallableWriteLifecycle(callable)
+				disabledCallable = writeCallable || callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") && len(callable.DataWrite) == 0
 			}
 			if !draftOnly && !disabledEnum && !storedDefinition && !disabledCallable {
 				return problem(409, "unsupported_delete_state", "当前只支持删除从未发布的草稿或受支持的已停用定义")
@@ -104,7 +110,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 				}
 			}
 			if disabledCallable {
-				if err := h.checkCallableExecution(ctx, p.TenantID, id, false); err != nil {
+				if err := h.checkCallableExecution(ctx, p.TenantID, id, writeCallable); err != nil {
 					return err
 				}
 			}
