@@ -218,21 +218,28 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	defer stopWorker()
 	execConfig := execution.Config{WorkerContext: workerContext, ServiceToken: serviceToken, Store: &execution.SQLStore{DB: ee.DB()}, Authorizer: &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, Runner: runner, DataTransactions: &execution.RemoteDataTransactions{URL: dataServer.URL, ServiceToken: serviceToken, Client: dataServer.Client()}}
 	execApp := execution.NewHandler(execConfig)
+	execReplica := execution.NewHandler(execConfig)
 	execConfig.WorkerContext = nil
 	var dropFirstLifecycleReceipt atomic.Bool
 	var pauseLifecycleDelivery atomic.Bool
 	protectedExecution := platform.ProtectSessionRoutes(serviceToken, false, checker, execApp)
+	protectedReplica := platform.ProtectSessionRoutes(serviceToken, false, checker, execReplica)
+	var lifecycleRequests atomic.Uint64
 	execMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		target := protectedExecution
+		if r.URL.Path == "/internal/lifecycle-computations" && lifecycleRequests.Add(1)%2 == 0 {
+			target = protectedReplica
+		}
 		if r.URL.Path == "/internal/lifecycle-computations" && pauseLifecycleDelivery.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		if r.URL.Path == "/internal/lifecycle-computations" && dropFirstLifecycleReceipt.CompareAndSwap(true, false) {
-			protectedExecution.ServeHTTP(httptest.NewRecorder(), r)
+			target.ServeHTTP(httptest.NewRecorder(), r)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		protectedExecution.ServeHTTP(w, r)
+		target.ServeHTTP(w, r)
 	})
 	roots.AddCert(execServer.Certificate())
 	var category, group c.Organization
@@ -319,6 +326,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		defer stopData()
 		dataConfig.WorkerContext = dataWorker
 		data.NewHandler(dataConfig)
+		data.NewHandler(dataConfig)
 		failed := waitFor("failed")
 		if !failed.Compute.RetryAllowed || failed.Compute.InvocationID != failed.ID || failed.Compute.FailureCode == "" {
 			t.Fatalf("unexpected lifecycle failure: %+v", failed.Compute)
@@ -352,6 +360,9 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		denied := waitFor("failed")
 		if denied.Compute.InvocationID != "" || denied.Compute.FailureCode != "unauthenticated" {
 			t.Fatalf("revoked session admitted a task: %+v", denied.Compute)
+		}
+		if lifecycleRequests.Load() < 2 {
+			t.Fatal("lifecycle delivery did not reach both execution replicas")
 		}
 	})
 	inputID, outputID := fn.Definition.Function.Input[0].ID, fn.Definition.Function.Output[0].ID
