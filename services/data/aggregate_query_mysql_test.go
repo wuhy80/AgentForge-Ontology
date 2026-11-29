@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,11 +81,15 @@ func insertAggregateRows(t *testing.T, f *mappedIntegrationFixture, d c.Definiti
 	for _, p := range d.Schema.Properties {
 		columns = append(columns, quote(columnName(p.ID)))
 	}
-	for _, row := range rows {
-		args := []any{f.tenant, c.NewID(), c.NewID()}
-		args = append(args, row...)
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
-		if _, err := f.engine.DB().ExecContext(f.ctx, "INSERT INTO "+quote(tableName(d.ID))+" ("+strings.Join(columns, ",")+") VALUES ("+marks+")", args...); err != nil {
+	tuple := "(" + strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",") + "),"
+	for batch := range slices.Chunk(rows, 200) {
+		args := make([]any, 0, len(batch)*len(columns))
+		for _, row := range batch {
+			args = append(args, f.tenant, c.NewID(), c.NewID())
+			args = append(args, row...)
+		}
+		marks := strings.TrimSuffix(strings.Repeat(tuple, len(batch)), ",")
+		if _, err := f.engine.DB().ExecContext(f.ctx, "INSERT INTO "+quote(tableName(d.ID))+" ("+strings.Join(columns, ",")+") VALUES "+marks, args...); err != nil {
 			t.Fatal(err)
 		}
 	}

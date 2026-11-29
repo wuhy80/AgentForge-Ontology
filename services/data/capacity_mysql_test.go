@@ -25,7 +25,15 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 		t.Fatal("MYSQL_TEST_DSN must point to an isolated database")
 	}
 	f, schema := newAggregateFixture(t)
-	const rowCount, warmup, samples = 1000, 10, 100
+	const warmup, samples = 10, 100
+	rowCount := 1000
+	if raw := os.Getenv("ONTOLOGY_TEST_CAPACITY_ROWS"); raw != "" {
+		var err error
+		rowCount, err = strconv.Atoi(raw)
+		if err != nil || rowCount < 1000 || rowCount > 10000 {
+			t.Fatal("ONTOLOGY_TEST_CAPACITY_ROWS must be between 1000 and 10000")
+		}
+	}
 	fanout := 2
 	if raw := os.Getenv("ONTOLOGY_TEST_CAPACITY_FANOUT"); raw != "" {
 		var err error
@@ -71,13 +79,16 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	if ids.Err() != nil || len(ordered) != rowCount {
 		t.Fatalf("unexpected capacity seed: %d rows, %v", len(ordered), ids.Err())
 	}
-	for i, id := range ordered {
-		values := make([]any, 0, fanout*5)
-		for offset := 1; offset <= fanout; offset++ {
-			values = append(values, f.tenant, c.NewID(), id, ordered[(i+offset)%rowCount], c.NewID())
+	for start := 0; start < len(ordered); start += 100 {
+		batch := ordered[start:min(start+100, len(ordered))]
+		values := make([]any, 0, len(batch)*fanout*5)
+		for i, id := range batch {
+			for offset := 1; offset <= fanout; offset++ {
+				values = append(values, f.tenant, c.NewID(), id, ordered[(start+i+offset)%rowCount], c.NewID())
+			}
 		}
 		_, err := f.engine.DB().ExecContext(f.ctx, "INSERT INTO "+table+" (tenant_id,id,source_id,target_id,etag) VALUES "+
-			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", fanout), ","), values...)
+			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(batch)*fanout), ","), values...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +136,7 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 		spec c.QuerySpec
 		want int
 	}{{"entity", entity, 50}, {"continuation", continuation, 50}, {"aggregate", aggregate, 32},
-		{"relation_filter", relation, 50}, {"relation_aggregate", grouped, 1}, {"fixed_path", fixed, min(50, 32*fanout*fanout)}} {
+		{"relation_filter", relation, 50}, {"relation_aggregate", grouped, 1}, {"fixed_path", fixed, min(50, ((rowCount+31)/32)*fanout*fanout)}} {
 		t.Log(workload.name)
 		if workload.name == "fixed_path" {
 			started := time.Now()
