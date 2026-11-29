@@ -246,6 +246,9 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 			return nil, err
 		}
 		out := c.LinkInstance{ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ETag: c.NewID()}
+		if err = checkLinkTopology(ctx, tx, link.current.Definition, &topologyEdge{sourceID, targetID}, true); err != nil {
+			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
+		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO "+quote(linkTableName(out.LinkID))+" (tenant_id,id,source_id,target_id,etag) VALUES (?,?,?,?,?)", p.TenantID, out.ID, out.SourceID, out.TargetID, out.ETag); err != nil {
 			return nil, err
 		}

@@ -111,6 +111,7 @@ type Link struct {
 	ReverseName    string `json:"reverseName"`
 	Cardinality    string `json:"cardinality"`
 	OnDelete       string `json:"onDelete"`
+	Topology       string `json:"topology,omitempty"`
 	// An omitted binding preserves definition-only Links. Runtime traversal
 	// requires an explicit binding and a successful Data publication.
 	StorageBinding *LinkStorageBinding `json:"storageBinding,omitempty"`

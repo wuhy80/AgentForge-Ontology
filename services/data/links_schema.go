@@ -17,6 +17,9 @@ func validateLinkDefinition(d c.Definition) error {
 		return problem(422, "invalid_link", "需要有效的 Link 定义")
 	}
 	l := d.Link
+	if err := c.ValidateLinkTopology(l); err != nil {
+		return problem(422, "invalid_link_topology", err.Error())
+	}
 	if !uuidPattern.MatchString(l.SourceSchemaID) || !uuidPattern.MatchString(l.TargetSchemaID) || l.OnDelete != "restrict" {
 		return problem(422, "invalid_link", "关系端点和删除策略不合法")
 	}

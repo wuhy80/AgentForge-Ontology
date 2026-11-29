@@ -51,6 +51,9 @@ func (h *handler) previewLink(ctx context.Context, req c.PrepareRequest) (c.Prep
 		}
 		if req.Definition.Link.StorageBinding.Mode == "managed" {
 			err = verifyLinkTable(ctx, h.cfg.Engine.DB(), req.Definition)
+			if err == nil {
+				err = checkLinkTopology(ctx, h.cfg.Engine.DB(), req.Definition, nil, false)
+			}
 		}
 		return result, err
 	}
@@ -188,6 +191,9 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 		if oldSignature != signature {
 			return problem(422, "unsupported_migration", "已生效的关系端点、存储映射和基数不能直接修改")
 		}
+		if err := checkLinkTopology(ctx, tx, req.Definition, nil, true); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, "UPDATE af_data_gates SET digest=?,previous_digest=?,operation_id=?,status='preparing',definition=?,storage_signature=? WHERE tenant_id=? AND definition_id=?", req.Digest, req.PreviousDigest, req.OperationID, string(body), signature, req.Definition.TenantID, req.Definition.ID)
 		return err
 	})
@@ -216,6 +222,9 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 		}
 		if err = verifyLinkTable(ctx, h.cfg.Engine.DB(), req.Definition); err != nil {
 			return result, fmt.Errorf("verify link publication: %w", err)
+		}
+		if err = checkLinkTopology(ctx, h.cfg.Engine.DB(), req.Definition, nil, false); err != nil {
+			return result, err
 		}
 		if initial {
 			result.Statements = []string{statement}

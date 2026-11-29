@@ -151,6 +151,11 @@ export function validateDefinition(definition: Definition): string | undefined {
     }
   }
   if (definition.link && (!definition.link.sourceSchemaId || !definition.link.targetSchemaId)) return '请选择关系两端的已生效对象模型。'
+  if (definition.link?.topology) {
+    const link = definition.link
+    if (link.storageBinding?.mode !== 'managed' || link.sourceSchemaId !== link.targetSchemaId) return '树与有向无环图需要同一对象模型两端和平台托管关系存储。'
+    if (link.topology === 'tree' && !['1:N', '1:1'].includes(link.cardinality)) return '树关系要求子端最多一个父节点。'
+  }
   if (definition.action?.targetSchemaIds && (definition.action.targetSchemaIds.length > 32 || new Set(definition.action.targetSchemaIds).size !== definition.action.targetSchemaIds.length || definition.action.targetSchemaIds.some((id) => !id.trim() || id.trim() !== id))) return '关联对象最多选择 32 个，且不能重复或为空。'
   for (const callable of [definition.action, definition.function]) {
     if (!callable) continue

@@ -421,6 +421,9 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if _, err := selectInstance(r.Context(), tx, plan.target.Definition, p.TenantID, request.TargetID, targetDecision.RowFilter, true); err != nil {
 			return err
 		}
+		if err := checkLinkTopology(r.Context(), tx, current.Definition, &topologyEdge{request.SourceID, request.TargetID}, true); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(r.Context(), "INSERT INTO "+quote(linkTableName(current.Definition.ID))+" (tenant_id,id,source_id,target_id,etag) VALUES (?,?,?,?,?)", p.TenantID, out.ID, out.SourceID, out.TargetID, out.ETag); err != nil {
 			return err
 		}

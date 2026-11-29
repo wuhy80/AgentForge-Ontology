@@ -106,6 +106,11 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			if err := verify(); err != nil {
 				return problem(409, "mapping_unavailable", "物理结构无法确认")
 			}
+			if link && command.Restore {
+				if err := checkLinkTopology(ctx, tx, definition, nil, !command.Preview); err != nil {
+					return err
+				}
+			}
 		}
 		next := "ready"
 		if !command.Restore {

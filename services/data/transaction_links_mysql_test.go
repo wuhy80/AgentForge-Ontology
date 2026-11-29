@@ -11,9 +11,17 @@ import (
 )
 
 func newTransactionLinkSQLFixture(t *testing.T, cardinality string) (*transactionFixture, c.CurrentDefinition) {
+	return newTransactionLinkTopologyFixture(t, cardinality, "")
+}
+
+func newTransactionLinkTopologyFixture(t *testing.T, cardinality, topology string) (*transactionFixture, c.CurrentDefinition) {
 	t.Helper()
 	f := newTransactionFixture(t)
 	d := c.Definition{ID: c.NewID(), TenantID: f.p.TenantID, Kind: c.KindLink, Name: "事务关系", Link: &c.Link{SourceSchemaID: f.current.Definition.ID, TargetSchemaID: f.second.Definition.ID, ForwardName: "明细", ReverseName: "主记录", Cardinality: cardinality, OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}
+	if topology != "" {
+		d.Link.Topology = topology
+		d.Link.TargetSchemaID = d.Link.SourceSchemaID
+	}
 	current := c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}
 	f.defs[d.ID] = current
 	operationID := c.NewID()

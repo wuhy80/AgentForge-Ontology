@@ -25,11 +25,12 @@ export function validateLinkStorage(link: Link, schemas: DefinitionRecord[]): st
   }
 }
 
-export function LinkStorageEditor({ api, link, schemas, locked, active, onChange, onSources }: {
+export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, active, onChange, onSources }: {
   api: ApiClient
   link: Link
   schemas: DefinitionRecord[]
   locked: boolean
+  topologyLocked?: boolean
   active: boolean
   onChange: (link: Link) => void
   onSources?: () => void
@@ -85,7 +86,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, active, onChange
   function chooseMode(mode: string) {
     setError('')
     const dataSourceId = sourceStorage?.dataSourceId === targetStorage?.dataSourceId ? sourceStorage?.dataSourceId : undefined
-    onChange({ ...link, storageBinding: !mode ? undefined : mode === 'managed' ? { mode } : mode === 'junction'
+    onChange({ ...link, topology: mode === 'managed' ? link.topology : undefined, storageBinding: !mode ? undefined : mode === 'managed' ? { mode } : mode === 'junction'
       ? { mode, dataSourceId, namespace: sourceStorage?.namespace, table: '', sourceColumn: '', targetColumn: '' }
       : { mode: 'foreign_key', dataSourceId, foreignKeySide: link.cardinality === '1:N' ? 'target' : 'source', foreignKeyColumn: '' } })
   }
@@ -97,6 +98,12 @@ export function LinkStorageEditor({ api, link, schemas, locked, active, onChange
     <div className="model-section-heading"><div><h3><Database size={17} />关系存储与查询</h3><p className="muted">指定关系事实保存在哪里，发布后可在数据探索中正向或反向查询。</p></div>{onSources && <button type="button" className="button subtle" onClick={onSources}>数据源配置<ArrowRight size={14} /></button>}</div>
     <div className="form-grid">
       <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed">平台关联表（可维护关系）</option><option value="junction">映射已有的关联表（只读）</option><option value="foreign_key">映射对象表中的外键（只读）</option></select></label>
+      {link.sourceSchemaId === link.targetSchemaId && source?.schema && !sourceStorage && <label>关系拓扑
+        <select className="field" disabled={topologyLocked || binding?.mode !== 'managed'} value={link.topology ?? ''}
+          onChange={(event) => onChange({ ...link, topology: (event.target.value || undefined) as Link['topology'] })}>
+          <option value="">普通关系</option><option value="tree" disabled={!['1:N', '1:1'].includes(link.cardinality)}>树（单父）</option><option value="dag">有向无环图</option>
+        </select>
+      </label>}
       {binding && binding.mode !== 'managed' && <label>关系数据源<input className="field" readOnly value={dataSource?.name ?? (binding.dataSourceId ? '继承两端对象的主数据源' : '请先为两端对象配置同一数据源')} /></label>}
       {binding?.mode === 'junction' && <>
         <label>关联表命名空间<input className="field" disabled={locked} value={binding.namespace ?? ''} onChange={(event) => update({ namespace: event.target.value || undefined, table: '', sourceColumn: '', targetColumn: '' })} placeholder="使用数据源默认命名空间" /></label>

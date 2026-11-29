@@ -188,6 +188,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if err := canonicalLinkMapping(l); err != nil {
 			return err
 		}
+		if err := contracts.ValidateLinkTopology(l); err != nil {
+			return problem(422, "invalid_link_topology", err.Error())
+		}
 	case contracts.KindAction, contracts.KindFunction:
 		c := d.Action
 		if d.Kind == contracts.KindFunction {

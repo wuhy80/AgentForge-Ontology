@@ -205,6 +205,7 @@ export interface SchemaStorageMapping {
 export interface EnumValue { code: string; label: string; deprecated?: boolean }
 export interface Enum { values: EnumValue[] }
 export interface Link {
+  topology?: 'tree' | 'dag'
   sourceSchemaId: string
   targetSchemaId: string
   forwardName: string

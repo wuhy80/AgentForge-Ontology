@@ -282,6 +282,29 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected calculated result: %s", row.Values[total])
 		}
 	})
+	t.Run("ManagedLinkTopology", func(t *testing.T) {
+		field := c.NewID()
+		model := publish(c.Definition{Kind: c.KindSchema, Name: "Topology nodes", Schema: &c.Schema{
+			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: field, Name: "Title", DataType: "string"}},
+		}})
+		link := publish(c.Definition{Kind: c.KindLink, Name: "Topology tree", Link: &c.Link{
+			SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, Topology: "tree",
+			ForwardName: "Children", ReverseName: "Parent", Cardinality: "1:N", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+		}})
+		instances := dataServer.URL + "/data/schemas/" + model.Definition.ID + "/instances"
+		var parent, child c.Instance
+		for _, out := range []*c.Instance{&parent, &child} {
+			admin.request("POST", instances, c.WriteRequest{IdempotencyKey: c.NewID(),
+				Values: map[string]json.RawMessage{field: json.RawMessage(`"node"`)}}, nil, 201, out)
+		}
+		path := dataServer.URL + "/data/links/" + link.Definition.ID + "/instances"
+		admin.request("POST", path, c.LinkWriteRequest{SourceID: parent.ID, TargetID: child.ID}, nil, 201, nil)
+		var blocked c.Error
+		admin.request("POST", path, c.LinkWriteRequest{SourceID: child.ID, TargetID: parent.ID}, nil, 409, &blocked)
+		if blocked.Code != "link_topology_conflict" {
+			t.Fatalf("cycle returned %s", blocked.Code)
+		}
+	})
 	if mappedSource != nil {
 		verifyMappedLinkLifecycle(t, de, admin, outsider, dataServer.URL, definitionURL, publish, tenant, *mappedSource)
 	} else {
