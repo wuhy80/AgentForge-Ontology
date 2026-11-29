@@ -2,6 +2,7 @@ package data
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -42,7 +43,8 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 			t.Fatal("ONTOLOGY_TEST_CAPACITY_FANOUT must be between 1 and 16")
 		}
 	}
-	t.Logf("rows=%d fanout=%d", rowCount, fanout)
+	hotspots := os.Getenv("ONTOLOGY_TEST_CAPACITY_HOTSPOTS") == "1"
+	t.Logf("rows=%d fanout=%d hotspots=%t", rowCount, fanout, hotspots)
 	rows := make([][]any, rowCount)
 	for i := range rows {
 		rows[i] = []any{fmt.Sprintf("group-%02d", i%32), "12.500000", i, "allowed"}
@@ -81,16 +83,24 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	if ids.Err() != nil || len(ordered) != rowCount {
 		t.Fatalf("unexpected capacity seed: %d rows, %v", len(ordered), ids.Err())
 	}
+	edges := make([][]int, rowCount)
 	for start := 0; start < len(ordered); start += 100 {
 		batch := ordered[start:min(start+100, len(ordered))]
 		values := make([]any, 0, len(batch)*fanout*5)
 		for i, id := range batch {
-			for offset := 1; offset <= fanout; offset++ {
-				values = append(values, f.tenant, c.NewID(), id, ordered[(start+i+offset)%rowCount], c.NewID())
+			root := start + i
+			degree := fanout
+			if hotspots && root%32 == 0 {
+				degree = max(fanout, 16)
+			}
+			for offset := 1; offset <= degree; offset++ {
+				target := (root + offset) % rowCount
+				edges[root] = append(edges[root], target)
+				values = append(values, f.tenant, c.NewID(), id, ordered[target], c.NewID())
 			}
 		}
 		_, err := f.engine.DB().ExecContext(f.ctx, "INSERT INTO "+table+" (tenant_id,id,source_id,target_id,etag) VALUES "+
-			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(batch)*fanout), ","), values...)
+			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(values)/5), ","), values...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,12 +172,24 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 		grouped.Aggregate.Measures = append(grouped.Aggregate.Measures,
 			c.AggregateMeasure{ID: "mTargets", Op: "countDistinct", Field: path.Nodes[hops].ID})
 		targets := map[string]map[int]bool{}
+		counts := map[string]int{}
 		for i, group := range rootGroups {
 			if targets[group] == nil {
 				targets[group] = map[int]bool{}
 			}
-			for distance := hops; distance <= hops*fanout; distance++ {
-				targets[group][(i+distance)%rowCount] = true
+			reached := map[int]int{i: 1}
+			for range hops {
+				next := map[int]int{}
+				for node, paths := range reached {
+					for _, target := range edges[node] {
+						next[target] += paths
+					}
+				}
+				reached = next
+			}
+			for endpoint, paths := range reached {
+				targets[group][endpoint] = true
+				counts[group] += paths
 			}
 		}
 		for _, filtered := range []bool{true, false} {
@@ -176,7 +198,11 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 				spec.Where = nil
 			}
 			t.Run(fmt.Sprintf("filtered=%t", filtered), func(t *testing.T) {
-				measureRelationAggregateCapacity(t, f, link.ID, spec, rowCount, fanout, targets)
+				if os.Getenv("ONTOLOGY_TEST_CAPACITY_MIXED") == "1" {
+					stop := mixCapacityWrites(t, f, schema, ordered)
+					defer stop()
+				}
+				measureRelationAggregateCapacity(t, f, link.ID, spec, counts, targets)
 			})
 		}
 		return
@@ -212,7 +238,48 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	}
 }
 
-func measureRelationAggregateCapacity(t *testing.T, f *mappedIntegrationFixture, linkID string, spec c.QuerySpec, rowCount, fanout int, targets map[string]map[int]bool) {
+func mixCapacityWrites(t *testing.T, f *mappedIntegrationFixture, schema c.Definition, ids []string) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(f.ctx)
+	type outcome struct {
+		count int
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		var result outcome
+		defer func() { done <- result }()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		column := quote(columnName(schema.Schema.Properties[2].ID))
+		statement := "UPDATE " + quote(tableName(schema.ID)) + " SET " + column + "=" + column + "+1 WHERE tenant_id=? AND id=?"
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, err := f.engine.DB().ExecContext(ctx, statement, f.tenant, ids[result.count%len(ids)])
+				if err != nil {
+					if ctx.Err() == nil {
+						result.err = err
+					}
+					return
+				}
+				result.count++
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		result := <-done
+		if result.err != nil || result.count == 0 {
+			t.Errorf("mixed workload writes=%d err=%v", result.count, result.err)
+		}
+		t.Logf("mixed workload successful SQL updates=%d", result.count)
+	}
+}
+
+func measureRelationAggregateCapacity(t *testing.T, f *mappedIntegrationFixture, linkID string, spec c.QuerySpec, counts map[string]int, targets map[string]map[int]bool) {
 	t.Helper()
 	stats := func() (fetches uint64) {
 		t.Helper()
@@ -233,13 +300,9 @@ FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA=DATA
 			t.Logf("aggregate table fetches=%d", after-before)
 		}
 	}()
-	wantGroups, roots := 32, rowCount
+	wantGroups := len(counts)
 	if spec.Where != nil {
-		wantGroups, roots = 1, (rowCount+31)/32
-	}
-	wantTotal := roots
-	for range spec.Rows.Joins {
-		wantTotal *= fanout
+		wantGroups = 1
 	}
 	run := func() int {
 		response := f.request("POST", "/data/query", spec, false)
@@ -254,24 +317,24 @@ FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA=DATA
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.AggregateRows) != wantGroups {
 			t.Fatalf("unexpected groups: %d, %v", len(result.AggregateRows), err)
 		}
-		total := 0
+		seen := map[string]bool{}
 		for _, group := range result.AggregateRows {
+			var key string
+			if err := json.Unmarshal(group.Values[spec.Aggregate.GroupBy[0]], &key); err != nil {
+				t.Fatal(err)
+			}
 			var count string
 			if err := json.Unmarshal(group.Values["mEdges"], &count); err != nil {
 				t.Fatal(err)
 			}
 			n, err := strconv.Atoi(count)
-			if err != nil {
-				t.Fatal(err)
+			if err != nil || n != counts[key] || seen[key] || spec.Where != nil && key != "group-00" {
+				t.Fatalf("aggregate paths for %s: got %q, want %d", key, count, counts[key])
 			}
-			total += n
+			seen[key] = true
 			if raw := group.Values["mTargets"]; raw != nil {
 				var distinct string
 				if err := json.Unmarshal(raw, &distinct); err != nil {
-					t.Fatal(err)
-				}
-				var key string
-				if err := json.Unmarshal(group.Values[spec.Aggregate.GroupBy[0]], &key); err != nil {
 					t.Fatal(err)
 				}
 				unique, err := strconv.Atoi(distinct)
@@ -279,9 +342,6 @@ FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA=DATA
 					t.Fatalf("distinct endpoint count for %s: got %q, want %d", key, distinct, len(targets[key]))
 				}
 			}
-		}
-		if total != wantTotal {
-			t.Fatalf("aggregate count got %d, want %d", total, wantTotal)
 		}
 		return response.Code
 	}
