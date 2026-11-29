@@ -37,7 +37,7 @@ class Client:
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect()
         )
 
-    def request(self, method: str, path: str, body=None, etag: str | None = None):
+    def request(self, method: str, path: str, body=None, etag: str | None = None, *, idempotency_key=None):
         if not path.startswith("/api/") or path.startswith("//"):
             raise ImportFailure("仅允许调用当前工作台公开 API")
         headers = {"Accept": "application/json", "Origin": self.base_url}
@@ -49,6 +49,8 @@ class Client:
             headers["X-CSRF-Token"] = self.csrf
         if etag:
             headers["If-Match"] = '"' + etag.strip('"') + '"'
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
         request = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
             with self.opener.open(request, timeout=45) as response:

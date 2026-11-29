@@ -80,13 +80,19 @@ func run() error {
 	}
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
+	importDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
 		data.RunLifecycleNoticeWorker(workerCtx, config)
 	}()
+	go func() {
+		defer close(importDone)
+		data.RunCSVImportWorker(workerCtx, config)
+	}()
 	defer func() {
 		stopWorker()
 		<-workerDone
+		<-importDone
 	}()
 	return platform.Serve(ctx, addr, protected)
 }

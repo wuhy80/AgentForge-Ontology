@@ -147,15 +147,30 @@ def main():
     parser.add_argument("--url", required=True)
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--username", required=True)
-    parser.add_argument("--schema", required=True)
-    parser.add_argument("--csv", type=Path, required=True)
-    parser.add_argument("--mapping", type=Path, required=True)
+    parser.add_argument("--schema")
+    parser.add_argument("--csv", type=Path)
+    parser.add_argument("--mapping", type=Path)
     parser.add_argument("--state", type=Path)
     parser.add_argument("--chunk-size", type=int, default=25, choices=range(1, 101), metavar="1..100")
-    parser.add_argument("--apply", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--submit", type=uuid.UUID, metavar="任务UUID")
+    mode.add_argument("--status", type=uuid.UUID, metavar="任务UUID")
+    mode.add_argument("--cancel", type=uuid.UUID, metavar="任务UUID")
+    mode.add_argument("--correct", type=uuid.UUID, metavar="任务UUID")
     args = parser.parse_args()
     client = None
+    keep_session = False
     try:
+        if args.status or args.cancel:
+            client = Client(args.url)
+            client.login(args.tenant, args.username, getpass.getpass("密码："))
+            job = args.status or args.cancel
+            result = client.request("GET" if args.status else "DELETE", f"/api/data/csv-imports/{job}")
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if not all((args.schema, args.csv, args.mapping)):
+            raise ImportFailure("预检、提交和修正须提供 --schema、--csv 和 --mapping")
         if args.apply and not args.state:
             raise ImportFailure("执行导入须提供 --state")
         if args.state and args.state.resolve() in (args.csv.resolve(), args.mapping.resolve()):
@@ -178,6 +193,22 @@ def main():
         csv.field_size_limit(4 * 1024 * 1024)
         chunks = prepare(content, mapping, record, args.chunk_size)
         print(f"预检通过，共 {sum(map(len, chunks))} 条记录，{len(chunks)} 块")
+        if args.submit:
+            print(f"任务 ID：{args.submit}", flush=True)
+            keep_session = True  # A lost response may still have admitted the job.
+            result = client.request("POST", "/api/data/csv-imports",
+                                    {"schemaId": args.schema, "schemaEtag": record["etag"], "chunks": chunks},
+                                    idempotency_key=str(args.submit))
+            print(json.dumps(result, ensure_ascii=False))
+        if args.correct:
+            path = f"/api/data/csv-imports/{args.correct}"
+            job = client.request("GET", path)
+            if (job["status"] != "failed" or job["totalChunks"] != len(chunks)
+                    or not 0 <= job["completedChunks"] < len(chunks)):
+                raise ImportFailure("任务当前状态或 CSV 分块与原导入不匹配")
+            result = client.request("PUT", path + "/failed-chunk",
+                                    {"revision": job["revision"], "chunk": chunks[job["completedChunks"]]})
+            print(json.dumps(result, ensure_ascii=False))
         if args.apply:
             identity = {"origin": client.base_url, "tenant": user["tenantId"], "subject": user["id"],
                         "schema": args.schema, "etag": record["etag"], "chunkSize": args.chunk_size,
@@ -190,7 +221,7 @@ def main():
         print(f"无法处理导入文件或状态（{type(error).__name__}）", file=sys.stderr)
         return 1
     finally:
-        if client is not None:
+        if client is not None and not keep_session:
             try:
                 client.logout()
             except ImportFailure:

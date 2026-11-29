@@ -259,6 +259,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("GET", definitionURL(draft.Definition.ID), nil, nil, 200, &current)
 		return current
 	}
+	t.Run("CSVImport", func(t *testing.T) {
+		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
+	})
 	if mappedSource != nil {
 		verifyMappedLinkLifecycle(t, de, admin, outsider, dataServer.URL, definitionURL, publish, tenant, *mappedSource)
 	} else {

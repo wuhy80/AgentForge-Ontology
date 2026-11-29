@@ -66,6 +66,7 @@ func NewHandler(cfg Config) http.Handler {
 	h.registerLinks(mux)
 	h.registerOntologySQL(mux)
 	h.registerSavedQueries(mux)
+	h.registerCSVImports(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

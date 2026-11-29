@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/go-sql-driver/mysql"
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -46,6 +47,10 @@ func (h *handler) writeTransactionHTTP(lookup bool) http.HandlerFunc {
 			writeError(w, problem(422, "invalid_transaction", "事务并发条件必须逐项提供"))
 			return
 		}
+		if strings.HasPrefix(body.IdempotencyKey, "csv-job:") {
+			writeError(w, problem(422, "invalid_transaction", "该幂等键前缀保留给导入任务"))
+			return
+		}
 		result, err := h.executeWriteTransaction(r.Context(), p, body, lookup)
 		if err != nil {
 			writeError(w, err)
@@ -62,6 +67,10 @@ func (h *handler) executeWriteTransaction(ctx context.Context, p c.Principal, bo
 // guard revalidates the original session and callable identity immediately
 // before business commit. It never supplies or expands the user's authority.
 func (h *handler) executeGuardedWriteTransaction(ctx context.Context, p c.Principal, body c.WriteTransactionRequest, lookup bool, guard func(context.Context) error) (c.WriteTransactionResult, error) {
+	return h.executeWriteTransactionWithProgress(ctx, p, body, lookup, guard, nil)
+}
+
+func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.Principal, body c.WriteTransactionRequest, lookup bool, guard func(context.Context) error, progress func(context.Context, *sql.Tx) error) (c.WriteTransactionResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, dataRequestTimeout)
 	defer cancel()
 	if p.TenantID == "" || len(p.TenantID) > 128 || p.Subject == "" || len(p.Subject) > 255 {
@@ -190,7 +199,13 @@ func (h *handler) executeGuardedWriteTransaction(ctx context.Context, p c.Princi
 			if _, txErr = tx.ExecContext(ctx, "RELEASE SAVEPOINT af_transaction_writes"); txErr != nil {
 				return txErr
 			}
-			return saveTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, saved)
+			if txErr = saveTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, saved); txErr != nil {
+				return txErr
+			}
+			if result.Committed && progress != nil {
+				return progress(ctx, tx)
+			}
+			return nil
 		})
 		if err == nil {
 			return result, nil

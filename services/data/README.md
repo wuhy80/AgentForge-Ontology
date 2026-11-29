@@ -118,6 +118,17 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 `POST /data/transactions/status`必须提交原完整正文，沿当前会话、逐项授权和相同hash读取回执，不创建回执或重跑业务。`not_found`只表示本次未看到持久回执，不能证明没有在途提交；客户端可再次核对或以同key及相同正文重试原提交。成功回执复用历史及现行行约束校验与当前字段投影，删除回执授权摘要变化即拒绝。确定性前置校验或权限拒绝时，只允许同主体、同hash读取已有最小failed错误，不读取历史业务值；已有committed仍返回当前拒绝，未发现回执则保留校验错误。权限/定义变化或权威服务不可用时，成功回执的恢复查询可能拒绝，不绕过现行授权披露旧结果。回执暂不自动清理，生产保留和故障恢复仍待验收。
 
+## 持久 CSV 导入
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /data/csv-imports` | 以 UUID `Idempotency-Key` 和 `CSVImportRequest` 提交，返回 202。相同用户、键及正文重放返回原任务，改正文返回 409。 |
+| `GET /data/csv-imports/{id}` | 查看本人任务状态与分块进度。 |
+| `DELETE /data/csv-imports/{id}` | 取消排队或失败任务。保留此前已提交的块。 |
+| `PUT /data/csv-imports/{id}/failed-chunk` | 用 `CSVImportCorrection` 修正已确认回滚且可修正的当前块。保留记录键和次序，成功后排队。 |
+
+类型见 [公共合约](../../contracts/csv_imports.go)，命令与会话行为见 [数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。运行前显式应用 Data 迁移 `026_data_csv_import_owners` 和 `027_data_csv_imports`。Data 服务进程负责后台处理。单机网关通过工作台同源 API 提供这些路由。
+
 ## 显式来源映射
 
 数据源由当前权威会话中的租户管理员维护；模型作者读取可选源及表结构使用现有 `definition.edit` 授权，源目录权限不替代实例行列授权。物理表名、列名来自已校验绑定与目录，密码不进入模型正文。数据源的共享租户列与专属数据库规则见[数据源配置](../../docs/数据源.md)。

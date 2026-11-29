@@ -1,0 +1,133 @@
+package data
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+)
+
+type csvTestSessionChecker func(context.Context, c.SessionCheck) (c.Session, error)
+
+func (check csvTestSessionChecker) CheckSession(ctx context.Context, input c.SessionCheck) (c.Session, error) {
+	return check(ctx, input)
+}
+
+func TestMySQLCSVImportDurableProgress(t *testing.T) {
+	f := newTransactionFixture(t)
+	t.Cleanup(func() {
+		for _, table := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
+			if _, err := f.engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.p.TenantID); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	const path = "/data/csv-imports"
+	token := strings.Repeat("a", 64)
+	var revoked atomic.Bool
+	cfg := f.core.cfg
+	cfg.SessionChecker = csvTestSessionChecker(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
+		if revoked.Load() || check.SessionFingerprint == "" || check.Token != "" || check.Method != http.MethodGet {
+			return c.Session{}, &platform.AccessError{Status: 401}
+		}
+		return c.Session{User: c.User{ID: f.p.Subject, TenantID: f.p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+	})
+	api := NewHandler(cfg)
+	call := func(principal c.Principal, method, route, key string, body any, want int) c.CSVImportStatus {
+		t.Helper()
+		r := httptest.NewRequest(method, route, bytes.NewReader(mustMutationJSON(t, body)))
+		r = r.WithContext(platform.WithPrincipal(r.Context(), principal))
+		r.AddCookie(&http.Cookie{Name: platform.SessionCookieName, Value: token})
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s: got %d want %d: %s", method, route, w.Code, want, w.Body.String())
+		}
+		if want >= 400 {
+			return c.CSVImportStatus{}
+		}
+		return mutationDecode[c.CSVImportStatus](t, w)
+	}
+	process := func() {
+		t.Helper()
+		// Each call reconstructs the worker, including the step after correction.
+		worker := &handler{cfg: cfg, client: f.core.client}
+		if err := worker.processCSVImport(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(key, code string) c.TransactionOperation {
+		item := transactionCreate(f.second.Definition.ID, key, code)
+		item.SchemaETag = f.second.ETag
+		return item
+	}
+	input := c.CSVImportRequest{SchemaID: f.second.Definition.ID, ETag: f.second.ETag,
+		Chunks: [][]c.TransactionOperation{{create("1", "ONE")}, {create("2", "TWO"), create("3", "ONE")}}}
+	id := c.NewID()
+	call(f.p, "POST", path, id, input, 202)
+	call(f.p, "POST", path, id, input, 202)
+	outside := f.p
+	outside.Subject = c.NewID()
+	call(outside, "GET", path+"/"+id, "", nil, 404)
+	process()
+	progress := call(f.p, "GET", path+"/"+id, "", nil, 200)
+	if progress.Completed != 1 || progress.Status != "queued" {
+		t.Fatalf("unexpected first progress: %+v", progress)
+	}
+	process()
+	failed := call(f.p, "GET", path+"/"+id, "", nil, 200)
+	if failed.Completed != 1 || failed.Status != "failed" || f.transactionCounts()[1] != 1 {
+		t.Fatalf("failed chunk did not roll back: %+v", failed)
+	}
+	correction := map[string]any{"revision": failed.Revision, "chunk": []c.TransactionOperation{create("2", "TWO"), create("3", "THREE")}}
+	call(f.p, "PUT", path+"/"+id+"/failed-chunk", "", correction, 200)
+	call(f.p, "PUT", path+"/"+id+"/failed-chunk", "", correction, 409)
+	process()
+	process()
+	done := call(f.p, "GET", path+"/"+id, "", nil, 200)
+	if done.Status != "succeeded" || done.Completed != 2 || f.transactionCounts()[1] != 3 {
+		t.Fatalf("unexpected terminal progress: %+v", done)
+	}
+	var payload []byte
+	if err := f.engine.DB().QueryRow("SELECT chunk_data FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, id).Scan(&payload); err != nil || payload != nil {
+		t.Fatal("completed job kept its source rows")
+	}
+	input.Chunks = [][]c.TransactionOperation{{create("1", "FOUR")}, {create("2", "FIVE")}}
+	id = c.NewID()
+	call(f.p, "POST", path, id, input, 202)
+	process()
+	revoked.Store(true)
+	process()
+	failed = call(f.p, "GET", path+"/"+id, "", nil, 200)
+	if failed.Status != "failed" || failed.Error == nil || failed.Error.Code != "import_session_changed" || f.transactionCounts()[1] != 4 {
+		t.Fatalf("revocation did not stop later chunks: %+v", failed)
+	}
+	call(f.p, "DELETE", path+"/"+id, "", nil, 200)
+
+	revoked.Store(false)
+	id = c.NewID()
+	input.Chunks = [][]c.TransactionOperation{{create("1", "SIX")}}
+	call(f.p, "POST", path, id, input, 202)
+	var checks int
+	checker := cfg.SessionChecker
+	cfg.SessionChecker = csvTestSessionChecker(func(ctx context.Context, check c.SessionCheck) (c.Session, error) {
+		checks++
+		if checks == 2 {
+			call(f.p, "DELETE", path+"/"+id, "", nil, 200)
+		}
+		return checker.CheckSession(ctx, check)
+	})
+	process()
+	canceled := call(f.p, "GET", path+"/"+id, "", nil, 200)
+	if canceled.Status != "canceled" || canceled.Completed != 0 || f.transactionCounts()[1] != 4 {
+		t.Fatalf("cancellation during write did not roll back current chunk: %+v", canceled)
+	}
+}
