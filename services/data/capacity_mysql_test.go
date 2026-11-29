@@ -105,7 +105,10 @@ func TestMySQLQueryCapacityBaseline(t *testing.T) {
 	grouped.Rows = &c.RowQuery{Nodes: fixed.Rows.Nodes[:2], Joins: fixed.Rows.Joins[:1]}
 	grouped.Select = nil
 	grouped.Aggregate = &c.AggregateQuery{GroupBy: fixed.Select, Measures: []c.AggregateMeasure{{ID: "mEdges", Op: "count"}}}
-	if os.Getenv("ONTOLOGY_TEST_CAPACITY_RELATION_AGGREGATE") == "1" {
+	if mode := os.Getenv("ONTOLOGY_TEST_CAPACITY_RELATION_AGGREGATE"); mode == "1" || mode == "2" {
+		if mode == "2" {
+			grouped.Rows = fixed.Rows
+		}
 		for _, filtered := range []bool{true, false} {
 			spec := grouped
 			if !filtered {
@@ -173,7 +176,10 @@ FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA=DATA
 	if spec.Where != nil {
 		wantGroups, roots = 1, (rowCount+31)/32
 	}
-	wantTotal := roots * fanout
+	wantTotal := roots
+	for range spec.Rows.Joins {
+		wantTotal *= fanout
+	}
 	run := func() int {
 		response := f.request("POST", "/data/query", spec, false)
 		if response.Code == 504 {
