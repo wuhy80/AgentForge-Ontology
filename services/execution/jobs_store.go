@@ -27,7 +27,8 @@ const retainedJob = "(job_purge_at IS NULL OR job_purge_at>UTC_TIMESTAMP(6))"
 func (s *SQLStore) hasReadyJob(ctx context.Context) (bool, error) {
 	var ready bool
 	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
-		WHERE status IN ('queued','job_running') AND deadline_at<=UTC_TIMESTAMP(6))`).Scan(&ready)
+		WHERE (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))
+		AND deadline_at<=UTC_TIMESTAMP(6))`).Scan(&ready)
 	return ready, err
 }
 
@@ -68,7 +69,7 @@ func (s *SQLStore) admitJob(ctx context.Context, record Record) (bool, error) {
 		return false, nil
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_execution_invocations
-		WHERE tenant_id=? AND status IN ('queued','job_running')`, record.TenantID).Scan(&pending); err != nil {
+		WHERE tenant_id=? AND (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))`, record.TenantID).Scan(&pending); err != nil {
 		return false, err
 	}
 	if pending >= 32 {
@@ -90,7 +91,21 @@ func (s *SQLStore) leaseJob(ctx context.Context) (Record, error) {
 	const claim = `SELECT record_json FROM af_execution_invocations FORCE INDEX (job_claim)
 		WHERE status=? AND deadline_at<=UTC_TIMESTAMP(6)
 		ORDER BY deadline_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`
-	record, err := scanRecord(tx.QueryRowContext(ctx, claim, "job_running"))
+	record, err := scanRecord(tx.QueryRowContext(ctx, `SELECT record_json FROM af_execution_invocations FORCE INDEX (job_claim)
+		WHERE status='committing' AND job_created IS NOT NULL AND deadline_at<=UTC_TIMESTAMP(6)
+		ORDER BY deadline_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`))
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND
+			WHERE tenant_id=? AND id=?`, record.TenantID, record.Invocation.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		return record, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Record{}, err
+	}
+	record, err = scanRecord(tx.QueryRowContext(ctx, claim, "job_running"))
 	if errors.Is(err, sql.ErrNoRows) {
 		record, err = scanRecord(tx.QueryRowContext(ctx, claim, "queued"))
 	}
@@ -160,6 +175,8 @@ func (s *SQLStore) cancelJob(ctx context.Context, tenant, subject, id string) (R
 			return Record{}, err
 		}
 	case "canceled":
+	case "committing":
+		return Record{}, problem(409, "transaction_pending", "写计划已经进入提交阶段，不能取消")
 	default:
 		return Record{}, problem(409, "job_finished", "任务已结束")
 	}

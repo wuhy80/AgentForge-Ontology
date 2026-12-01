@@ -146,6 +146,17 @@ func (s *SQLStore) Finish(ctx context.Context, record Record) (bool, error) {
 	if record.Transaction != nil {
 		from = "committing"
 	}
+	if record.Job != nil && record.Transaction != nil {
+		result, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations SET status=?,record_json=?,
+			job_purge_at=UTC_TIMESTAMP(6)+INTERVAL 30 DAY
+			WHERE tenant_id=? AND subject_id=? AND id=? AND status='committing' AND job_created IS NOT NULL`,
+			record.Invocation.Status, string(raw), record.TenantID, record.SubjectID, record.Invocation.ID)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		return n == 1, err
+	}
 	result, err := s.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET status=?,record_json=? WHERE tenant_id=? AND subject_id=? AND id=? AND status=?", record.Invocation.Status, string(raw), record.TenantID, record.SubjectID, record.Invocation.ID, from)
 	if err != nil {
 		return false, err

@@ -372,6 +372,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p c.Princ
 		if _, durable := h.cfg.Store.(PreparingStore); durable && available {
 			out["sideEffects"] = []string{"none", "dataWrite"}
 			out["dataWriteTransactions"] = true
+			out["asyncWriteActions"] = h.asyncWritesReady()
 			out["dataWriteDraftInvocation"] = false
 			out["maxTransactionItems"] = c.MaxBulkWriteItems
 		}

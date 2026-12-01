@@ -66,7 +66,7 @@ export function JobsPage({ api }: { api: ApiClient }) {
     return () => document.removeEventListener('visibilitychange', update)
   }, [])
 
-  const hasPending = items.some(({ status }) => status === 'queued' || status === 'running')
+  const hasPending = items.some(({ status }) => ['queued', 'running', 'committing'].includes(status))
   useEffect(() => {
     if (!visible || !hasPending || busy || cancel) return
     const request = new AbortController()
@@ -77,7 +77,7 @@ export function JobsPage({ api }: { api: ApiClient }) {
       inFlight = true
       try {
         const page = await api.listInvocations(undefined, request.signal)
-        const result = selected && ['queued', 'running'].includes(selected.status)
+        const result = selected && ['queued', 'running', 'committing'].includes(selected.status)
           ? await api.getInvocation(selected.id, request.signal) : undefined
         if (request.signal.aborted) return
         setItems((previous) => {
@@ -137,7 +137,7 @@ export function JobsPage({ api }: { api: ApiClient }) {
       <p>尝试 {selected.attempt ?? 0} 次</p>
       {selected.error && <p role="status">{selected.status === 'queued' ? '等待重试。' : ''}{selected.error.message}</p>}
       {selected.status === 'succeeded' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(selected.output ?? {}, null, 2)}</pre>}
-      {['queued', 'running'].includes(selected.status) && <button type="button" className="button" onClick={() => load(selected.id)}>核对状态</button>}
+      {['queued', 'running', 'committing'].includes(selected.status) && <button type="button" className="button" onClick={() => load(selected.id)}>核对状态</button>}
     </Dialog>}
     {cancel && <Dialog title="取消任务" description={`取消“${cancel.definitionName}”的本次执行？`} onClose={() => setCancel(undefined)} closeDisabled={busy}>
       {error && <p className="notice notice-error" role="alert">{error}</p>}

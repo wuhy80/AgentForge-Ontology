@@ -25,8 +25,12 @@ func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Princip
 	if h.jobs == nil {
 		return problem(503, "async_unavailable", "持久任务尚未配置")
 	}
-	if !pureJobCallable(initial.root) || !pureJobCallable(initial.implementation) {
-		return problem(422, "unsupported_async", "持久任务仅支持无业务数据读取、无写入声明的当前态计算")
+	if asyncWriteAction(initial.root, initial.implementation) {
+		if !h.asyncWritesReady() {
+			return problem(503, "data_transactions_unavailable", "异步数据事务服务尚未配置")
+		}
+	} else if !pureJobCallable(initial.root) || !pureJobCallable(initial.implementation) {
+		return problem(422, "unsupported_async", "持久任务支持当前态纯计算和声明范围内的托管对象写入动作")
 	}
 	check, err := platform.SessionRequest(r)
 	if err != nil {
@@ -104,6 +108,9 @@ func (h *handler) jobPlan(ctx context.Context, p c.Principal, record Record) err
 func (h *handler) deliverJob(w http.ResponseWriter, r *http.Request, p c.Principal, record Record) error {
 	if platform.ValidAccessToken(platform.Bearer(r)) {
 		return problem(403, "connection_scope_denied", "持久任务仅允许浏览器会话读取")
+	}
+	if record.Invocation.Status == "committing" {
+		return h.resolveDataTransaction(w, r, p, record, r.Method != http.MethodPost, 200)
 	}
 	status := http.StatusOK
 	switch record.Invocation.Status {
@@ -225,6 +232,10 @@ func (h *handler) runJob(ctx context.Context, record Record) {
 	defer cancelLease()
 	runCtx, cancel := context.WithTimeout(leaseCtx, 50*time.Second)
 	defer cancel()
+	if record.Invocation.Status == "committing" {
+		h.resolveJobTransaction(runCtx, record)
+		return
+	}
 	go h.monitorJobLease(leaseCtx, cancelLease, record)
 	h.computeJob(runCtx, &record)
 	if leaseCtx.Err() != nil {
@@ -232,6 +243,17 @@ func (h *handler) runJob(ctx context.Context, record Record) {
 	}
 	saveCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
+	if record.Invocation.Status == "committing" {
+		store := h.jobs.(asyncWriteJobStore)
+		saved, err := store.prepareWriteJob(saveCtx, record)
+		if err != nil {
+			log.Printf("execution write job preparation failed: %T", err)
+		}
+		if saved && err == nil {
+			h.resolveJobTransaction(ctx, record)
+		}
+		return
+	}
 	saved, err := h.jobs.finishJob(saveCtx, record)
 	if err != nil {
 		log.Printf("execution job completion failed: %T", err)
@@ -290,7 +312,17 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 		return
 	}
 	scriptCtx, stop := context.WithTimeout(ctx, time.Duration(runtime.TimeoutSeconds)*time.Second)
-	result, err := h.cfg.Runner.Run(scriptCtx, runtime, record.Input, image)
+	var result c.ScriptExecutionResult
+	if asyncWriteAction(record.Root, record.Implementation) {
+		if !h.asyncWritesReady() {
+			stop()
+			retryJob(record, "data_transactions_unavailable", "异步数据事务服务尚未配置")
+			return
+		}
+		result, err = h.cfg.Runner.(DataRunner).RunWithData(scriptCtx, runtime, record.Input, image)
+	} else {
+		result.Output, err = h.cfg.Runner.Run(scriptCtx, runtime, record.Input, image)
+	}
 	stop()
 	if err != nil {
 		var failure *RunError
@@ -306,7 +338,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 		}
 		return
 	}
-	output, err := buildOutput(definitionCallable(record.Root).Output, result)
+	output, err := buildOutput(definitionCallable(record.Root).Output, result.Output)
 	if err != nil {
 		closeJob(record, "failed", "invalid_output", "函数输出未通过声明校验")
 		return
@@ -317,6 +349,13 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 	}
 	record.Invocation.Output = output
 	record.ImageID = image
+	if asyncWriteAction(record.Root, record.Implementation) && len(result.Operations)+len(result.Links)+len(result.LinkDeletes) > 0 {
+		if err := prepareJobPlan(record, result); err != nil {
+			record.Invocation.Output = nil
+			closeJob(record, "failed", "data_scope_denied", "写计划超出异步动作声明范围")
+		}
+		return
+	}
 	closeJob(record, "succeeded", "", "")
 }
 

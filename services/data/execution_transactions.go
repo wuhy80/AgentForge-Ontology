@@ -23,7 +23,14 @@ func (h *handler) executionTransactionHTTP(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
-	if body.Session.AccessToken != "" || body.Session.Token == "" || body.Session.Path != "" || body.Session.Resource != "" || (body.Session.Method != http.MethodPost && !(body.Lookup && body.Session.Method == http.MethodGet)) || body.Transaction.IdempotencyKey != "execution:"+body.InvocationID || body.InvocationID == "" || len(body.InvocationID) > 64 {
+	check := body.Session
+	background := check.SessionFingerprint != ""
+	browser := check.Token != "" && !background &&
+		(check.Method == http.MethodPost || body.Lookup && check.Method == http.MethodGet)
+	job := background && lifecycleFingerprint.MatchString(check.SessionFingerprint) && check.Token == "" &&
+		check.Method == http.MethodGet && check.CSRFToken == "" && check.Origin == "" && body.RecordRead == nil
+	if check.AccessToken != "" || check.Path != "" || check.Resource != "" || (!browser && !job) ||
+		body.Transaction.IdempotencyKey != "execution:"+body.InvocationID || body.InvocationID == "" || len(body.InvocationID) > 64 {
 		writeError(w, problem(403, "invalid_execution_context", "事务需要原调用者的浏览器会话及有效执行上下文"))
 		return
 	}
@@ -109,6 +116,10 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 	rootCall, implCall := transactionCallable(root.Definition), transactionCallable(implementation.Definition)
 	if rootCall == nil || implCall == nil || rootCall.SideEffects != "dataWrite" || implCall.SideEffects != "dataWrite" || implCall.Runtime == nil || implCall.ArtifactRef != "" || implCall.FunctionID != "" || c.ValidateScriptRuntime(implCall.Runtime) != nil {
 		return problem(422, "invalid_execution_context", "定义未声明可执行的数据写入实现")
+	}
+	if body.Session.SessionFingerprint != "" && (root.Definition.Kind != c.KindAction ||
+		rootCall.RecordRead != nil || len(body.Transaction.Links)+len(body.Transaction.LinkDeletes) != 0) {
+		return problem(422, "unsupported_async", "异步动作仅支持声明范围内的托管对象写入")
 	}
 	if rootCall.RecordRead != nil {
 		guard := body.RecordRead

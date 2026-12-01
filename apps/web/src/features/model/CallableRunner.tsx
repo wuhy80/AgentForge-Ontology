@@ -62,7 +62,11 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       if (isDraft && !capabilities.draftInvocation) throw new Error('执行服务尚未开放草稿试运行，请更新本地执行服务。')
       if (record.definition.action && target.runtime && !capabilities.actionInlineSource) throw new Error('执行服务尚未开放动作独立源码，请更新本地执行服务。')
       setCurrent(record); setDrafts(initialDrafts(target.input ?? []))
-      setAsyncAvailable(!!capabilities.async && !isDraft && target.sideEffects === 'none' && !target.recordRead && !target.dataWrite?.length)
+      const pure = target.sideEffects === 'none' && !target.dataWrite?.length
+      const writeAction = record.definition.action && target.sideEffects === 'dataWrite' &&
+        target.dataWrite?.length && target.dataWrite.every((grant) => !grant.linkId)
+      setAsyncAvailable(!!capabilities.async && !isDraft && !target.recordRead &&
+        (pure || !!capabilities.asyncWriteActions && !!writeAction))
     } catch (cause) {
       if (!controller.signal.aborted) { setCurrent(undefined); setInvocation(undefined); setError(errorMessage(cause)) }
     } finally { if (!controller.signal.aborted) setBusy(false) }
@@ -78,7 +82,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
     if (hasWrites && result.status === 'succeeded' && result.transaction && !result.transaction.committed) throw new Error('事务尚未确认提交，请保留原调用并核对结果。')
     setInvocation(result); setRetry(false)
     onDiagnostics?.(result)
-    if (result.status !== 'running' && result.status !== 'committing') pending.current = undefined
+    if (!['queued', 'running', 'committing'].includes(result.status)) pending.current = undefined
   }
   function fail(cause: unknown) {
     onDiagnostics?.()
@@ -145,7 +149,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       {current && callable && <>
         <p className="muted">{isDraft ? '已保存草稿' : '当前生效'}：{current.definition.name}。{current.definition.action ? callable.functionId ? '运行动作还需拥有其绑定函数的运行权限。' : '需要当前动作的运行权限。' : '需要当前函数的运行权限。'}</p>
         {hasWrites && <p className="notice">本次正式调用可以提交已声明范围的业务数据变更，执行者仍须拥有实际行列权限。MCP 和外部令牌不能运行此写入定义。</p>}
-        <fieldset className="model-fieldset" disabled={busy || invocation?.status === 'running' || !!awaitingCommit}>
+        <fieldset className="model-fieldset" disabled={busy || invocation?.status === 'running' || invocation?.status === 'queued' || !!awaitingCommit}>
           {!!callable.testCases?.length && <label>载入测试样例<select className="field" value="" onChange={(event) => {
             const sample = callable.testCases?.find((item) => item.id === event.target.value)
             if (sample) { setDrafts(testCaseDrafts(callable.input ?? [], sample.input)); setInvocation(undefined); setError(''); setRetry(false); pending.current = undefined; onDiagnostics?.() }

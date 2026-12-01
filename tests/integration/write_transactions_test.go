@@ -3,12 +3,15 @@ package integration_test
 import (
 	"context"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
 	"sort"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
@@ -18,6 +21,84 @@ import (
 type lostTransactionResponse struct {
 	inner execution.DataTransactionClient
 	lost  bool
+}
+
+type asyncCommitLoss struct {
+	execution.DataTransactionClient
+	committed chan struct{}
+	attempts  atomic.Int32
+}
+
+func (l *asyncCommitLoss) Execute(ctx context.Context, request c.ExecutionTransactionRequest) (c.WriteTransactionResult, error) {
+	result, err := l.DataTransactionClient.Execute(ctx, request)
+	if err == nil && result.Committed && l.attempts.Add(1) == 1 {
+		close(l.committed)
+		return c.WriteTransactionResult{}, errors.New("lost async commit receipt")
+	}
+	return result, err
+}
+
+func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execution.Config, db *sql.DB, roots *x509.CertPool, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
+	t.Helper()
+	schema := publish(c.Definition{Kind: c.KindSchema, Name: "后台动作对象", Schema: &c.Schema{
+		Mode: "schema_2_db", Properties: []c.Property{{Name: "代码", DataType: "string", Required: true}},
+	}}).Definition
+	field := schema.Schema.Properties[0].ID
+	action := publish(c.Definition{Kind: c.KindAction, Name: "后台写入动作", Action: &c.Callable{
+		SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: schema.ID, Operations: []string{"create"}}},
+		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 10,
+			Source: fmt.Sprintf("def main(inputs, ctx):\n    ctx.data.create(%q, {%q:'once'}, 'record')\n    return {}\n", schema.ID, field)},
+	}}).Definition
+	loss := &asyncCommitLoss{DataTransactionClient: cfg.DataTransactions, committed: make(chan struct{})}
+	window, stop := context.WithTimeout(context.Background(), 45*time.Second)
+	defer stop()
+	start := func(ctx context.Context, client execution.DataTransactionClient) *httptest.Server {
+		cfg.WorkerContext, cfg.DataTransactions = ctx, client
+		server := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, cfg.SessionChecker, execution.NewHandler(cfg)))
+		roots.AddCert(server.Certificate())
+		t.Cleanup(server.Close)
+		return server
+	}
+	firstContext, stopFirst := context.WithCancel(window)
+	defer stopFirst()
+	first := start(firstContext, loss)
+	intent := c.InvocationRequest{DefinitionID: action.ID, Async: true}
+	headers := map[string]string{"Idempotency-Key": c.NewID()}
+	var job c.Invocation
+	admin.request("POST", first.URL+"/execution/invocations", intent, headers, 202, &job)
+	select {
+	case <-loss.committed:
+	case <-window.Done():
+		t.Fatal("asynchronous write never reached its first commit")
+	}
+	path := "/execution/invocations/" + job.ID
+	admin.request("DELETE", first.URL+path, nil, nil, 409, nil)
+	stopFirst()
+	if _, err := db.ExecContext(window, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE id=? AND status='committing'", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := start(window, loss)
+	for loss.attempts.Load() < 2 {
+		select {
+		case <-window.Done():
+			t.Fatal("replacement worker never recovered the write")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	var finished c.Invocation
+	admin.request("GET", second.URL+path, nil, nil, 200, &finished)
+	if finished.Status != "succeeded" || finished.Transaction == nil || !finished.Transaction.Committed || finished.Attempt != 1 {
+		t.Fatalf("unexpected recovered job: %+v", finished)
+	}
+	admin.request("POST", second.URL+"/execution/invocations", intent, headers, 200, &finished)
+	if finished.ID != job.ID {
+		t.Fatal("replay changed the invocation ID")
+	}
+	var page c.QueryResult
+	admin.request("POST", dataURL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: schema.ID}, Select: []string{field}, Page: c.Page{Limit: 10}}, nil, 200, &page)
+	if len(page.Data) != 1 || string(page.Data[0].Values[field]) != `"once"` {
+		t.Fatal("asynchronous recovery changed the logical write count")
+	}
 }
 
 func (l *lostTransactionResponse) Execute(ctx context.Context, request c.ExecutionTransactionRequest) (c.WriteTransactionResult, error) {

@@ -18,6 +18,48 @@ test('从函数运行面板提交后台任务', async ({ page }) => {
   expect(submitted).toEqual({ definitionId: 'normalize', input: {}, async: true })
 })
 
+for (const width of [1440, 390]) test(`写入动作后台提交在 ${width}px 下按原意图恢复`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const record = fixture.current.find(({ definition }) => definition.id === 'summarize')!
+  record.definition.action!.sideEffects = 'dataWrite'
+  record.definition.action!.dataWrite = [{ schemaId: 'notes', operations: ['create'] }]
+  await page.route('**/api/execution/capabilities', route => route.fulfill({ json: {
+    invocation: true, async: true, asyncWriteActions: true, dataWriteTransactions: true,
+    synchronous: true, runtimes: ['python'],
+  } }))
+  const requests: { body: unknown; key: string | undefined }[] = []
+  const run = { id: 'write-job', definitionId: 'summarize', mode: 'current' }
+  await page.route('**/api/execution/invocations', route => {
+    requests.push({ body: route.request().postDataJSON(), key: route.request().headers()['idempotency-key'] })
+    return requests.length === 1
+      ? route.fulfill({ status: 202, json: { ...run, status: 'queued' } })
+      : route.fulfill({ json: { ...run, status: 'succeeded', transaction: { committed: true, operationCount: 1 } } })
+  })
+  await page.route('**/api/execution/invocations/write-job', route => route.fulfill({
+    status: 202, json: { ...run, status: 'committing', transaction: { committed: false, operationCount: 1 } },
+  }))
+  await page.goto('/#models/summarize')
+  const runner = page.getByRole('region', { name: '运行当前定义', exact: true })
+  await runner.getByRole('button', { name: '打开运行面板' }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    const button = runner.getByRole('button', { name: '后台运行' })
+    await button.focus()
+    await expect(button).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await runner.getByRole('button', { name: '后台运行' }).click()
+  await expect(runner.getByText('已排队，可在我的任务查看')).toBeVisible()
+  await expect(runner.getByRole('button', { name: '运行', exact: true })).toBeDisabled()
+  await runner.getByRole('button', { name: '核对运行结果' }).click()
+  await runner.getByRole('button', { name: '恢复本次提交' }).click()
+  await expect(runner.getByText('已提交 1 条业务写入。')).toBeVisible()
+  expect(requests).toHaveLength(2)
+  expect(requests[0].key).toBeTruthy()
+  expect(requests[1]).toEqual(requests[0])
+})
+
 test('任务自动刷新在页面隐藏时暂停', async ({ page }) => {
   await ontologyFixture(page)
   let requests = 0

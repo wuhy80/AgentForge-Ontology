@@ -6,7 +6,7 @@
 
 Action 表达对目标对象执行的业务操作，例如创建维护工单、更新业务状态或触发外部处理。定义应描述参数、目标、预期效果、权限及执行要求，实际运行状态保存在 Execution。
 
-Action可直接维护Python、JavaScript或Go源码，或调用[Function](Function.md)，对应入口与隔离统一见Function。用户自定义容器、外部服务及异步调用仍为后续方案。Action与Function的区别主要在业务语义，不能仅靠名称判断读写、副作用或重试安全性。
+Action可直接维护Python、JavaScript或Go源码，或调用[Function](Function.md)，对应入口与隔离统一见Function。当前态动作支持后台纯计算及受控托管对象事务，范围见[执行与调度](../执行与调度.md#job-01-首批持久计算任务)。用户自定义容器及外部服务仍为后续方案。Action与Function的区别主要在业务语义，不能仅靠名称判断读写、副作用或重试安全性。
 
 Metadata 的 action 模块维护定义及引用，Data 管理实例/关系，Execution 管理任务和尝试，Worker 执行代码。Action 不能绕过其他服务的接口直接修改其私有表。
 

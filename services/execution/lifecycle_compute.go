@@ -215,7 +215,7 @@ func (s *SQLStore) retryLifecycleJob(ctx context.Context, record Record) error {
 	}
 	var pending int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_execution_invocations
-		WHERE tenant_id=? AND status IN ('queued','job_running')`, record.TenantID).Scan(&pending); err != nil {
+		WHERE tenant_id=? AND (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))`, record.TenantID).Scan(&pending); err != nil {
 		return err
 	}
 	if pending >= 32 {
