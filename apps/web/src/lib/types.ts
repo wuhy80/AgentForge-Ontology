@@ -68,7 +68,14 @@ export interface Schema {
   lifecycle?: SchemaLifecycle
 }
 
+export interface StageApproval {
+  assignee: string
+  approveTransitionId: string
+  returnTransitionId: string
+}
+
 export interface LifecycleStage {
+  approval?: StageApproval
   computeFunctionId?: string
   computeInputs?: Record<string, string>
   notifyAccountIds?: string[]
@@ -89,6 +96,7 @@ export interface CSVImportRepair { schemaId: string; schemaEtag: string; revisio
 export interface CSVImportRow { schemaId: string; schemaEtag: string; operation: 'create'; clientKey: string; values: Values }
 
 export interface RecordLifecycle {
+  approvals?: { id: string; canDecide: boolean }[]
   stageId: string
   stageUnknown?: boolean
   stages: LifecycleStage[]

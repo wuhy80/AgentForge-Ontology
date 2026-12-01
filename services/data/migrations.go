@@ -79,4 +79,5 @@ status varchar(16) NOT NULL, invocation_id char(36) NOT NULL DEFAULT '',
 failure_code varchar(64) NOT NULL DEFAULT '',
 revision int NOT NULL DEFAULT 0, retry_generation int NOT NULL DEFAULT 0, KEY lifecycle_compute_queue(status,retry_at,id),
 FOREIGN KEY(id) REFERENCES af_data_outbox(id) ON DELETE CASCADE) ENGINE=InnoDB`},
+	{ID: "029_data_stage_approvals", SQL: `ALTER TABLE af_data_record_approvals ADD COLUMN lifecycle_binding JSON NULL`},
 }, SavedQueryMigrations...)

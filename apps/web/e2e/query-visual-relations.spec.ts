@@ -164,6 +164,45 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下查看阶�
   }
   isolated(state)
 })
+for (const width of [1440, 390]) test(`实例详情在 ${width}px 下办理阶段审批`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const state = await fixture(page, false, true)
+  const base = '**/api/data/schemas/orders/instances/root'
+  let returned = false
+  await page.route(base, (route) => route.fulfill({ json: { id: 'root', schemaId: 'orders', etag: 'instance', values: { amount: '10.00' } } }))
+  await page.route(base + '/lifecycle', (route) => route.fulfill({ json: {
+    stageId: returned ? 'draft' : 'review', stages: [{ id: 'draft', name: '草稿' }, { id: 'review', name: '审核中' }],
+    history: [], approvals: returned ? [] : [{ id: 'task', canDecide: true }],
+  } }))
+  await page.route(base + '/approvals/task', (route) => {
+    expect(route.request().method()).toBe('PUT')
+    expect(route.request().postDataJSON()).toEqual({ decision: 'return', note: '补齐说明' })
+    returned = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/#query')
+  await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+  await page.getByRole('checkbox', { name: '金额', exact: true }).check()
+  await page.getByRole('button', { name: '运行查询', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '实例详情' })
+  const sendBack = dialog.getByRole('button', { name: '退回', exact: true })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '查看', exact: true }).click()
+    await expect(sendBack).toBeDisabled()
+    const note = dialog.getByLabel('审批意见')
+    await note.focus()
+    await expect(note).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    if (theme === '精密白') await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+  }
+  await dialog.getByLabel('审批意见').fill('补齐说明')
+  await sendBack.click()
+  await expect(dialog.getByText('草稿', { exact: true })).toBeVisible()
+  await expect(sendBack).toHaveCount(0)
+  isolated(state)
+})
+
 async function addCustomer(page: Page, left = false) {
   await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
   await page.getByRole('checkbox', { name: '金额', exact: true }).check()

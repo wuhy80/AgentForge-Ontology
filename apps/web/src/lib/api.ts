@@ -424,6 +424,10 @@ export class ApiClient {
   repairCSVImport(id: string, revision: number, chunk: CSVImportRow[]): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, chunk } })
   }
+  decideStageApproval(schemaId: string, id: string, approvalId: string, decision: 'approve' | 'return', note: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}`, { method: 'PUT', body: { decision, note }, signal })
+  }
+
   transitionRecord(schemaId: string, id: string, transitionId: string, signal?: AbortSignal): Promise<void> {
     return this.request(`${this.recordLifecyclePath(schemaId, id)}/transitions`, { method: 'POST', body: { transitionId }, signal })
   }

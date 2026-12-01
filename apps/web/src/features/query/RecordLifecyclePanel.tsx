@@ -31,6 +31,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
   const [view, setView] = useState<RecordLifecycle>()
   const [result, setResult] = useState<Invocation>()
   const [error, setError] = useState('')
+  const [reviewNote, setReviewNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const actions = useRef<AbortController | null>(null)
@@ -98,6 +99,22 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
             if (!signal.aborted) reload()
           })}>{name}</button>)}
       </div>
+      {view.approvals?.map((approval) => <div className="query-instance-field" key={approval.id}>
+        <h4>阶段审批待办</h4>
+        {approval.canDecide ? <>
+          <label>审批意见<textarea className="field" value={reviewNote} maxLength={500}
+            onChange={(event) => setReviewNote(event.target.value)} /></label>
+          <div className="query-actions">
+            {(['approve', 'return'] as const).map((decision) => <button key={decision} type="button"
+              className={decision === 'approve' ? 'button primary' : 'button subtle'}
+              disabled={busy || (decision === 'return' && !reviewNote.trim())}
+              onClick={() => void act(async (signal) => {
+                await api.decideStageApproval(schemaId, recordId, approval.id, decision, reviewNote, signal)
+                if (!signal.aborted) { setReviewNote(''); reload() }
+              })}>{decision === 'approve' ? '通过' : '退回'}</button>)}
+          </div>
+        </> : <p className="muted">等待办理人处理</p>}
+      </div>)}
       <h4>流转历史</h4>
       {view.history.length === 0 && <p className="muted">暂无流转记录</p>}
       {view.history.map((run) => <div className="query-instance-field" key={run.id}>

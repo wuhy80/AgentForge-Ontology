@@ -416,6 +416,9 @@ func compatibleUpdate(old, next contracts.Definition) error {
 	// disappeared from the definition as unknown and refuses further transitions
 	// from it, so a publication never silently moves an existing record.
 	if a.Schema != nil && b.Schema != nil {
+		if err := preservePublishedApprovals(a.Schema.Lifecycle, b.Schema.Lifecycle); err != nil {
+			return err
+		}
 		a.Schema.Lifecycle, b.Schema.Lifecycle = nil, nil
 	}
 	if !reflect.DeepEqual(a, b) {

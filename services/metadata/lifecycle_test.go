@@ -57,6 +57,32 @@ func TestLifecycleComputeDeclaration(t *testing.T) {
 	}
 }
 
+func TestPublishedStageApprovalKeepsItsRouting(t *testing.T) {
+	old := lifecycleSchema()
+	returnID := contracts.NewID()
+	old.Schema.Lifecycle.Transitions = append(old.Schema.Lifecycle.Transitions,
+		contracts.LifecycleTransition{ID: returnID, From: lifecycleReview, To: lifecycleDraft, Name: "退回"})
+	old.Schema.Lifecycle.Stages[1].Approval = &contracts.LifecycleApproval{
+		Assignee: contracts.NewID(), ApproveTransitionID: lifecycleFinish, ReturnTransitionID: returnID,
+	}
+	if err := canonicalLifecycle(old.Schema); err != nil {
+		t.Fatal(err)
+	}
+	next := withoutDisplayMetadata(old)
+	next.Schema.Lifecycle.Transitions[2].Name = "退回草稿"
+	if err := compatibleUpdate(old, next); err != nil {
+		t.Fatal(err)
+	}
+	next.Schema.Lifecycle.Transitions[2].To = lifecycleDone
+	if err := compatibleUpdate(old, next); err == nil {
+		t.Fatal("published approval accepted a different transition target")
+	}
+	next.Schema.Lifecycle.Stages[1].Approval.ApproveTransitionID = lifecycleSubmit
+	if err := canonicalLifecycle(next.Schema); err == nil {
+		t.Fatal("approval accepted a transition starting in another stage")
+	}
+}
+
 func TestLifecycleKeepsStableIDsAndNormalizesNames(t *testing.T) {
 	d := lifecycleSchema()
 	d.Schema.Lifecycle.Stages[1].NotifyAccountIDs = []string{strings.ToUpper(lifecycleDone), lifecycleDraft}

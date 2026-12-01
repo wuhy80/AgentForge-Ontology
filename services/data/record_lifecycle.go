@@ -68,6 +68,19 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 				view.Available = available
 			}
 			user, _ := platform.SessionUser(r)
+			if lifecycleApprovalFor(l, stageID) != nil {
+				var task c.StageApprovalTask
+				var assignee string
+				err := tx.QueryRowContext(ctx, "SELECT id,assignee FROM af_data_record_approvals WHERE "+lifecycleStageScope+
+					" AND lifecycle_binding IS NOT NULL AND state='pending' AND (assignee=? OR submitted_by=?) LIMIT 1",
+					p.TenantID, schemaID, recordID, p.Subject, p.Subject).Scan(&task.ID, &assignee)
+				if err == nil {
+					task.CanDecide = assignee == p.Subject
+					view.Approvals = []c.StageApprovalTask{task}
+				} else if err != sql.ErrNoRows {
+					return err
+				}
+			}
 			return readLifecycleHistory(ctx, tx, p, user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, schemaID, recordID, l, &view)
 		}
 		move, ok := lifecycleTransition(l, input.TransitionID)
@@ -80,55 +93,12 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		if move.From != stageID {
 			return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
 		}
-		// The stage row is created lazily so records that predate the lifecycle
-		// declaration keep their initial stage without a backfill.
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?) ON DUPLICATE KEY UPDATE stage_id=stage_id",
-			p.TenantID, schemaID, recordID, stageID, p.Subject); err != nil {
+		if pending, err := stageApprovalPending(ctx, tx, p.TenantID, schemaID, recordID, l, stageID); err != nil {
 			return err
+		} else if pending {
+			return problem(409, "lifecycle_approval_required", "请先处理当前阶段的审批待办")
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE af_data_record_lifecycles SET stage_id=?,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE "+lifecycleStageScope+" AND stage_id=?",
-			move.To, p.Subject, p.TenantID, schemaID, recordID, stageID)
-		if err != nil {
-			return err
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected != 1 {
-			return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
-		}
-		runID := c.NewID()
-		_, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycle_runs (tenant_id,schema_id,entity_id,id,transition_id,from_stage_id,to_stage_id,actor,note,created_at) VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))",
-			p.TenantID, schemaID, recordID, runID, move.ID, move.From, move.To, p.Subject, input.Note)
-		if err != nil {
-			return err
-		}
-		event := c.RecordTransitionEvent{
-			RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject,
-		}
-		for _, stage := range l.Stages {
-			if stage.ID == move.To {
-				event.ComputeFunctionID = stage.ComputeFunctionID
-				event.ComputeInputs = stage.ComputeInputs
-				break
-			}
-		}
-		payload, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
-			runID, p.TenantID, schemaID, recordID, "record.lifecycle.transitioned", string(payload)); err != nil {
-			return err
-		}
-		if event.ComputeFunctionID != "" {
-			if err := saveLifecycleCompute(ctx, tx, r, runID); err != nil {
-				return err
-			}
-		}
-		_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
-		return err
+		return h.applyLifecycleTransition(ctx, tx, r, p, d, recordID, move, input.Note)
 	})
 	if err != nil {
 		writeError(w, err)
@@ -140,6 +110,73 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func lifecycleApprovalFor(l *c.SchemaLifecycle, stageID string) *c.LifecycleApproval {
+	for _, stage := range l.Stages {
+		if stage.ID == stageID {
+			return stage.Approval
+		}
+	}
+	return nil
+}
+
+func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *http.Request, p c.Principal, d c.Definition, recordID string, move c.LifecycleTransition, note string) error {
+	schemaID, stageID, l := d.ID, move.From, d.Schema.Lifecycle
+	// The stage row is created lazily so records that predate the lifecycle
+	// declaration keep their initial stage without a backfill.
+	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?) ON DUPLICATE KEY UPDATE stage_id=stage_id",
+		p.TenantID, schemaID, recordID, stageID, p.Subject); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE af_data_record_lifecycles SET stage_id=?,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE "+lifecycleStageScope+" AND stage_id=?",
+		move.To, p.Subject, p.TenantID, schemaID, recordID, stageID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
+	}
+	runID := c.NewID()
+	_, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycle_runs (tenant_id,schema_id,entity_id,id,transition_id,from_stage_id,to_stage_id,actor,note,created_at) VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))",
+		p.TenantID, schemaID, recordID, runID, move.ID, move.From, move.To, p.Subject, note)
+	if err != nil {
+		return err
+	}
+	event := c.RecordTransitionEvent{
+		RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject,
+	}
+	for _, stage := range l.Stages {
+		if stage.ID == move.To {
+			event.ComputeFunctionID = stage.ComputeFunctionID
+			event.ComputeInputs = stage.ComputeInputs
+			break
+		}
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
+		runID, p.TenantID, schemaID, recordID, "record.lifecycle.transitioned", string(payload)); err != nil {
+		return err
+	}
+	if event.ComputeFunctionID != "" {
+		if err := saveLifecycleCompute(ctx, tx, r, runID); err != nil {
+			return err
+		}
+	}
+	if approval := lifecycleApprovalFor(l, move.To); approval != nil {
+		if err := h.createStageApproval(ctx, tx, p, d, recordID, move.To, *approval); err != nil {
+			return err
+		}
+	}
+	_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
+	return err
 }
 
 func (h *handler) notifyLifecycleRecipients(ctx context.Context, tx *sql.Tx, actor c.Principal, d c.Definition, record, run, stageID string) error {
@@ -399,6 +436,9 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, admini
 // lifecycleAvailability lists the transitions this account may run on the
 // current stage. Row-restricted accounts only see what they could submit.
 func (h *handler) lifecycleAvailability(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stageID string) ([]string, error) {
+	if pending, err := stageApprovalPending(ctx, tx, p.TenantID, d.ID, record, d.Schema.Lifecycle, stageID); err != nil || pending {
+		return nil, err
+	}
 	change, err := h.authorize(ctx, p, "instance.patch", d.ID)
 	if err != nil {
 		return nil, nil

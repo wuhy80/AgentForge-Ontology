@@ -109,6 +109,25 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
         </label>
       })}
       <details>
+        <summary>阶段{index + 1}审批</summary>
+        {stage.approval ? <>
+          <label className="field">办理账号
+            <input className="field" value={stage.approval.assignee} maxLength={36} placeholder="账号 UUID"
+              disabled={disabled} onChange={(event) => updateStage(index, { approval: { ...stage.approval!, assignee: event.target.value.trim() } })} />
+          </label>
+          {(['approveTransitionId', 'returnTransitionId'] as const).map((key) => <label className="field" key={key}>
+            {key === 'approveTransitionId' ? '通过流转' : '退回流转'}
+            <select value={stage.approval![key]} disabled={disabled}
+              onChange={(event) => updateStage(index, { approval: { ...stage.approval!, [key]: event.target.value } })}>
+              <option value="">请选择流转</option>
+              {transitions.filter(({ from }) => from === stage.id).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>)}
+          <button type="button" className="button subtle" disabled={disabled} onClick={() => updateStage(index, { approval: undefined })}>关闭阶段审批</button>
+        </> : <button type="button" className="button subtle" disabled={disabled || stage.id === lifecycle.initialStageId}
+          onClick={() => updateStage(index, { approval: { assignee: '', approveTransitionId: '', returnTransitionId: '' } })}>配置阶段审批</button>}
+      </details>
+      <details>
         <summary>阶段{index + 1}通知账号</summary>
         {(stage.notifyAccountIds ?? []).map((id, position) => <div className="model-inline-actions" key={position}>
           <input className="field" aria-label={`阶段${index + 1}通知账号${position + 1}`} value={id} maxLength={36} disabled={disabled}

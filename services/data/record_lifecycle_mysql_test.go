@@ -37,6 +37,51 @@ func lifecycleFixture(t *testing.T) *mutationFixture {
 	return newMutationFixture(t, func(d *c.Definition) { d.Schema.Lifecycle = lifecycleDeclaration() })
 }
 
+func TestMySQLStageApprovalMovesRecord(t *testing.T) {
+	assignee := c.NewID()
+	returnMove := c.NewID()
+	f := newMutationFixture(t, func(d *c.Definition) {
+		l := lifecycleDeclaration()
+		l.Stages[1].Approval = &c.LifecycleApproval{Assignee: assignee, ApproveTransitionID: lifecycleFinishMove, ReturnTransitionID: returnMove}
+		l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: returnMove, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
+		d.Schema.Lifecycle = l
+	})
+	actor := f.p.Subject
+	row := f.create("STAGE-REVIEW")
+	path := "/instances/" + row.ID
+	f.p.Subject = assignee
+	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 422)
+	if view := f.lifecycle(row.ID, 200); view.StageID != lifecycleDraftStage || len(view.History) != 0 {
+		t.Fatalf("rejected approval assignment changed record: %+v", view)
+	}
+	for _, decision := range []string{"return", "approve"} {
+		f.p.Subject = actor
+		f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
+		view := f.lifecycle(row.ID, 200)
+		if view.StageID != lifecycleReviewStage || len(view.Available) != 0 || len(view.Approvals) != 1 || view.Approvals[0].CanDecide {
+			t.Fatalf("unexpected submitter view: %+v", view)
+		}
+		approvalPath := path + "/approvals/" + view.Approvals[0].ID
+		f.call("PUT", approvalPath, map[string]string{"decision": decision, "note": "review"}, "", 404)
+		f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleFinishMove, ""), "", 409)
+		f.p.Subject = assignee
+		view = f.lifecycle(row.ID, 200)
+		if len(view.Approvals) != 1 || !view.Approvals[0].CanDecide {
+			t.Fatalf("assignee cannot decide: %+v", view)
+		}
+		f.call("PUT", approvalPath, map[string]string{"decision": decision, "note": "review"}, "", 204)
+		f.call("PUT", approvalPath, map[string]string{"decision": decision, "note": "review"}, "", 409)
+		view = f.lifecycle(row.ID, 200)
+		want := lifecycleDoneStage
+		if decision == "return" {
+			want = lifecycleDraftStage
+		}
+		if view.StageID != want || len(view.Approvals) != 0 || view.History[0].Note != "review" {
+			t.Fatalf("approval did not move record: %+v", view)
+		}
+	}
+}
+
 func lifecycleTransitionBody(transition, note string) map[string]string {
 	body := map[string]string{"transitionId": transition}
 	if note != "" {

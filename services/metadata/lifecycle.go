@@ -101,6 +101,23 @@ func canonicalLifecycle(s *contracts.Schema) error {
 			return problem(400, "invalid_lifecycle", "流转必须连接两个不同的已声明阶段")
 		}
 	}
+	for _, stage := range l.Stages {
+		if stage.Approval == nil {
+			continue
+		}
+		approval := stage.Approval
+		approval.Assignee = strings.ToLower(approval.Assignee)
+		if !lifecycleID.MatchString(approval.Assignee) || stage.ID == l.InitialStageID ||
+			approval.ApproveTransitionID == approval.ReturnTransitionID {
+			return problem(422, "invalid_lifecycle_approval", "审批阶段需要办理账号及不同的通过、退回流转，且不能作为初始阶段")
+		}
+		for _, id := range []string{approval.ApproveTransitionID, approval.ReturnTransitionID} {
+			if !slices.ContainsFunc(l.Transitions, func(move contracts.LifecycleTransition) bool { return move.ID == id && move.From == stage.ID }) {
+				return problem(422, "invalid_lifecycle_approval", "通过和退回流转须从当前审批阶段出发")
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -114,6 +131,33 @@ func lifecycleFunctions(d contracts.Definition) []string {
 		}
 	}
 	return ids
+}
+
+func preservePublishedApprovals(old, next *contracts.SchemaLifecycle) error {
+	if old == nil {
+		return nil
+	}
+	for _, stage := range old.Stages {
+		if stage.Approval == nil {
+			continue
+		}
+		if next == nil || !slices.ContainsFunc(next.Stages, func(candidate contracts.LifecycleStage) bool {
+			return candidate.ID == stage.ID && candidate.Approval != nil && *candidate.Approval == *stage.Approval
+		}) {
+			return problem(422, "migration_required", "已发布审批阶段的办理账号与审批流转需要显式迁移")
+		}
+		for _, move := range old.Transitions {
+			if move.ID != stage.Approval.ApproveTransitionID && move.ID != stage.Approval.ReturnTransitionID {
+				continue
+			}
+			if !slices.ContainsFunc(next.Transitions, func(candidate contracts.LifecycleTransition) bool {
+				return candidate.ID == move.ID && candidate.From == move.From && candidate.To == move.To
+			}) {
+				return problem(422, "migration_required", "已发布审批流转的端点需要显式迁移")
+			}
+		}
+	}
+	return nil
 }
 
 func validateLifecycleFunction(target contracts.Definition) error {

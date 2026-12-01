@@ -32,14 +32,21 @@ type SchemaLifecycle struct {
 	Transitions    []LifecycleTransition `json:"transitions,omitempty"`
 }
 
-// LifecycleStage is one named stage. Order in the definition is the declared
-// display order; it does not constrain transitions.
+// LifecycleApproval routes the assignee's decision through declared transitions.
+type LifecycleApproval struct {
+	Assignee            string `json:"assignee"`
+	ApproveTransitionID string `json:"approveTransitionId"`
+	ReturnTransitionID  string `json:"returnTransitionId"`
+}
+
+// LifecycleStage is one named stage, ordered for display.
 type LifecycleStage struct {
-	ComputeInputs     map[string]string `json:"computeInputs,omitempty"`
-	ComputeFunctionID string            `json:"computeFunctionId,omitempty"`
-	NotifyAccountIDs  []string          `json:"notifyAccountIds,omitempty"`
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
+	Approval          *LifecycleApproval `json:"approval,omitempty"`
+	ComputeInputs     map[string]string  `json:"computeInputs,omitempty"`
+	ComputeFunctionID string             `json:"computeFunctionId,omitempty"`
+	NotifyAccountIDs  []string           `json:"notifyAccountIds,omitempty"`
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
 }
 
 // LifecycleTransition is one directed, named transition between two stages.
@@ -88,6 +95,7 @@ type LifecycleComputeStatus struct {
 // RecordLifecycle is the authorized view of one managed record's current stage,
 // the transitions the current account may run now, and its transition history.
 type RecordLifecycle struct {
+	Approvals    []StageApprovalTask   `json:"approvals,omitempty"`
 	Stages       []LifecycleStage      `json:"stages"`
 	Transitions  []LifecycleTransition `json:"transitions"`
 	StageID      string                `json:"stageId,omitempty"`
@@ -97,6 +105,11 @@ type RecordLifecycle struct {
 	Available    []string              `json:"available,omitempty"`
 	History      []LifecycleRun        `json:"history"`
 	Truncated    bool                  `json:"truncated,omitempty"`
+}
+
+type StageApprovalTask struct {
+	ID        string `json:"id"`
+	CanDecide bool   `json:"canDecide"`
 }
 
 // LifecycleRun is one committed transition. Name and note are display text; the
