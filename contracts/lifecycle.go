@@ -12,7 +12,16 @@ const (
 	MaxLifecycleNameRunes       = 64
 	MaxLifecycleNoteRunes       = 500
 	MaxLifecycleHistory         = 50
+	MaxLifecycleComputeInputs   = 8
 )
+
+// LifecycleParameterMatches limits stage inputs to directly stored scalar fields.
+func LifecycleParameterMatches(field, parameter Property) bool {
+	return field.ID != "" && parameter.ID != "" && field.FileKind == "" && field.Calculation == nil &&
+		field.DataType != "longtext" && field.DataType == parameter.DataType &&
+		field.Precision == parameter.Precision && field.Scale == parameter.Scale &&
+		field.EnumID == "" && parameter.EnumID == "" && (!field.Nullable || parameter.Nullable)
+}
 
 // SchemaLifecycle declares the ordered stages of one managed record and the
 // transitions allowed between them. A transition is selected by stable ID, so
@@ -26,10 +35,11 @@ type SchemaLifecycle struct {
 // LifecycleStage is one named stage. Order in the definition is the declared
 // display order; it does not constrain transitions.
 type LifecycleStage struct {
-	ComputeFunctionID string   `json:"computeFunctionId,omitempty"`
-	NotifyAccountIDs  []string `json:"notifyAccountIds,omitempty"`
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
+	ComputeInputs     map[string]string `json:"computeInputs,omitempty"`
+	ComputeFunctionID string            `json:"computeFunctionId,omitempty"`
+	NotifyAccountIDs  []string          `json:"notifyAccountIds,omitempty"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
 }
 
 // LifecycleTransition is one directed, named transition between two stages.
@@ -43,12 +53,20 @@ type LifecycleTransition struct {
 // RecordTransitionEvent is stored with the transition, without record values,
 // free-form notes or session credentials.
 type RecordTransitionEvent struct {
-	ComputeFunctionID string `json:"computeFunctionId,omitempty"`
-	RunID             string `json:"runId"`
-	TransitionID      string `json:"transitionId"`
-	FromStageID       string `json:"fromStageId"`
-	ToStageID         string `json:"toStageId"`
-	ActorID           string `json:"actorId"`
+	ComputeInputs     map[string]string `json:"computeInputs,omitempty"`
+	ComputeFunctionID string            `json:"computeFunctionId,omitempty"`
+	RunID             string            `json:"runId"`
+	TransitionID      string            `json:"transitionId"`
+	FromStageID       string            `json:"fromStageId"`
+	ToStageID         string            `json:"toStageId"`
+	ActorID           string            `json:"actorId"`
+}
+
+// LifecycleRecordInputRequest identifies a committed transition and its original session.
+type LifecycleRecordInputRequest struct {
+	SchemaID           string `json:"schemaId"`
+	RunID              string `json:"runId"`
+	SessionFingerprint string `json:"sessionFingerprint"`
 }
 
 // LifecycleComputeDelivery is the private Data-to-Execution task admission message.

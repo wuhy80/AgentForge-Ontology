@@ -99,6 +99,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /internal/publications/preview", h.preview)
 	mux.HandleFunc("POST /internal/execution/transactions", h.executionTransactionHTTP)
 	mux.HandleFunc("POST /internal/execution/current-record", h.actionRecordReadHTTP)
+	mux.HandleFunc("POST /internal/execution/lifecycle-record", h.lifecycleRecordReadHTTP)
 	mux.HandleFunc("POST /internal/authorization/object-value", h.objectContextHTTP)
 	mux.HandleFunc("POST /data/transactions", h.writeTransactionHTTP(false))
 	mux.HandleFunc("POST /data/transactions/status", h.writeTransactionHTTP(true))

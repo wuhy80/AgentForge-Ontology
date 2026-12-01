@@ -1,8 +1,14 @@
 import { Plus, Trash2 } from 'lucide-react'
-import type { DefinitionRecord, Schema, SchemaLifecycle } from '../../lib/types'
+import type { DefinitionRecord, Property, Schema, SchemaLifecycle } from '../../lib/types'
 import { MAX_LIFECYCLE_NAME, MAX_LIFECYCLE_STAGES, MAX_LIFECYCLE_TRANSITIONS } from './model-helpers'
 
 const newID = () => crypto.randomUUID()
+
+function matchesParameter(field: Property, parameter: Property) {
+  return field.id && !['file', 'image'].includes(field.dataType) && field.dataType !== 'longtext' && !field.calculation && !field.enumId && !parameter.enumId &&
+    field.dataType === parameter.dataType && (field.precision ?? 0) === (parameter.precision ?? 0) &&
+    (field.scale ?? 0) === (parameter.scale ?? 0) && (!field.nullable || parameter.nullable)
+}
 
 /**
  * Declares the record lifecycle that travels with the Schema definition. Stages
@@ -19,7 +25,7 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
   const lifecycle = schema.lifecycle
   const computeFunctions = functions.filter(({ definition }) => {
     const fn = definition.function
-    return fn?.runtime && fn.sideEffects === 'none' && !fn.input?.length && !fn.recordRead &&
+    return fn?.runtime && fn.sideEffects === 'none' && (fn.input?.length ?? 0) <= 8 && !fn.recordRead &&
       !fn.dataWrite?.length && !fn.artifactRef && !fn.functionId
   })
   if (schema.storageBinding) return <p className="model-inline-empty">外部映射模型的阶段由来源系统维护，暂不支持在此声明记录流程。</p>
@@ -79,13 +85,29 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
     </div>
       <label className="field">进入阶段后计算
         <select aria-label={`阶段${index + 1}计算函数`} value={stage.computeFunctionId ?? ''} disabled={disabled}
-          onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined })}>
+          onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined, computeInputs: undefined })}>
           <option value="">不执行计算</option>
           {stage.computeFunctionId && !computeFunctions.some(({ definition }) => definition.id === stage.computeFunctionId) &&
             <option value={stage.computeFunctionId}>当前函数不可选</option>}
           {computeFunctions.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
         </select>
       </label>
+      {computeFunctions.find(({ definition }) => definition.id === stage.computeFunctionId)?.definition.function?.input?.map((parameter) => {
+        const fields = schema.properties.filter((field) => matchesParameter(field, parameter))
+        const bound = stage.computeInputs?.[parameter.id] ?? ''
+        return <label className="field" key={parameter.id}>参数「{parameter.name}」读取字段
+          <select disabled={disabled} value={bound} onChange={(event) => {
+            const computeInputs = { ...stage.computeInputs }
+            if (event.target.value) computeInputs[parameter.id] = event.target.value
+            else delete computeInputs[parameter.id]
+            updateStage(index, { computeInputs })
+          }}>
+            <option value="">请选择字段</option>
+            {bound && !fields.some((field) => field.id === bound) && <option value={bound}>已绑定字段不可用</option>}
+            {fields.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+          </select>
+        </label>
+      })}
       <details>
         <summary>阶段{index + 1}通知账号</summary>
         {(stage.notifyAccountIds ?? []).map((id, position) => <div className="model-inline-actions" key={position}>

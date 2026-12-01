@@ -88,6 +88,16 @@ func (h *handler) jobPlan(ctx context.Context, p c.Principal, record Record) err
 	if digest(current.root) != digest(record.Root) || digest(current.implementation) != digest(record.Implementation) {
 		return problem(409, "definition_changed", "任务的定义或实现已经改变")
 	}
+	if binding := record.Job.Lifecycle; binding != nil && len(binding.ComputeInputs) > 0 {
+		snapshot, err := h.lifecycleRecordSnapshot(ctx, record)
+		if err != nil {
+			return err
+		}
+		if binding.SnapshotDigest == "" || actionRecordDigest(snapshot) != binding.SnapshotDigest {
+			return problem(409, "lifecycle_record_changed", "阶段计算的记录已改变")
+		}
+	}
+
 	return nil
 }
 

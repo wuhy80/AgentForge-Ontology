@@ -286,14 +286,15 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.t = t
 		defer func() { admin.t = parent }()
 		compute := publish(c.Definition{Kind: c.KindFunction, Name: "阶段计算", Function: &c.Callable{
+			Input:  []c.Property{{Name: "记录标题", DataType: "string", Required: true}},
 			Output: []c.Property{{Name: "结果", DataType: "string", Required: true}}, SideEffects: "none",
 			Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    raise ValueError('fixture')\n"},
 		}})
-		start, end, move := c.NewID(), c.NewID(), c.NewID()
+		start, end, move, title := c.NewID(), c.NewID(), c.NewID(), c.NewID()
 		schema := publish(c.Definition{Kind: c.KindSchema, Name: "计算流程", Schema: &c.Schema{
-			Mode: "schema_2_db", Properties: []c.Property{{Name: "标题", DataType: "string", Required: true}},
+			Mode: "schema_2_db", Properties: []c.Property{{ID: title, Name: "标题", DataType: "string", Required: true}},
 			Lifecycle: &c.SchemaLifecycle{InitialStageID: start,
-				Stages:      []c.LifecycleStage{{ID: start, Name: "待办"}, {ID: end, Name: "完成", ComputeFunctionID: compute.Definition.ID}},
+				Stages:      []c.LifecycleStage{{ID: start, Name: "待办"}, {ID: end, Name: "完成", ComputeFunctionID: compute.Definition.ID, ComputeInputs: map[string]string{compute.Definition.Function.Input[0].ID: title}}},
 				Transitions: []c.LifecycleTransition{{ID: move, Name: "完成办理", From: start, To: end}}},
 		}})
 		var record c.Instance
@@ -332,7 +333,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected lifecycle failure: %+v", failed.Compute)
 		}
 		functionPath := metaServer.URL + "/metadata/definitions/" + compute.Definition.ID
-		compute.Definition.Function.Runtime.Source = "def main(inputs):\n    return {'结果': '已完成'}\n"
+		compute.Definition.Function.Runtime.Source = "def main(inputs):\n    return {'结果': inputs['记录标题']}\n"
 		headers := admin.request("PUT", functionPath+"/draft", compute.Definition, map[string]string{"If-Match": `"` + compute.ETag + `"`}, 200, nil)
 		admin.request("POST", functionPath+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
 		admin.request("POST", path+"/runs/"+failed.ID+"/retry-compute", nil, nil, 204, nil)
@@ -340,9 +341,15 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		lifecycleInvocationID = run.ID
 		var result c.Invocation
 		admin.request("GET", execServer.URL+"/execution/invocations/"+run.ID, nil, nil, 200, &result)
-		if run.Compute.InvocationID != run.ID || string(result.Output[compute.Definition.Function.Output[0].ID]) != string(raw("已完成")) {
+		if run.Compute.InvocationID != run.ID || string(result.Output[compute.Definition.Function.Output[0].ID]) != string(raw("验收")) {
 			t.Fatalf("unexpected lifecycle result: %+v", result)
 		}
+		recordPath := strings.TrimSuffix(path, "/lifecycle")
+		recordHeaders := admin.request("GET", recordPath, nil, nil, 200, nil)
+		admin.request("PATCH", recordPath, c.WriteRequest{
+			Values: map[string]json.RawMessage{title: raw("流转后修改")},
+		}, map[string]string{"If-Match": recordHeaders.Get("ETag")}, 200, nil)
+		admin.request("GET", execServer.URL+"/execution/invocations/"+run.ID, nil, nil, 409, nil)
 		var count int
 		if err := ee.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key=?", tenant, "lifecycle/"+run.ID).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("want one task for the event, count=%d err=%v", count, err)

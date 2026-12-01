@@ -44,6 +44,15 @@ func canonicalLifecycle(s *contracts.Schema) error {
 				return problem(422, "invalid_lifecycle_function", "阶段计算函数须使用有效 UUID")
 			}
 		}
+		if len(stage.ComputeInputs) > contracts.MaxLifecycleComputeInputs ||
+			(len(stage.ComputeInputs) > 0 && stage.ComputeFunctionID == "") {
+			return problem(422, "invalid_lifecycle_inputs", "阶段计算输入需要绑定函数，且最多支持 8 项")
+		}
+		for parameter, field := range stage.ComputeInputs {
+			if parameter == "" || field == "" || len(parameter) > 128 || len(field) > 128 {
+				return problem(422, "invalid_lifecycle_inputs", "阶段计算输入需要稳定参数和字段 ID")
+			}
+		}
 		if len(stage.NotifyAccountIDs) > contracts.MaxLifecycleStageRecipients {
 			return problem(400, "invalid_lifecycle", "每个阶段最多配置 20 个通知账号")
 		}
@@ -108,17 +117,37 @@ func lifecycleFunctions(d contracts.Definition) []string {
 }
 
 func validateLifecycleFunction(target contracts.Definition) error {
+	return validateLifecycleStageFunction(target, nil, nil)
+}
+
+func validateLifecycleStageFunction(target contracts.Definition, fields []contracts.Property, inputs map[string]string) error {
 	fn := target.Function
 	if target.Kind != contracts.KindFunction || fn == nil || fn.SideEffects != "none" ||
-		fn.RecordRead != nil || len(fn.DataWrite) != 0 || len(fn.Input) != 0 || fn.ArtifactRef != "" ||
+		fn.RecordRead != nil || len(fn.DataWrite) != 0 || len(fn.Input) != len(inputs) || fn.ArtifactRef != "" ||
 		fn.FunctionID != "" || contracts.ValidateScriptRuntime(fn.Runtime) != nil {
-		return problem(422, "invalid_lifecycle_function", "阶段计算须引用同租户已生效的无参数纯计算函数")
+		return problem(422, "invalid_lifecycle_function", "阶段计算须引用同租户已生效的纯计算函数，且每个输入均须绑定记录字段")
 	}
+	for _, parameter := range fn.Input {
+		field := slices.IndexFunc(fields, func(field contracts.Property) bool {
+			return field.ID == inputs[parameter.ID]
+		})
+		if field < 0 || !contracts.LifecycleParameterMatches(fields[field], parameter) {
+			return problem(422, "invalid_lifecycle_inputs", "阶段计算字段与函数参数的类型或可空性不兼容")
+		}
+	}
+
 	return nil
 }
 
 func validateLifecycleFunctionReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
-	for _, id := range lifecycleFunctions(d) {
+	if d.Schema == nil || d.Schema.Lifecycle == nil {
+		return nil
+	}
+	for _, stage := range d.Schema.Lifecycle.Stages {
+		id := stage.ComputeFunctionID
+		if id == "" {
+			continue
+		}
 		var raw sql.NullString
 		err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND status='active'", d.TenantID, id).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -131,7 +160,7 @@ func validateLifecycleFunctionReferences(ctx context.Context, tx *sql.Tx, d cont
 		if err != nil {
 			return err
 		}
-		if err := validateLifecycleFunction(target); err != nil {
+		if err := validateLifecycleStageFunction(target, d.Schema.Properties, stage.ComputeInputs); err != nil {
 			return err
 		}
 	}

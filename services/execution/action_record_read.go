@@ -18,6 +18,18 @@ type actionRecordClient interface {
 }
 
 func (d *RemoteDataTransactions) ReadActionRecord(ctx context.Context, input c.ActionRecordReadRequest) (c.ActionRecordSnapshot, error) {
+	return d.readRecordSnapshot(ctx, "/internal/execution/current-record", input)
+}
+
+type lifecycleRecordClient interface {
+	ReadLifecycleRecord(context.Context, c.LifecycleRecordInputRequest) (c.ActionRecordSnapshot, error)
+}
+
+func (d *RemoteDataTransactions) ReadLifecycleRecord(ctx context.Context, input c.LifecycleRecordInputRequest) (c.ActionRecordSnapshot, error) {
+	return d.readRecordSnapshot(ctx, "/internal/execution/lifecycle-record", input)
+}
+
+func (d *RemoteDataTransactions) readRecordSnapshot(ctx context.Context, path string, input any) (c.ActionRecordSnapshot, error) {
 	var out c.ActionRecordSnapshot
 	if !d.configured() {
 		return out, problem(503, "record_read_unavailable", "数据服务尚未配置")
@@ -28,7 +40,7 @@ func (d *RemoteDataTransactions) ReadActionRecord(ctx context.Context, input c.A
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.URL, "/")+"/internal/execution/current-record", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.URL, "/")+path, bytes.NewReader(raw))
 	if err != nil {
 		return out, problem(503, "record_read_unavailable", "数据服务地址无效")
 	}

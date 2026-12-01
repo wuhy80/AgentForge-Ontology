@@ -44,7 +44,10 @@ for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按�
 
 for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置并随草稿保存`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
-  await ontologyFixture(page)
+  const fixture = await ontologyFixture(page)
+  fixture.current.find((entry) => entry.definition.id === 'normalize')!.definition.function!.input = [
+    { id: 'input-title', name: '标题', dataType: 'text' },
+  ]
   let saved: Definition | undefined
   await page.route('**/api/metadata/definitions/draft-only/draft', async (route) => {
     if (route.request().method() !== 'PUT') return route.fallback()
@@ -63,8 +66,11 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   const compute = page.getByRole('combobox', { name: '阶段2计算函数' })
   await compute.focus()
   await expect(compute).toBeFocused()
-  await expect(compute.getByRole('option', { name: '摘要函数' })).toHaveCount(0)
   await compute.selectOption('normalize')
+  const inputField = page.getByRole('combobox', { name: '参数「标题」读取字段' })
+  await inputField.focus()
+  await expect(inputField).toBeFocused()
+  await inputField.selectOption('draft-only-title')
   const account = 'f147fbc8-ba4d-455f-a158-b68d533941a3'
   await page.getByText('阶段2通知账号', { exact: true }).click()
   await page.getByRole('button', { name: '添加通知账号' }).click()
@@ -79,6 +85,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
     await expect(page.getByLabel('阶段2名称')).toHaveValue('审核中')
     await expect(compute).toHaveValue('normalize')
+    await expect(inputField).toHaveValue('draft-only-title')
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
   }
@@ -88,6 +95,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   const lifecycle = saved!.schema!.lifecycle!
   expect(lifecycle.stages[1].notifyAccountIds).toEqual([account])
   expect(lifecycle.stages[1].computeFunctionId).toBe('normalize')
+  expect(lifecycle.stages[1].computeInputs).toEqual({ 'input-title': 'draft-only-title' })
   expect(lifecycle.initialStageId).toBe(lifecycle.stages[0].id)
   expect(lifecycle.transitions).toHaveLength(1)
   expect(lifecycle.transitions![0]).toMatchObject({ name: '提交审核', from: lifecycle.stages[0].id, to: lifecycle.stages[1].id })

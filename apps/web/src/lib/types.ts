@@ -70,6 +70,7 @@ export interface Schema {
 
 export interface LifecycleStage {
   computeFunctionId?: string
+  computeInputs?: Record<string, string>
   notifyAccountIds?: string[]
   id: string
   name: string

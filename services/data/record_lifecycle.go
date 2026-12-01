@@ -110,6 +110,7 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		for _, stage := range l.Stages {
 			if stage.ID == move.To {
 				event.ComputeFunctionID = stage.ComputeFunctionID
+				event.ComputeInputs = stage.ComputeInputs
 				break
 			}
 		}

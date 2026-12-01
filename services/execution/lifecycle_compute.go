@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"time"
 
@@ -13,9 +14,11 @@ import (
 )
 
 type lifecycleJob struct {
-	SchemaID string `json:"schemaId"`
-	StageID  string `json:"stageId"`
-	Retry    int    `json:"retry,omitempty"`
+	ComputeInputs  map[string]string `json:"computeInputs,omitempty"`
+	SnapshotDigest string            `json:"snapshotDigest,omitempty"`
+	SchemaID       string            `json:"schemaId"`
+	StageID        string            `json:"stageId"`
+	Retry          int               `json:"retry,omitempty"`
 }
 
 func (h *handler) lifecycleCompute(w http.ResponseWriter, r *http.Request) {
@@ -25,13 +28,13 @@ func (h *handler) lifecycleCompute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var delivery c.LifecycleComputeDelivery
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	tenant := r.Header.Get("X-Tenant-ID")
 	if err := json.NewDecoder(r.Body).Decode(&delivery); err != nil || !validID(tenant) ||
 		!validID(delivery.Event.ActorID) || !validID(delivery.Event.RunID) || !validID(delivery.SchemaID) ||
 		!validID(delivery.Event.ToStageID) ||
 		!validID(delivery.Event.ComputeFunctionID) || !draftETagPattern.MatchString(delivery.SessionFingerprint) ||
-		delivery.Retry < 0 || delivery.ExpiresAt.After(time.Now().Add(16*time.Minute)) {
+		len(delivery.Event.ComputeInputs) > c.MaxLifecycleComputeInputs || delivery.Retry < 0 || delivery.ExpiresAt.After(time.Now().Add(16*time.Minute)) {
 		writeProblem(w, problem(422, "invalid_lifecycle_delivery", "流转任务投递参数无效"))
 		return
 	}
@@ -70,7 +73,7 @@ func (h *handler) admitLifecycleCompute(ctx context.Context, tenant string, deli
 		return Record{}, problem(409, "job_history_expired", "阶段计算记录已超过保留期限")
 	}
 	now := time.Now().UTC()
-	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry}
+	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry, ComputeInputs: event.ComputeInputs}
 	record := Record{TenantID: tenant, SubjectID: event.ActorID, RequestKey: key, RequestHash: digest(event),
 		DeadlineAt: now, Input: map[string]json.RawMessage{},
 		Job: &jobAdmission{SessionFingerprint: delivery.SessionFingerprint, ExpiresAt: delivery.ExpiresAt, Lifecycle: &binding}}
@@ -88,13 +91,35 @@ func (h *handler) admitLifecycleCompute(ctx context.Context, tenant string, deli
 	if err != nil {
 		return Record{}, err
 	}
-	if current.root.Kind != c.KindFunction || !pureJobCallable(current.root) || len(current.root.Function.Input) != 0 {
-		return Record{}, problem(422, "invalid_lifecycle_function", "阶段计算需要无参数纯计算函数")
+	if current.root.Kind != c.KindFunction || !pureJobCallable(current.root) || len(current.root.Function.Input) != len(binding.ComputeInputs) {
+		return Record{}, problem(422, "invalid_lifecycle_function", "阶段计算需要输入匹配的纯计算函数")
 	}
 	record.Root, record.Implementation = current.root, current.implementation
 	record.Invocation = c.Invocation{ID: event.RunID, DefinitionID: current.root.ID, DefinitionName: current.root.Name,
 		Kind: c.KindFunction, Status: "queued", CreatedAt: now.Format(jobTimeLayout), Mode: c.InvocationModeCurrent,
 		CodeDigest: sourceDigest(current.root.Function.Runtime.Source)}
+	if len(binding.ComputeInputs) > 0 {
+		snapshot, err := h.lifecycleRecordSnapshot(ctx, record)
+		if err != nil {
+			return Record{}, err
+		}
+		binding.SnapshotDigest = actionRecordDigest(snapshot)
+		if previous.Job != nil && previous.Job.Lifecycle.SnapshotDigest != binding.SnapshotDigest {
+			return Record{}, problem(409, "lifecycle_record_changed", "阶段计算的记录已改变")
+		}
+		values := make(map[string]json.RawMessage, len(binding.ComputeInputs))
+		for _, param := range current.root.Function.Input {
+			value := snapshot.Values[binding.ComputeInputs[param.ID]]
+			if !json.Valid(value) {
+				return Record{}, problem(422, "invalid_lifecycle_inputs", "阶段计算字段与输入声明不符")
+			}
+			values[param.ID] = value
+		}
+		record.Input, err = buildInput(current.root.Function.Input, values)
+		if err != nil {
+			return Record{}, err
+		}
+	}
 	if previous.Job != nil {
 		store, ok := h.jobs.(interface {
 			retryLifecycleJob(context.Context, Record) error
@@ -138,12 +163,23 @@ func (h *handler) checkLifecycleBinding(ctx context.Context, p c.Principal, func
 	d := current.Definition
 	if current.Status == "active" && d.ID == binding.SchemaID && d.TenantID == p.TenantID && d.Schema != nil && d.Schema.Lifecycle != nil {
 		for _, stage := range d.Schema.Lifecycle.Stages {
-			if stage.ID == binding.StageID && stage.ComputeFunctionID == functionID {
+			if stage.ID == binding.StageID && stage.ComputeFunctionID == functionID && maps.Equal(stage.ComputeInputs, binding.ComputeInputs) {
 				return nil
 			}
 		}
 	}
 	return problem(409, "lifecycle_binding_changed", "目标阶段的计算配置已变更")
+}
+
+func (h *handler) lifecycleRecordSnapshot(ctx context.Context, record Record) (c.ActionRecordSnapshot, error) {
+	client, ok := h.cfg.DataTransactions.(lifecycleRecordClient)
+	if !ok || !dataTransactionsConfigured(h.cfg.DataTransactions) {
+		return c.ActionRecordSnapshot{}, problem(503, "record_read_unavailable", "阶段计算记录读取服务尚未配置")
+	}
+	return client.ReadLifecycleRecord(ctx, c.LifecycleRecordInputRequest{
+		SchemaID: record.Job.Lifecycle.SchemaID, RunID: record.Invocation.ID,
+		SessionFingerprint: record.Job.SessionFingerprint,
+	})
 }
 
 func lifecycleJobGeneration(record Record) int {

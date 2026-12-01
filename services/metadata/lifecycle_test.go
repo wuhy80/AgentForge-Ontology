@@ -45,6 +45,16 @@ func TestLifecycleComputeDeclaration(t *testing.T) {
 	if validateLifecycleFunction(target) == nil {
 		t.Fatal("stage accepted a function requiring input")
 	}
+	target.Function.Input[0].ID = "parameter"
+	fields := []contracts.Property{{ID: "field", DataType: "string"}}
+	inputs := map[string]string{"parameter": "field"}
+	if err := validateLifecycleStageFunction(target, fields, inputs); err != nil {
+		t.Fatal(err)
+	}
+	fields[0].Nullable = true
+	if validateLifecycleStageFunction(target, fields, inputs) == nil {
+		t.Fatal("stage bound a nullable field to a non-nullable parameter")
+	}
 }
 
 func TestLifecycleKeepsStableIDsAndNormalizesNames(t *testing.T) {

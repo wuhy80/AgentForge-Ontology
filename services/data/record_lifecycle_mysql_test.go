@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -129,7 +130,7 @@ func TestMySQLRecordLifecycleTransitions(t *testing.T) {
 	}
 	var event c.RecordTransitionEvent
 	wantEvent := c.RecordTransitionEvent{RunID: run.ID, TransitionID: lifecycleSubmitMove, FromStageID: lifecycleDraftStage, ToStageID: lifecycleReviewStage, ActorID: actor, ComputeFunctionID: functionID}
-	if err := json.Unmarshal([]byte(payload), &event); err != nil || event != wantEvent || strings.Contains(payload, "review") {
+	if err := json.Unmarshal([]byte(payload), &event); err != nil || !reflect.DeepEqual(event, wantEvent) || strings.Contains(payload, "review") {
 		t.Fatalf("unexpected transition event: %+v, %v", event, err)
 	}
 	var revokedNotices int
