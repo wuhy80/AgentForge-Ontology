@@ -121,9 +121,21 @@ func ValidateSchemaCopies(schema *Schema, initial bool) error {
 }
 
 func migrationProperty(p Property) Property {
+	p = WithoutVirtualOperands(p)
 	p.Name = ""
 	p.Deprecated = false
 	// Enum options are derived by readers and never alter stored field identity.
 	p.EnumValues, p.EnumETag = nil, ""
+	return p
+}
+
+// WithoutVirtualOperands compares the structure of an existing virtual field.
+// Its operation, strategy and output type still participate in compatibility.
+func WithoutVirtualOperands(p Property) Property {
+	if p.Calculation != nil && p.Calculation.Strategy == "virtual" {
+		calculation := *p.Calculation
+		calculation.Expression.Args = nil
+		p.Calculation = &calculation
+	}
 	return p
 }

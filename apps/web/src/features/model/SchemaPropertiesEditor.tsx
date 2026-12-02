@@ -9,7 +9,7 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, virtualOperandSwitch, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
@@ -17,6 +17,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   allowAppend: boolean
   copyBackfill?: boolean
   fieldDeprecation?: boolean
+  virtualOperandSwitch?: boolean
   disabled: boolean
   active: boolean
   currentId?: string
@@ -140,7 +141,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
             <label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, op: event.target.value as typeof calculation.expression.op } },
             })}><option value="add">加</option><option value="subtract">减</option><option value="multiply">乘</option></select></label>
-            {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked} value={arg.fieldId} onChange={(event) => update({
+            {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked && !virtualOperandSwitch} value={arg.fieldId} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, args: calculation.expression.args.map((item, position) => position === index ? { fieldId: event.target.value } : item) } },
             })}><option value="">选择数值属性</option>{operands.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}</select></label>)}
           </div>}
@@ -168,6 +169,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
           {editing.property.backfillFromFieldId && editCopy && <p className="muted">发布时复制一次。后续记录按新字段自身的写入规则处理。</p>}
           {!calculation && <PropertyDefaultEditor property={editing.property} label={`对象属性第${editing.index + 1}项默认值`} disabled={propertyLocked || !!editing.property.backfillFromFieldId && editCopy} enumValues={enums.find((entry) => entry.definition.id === editing.property.enumId)?.definition.enum?.values} onChange={update} />}
           {editing.property.dataType === 'longtext' && <p className="muted">最多 4 MiB（UTF-8 字节），不支持索引或排序。</p>}
+          {propertyLocked && calculation && virtualOperandSwitch && <p className="muted">更换输入属性后，发布即按新引用计算。</p>}
           {propertyLocked && <p className="muted">属性已生效，可修改业务名称；数据类型、约束和映射的变更需通过迁移处理。</p>}
           {allowAppend && !propertyLocked && !calculation && <p className="muted">{nullableAppendOnly ? '为已生效映射模型新增属性时，必须允许空值。' : '新增属性须允许空值，或设置合法的非空默认值。发布后为已有记录补齐默认值或 NULL，保留实例 ID；发布前打开的记录需刷新后再修改。'}</p>}
           </section>

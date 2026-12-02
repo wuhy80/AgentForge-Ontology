@@ -2,6 +2,41 @@ import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 import type { Definition } from '../src/lib/types'
 
+for (const width of [1440, 390]) test(`已发布虚拟计算输入可在 ${width}px 下切换`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const record = fixture.current.find((entry) => entry.definition.id === 'tags')!
+  record.definition.schema!.properties.push(
+    { id: 'old-price', name: '旧价格', dataType: 'int64' },
+    { id: 'new-price', name: '新价格', dataType: 'int64' },
+    { id: 'total', name: '合计', dataType: 'decimal', precision: 20, scale: 0, nullable: true, readOnly: true,
+      calculation: { strategy: 'virtual', expression: { op: 'add', args: [{ fieldId: 'old-price' }, { fieldId: 'old-price' }] } } },
+  )
+  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: { schemaMigrations: { addFields: true, virtualOperandSwitch: true } } }))
+  let saved: Definition | undefined
+  await page.route('**/api/metadata/definitions/tags/draft', async route => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ...record, definition: { ...record.definition, ...saved }, status: 'draft', hasCurrent: true } })
+  })
+  await page.goto('/#models/tags')
+  await page.getByRole('tab', { name: '属性配置' }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '编辑对象属性第4项' }).click()
+    const dialog = page.getByRole('dialog', { name: '编辑属性' })
+    await expect(dialog.getByRole('combobox', { name: '运算', exact: true })).toBeDisabled()
+    const input = dialog.getByRole('combobox', { name: '输入属性 1', exact: true })
+    await input.focus()
+    await expect(input).toBeFocused()
+    await input.selectOption('new-price')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    await dialog.getByRole('button', { name: theme === '精密白' ? '取消' : '应用修改', exact: true }).click()
+  }
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await expect.poll(() => saved?.schema?.properties.at(-1)?.calculation?.expression.args[0].fieldId).toBe('new-price')
+})
+
 for (const width of [1440, 390]) test(`字段复制回填与退役标记在 ${width}px 下保存`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)

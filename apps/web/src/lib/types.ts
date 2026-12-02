@@ -462,7 +462,7 @@ export interface MetadataCapabilities {
   disable: boolean
   schemaInheritance: boolean
   dbToSchema: boolean
-  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; destructive: boolean }
+  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; destructive: boolean }
   enumReferences?: boolean
 }
 export interface DataCapabilities {

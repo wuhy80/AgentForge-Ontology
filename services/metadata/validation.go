@@ -463,6 +463,7 @@ func withoutDisplayMetadata(d contracts.Definition) contracts.Definition {
 		clearProperties(copied.Schema.Properties)
 		for i := range copied.Schema.Properties {
 			copied.Schema.Properties[i].Deprecated = false
+			copied.Schema.Properties[i] = contracts.WithoutVirtualOperands(copied.Schema.Properties[i])
 		}
 		for i := range copied.Schema.Indexes {
 			copied.Schema.Indexes[i].Name = ""

@@ -130,4 +130,46 @@ func TestMySQLVirtualCalculationProjection(t *testing.T) {
 	}
 	f.create("AFTER", "virtual-2")
 	f.expect(f.call("POST", instancePath, original, ""), 200)
+
+	added := cloneMigrationDefinition(next)
+	replacement := added.Schema.Properties[1]
+	replacement.ID, replacement.Name, replacement.Default = c.NewID(), "新采购价", raw("1.000")
+	added.Schema.Properties = append(added.Schema.Properties, replacement)
+	add := c.PrepareRequest{OperationID: c.NewID(), Definition: added, PreviousDigest: req.Digest, Digest: digest(added)}
+	f.expect(f.call("POST", "/internal/publications/prepare", add, ""), 200)
+	f.activate(add)
+
+	// A saved cursor belongs to the formula that produced its sort key.
+	q.Where, q.Page.Cursor = nil, ""
+	first := f.call("POST", "/data/query", q, "")
+	f.expect(first, 200)
+	var previous c.QueryResult
+	if err := json.Unmarshal(first.Body.Bytes(), &previous); err != nil || previous.NextCursor == "" {
+		t.Fatal("missing continuation before switching the operand")
+	}
+	unchanged := f.call("GET", instancePath+"/"+row.ID, nil, "")
+	f.expect(unchanged, 200)
+	var beforeSwitch c.Instance
+	if err := json.Unmarshal(unchanged.Body.Bytes(), &beforeSwitch); err != nil {
+		t.Fatal(err)
+	}
+	switched := cloneMigrationDefinition(added)
+	switched.Schema.Properties[len(next.Schema.Properties)-1].Calculation.Expression.Args[0].FieldID = replacement.ID
+	change := c.PrepareRequest{OperationID: c.NewID(), Definition: switched, PreviousDigest: add.Digest, Digest: digest(switched)}
+	movePreview := f.call("POST", "/internal/publications/preview", change, "")
+	f.expect(movePreview, 200)
+	if err := json.Unmarshal(movePreview.Body.Bytes(), &plan); err != nil || len(plan.Statements) != 0 {
+		t.Fatal("changing a virtual operand returned physical migration statements")
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", change, ""), 200)
+	f.activate(change)
+	q.Page.Cursor = previous.NextCursor
+	f.expect(f.call("POST", "/data/query", q, ""), 422)
+	newRecord := f.call("GET", instancePath+"/"+row.ID, nil, "")
+	f.expect(newRecord, 200)
+	var afterSwitch c.Instance
+	if err := json.Unmarshal(newRecord.Body.Bytes(), &afterSwitch); err != nil || afterSwitch.ETag != beforeSwitch.ETag ||
+		string(afterSwitch.Values[calculated.ID]) != `"9007199254740994.001"` {
+		t.Fatalf("unexpected switched calculation: %+v", afterSwitch)
+	}
 }
