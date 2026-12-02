@@ -3,6 +3,7 @@ package data
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -31,7 +32,7 @@ func TestMySQLVirtualCalculationProjection(t *testing.T) {
 	f := newPlatformMigrationFixture(t)
 	row, original := f.create("VIRTUAL", "virtual-1")
 	next := cloneMigrationDefinition(f.d)
-	calculated := c.Property{ID: c.NewID(), Name: "价格合计", DataType: "decimal", Scale: 3, Precision: 20, ReadOnly: true, Nullable: true,
+	calculated := c.Property{ID: c.NewID(), Name: "价格合计", DataType: "decimal", Scale: 3, Precision: 38, ReadOnly: true, Nullable: true,
 		Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "add",
 			Args: []c.CalculationField{{FieldID: testFieldPrice}, {FieldID: testFieldPrice}}}}}
 	next.Schema.Properties = append(next.Schema.Properties, calculated)
@@ -69,7 +70,61 @@ func TestMySQLVirtualCalculationProjection(t *testing.T) {
 		t.Fatal("calculation exposed an unauthorized operand")
 	}
 	q.OrderBy = []c.Order{{Field: calculated.ID, Direction: "asc"}}
-	f.expect(f.call("POST", "/data/query", q, ""), 422)
+	q.Select = []string{testFieldCode}
+	for i, price := range []json.RawMessage{raw("9007199254740993.000"), raw("9007199254740993.002"), json.RawMessage("null")} {
+		body := c.WriteRequest{IdempotencyKey: fmt.Sprintf("order-%d", i), Values: map[string]json.RawMessage{
+			testFieldCode: raw(fmt.Sprintf("ORDER-%d", i)), testFieldDept: raw("D1"), testFieldPrice: price,
+		}}
+		f.expect(f.call("POST", instancePath, body, ""), 201)
+	}
+	q.Where = &c.Expression{Op: "gt", Field: calculated.ID, Value: raw("18014398509481986.000")}
+	for _, want := range []string{`"VIRTUAL"`, `"ORDER-1"`} {
+		var page c.QueryResult
+		res := f.call("POST", "/data/query", q, "")
+		f.expect(res, 200)
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || len(page.Data) != 1 ||
+			string(page.Data[0].Values[testFieldCode]) != want || len(page.Data[0].Values) != 1 {
+			t.Fatalf("unexpected calculated sort page: %+v, want %s", page, want)
+		}
+		q.Page.Cursor = page.NextCursor
+	}
+	q.Page.Cursor = ""
+	q.Where = nil
+	q.OrderBy[0].Direction = "desc"
+	for _, want := range []string{`"ORDER-1"`, `"VIRTUAL"`, `"ORDER-0"`, `"ORDER-2"`} {
+		var page c.QueryResult
+		res := f.call("POST", "/data/query", q, "")
+		f.expect(res, 200)
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || len(page.Data) != 1 || string(page.Data[0].Values[testFieldCode]) != want {
+			t.Fatalf("unexpected descending sort page: %+v, want %s", page, want)
+		}
+		q.Page.Cursor = page.NextCursor
+	}
+	q.Page.Cursor = ""
+	q.Where = &c.Expression{Op: "isNotNull", Field: calculated.ID}
+	sqlResult := f.call("POST", "/data/query/ontology-sql", c.OntologySQLRequest{
+		Text: `SELECT "设备编码" FROM "资产"."设备" WHERE "价格合计" > 18014398509481986.000 ORDER BY "价格合计" ASC LIMIT 1`,
+	}, "")
+	f.expect(sqlResult, 200)
+	var sqlPage c.OntologySQLResult
+	if err := json.Unmarshal(sqlResult.Body.Bytes(), &sqlPage); err != nil || len(sqlPage.Data) != 1 ||
+		string(sqlPage.Data[0].Values[testFieldCode]) != `"VIRTUAL"` {
+		t.Fatalf("OntologySQL did not apply the calculated filter and sort: %+v", sqlPage)
+	}
+	if _, err := compileQuery(next, req.Digest, c.Principal{TenantID: f.d.TenantID, Subject: "test"},
+		c.Decision{ReadFields: []string{calculated.ID, testFieldCode}}, q, f.secret); err == nil {
+		t.Fatal("calculated filter accepted a hidden operand")
+	}
+	if _, err := compileQuery(next, req.Digest, c.Principal{TenantID: f.d.TenantID, Subject: "test"},
+		c.Decision{ReadFields: []string{"*"}, RowFilter: q.Where}, q, f.secret); err == nil {
+		t.Fatal("calculated authorization filter was accepted")
+	}
+	narrow := cloneMigrationDefinition(next)
+	narrow.Schema.Properties[len(narrow.Schema.Properties)-1].Precision = 20
+	if _, err := compileQuery(narrow, req.Digest, c.Principal{TenantID: f.d.TenantID, Subject: "test"},
+		c.Decision{ReadFields: []string{"*"}}, q, f.secret); err == nil {
+		t.Fatal("query accepted a formula that could overflow its declared output")
+	}
 	if _, err := buildValues(next.Schema, map[string]json.RawMessage{calculated.ID: raw("10.000")}, nil, []string{"*"}, false); err == nil {
 		t.Fatal("calculated field accepted a write")
 	}

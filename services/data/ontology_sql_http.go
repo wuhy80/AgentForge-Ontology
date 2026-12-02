@@ -173,7 +173,7 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 	filteredSchema := *definition.Schema
 	filteredSchema.Properties = []c.Property{}
 	for _, property := range definition.Schema.Properties {
-		if property.Calculation == nil && fieldAllowed(dec.ReadFields, property.ID) {
+		if fieldAllowed(dec.ReadFields, property.ID) && (property.Calculation == nil || readableCalculation(property, dec.ReadFields)) {
 			filteredSchema.Properties = append(filteredSchema.Properties, property)
 		}
 	}
@@ -213,6 +213,11 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 	checkField = func(field ontologySQLField) {
 		for _, property := range filteredSchema.Properties {
 			if nameKey(property.Name) == nameKey(field.Name) && !primarySQLProperty(definition, property) {
+				if property.Calculation != nil && stmt.Relation == nil && len(stmt.Measures) == 0 && len(stmt.GroupBy) == 0 {
+					if _, err := calculationQueryColumn(definition.Schema, property); err == nil {
+						return
+					}
+				}
 				out.Diagnostics = append(out.Diagnostics, sqlDiagnostic("cross_source_condition_unsupported", "当前仅支持主表属性筛选或排序；此属性可以投影读取", field.Range))
 			}
 		}
@@ -280,33 +285,41 @@ func primarySQLProperty(d c.Definition, p c.Property) bool {
 }
 
 func validateOntologySQLCapabilities(d c.Definition, decision c.Decision, q c.QuerySpec) error {
-	var check func(*c.Expression) error
-	check = func(e *c.Expression) error {
+	eligible := func(property c.Property) bool {
+		if property.Calculation == nil {
+			return primarySQLProperty(d, property)
+		}
+		_, err := calculationQueryColumn(d.Schema, property)
+		return err == nil && q.Rows == nil && q.Relation == nil && q.Via == nil && q.Aggregate == nil &&
+			readableCalculation(property, decision.ReadFields)
+	}
+	var check func(*c.Expression, bool) error
+	check = func(e *c.Expression, user bool) error {
 		if e == nil {
 			return nil
 		}
 		if e.Field != "" {
-			p, ok := findProperty(d.Schema, e.Field)
-			if !ok || !primarySQLProperty(d, p) {
+			p, ok := findProjectionProperty(d.Schema, e.Field)
+			if !ok || (!primarySQLProperty(d, p) && !(user && eligible(p))) {
 				return problem(422, "cross_source_condition_unsupported", "当前仅支持主表属性筛选、排序及权限行条件；其他来源属性可以投影读取")
 			}
 		}
 		for i := range e.Args {
-			if err := check(&e.Args[i]); err != nil {
+			if err := check(&e.Args[i], user); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := check(q.Where); err != nil {
+	if err := check(q.Where, true); err != nil {
 		return err
 	}
-	if err := check(decision.RowFilter); err != nil {
+	if err := check(decision.RowFilter, false); err != nil {
 		return err
 	}
 	for _, order := range q.OrderBy {
-		p, ok := findProperty(d.Schema, order.Field)
-		if !ok || !primarySQLProperty(d, p) {
+		p, ok := findProjectionProperty(d.Schema, order.Field)
+		if !ok || !eligible(p) {
 			return problem(422, "cross_source_condition_unsupported", "当前仅支持按主表属性排序")
 		}
 	}
@@ -564,6 +577,10 @@ func queryContextModel(d c.Definition, decision c.Decision, category string) c.Q
 			continue
 		}
 		filterable := primarySQLProperty(d, property)
+		if property.Calculation != nil {
+			_, err := calculationQueryColumn(d.Schema, property)
+			filterable = err == nil
+		}
 		model.Fields = append(model.Fields, c.QueryContextField{ID: property.ID, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind, Nullable: property.Nullable, Precision: property.Precision, Scale: property.Scale, Filterable: filterable && property.FileKind == "", Sortable: filterable && property.DataType != "text" && property.DataType != "longtext", EnumID: property.EnumID, EnumValues: property.EnumValues, EnumETag: property.EnumETag})
 	}
 	return model

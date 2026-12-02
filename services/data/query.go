@@ -22,11 +22,12 @@ func fieldAllowed(fields []string, id string) bool {
 }
 
 type expressionCompiler struct {
-	schema    *c.Schema
-	allowed   []string
-	nodes     int
-	column    func(c.Property) (string, error)
-	parameter func(c.Property) string
+	calculated bool
+	schema     *c.Schema
+	allowed    []string
+	nodes      int
+	column     func(c.Property) (string, error)
+	parameter  func(c.Property) string
 }
 
 func (b *expressionCompiler) placeholder(property c.Property) string {
@@ -89,17 +90,23 @@ func (b *expressionCompiler) compile(e *c.Expression, depth int) (string, []any,
 	if !ok {
 		return "", nil, problem(422, "unknown_field", "表达式引用未知属性")
 	}
-	if p.Calculation != nil {
+	if p.Calculation != nil && !b.calculated {
 		return "", nil, problem(422, "unsupported_calculation", "计算属性暂不支持筛选或权限行条件")
 	}
-	if !fieldAllowed(b.allowed, p.ID) {
+	if !fieldAllowed(b.allowed, p.ID) || p.Calculation != nil && !readableCalculation(p, b.allowed) {
 		return "", nil, problem(403, "forbidden_field", "不允许使用该属性查询")
 	}
 	if p.EnumID != "" && e.Op != "eq" && e.Op != "ne" && e.Op != "in" && e.Op != "notIn" && e.Op != "isNull" && e.Op != "isNotNull" {
 		return "", nil, problem(422, "unsupported_enum_operator", "枚举条件仅支持业务code相等、集合及空值判断")
 	}
 	col := quote(columnName(p.ID))
-	if b.column != nil {
+	if p.Calculation != nil {
+		var err error
+		col, err = calculationQueryColumn(b.schema, p)
+		if err != nil {
+			return "", nil, err
+		}
+	} else if b.column != nil {
 		var err error
 		col, err = b.column(p)
 		if err != nil {
@@ -303,7 +310,8 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 			}
 		}
 	}
-	compiler := expressionCompiler{schema: d.Schema, allowed: dec.ReadFields}
+	calculatedQuery := relation == nil && q.Relation == nil && q.Via == nil
+	compiler := expressionCompiler{schema: d.Schema, allowed: dec.ReadFields, calculated: calculatedQuery}
 	user, args, err := compiler.compile(q.Where, 0)
 	if err != nil {
 		return result, err
@@ -322,16 +330,17 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		allArgs = append(allArgs, relation.Args...)
 	}
 	order := "`id` ASC"
+	var sortColumn string
 	descending := false
 	if len(q.OrderBy) == 1 {
 		f, ok := findProjectionProperty(d.Schema, q.OrderBy[0].Field)
 		if !ok {
 			return result, problem(422, "unknown_field", "排序引用未知属性")
 		}
-		if f.Calculation != nil {
-			return result, problem(422, "unsupported_calculation", "计算属性暂不支持排序")
+		if f.Calculation != nil && !calculatedQuery {
+			return result, problem(422, "unsupported_calculation", "关联查询暂不支持计算属性排序")
 		}
-		if !fieldAllowed(dec.ReadFields, f.ID) {
+		if !fieldAllowed(dec.ReadFields, f.ID) || f.Calculation != nil && !readableCalculation(f, dec.ReadFields) {
 			return result, problem(403, "forbidden_field", "无权使用该属性排序")
 		}
 		if f.DataType == "text" || f.DataType == "longtext" {
@@ -343,8 +352,18 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		}
 		descending = direction == "desc"
 		result.Sort = &f
-		order = quote(columnName(f.ID)) + " " + strings.ToUpper(direction) + ", `id` ASC"
-		scan(f)
+		sortColumn = quote(columnName(f.ID))
+		if f.Calculation != nil {
+			sortColumn, err = calculationQueryColumn(d.Schema, f)
+			if err != nil {
+				return result, err
+			}
+			result.ScanFields = append(result.ScanFields, f)
+			cols = append(cols, sortColumn)
+		} else {
+			scan(f)
+		}
+		order = sortColumn + " " + strings.ToUpper(direction) + ", `id` ASC"
 	}
 	bound := q
 	bound.Page.Cursor = ""
@@ -362,7 +381,7 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 			allArgs = append(allArgs, cur.LastID)
 		} else {
 			f := *result.Sort
-			col := quote(columnName(f.ID))
+			col := sortColumn
 			value, err := typedValue(f, cur.LastValue)
 			if err != nil {
 				return result, problem(422, "invalid_cursor", "游标排序值不合法")

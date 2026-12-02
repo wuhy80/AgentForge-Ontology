@@ -148,7 +148,7 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 			q.Select[i] = property.ID
 		}
 		for i, order := range q.OrderBy {
-			property, _ := findProperty(current.Definition.Schema, order.Field)
+			property, _ := findProjectionProperty(current.Definition.Schema, order.Field)
 			q.OrderBy[i].Field = property.ID
 			q.OrderBy[i].Direction = strings.ToLower(order.Direction)
 		}
@@ -159,7 +159,7 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 			return
 		}
 		if e.Field != "" {
-			property, _ := findProperty(current.Definition.Schema, e.Field)
+			property, _ := findProjectionProperty(current.Definition.Schema, e.Field)
 			e.Field = property.ID
 		}
 		for i := range e.Args {
