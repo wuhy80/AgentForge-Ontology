@@ -347,6 +347,8 @@
 .query-saved { margin-bottom: 14px; min-width: 0; }
 .query-saved-list, .query-saved-body, .query-saved-results { padding: 14px 20px; min-width: 0; }
 .query-saved-list-heading, .query-saved-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.query-saved-filters { justify-content: flex-start; }
+.query-saved-filters .field { flex: 1 1 150px; min-width: 0; max-width: 280px; }
 .query-saved-item { padding: 8px 0; border-top: 1px solid var(--line); }
 .query-saved-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .query-saved-runner h2 { overflow-wrap: anywhere; }

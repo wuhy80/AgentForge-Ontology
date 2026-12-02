@@ -270,8 +270,8 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, after := 20, ""
 	for key, values := range r.URL.Query() {
-		if (key != "limit" && key != "cursor" && key != "definitionId" && key != "scope") || len(values) != 1 {
-			writeError(w, problem(400, "invalid_saved_query_page", "列表仅接受单项 limit、cursor 和 definitionId"))
+		if (key != "limit" && key != "cursor" && key != "definitionId" && key != "scope" && key != "fieldId") || len(values) != 1 {
+			writeError(w, problem(400, "invalid_saved_query_page", "列表筛选和分页参数各只接受一个值"))
 			return
 		}
 	}
@@ -287,14 +287,6 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "invalid_saved_query_page", "scope 仅接受 shared"))
 		return
 	}
-	var groups []c.SessionGroup
-	if shared {
-		groups, err = h.savedShareGroups(r, p)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-	}
 	fingerprint := digest([]any{"private-saved-queries-v1", limit})
 	definitionID := r.URL.Query().Get("definitionId")
 	if r.URL.Query().Has("definitionId") {
@@ -303,6 +295,22 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fingerprint = digest([]any{"private-saved-queries-v1", limit, definitionID})
+	}
+	fieldID := r.URL.Query().Get("fieldId")
+	if r.URL.Query().Has("fieldId") {
+		if shared || definitionID == "" || fieldID == "" || len(fieldID) > 128 {
+			writeError(w, problem(422, "invalid_saved_query_field_filter", "字段筛选仅适用于个人保存查询，须同时提供 definitionId 和有效的 fieldId"))
+			return
+		}
+		fingerprint = digest([]any{"private-saved-query-fields", limit, definitionID, fieldID})
+	}
+	var groups []c.SessionGroup
+	if shared {
+		groups, err = h.savedShareGroups(r, p)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	if shared {
 		fingerprint = digest([]any{"shared-saved-queries", limit, definitionID, groups})
@@ -315,7 +323,11 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		after = cursor.LastID
 	}
-	statement := "SELECT " + savedSummaryColumns + "FALSE FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id>?"
+	columns := savedSummaryColumns + "FALSE"
+	if fieldID != "" {
+		columns += ",template_json"
+	}
+	statement := "SELECT " + columns + " FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id>?"
 	args := []any{p.TenantID, p.Subject, after}
 	if shared {
 		statement = "SELECT " + savedSummaryColumns + "TRUE FROM af_data_saved_queries WHERE tenant_id=? AND user_id<>? AND id>? AND " + savedShareGroupFilter
@@ -325,7 +337,11 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 		statement += " AND " + savedQueryDefinitionMatch
 		args = append(args, definitionID)
 	}
-	rows, err := h.cfg.Engine.DB().QueryContext(r.Context(), statement+" ORDER BY id LIMIT ?", append(args, limit+1)...)
+	scanLimit := limit + 1
+	if fieldID != "" {
+		scanLimit = c.MaxSavedQueries
+	}
+	rows, err := h.cfg.Engine.DB().QueryContext(r.Context(), statement+" ORDER BY id LIMIT ?", append(args, scanLimit)...)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -333,10 +349,13 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := c.SavedQueryPage{Data: []c.SavedQuerySummary{}}
 	for rows.Next() {
-		item, err := scanSavedQuery(rows, false)
+		item, err := scanSavedQuery(rows, fieldID != "")
 		if err != nil {
 			writeError(w, err)
 			return
+		}
+		if fieldID != "" && !savedQueryUsesField(&item.Query, definitionID, fieldID) {
+			continue
 		}
 		if len(out.Data) == limit {
 			out.HasMore = true

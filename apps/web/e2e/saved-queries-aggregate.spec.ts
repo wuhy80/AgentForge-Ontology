@@ -54,6 +54,41 @@ async function fixture(page: Page) {
   return state;
 }
 
+for (const width of [1440, 390]) test(`按引用字段筛选个人查询（${width}px）`, async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width, height: 900 });
+  await page.route('**/api/data/capabilities', route => route.fulfill({ json: {
+    backend: 'mysql', operations: ['query'], savedQueries: true, savedQueryFieldFilter: true, savedQueryBatchReplacement: true,
+  } }));
+  const record = (id: string, name: string) => ({ id, name, etag: id, createdAt: '', updatedAt: '' });
+  await page.route('**/api/data/saved-queries?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has('fieldId')) expect(params.get('definitionId')).toBe('orders');
+    const data = params.get('fieldId') === 'state' ? [] : [
+      record('first', '金额模板'), ...(!params.has('fieldId') ? [record('second', '其他模板')] : []),
+    ];
+    return route.fulfill({ json: { data, hasMore: false } });
+  });
+  await page.goto('/#query');
+  await page.getByRole('button', { name: '我的查询', exact: true }).click();
+  const field = page.getByRole('combobox', { name: '引用字段' });
+  await page.getByRole('combobox', { name: '引用模型' }).selectOption('orders');
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click();
+    await page.getByRole('checkbox', { name: '选中查询 其他模板' }).check();
+    await field.focus();
+    await expect(field).toBeFocused();
+    await field.selectOption('amount');
+    await expect(page.getByRole('button', { name: '金额模板', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '其他模板', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /批量切换字段/ })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await field.selectOption('state');
+    await expect(page.getByText('没有引用此字段的保存查询。')).toBeVisible();
+    await field.selectOption('');
+  }
+});
+
 for (const width of [1440, 390]) test(`批量切换字段在 ${width}px 下先预览后确认`, async ({ page }) => {
   await fixture(page);
   await page.setViewportSize({ width, height: 900 });

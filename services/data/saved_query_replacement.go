@@ -193,35 +193,38 @@ func replaceSavedQueryField(input *c.SavedQueryInput, schema *c.Schema, request 
 			changed = true
 		}
 	}
-	var replacePredicate func(*c.Expression)
-	replacePredicate = func(expression *c.Expression) {
-		if expression == nil {
-			return
-		}
-		replace(&expression.Field)
-		for i := range expression.Args {
-			replacePredicate(&expression.Args[i])
-		}
-	}
-	q := &input.Query
-	replacePredicate(q.Where)
-	for i := range q.Select {
-		replace(&q.Select[i])
-	}
-	for i := range q.OrderBy {
-		replace(&q.OrderBy[i].Field)
-	}
-	if q.Aggregate != nil {
-		for i := range q.Aggregate.GroupBy {
-			replace(&q.Aggregate.GroupBy[i])
-		}
-		for i := range q.Aggregate.Measures {
-			replace(&q.Aggregate.Measures[i].Field)
-		}
-	}
+	walkSavedQueryFields(&input.Query, replace)
 	if !changed {
 		return problem(422, "unused_saved_query_field", "查询模板未引用此源字段")
 	}
 	input.Source.Kind, input.Source.Text = "visual", ""
 	return nil
+}
+
+func walkSavedQueryFields(q *c.QuerySpec, visit func(*string)) {
+	var visitPredicate func(*c.Expression)
+	visitPredicate = func(expression *c.Expression) {
+		if expression == nil {
+			return
+		}
+		visit(&expression.Field)
+		for i := range expression.Args {
+			visitPredicate(&expression.Args[i])
+		}
+	}
+	visitPredicate(q.Where)
+	for i := range q.Select {
+		visit(&q.Select[i])
+	}
+	for i := range q.OrderBy {
+		visit(&q.OrderBy[i].Field)
+	}
+	if q.Aggregate != nil {
+		for i := range q.Aggregate.GroupBy {
+			visit(&q.Aggregate.GroupBy[i])
+		}
+		for i := range q.Aggregate.Measures {
+			visit(&q.Aggregate.Measures[i].Field)
+		}
+	}
 }

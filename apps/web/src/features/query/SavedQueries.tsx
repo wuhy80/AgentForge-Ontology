@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, FolderOpen, LoaderCircle, Pencil, Play, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
 import { ApiClient, ApiError } from '../../lib/api';
-import type { Property, QueryResult, SavedQuery, SavedQueryInput, SavedQuerySummary, Values } from '../../lib/types';
+import type { DefinitionRecord, Property, QueryResult, SavedQuery, SavedQueryInput, SavedQuerySummary, Values } from '../../lib/types';
 import { SavedQueryFieldReplacement } from './SavedQueryFieldReplacement';
 import { AggregateResults } from './AggregateResults';
 import { RowResults } from './RowResults';
@@ -14,8 +14,13 @@ const denied = (cause: unknown) => cause instanceof ApiError && ([401, 403, 404]
 const summary = ({ id, name, etag, createdAt, updatedAt, groupId, shared }: SavedQuerySummary): SavedQuerySummary => ({ id, name, etag, createdAt, updatedAt, groupId, shared });
 type Capture = (signal: AbortSignal) => Promise<Omit<SavedQueryInput, 'name'>>;
 
-export function SavedQueries({ api, capture, onDenied, children }: { api: ApiClient; capture: Capture; onDenied: (message: string) => void; children: ReactNode }) {
+export function SavedQueries({ api, schemas = [], capture, onDenied, children }: { api: ApiClient; schemas?: DefinitionRecord[]; capture: Capture; onDenied: (message: string) => void; children: ReactNode }) {
   const [available, setAvailable] = useState(false);
+  const [fieldFilterAvailable, setFieldFilterAvailable] = useState(false);
+  const [filterSchema, setFilterSchema] = useState('');
+  const [filterField, setFilterField] = useState('');
+  const [filterFields, setFilterFields] = useState<Property[]>([]);
+  const [fieldError, setFieldError] = useState('');
   const [batchAvailable, setBatchAvailable] = useState(false);
   const [checked, setChecked] = useState<SavedQuerySummary[]>([]);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -46,21 +51,34 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
   useEffect(() => {
     const capability = new AbortController();
     if (typeof api.dataCapabilities !== 'function') return;
-    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); setReplacementAvailable(!!value.savedQueryFieldReplacement); setBatchAvailable(!!value.savedQueryBatchReplacement); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
+    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); setReplacementAvailable(!!value.savedQueryFieldReplacement); setBatchAvailable(!!value.savedQueryBatchReplacement); setFieldFilterAvailable(!!value.savedQueryFieldFilter); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
     return () => { capability.abort(); sequence.current++; listSequence.current++; controller.current?.abort(); listController.current?.abort(); };
   }, [api]);
+
+  useEffect(() => {
+    if (!filterSchema) return;
+    const request = new AbortController();
+    api.queryContext({ schemaId: filterSchema, limit: 1 }, request.signal).then((context) => {
+      if (!request.signal.aborted) setFilterFields(context.models.find((model) => model.schemaId === filterSchema)?.fields ?? []);
+    }).catch((cause) => {
+      if (!request.signal.aborted) setFieldError(errorMessage(cause));
+    });
+    return () => request.abort();
+  }, [api, filterSchema]);
 
   function authorizationChanged(message: string) {
     sequence.current++; controller.current?.abort(); setSelected(undefined); setDialog(undefined); setBusy(false); setError(message);
     if (shared) { setItems([]); setCursor(undefined); }
     deniedCallback.current(message);
   }
-  async function list(more = false, showShared = shared) {
+  async function list(more = false, showShared = shared, field = filterField) {
     if (!more) setChecked([]);
     listController.current?.abort(); const request = new AbortController(); listController.current = request;
     const current = ++listSequence.current; setLoading(true); setError('');
     try {
-      const page = showShared ? await api.listSavedQueries(more ? cursor : undefined, request.signal, true) : await api.listSavedQueries(more ? cursor : undefined, request.signal);
+      const page = !showShared && field
+        ? await api.listSavedQueries(more ? cursor : undefined, request.signal, false, { definitionId: filterSchema, fieldId: field })
+        : showShared ? await api.listSavedQueries(more ? cursor : undefined, request.signal, true) : await api.listSavedQueries(more ? cursor : undefined, request.signal);
       if (request.signal.aborted || current !== listSequence.current) return;
       const summaries = page.data.map(summary);
       setItems((previous) => more ? [...previous, ...summaries.filter((item) => !previous.some((entry) => entry.id === item.id))] : summaries);
@@ -98,7 +116,9 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
         const saved = action.kind === 'rename' ? await api.updateSavedQuery(action.record!.id, input, action.record!.etag, request.signal) : await api.createSavedQuery(input, request.signal);
         if (request.signal.aborted || current !== sequence.current) return;
         setShared(false);
-        setItems((previous) => [summary(saved), ...previous.filter((item) => !item.shared && item.id !== saved.id)]); setSelected(saved); setUncertain(false);
+        if (filterField) void list(false, false);
+        else setItems((previous) => [summary(saved), ...previous.filter((item) => !item.shared && item.id !== saved.id)]);
+        setSelected(saved); setUncertain(false);
         setNotice(action.kind === 'rename' ? '查询名称已更新。' : '查询模板已保存，运行参数需要重新填写。');
       }
       setDialog(undefined);
@@ -140,12 +160,29 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
       {open && <div className="query-saved-list">{sharingAvailable && <div className="query-actions">
         <button type="button" className="button subtle" disabled={busy} aria-pressed={!shared} onClick={() => { setShared(false); setItems([]); void list(false, false); }}>我保存的</button>
         <button type="button" className="button subtle" disabled={busy} aria-pressed={shared} onClick={() => { setShared(true); setItems([]); void list(false, true); }}>共享给我的</button>
-      </div>}<div className="query-saved-list-heading"><p className="muted">保存查询结构与参数声明；加载后由当前用户权限重新校验。</p><button type="button" className="button subtle" disabled={loading || busy} onClick={() => void list()}><RefreshCw size={14} />{shared ? '刷新共享查询' : '刷新我的查询'}</button></div>{loading && !items.length && <p className="muted">正在读取查询目录…</p>}{!loading && !items.length && <p className="muted">还没有保存的查询。</p>}{batchAvailable && !shared && checked.length > 0 && <button type="button" className="button"
+      </div>}
+      {fieldFilterAvailable && !shared && <div className="query-actions query-saved-filters">
+        <label className="field">引用模型 <select value={filterSchema} disabled={busy} onChange={(event) => {
+          setFilterSchema(event.target.value); setFilterField(''); setFilterFields([]); setFieldError('');
+          setItems([]); setCursor(undefined); void list(false, false, '');
+        }}>
+          <option value="">请选择模型</option>
+          {schemas.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
+        </select></label>
+        <label className="field">引用字段 <select value={filterField} disabled={busy || !filterFields.length} onChange={(event) => {
+          setFilterField(event.target.value); setItems([]); setCursor(undefined); void list(false, false, event.target.value);
+        }}>
+          <option value="">全部查询</option>
+          {filterFields.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+        </select></label>
+        {fieldError && <p role="alert">{fieldError}</p>}
+      </div>}
+      <div className="query-saved-list-heading"><p className="muted">保存查询结构与参数声明；加载后由当前用户权限重新校验。</p><button type="button" className="button subtle" disabled={loading || busy} onClick={() => void list()}><RefreshCw size={14} />{shared ? '刷新共享查询' : '刷新我的查询'}</button></div>{loading && !items.length && <p className="muted">正在读取查询目录…</p>}{!loading && !items.length && <p className="muted">{filterField && !shared ? '没有引用此字段的保存查询。' : '还没有保存的查询。'}</p>}{batchAvailable && !shared && checked.length > 0 && <button type="button" className="button"
         disabled={busy} onClick={() => setBatchOpen(true)}>批量切换字段（{checked.length}）</button>}{items.map((item) => <div key={item.id} className="query-saved-item">{batchAvailable && !item.shared && <input type="checkbox"
         aria-label={`选中查询 ${item.name}`} checked={checked.some((entry) => entry.id === item.id)}
         disabled={busy || checked.length >= 8 && !checked.some((entry) => entry.id === item.id)}
         onChange={(event) => setChecked((previous) => event.target.checked ? [...previous, item] : previous.filter((entry) => entry.id !== item.id))} />}<button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions">{!item.shared && <>{replacementAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`切换字段 ${item.name}`} onClick={() => setReplacing(item)}>切换字段</button>}{sharingAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`共享查询 ${item.name}`} onClick={() => void changeShare(item)}>{item.groupId ? '管理共享' : '共享'}</button>}<button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, true)}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></>}</div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
-      {uncertain && <div className="notice" role="status">请核对目录是否已保存此查询。<button type="button" className="button subtle" onClick={() => { setOpen(true); void list(); }}>刷新并核对</button><button type="button" className="button subtle" onClick={() => { setUncertain(false); setError(''); }}>已核对，允许重新创建</button></div>}
+      {uncertain && <div className="notice" role="status">请核对目录是否已保存此查询。<button type="button" className="button subtle" onClick={() => { setOpen(true); setShared(false); setFilterField(''); setItems([]); setCursor(undefined); void list(false, false, ''); }}>刷新并核对</button><button type="button" className="button subtle" onClick={() => { setUncertain(false); setError(''); }}>已核对，允许重新创建</button></div>}
     </section>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status">{notice}</div>}
     {selected && <SavedQueryRunner key={`${selected.id}:${selected.etag}`} api={api} record={selected} onDenied={authorizationChanged} />}

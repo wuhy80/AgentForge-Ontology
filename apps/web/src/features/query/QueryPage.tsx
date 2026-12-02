@@ -127,7 +127,7 @@ function QueryModes({ initialDraft, remember, ...props }: Props & { initialDraft
   const visualSchemas = useMemo(() => visual ? props.schemas.map((schema) => schema.definition.id === visual.model.schemaId
     ? { ...schema, definition: { ...schema.definition, schema: { ...schema.definition.schema!, properties: schema.definition.schema!.properties.filter((field) => visual.model.fields.some((entry) => entry.id === field.id)) } } }
     : schema) : props.schemas, [visual, props.schemas]);
-  return <div className="ontology-query-page"><SavedQueries api={props.api} capture={capture} onDenied={savedAuthorizationFailed}>
+  return <div className="ontology-query-page"><SavedQueries api={props.api} schemas={props.schemas} capture={capture} onDenied={savedAuthorizationFailed}>
     <div className="ontology-mode-bar" role="tablist" aria-label="查询编写方式">
       <button type="button" role="tab" aria-selected={mode === 'sql'} className={mode === 'sql' ? 'active' : ''} disabled={switching} onClick={() => void switchMode('sql')}><Code2 size={16} />OntologySQL</button>
       <button type="button" role="tab" aria-selected={mode === 'visual'} className={mode === 'visual' ? 'active' : ''} disabled={switching} onClick={() => void switchMode('visual')}><Braces size={16} />可视化查询</button>

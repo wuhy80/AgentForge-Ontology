@@ -335,10 +335,14 @@ export class ApiClient {
   query(spec: QuerySpec, signal?: AbortSignal): Promise<QueryResult> {
     return this.request('/api/data/query', { method: 'POST', body: spec, signal })
   }
-  listSavedQueries(cursor?: string, signal?: AbortSignal, shared = false): Promise<Page<SavedQuerySummary>> {
+  listSavedQueries(cursor?: string, signal?: AbortSignal, shared = false, fieldFilter?: { definitionId: string; fieldId: string }): Promise<Page<SavedQuerySummary>> {
     const params = new URLSearchParams({ limit: '20' })
     if (cursor) params.set('cursor', cursor)
     if (shared) params.set('scope', 'shared')
+    if (fieldFilter) {
+      params.set('definitionId', fieldFilter.definitionId)
+      params.set('fieldId', fieldFilter.fieldId)
+    }
     return this.request(`/api/data/saved-queries?${params}`, { signal })
   }
   getSavedQuery(id: string, signal?: AbortSignal): Promise<SavedQuery> {

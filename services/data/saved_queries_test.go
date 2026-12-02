@@ -304,6 +304,56 @@ func TestSavedQueryMySQLDefinitionFilter(t *testing.T) {
 	}
 }
 
+func TestSavedQueryMySQLFieldFilter(t *testing.T) {
+	f := newSavedQueriesFixture(t)
+	f.own("POST", "/data/saved-queries", "", f.input, 201)
+	f.input.Name = "第二份字段查询"
+	f.own("POST", "/data/saved-queries", "", f.input, 201)
+	path := "/data/saved-queries?limit=1&definitionId=" + f.definition.ID
+	filter := path + "&fieldId=" + f.input.Query.Select[0]
+	first := mutationDecode[c.SavedQueryPage](t, f.own("GET", filter, "", nil, 200))
+	if len(first.Data) != 1 || !first.HasMore || first.NextCursor == "" {
+		t.Fatalf("unexpected first page: %+v", first)
+	}
+	second := mutationDecode[c.SavedQueryPage](t, f.own("GET", filter+"&cursor="+first.NextCursor, "", nil, 200))
+	if len(second.Data) != 1 || second.HasMore || second.Data[0].ID == first.Data[0].ID {
+		t.Fatalf("unexpected second page: %+v", second)
+	}
+	other := path + "&fieldId=unreferenced"
+	if page := mutationDecode[c.SavedQueryPage](t, f.own("GET", other, "", nil, 200)); len(page.Data) != 0 || page.HasMore {
+		t.Fatalf("unexpected matches: %+v", page)
+	}
+	f.own("GET", other+"&cursor="+first.NextCursor, "", nil, 422)
+	f.own("GET", filter+"&scope=shared", "", nil, 422)
+	f.own("GET", "/data/saved-queries?fieldId=unscoped", "", nil, 422)
+	for _, identity := range [][2]string{{f.tenant, "other-user"}, {f.tenant + "-other", "saved-owner"}} {
+		response := f.call("GET", filter, identity[0], identity[1], "", nil)
+		if response.Code != 200 || len(mutationDecode[c.SavedQueryPage](t, response).Data) != 0 {
+			t.Fatalf("filtered list escaped owner scope: %d %s", response.Code, response.Body)
+		}
+	}
+}
+
+func TestSavedQueryFieldFilterMatchesStructuralRoleReferences(t *testing.T) {
+	query := c.QuerySpec{
+		From: c.Source{SchemaID: "orders"},
+		Rows: &c.RowQuery{Nodes: []c.RowQueryNode{
+			{ID: "order", SchemaID: "orders"}, {ID: "parent", SchemaID: "orders"},
+			{ID: "customer", SchemaID: "customers"},
+		}},
+		Where: &c.Expression{Op: "and", Args: []c.Expression{
+			{Op: "eq", Field: "parent.state", Value: json.RawMessage(`"order.amount"`)},
+			{Op: "eq", Field: "customer.amount"},
+		}},
+	}
+	if !savedQueryUsesField(&query, "orders", "state") ||
+		!savedQueryUsesField(&query, "customers", "amount") ||
+		savedQueryUsesField(&query, "orders", "amount") ||
+		savedQueryUsesField(&query, "orders", "stat") {
+		t.Fatal("field filter did not use exact structural role references")
+	}
+}
+
 func TestSavedQueryMySQLTenantImpact(t *testing.T) {
 	f := newSavedQueriesFixture(t)
 	saved := mutationDecode[c.SavedQuery](t, f.own("POST", "/data/saved-queries", "", f.input, 201))

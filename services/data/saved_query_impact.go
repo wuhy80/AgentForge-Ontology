@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"slices"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -52,4 +53,27 @@ func savedQueryImpact(ctx context.Context, db interface {
 		return out, problem(422, "saved_query_impact_budget", "租户保存查询超过影响检查预算")
 	}
 	return out, nil
+}
+
+func savedQueryUsesField(q *c.QuerySpec, schemaID, fieldID string) bool {
+	references := []string{}
+	if q.Rows == nil {
+		if q.From.SchemaID == schemaID {
+			references = append(references, fieldID)
+		}
+	} else {
+		for _, node := range q.Rows.Nodes {
+			if node.SchemaID == schemaID {
+				references = append(references, node.ID+"."+fieldID)
+			}
+		}
+	}
+	if len(references) == 0 {
+		return false
+	}
+	found := false
+	walkSavedQueryFields(q, func(field *string) {
+		found = found || slices.Contains(references, *field)
+	})
+	return found
 }
