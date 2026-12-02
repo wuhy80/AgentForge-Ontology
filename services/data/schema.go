@@ -43,6 +43,9 @@ func validateSchema(d c.Definition) error {
 	if err := c.ValidateCalculations(d.Schema); err != nil {
 		return problem(422, "invalid_calculation", err.Error())
 	}
+	if err := c.ValidateSchemaCopies(d.Schema, false); err != nil {
+		return problem(422, "invalid_schema_backfill", err.Error())
+	}
 	if d.Schema.StorageBinding != nil {
 		for _, p := range d.Schema.Properties {
 			if p.FileKind != "" {
@@ -228,6 +231,7 @@ func storageSignature(d c.Definition) string {
 	s.Indexes = append([]c.Index(nil), s.Indexes...)
 	for i := range s.Properties {
 		s.Properties[i].Name = ""
+		s.Properties[i].Deprecated = false
 		s.Properties[i].EnumID = ""
 		s.Properties[i].EnumValues = nil
 		s.Properties[i].EnumETag = ""

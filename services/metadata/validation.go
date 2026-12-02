@@ -70,6 +70,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if err := validateProperties(s.Properties, assignIDs); err != nil {
 			return err
 		}
+		if err := contracts.ValidateSchemaCopies(s, false); err != nil {
+			return problem(422, "invalid_schema_backfill", err.Error())
+		}
 		if err := contracts.ValidateCalculations(s); err != nil {
 			return problem(422, "invalid_calculation", err.Error())
 		}
@@ -219,6 +222,13 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		}
 		if err := validateProperties(c.Output, assignIDs); err != nil {
 			return err
+		}
+		for _, fields := range [][]contracts.Property{c.Input, c.Output} {
+			for _, field := range fields {
+				if field.Deprecated || field.BackfillFromFieldID != "" {
+					return problem(422, "invalid_schema_backfill", "回填与退役标记仅用于对象属性")
+				}
+			}
 		}
 		for _, p := range append(append([]contracts.Property(nil), c.Input...), c.Output...) {
 			if p.Calculation != nil {
@@ -451,6 +461,9 @@ func withoutDisplayMetadata(d contracts.Definition) contracts.Definition {
 	if copied.Schema != nil {
 		copied.Schema.Tags, copied.Schema.PanoramaLayer = nil, ""
 		clearProperties(copied.Schema.Properties)
+		for i := range copied.Schema.Properties {
+			copied.Schema.Properties[i].Deprecated = false
+		}
 		for i := range copied.Schema.Indexes {
 			copied.Schema.Indexes[i].Name = ""
 		}

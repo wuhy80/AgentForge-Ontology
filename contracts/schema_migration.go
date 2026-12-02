@@ -28,6 +28,7 @@ func ValidateSchemaAddition(old, next Definition) (SchemaAddition, error) {
 		return bad()
 	}
 	fields := map[string]Property{}
+	oldFields := map[string]Property{}
 	for _, p := range b.Properties {
 		if p.ID == "" {
 			return bad()
@@ -38,6 +39,7 @@ func ValidateSchemaAddition(old, next Definition) (SchemaAddition, error) {
 		fields[p.ID] = p
 	}
 	for _, p := range a.Properties {
+		oldFields[p.ID] = p
 		n, ok := fields[p.ID]
 		if !ok || !reflect.DeepEqual(migrationProperty(p), migrationProperty(n)) {
 			return bad()
@@ -50,6 +52,12 @@ func ValidateSchemaAddition(old, next Definition) (SchemaAddition, error) {
 		}
 		if p.Mapping != nil || !p.Nullable && (len(p.Default) == 0 || bytes.Equal(bytes.TrimSpace(p.Default), []byte("null"))) || len(p.Default) > 0 && !validCallableSampleValue(p, p.Default) {
 			return out, fmt.Errorf("新增属性须允许空值或声明合法的非空默认值，且不能绑定外部列")
+		}
+		if p.BackfillFromFieldID != "" {
+			source, ok := oldFields[p.BackfillFromFieldID]
+			if !ok || !CanCopySchemaField(source, p) {
+				return out, fmt.Errorf("复制回填需要已有的同类型、同精度存储属性，目标须允许空值且无默认值")
+			}
 		}
 		out.Properties = append(out.Properties, p)
 	}
@@ -82,8 +90,39 @@ func ValidateSchemaAddition(old, next Definition) (SchemaAddition, error) {
 	return out, nil
 }
 
+func CanCopySchemaField(source, target Property) bool {
+	return source.ID != "" && source.ID != target.ID && target.Nullable && len(target.Default) == 0 &&
+		source.DataType == target.DataType && source.Precision == target.Precision && source.Scale == target.Scale &&
+		source.Calculation == nil && target.Calculation == nil && source.Mapping == nil && target.Mapping == nil &&
+		source.FileKind == "" && target.FileKind == "" && source.EnumID == "" && target.EnumID == ""
+}
+
+func ValidateSchemaCopies(schema *Schema, initial bool) error {
+	var fields map[string]Property
+	for _, field := range schema.Properties {
+		if field.Deprecated && (schema.StorageBinding != nil || schema.Mode != "schema_2_db" || schema.StorageLayout != "single") {
+			return fmt.Errorf("属性退役标记仅适用于托管单表")
+		}
+		if field.BackfillFromFieldID == "" {
+			continue
+		}
+		if fields == nil {
+			fields = make(map[string]Property, len(schema.Properties))
+			for _, source := range schema.Properties {
+				fields[source.ID] = source
+			}
+		}
+		if initial || schema.StorageBinding != nil || schema.Mode != "schema_2_db" ||
+			schema.StorageLayout != "single" || !CanCopySchemaField(fields[field.BackfillFromFieldID], field) {
+			return fmt.Errorf("复制回填仅适用于已生效托管单表追加的兼容属性")
+		}
+	}
+	return nil
+}
+
 func migrationProperty(p Property) Property {
 	p.Name = ""
+	p.Deprecated = false
 	// Enum options are derived by readers and never alter stored field identity.
 	p.EnumValues, p.EnumETag = nil, ""
 	return p

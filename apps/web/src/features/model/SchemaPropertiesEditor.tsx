@@ -9,12 +9,14 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
   locked: boolean
   allowAppend: boolean
+  copyBackfill?: boolean
+  fieldDeprecation?: boolean
   disabled: boolean
   active: boolean
   currentId?: string
@@ -35,6 +37,13 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   const calculation = editing?.property.calculation
   const operands = schema.properties.filter((field) => field.id && field.id !== editing?.property.id &&
     !field.calculation && (field.dataType === 'int64' || field.dataType === 'decimal'))
+
+  const copySources = editing && editing.property.nullable && editing.property.default === undefined && !calculation &&
+    !editing.property.enumId ? schema.properties.filter((field) =>
+      field.id && isCurrent(field) && field.id !== editing.property.id && !field.calculation && !field.enumId &&
+      !['file', 'image'].includes(field.dataType) && field.dataType === editing.property.dataType &&
+      (field.precision ?? 0) === (editing.property.precision ?? 0) && (field.scale ?? 0) === (editing.property.scale ?? 0)) : []
+  const editCopy = !!copyBackfill && allowAppend && !binding && !propertyLocked && !calculation
 
   useEffect(() => {
     if (!active) { setEditing(undefined); return }
@@ -65,7 +74,9 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   }
   function apply() {
     if (!editing || disabled) return
-    const properties = editing.adding ? [...schema.properties, editing.property] : schema.properties.map((property, index) => index === editing.index ? editing.property : property)
+    const next = { ...editing.property }
+    if (editCopy && !copySources.some((field) => field.id === next.backfillFromFieldId)) next.backfillFromFieldId = undefined
+    const properties = editing.adding ? [...schema.properties, next] : schema.properties.map((property, index) => index === editing.index ? next : property)
     onChange({ ...schema, properties })
     setEditing(undefined)
   }
@@ -95,7 +106,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         const constraints = [property.required && '必须提供', property.nullable ? '允许空值' : '非空', property.readOnly && '只读'].filter(Boolean).join(' · ')
         const canRemove = !locked || allowAppend && !isCurrent(property)
         return <tr key={property.id || `new-${index}`}>
-          <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong></td>
+          <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong>{property.deprecated && <span className="badge">已退役</span>}</td>
           <td>{typeLabels[property.dataType] ?? property.dataType}{property.dataType === 'decimal' && <span className="muted"> ({property.precision ?? 18}, {property.scale ?? 0})</span>}</td>
           <td>{property.calculation ? '虚拟计算 · 只读' : constraints}</td>
           <td title={source?.name}>{property.calculation ? '读取时计算' : binding ? source?.name || (sourceId ? '当前绑定数据源' : '待配置') : '平台默认存储'}</td>
@@ -122,7 +133,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
           {!binding && schema.mode === 'schema_2_db' && <label className="model-checkbox">
             <input type="checkbox" checked={!!calculation} disabled={propertyLocked || (!calculation && operands.length === 0)} onChange={(event) => update(event.target.checked
               ? { calculation: { strategy: 'virtual', expression: { op: 'add', args: [{ fieldId: '' }, { fieldId: '' }] } },
-                  dataType: 'decimal', readOnly: true, nullable: true, required: false, precision: 18, scale: 2, enumId: undefined, default: undefined }
+                  dataType: 'decimal', readOnly: true, nullable: true, required: false, precision: 18, scale: 2, enumId: undefined, default: undefined, backfillFromFieldId: undefined }
               : { calculation: undefined, readOnly: false })} />虚拟计算
           </label>}
           {calculation && <div className="form-grid">
@@ -143,7 +154,19 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
               {enums.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
             </select></label>}
           </div>
-          {!calculation && <PropertyDefaultEditor property={editing.property} label={`对象属性第${editing.index + 1}项默认值`} disabled={propertyLocked} enumValues={enums.find((entry) => entry.definition.id === editing.property.enumId)?.definition.enum?.values} onChange={update} />}
+          {fieldDeprecation && propertyLocked && !binding && schema.mode === 'schema_2_db' && <label className="model-checkbox">
+            <input type="checkbox" checked={!!editing.property.deprecated}
+              onChange={(event) => update({ deprecated: event.target.checked || undefined })} />标记为退役
+          </label>}
+          {editCopy && !!copySources.length && <label>已有记录回填来源
+            <select className="field" value={copySources.some((field) => field.id === editing.property.backfillFromFieldId) ? editing.property.backfillFromFieldId : ''}
+              onChange={(event) => update({ backfillFromFieldId: event.target.value || undefined })}>
+              <option value="">使用默认值或 NULL</option>
+              {copySources.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+            </select>
+          </label>}
+          {editing.property.backfillFromFieldId && editCopy && <p className="muted">发布时复制一次。后续记录按新字段自身的写入规则处理。</p>}
+          {!calculation && <PropertyDefaultEditor property={editing.property} label={`对象属性第${editing.index + 1}项默认值`} disabled={propertyLocked || !!editing.property.backfillFromFieldId && editCopy} enumValues={enums.find((entry) => entry.definition.id === editing.property.enumId)?.definition.enum?.values} onChange={update} />}
           {editing.property.dataType === 'longtext' && <p className="muted">最多 4 MiB（UTF-8 字节），不支持索引或排序。</p>}
           {propertyLocked && <p className="muted">属性已生效，可修改业务名称；数据类型、约束和映射的变更需通过迁移处理。</p>}
           {allowAppend && !propertyLocked && !calculation && <p className="muted">{nullableAppendOnly ? '为已生效映射模型新增属性时，必须允许空值。' : '新增属性须允许空值，或设置合法的非空默认值。发布后为已有记录补齐默认值或 NULL，保留实例 ID；发布前打开的记录需刷新后再修改。'}</p>}

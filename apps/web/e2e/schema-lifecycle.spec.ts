@@ -2,6 +2,45 @@ import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 import type { Definition } from '../src/lib/types'
 
+for (const width of [1440, 390]) test(`字段复制回填与退役标记在 ${width}px 下保存`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const current = fixture.current.find((entry) => entry.definition.id === 'tags')!
+  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: {
+    schemaMigrations: { addFields: true, addIndexes: true, copyBackfill: true, fieldDeprecation: true },
+  } }))
+  let saved: Definition | undefined
+  await page.route('**/api/metadata/definitions/tags/draft', async route => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ...current, definition: { ...current.definition, ...saved }, status: 'draft', hasCurrent: true } })
+  })
+  await page.goto('/#models/tags')
+  await page.getByRole('tab', { name: '属性配置' }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '添加属性', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '添加属性' })
+    await dialog.getByLabel('对象属性第2项名称').fill('新名称')
+    await dialog.getByLabel('对象属性第2项类型').selectOption('text')
+    const source = dialog.getByLabel('已有记录回填来源')
+    await source.focus()
+    await expect(source).toBeFocused()
+    await source.selectOption('tags-title')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    if (theme === '精密白') await dialog.getByRole('button', { name: '取消' }).click()
+    else await dialog.getByRole('button', { name: '添加属性', exact: true }).click()
+  }
+  await page.getByRole('button', { name: '编辑对象属性第1项' }).click()
+  const old = page.getByRole('dialog', { name: '编辑属性' })
+  await old.getByLabel('标记为退役').check()
+  await old.getByRole('button', { name: '应用修改' }).click()
+  await expect(page.getByText('已退役', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await expect.poll(() => saved?.schema?.properties[1]?.backfillFromFieldId).toBe('tags-title')
+  expect(saved?.schema?.properties[0]).toMatchObject({ id: 'tags-title', deprecated: true })
+})
+
 for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按稳定字段保存`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)

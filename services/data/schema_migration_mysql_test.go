@@ -129,6 +129,74 @@ func cloneMigrationDefinition(d c.Definition) c.Definition {
 	return out
 }
 
+func TestMySQLPlatformCopiesExistingFieldAndDeprecatesSource(t *testing.T) {
+	f := newPlatformMigrationFixture(t)
+	row, _ := f.create("COPY", "copy-initial")
+	f.create("COPY-DUP", "copy-duplicate")
+	next := cloneMigrationDefinition(f.d)
+	source := next.Schema.Properties[1]
+	source.Deprecated = true
+	next.Schema.Properties[1] = source
+	replacement := source
+	replacement.ID, replacement.Name, replacement.Deprecated = c.NewID(), "新采购价", false
+	replacement.BackfillFromFieldID = source.ID
+	next.Schema.Properties = append(next.Schema.Properties, replacement)
+	unique := cloneMigrationDefinition(next)
+	unique.Schema.Indexes = append(unique.Schema.Indexes, c.Index{ID: c.NewID(), Name: "新采购价唯一", Unique: true, FieldIDs: []string{replacement.ID}})
+	f.expect(f.call("POST", "/internal/publications/preview", c.PrepareRequest{
+		OperationID: c.NewID(), Definition: unique, PreviousDigest: digest(f.d), Digest: digest(unique),
+	}, ""), 422)
+	req := c.PrepareRequest{OperationID: c.NewID(), Definition: next, PreviousDigest: digest(f.d), Digest: digest(next)}
+	preview := f.call("POST", "/internal/publications/preview", req, "")
+	f.expect(preview, 200)
+	if !strings.Contains(preview.Body.String(), platformBackfillAssignment(replacement)) {
+		t.Fatal("preview did not show the copy assignment")
+	}
+	path := "/data/schemas/" + next.ID + "/instances"
+	original := f.call("GET", path+"/"+row.ID, nil, "")
+	f.expect(original, 200)
+	if strings.Contains(original.Body.String(), replacement.ID) {
+		t.Fatal("preview changed the instance")
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+	f.activate(req)
+	get := func(id string) c.Instance {
+		t.Helper()
+		res := f.call("GET", path+"/"+id, nil, "")
+		f.expect(res, 200)
+		var instance c.Instance
+		if err := json.Unmarshal(res.Body.Bytes(), &instance); err != nil {
+			t.Fatal(err)
+		}
+		return instance
+	}
+	after := get(row.ID)
+	if after.ETag == row.ETag || string(after.Values[replacement.ID]) != `"9007199254740993.001"` ||
+		string(after.Values[source.ID]) != string(after.Values[replacement.ID]) {
+		t.Fatal("copy did not preserve exact value and rotate the instance ETag")
+	}
+	f.expect(f.call("PATCH", path+"/"+row.ID, c.WriteRequest{Values: map[string]json.RawMessage{source.ID: raw("1.000")}}, after.ETag), 200)
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+	if current := get(row.ID); string(current.Values[replacement.ID]) != `"9007199254740993.001"` ||
+		string(current.Values[source.ID]) != `"1.000"` {
+		t.Fatal("replaying prepare overwrote the completed copy")
+	}
+	newRow, _ := f.create("AFTER-COPY", "copy-future")
+	if current := get(newRow.ID); string(current.Values[replacement.ID]) != "null" {
+		t.Fatal("new records unexpectedly copied the old field")
+	}
+
+	deprecated := cloneMigrationDefinition(next)
+	deprecated.Schema.Properties[1].Deprecated = false
+	display := c.PrepareRequest{OperationID: c.NewID(), Definition: deprecated, PreviousDigest: req.Digest, Digest: digest(deprecated)}
+	res := f.call("POST", "/internal/publications/preview", display, "")
+	f.expect(res, 200)
+	var plan c.PrepareResult
+	if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || len(plan.Statements) != 0 {
+		t.Fatal("retirement marker should only change definition metadata")
+	}
+}
+
 func TestMySQLPlatformSchemaAdditionsAndPreflight(t *testing.T) {
 	f := newPlatformMigrationFixture(t)
 	first, original := f.create("A", "first")

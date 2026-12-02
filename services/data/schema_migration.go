@@ -58,7 +58,7 @@ func platformAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, e
 	sets := []string{}
 	for _, p := range addition.Properties {
 		statements = append(statements, "ALTER TABLE "+table+" ADD COLUMN "+platformColumn(p, true))
-		sets = append(sets, quote(columnName(p.ID))+"=?")
+		sets = append(sets, platformBackfillAssignment(p))
 	}
 	if len(sets) > 0 {
 		sets = append(sets, "`etag`=UUID()")
@@ -73,6 +73,14 @@ func platformAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, e
 		statements = append(statements, "ALTER TABLE "+table+" ADD "+platformIndex(idx))
 	}
 	return addition, statements, nil
+}
+
+func platformBackfillAssignment(p c.Property) string {
+	value := "?"
+	if p.BackfillFromFieldID != "" {
+		value = quote(columnName(p.BackfillFromFieldID))
+	}
+	return quote(columnName(p.ID)) + "=" + value
 }
 
 // New columns have one declared default (or NULL) for every existing row. A
@@ -92,10 +100,13 @@ func preflightPlatformIndexes(ctx context.Context, db schemaCatalog, old c.Defin
 		canConflict := true
 		for _, id := range idx.FieldIDs {
 			if p, added := newFields[id]; added {
-				if len(p.Default) == 0 || bytes.Equal(bytes.TrimSpace(p.Default), []byte("null")) {
-					canConflict = false
+				if p.BackfillFromFieldID == "" {
+					if len(p.Default) == 0 || bytes.Equal(bytes.TrimSpace(p.Default), []byte("null")) {
+						canConflict = false
+					}
+					continue
 				}
-				continue
+				id = p.BackfillFromFieldID
 			}
 			column := quote(columnName(id))
 			groups = append(groups, column)
@@ -132,6 +143,9 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 		var oldDigest, oldSignature, oldOperation, status, previous, raw string
 		err := tx.QueryRowContext(ctx, "SELECT digest,storage_signature,operation_id,status,previous_digest,definition FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", req.Definition.TenantID, req.Definition.ID).Scan(&oldDigest, &oldSignature, &oldOperation, &status, &previous, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
+			if err := c.ValidateSchemaCopies(req.Definition.Schema, true); err != nil {
+				return problem(422, "invalid_schema_backfill", err.Error())
+			}
 			if req.PreviousDigest != "" {
 				return problem(409, "publication_conflict", "旧映射不存在")
 			}
@@ -294,6 +308,10 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 		defer tx.Rollback()
 		sets, args := []string{}, []any{}
 		for _, p := range addition.Properties {
+			sets = append(sets, platformBackfillAssignment(p))
+			if p.BackfillFromFieldID != "" {
+				continue
+			}
 			var value any
 			if len(p.Default) > 0 {
 				value, err = typedValue(p, p.Default)
@@ -301,7 +319,7 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 					return nil, err
 				}
 			}
-			sets, args = append(sets, quote(columnName(p.ID))+"=?"), append(args, value)
+			args = append(args, value)
 		}
 		if len(sets) > 0 {
 			sets = append(sets, "`etag`=UUID()")

@@ -90,6 +90,10 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 			result.Statements = statements
 		}
 	} else if errors.Is(err, sql.ErrNoRows) {
+		if err := c.ValidateSchemaCopies(req.Definition.Schema, true); err != nil {
+			writeError(w, problem(422, "invalid_schema_backfill", err.Error()))
+			return
+		}
 		var exists int
 		if err = h.cfg.Engine.DB().QueryRowContext(r.Context(), "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?", tableName(req.Definition.ID)).Scan(&exists); err != nil {
 			writeError(w, err)

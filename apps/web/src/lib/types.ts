@@ -36,6 +36,8 @@ export interface PropertyMapping {
   tenantColumn?: string
 }
 export interface Property {
+  deprecated?: boolean
+  backfillFromFieldId?: string
   id: string
   name: string
   dataType: DataType
@@ -460,7 +462,7 @@ export interface MetadataCapabilities {
   disable: boolean
   schemaInheritance: boolean
   dbToSchema: boolean
-  schemaMigrations?: { addFields: boolean; addIndexes: boolean; destructive: boolean }
+  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; destructive: boolean }
   enumReferences?: boolean
 }
 export interface DataCapabilities {

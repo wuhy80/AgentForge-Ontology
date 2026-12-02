@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -140,7 +141,11 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 				return nil
 			}
 			var category string
-			if err := tx.QueryRowContext(ctx, "SELECT category_id FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, id).Scan(&category); err != nil {
+			var currentJSON sql.NullString
+			if err := tx.QueryRowContext(ctx, "SELECT category_id,current_json FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, id).Scan(&category, &currentJSON); err != nil {
+				return err
+			}
+			if err := h.authorizeSchemaCopy(ctx, p, currentJSON, pub.candidate); err != nil {
 				return err
 			}
 			if category != pub.candidate.CategoryID {
@@ -192,6 +197,9 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		if err := validateReferences(ctx, tx, candidate); err != nil {
 			return err
 		}
+		if err := h.authorizeSchemaCopy(ctx, p, row.current, candidate); err != nil {
+			return err
+		}
 		_, nameKey, _ := normalizeName(candidate.Name)
 		var duplicate int
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_meta_definitions WHERE tenant_id=? AND category_id=? AND name_key=? AND id<>?", tenant, candidate.CategoryID, []byte(nameKey), id).Scan(&duplicate); err != nil {
@@ -223,6 +231,49 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 
 func completedPublication(ctx context.Context, tx *sql.Tx, tenant, id, digest string) (publicationRow, error) {
 	return scanPublication(tx.QueryRowContext(ctx, "SELECT "+publicationColumns+" FROM af_meta_publications WHERE tenant_id=? AND definition_id=? AND candidate_digest=? AND status='succeeded' ORDER BY (SELECT created_at FROM af_meta_outbox WHERE af_meta_outbox.id=af_meta_publications.id) DESC,id DESC LIMIT 1", tenant, id, digest))
+}
+
+func (h *handler) authorizeSchemaCopy(ctx context.Context, p contracts.Principal, currentJSON sql.NullString, candidate contracts.Definition) error {
+	if candidate.Schema == nil {
+		return nil
+	}
+	if !slices.ContainsFunc(candidate.Schema.Properties, func(field contracts.Property) bool { return field.BackfillFromFieldID != "" }) {
+		return nil
+	}
+	if !currentJSON.Valid {
+		return problem(422, "invalid_schema_backfill", "首次发布不能复制已有字段")
+	}
+	current, err := parseDefinition(currentJSON)
+	if err != nil {
+		return err
+	}
+	if current.Schema == nil {
+		return problem(422, "invalid_schema_backfill", "回填来源模型不可用")
+	}
+	sources := map[string]bool{}
+	for _, field := range candidate.Schema.Properties {
+		if field.BackfillFromFieldID != "" && !slices.ContainsFunc(current.Schema.Properties, func(old contracts.Property) bool { return old.ID == field.ID }) {
+			sources[field.BackfillFromFieldID] = true
+		}
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	decision, err := h.cfg.Authorizer.Authorize(ctx, p, contracts.AuthorizationRequest{
+		Operation: "instance.read", ResourceID: candidate.ID, Kind: contracts.KindSchema,
+	})
+	if err != nil {
+		return problem(503, "authorization_unavailable", "无法确认回填来源读取权限")
+	}
+	if !decision.Allow || decision.RowFilter != nil || decision.NewRowFilter != nil {
+		return problem(403, "backfill_source_forbidden", "复制回填需要来源字段的全记录读取权限")
+	}
+	for id := range sources {
+		if !slices.Contains(decision.ReadFields, id) && !slices.Contains(decision.ReadFields, "*") {
+			return problem(403, "backfill_source_forbidden", "复制回填需要来源字段的全记录读取权限")
+		}
+	}
+	return nil
 }
 
 func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
@@ -536,6 +587,9 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 		return err
 	}
 	if err := canonicalDefinition(&d, false); err != nil {
+		return err
+	}
+	if err := h.authorizeSchemaCopy(r.Context(), p, row.current, d); err != nil {
 		return err
 	}
 	// Link preview must not describe a plan that publication will reject. In
