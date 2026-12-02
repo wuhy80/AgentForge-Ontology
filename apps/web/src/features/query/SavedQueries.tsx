@@ -3,6 +3,7 @@ import { ArrowRight, FolderOpen, LoaderCircle, Pencil, Play, RefreshCw, Save, Tr
 import { Dialog } from '../../components/Dialog';
 import { ApiClient, ApiError } from '../../lib/api';
 import type { Property, QueryResult, SavedQuery, SavedQueryInput, SavedQuerySummary, Values } from '../../lib/types';
+import { SavedQueryFieldReplacement } from './SavedQueryFieldReplacement';
 import { AggregateResults } from './AggregateResults';
 import { RowResults } from './RowResults';
 import { ValueInput } from './InstanceDialog';
@@ -15,6 +16,8 @@ type Capture = (signal: AbortSignal) => Promise<Omit<SavedQueryInput, 'name'>>;
 
 export function SavedQueries({ api, capture, onDenied, children }: { api: ApiClient; capture: Capture; onDenied: (message: string) => void; children: ReactNode }) {
   const [available, setAvailable] = useState(false);
+  const [replacementAvailable, setReplacementAvailable] = useState(false);
+  const [replacing, setReplacing] = useState<SavedQuerySummary>();
   const [sharingAvailable, setSharingAvailable] = useState(false);
   const [shared, setShared] = useState(false);
   const [sharing, setSharing] = useState<SavedQuerySummary>();
@@ -40,7 +43,7 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
   useEffect(() => {
     const capability = new AbortController();
     if (typeof api.dataCapabilities !== 'function') return;
-    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
+    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); setReplacementAvailable(!!value.savedQueryFieldReplacement); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
     return () => { capability.abort(); sequence.current++; listSequence.current++; controller.current?.abort(); listController.current?.abort(); };
   }, [api]);
 
@@ -133,12 +136,14 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
       {open && <div className="query-saved-list">{sharingAvailable && <div className="query-actions">
         <button type="button" className="button subtle" disabled={busy} aria-pressed={!shared} onClick={() => { setShared(false); setItems([]); void list(false, false); }}>我保存的</button>
         <button type="button" className="button subtle" disabled={busy} aria-pressed={shared} onClick={() => { setShared(true); setItems([]); void list(false, true); }}>共享给我的</button>
-      </div>}<div className="query-saved-list-heading"><p className="muted">保存查询结构与参数声明；加载后由当前用户权限重新校验。</p><button type="button" className="button subtle" disabled={loading || busy} onClick={() => void list()}><RefreshCw size={14} />{shared ? '刷新共享查询' : '刷新我的查询'}</button></div>{loading && !items.length && <p className="muted">正在读取查询目录…</p>}{!loading && !items.length && <p className="muted">还没有保存的查询。</p>}{items.map((item) => <div key={item.id} className="query-saved-item"><button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions">{!item.shared && <>{sharingAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`共享查询 ${item.name}`} onClick={() => void changeShare(item)}>{item.groupId ? '管理共享' : '共享'}</button>}<button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, true)}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></>}</div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
+      </div>}<div className="query-saved-list-heading"><p className="muted">保存查询结构与参数声明；加载后由当前用户权限重新校验。</p><button type="button" className="button subtle" disabled={loading || busy} onClick={() => void list()}><RefreshCw size={14} />{shared ? '刷新共享查询' : '刷新我的查询'}</button></div>{loading && !items.length && <p className="muted">正在读取查询目录…</p>}{!loading && !items.length && <p className="muted">还没有保存的查询。</p>}{items.map((item) => <div key={item.id} className="query-saved-item"><button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions">{!item.shared && <>{replacementAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`切换字段 ${item.name}`} onClick={() => setReplacing(item)}>切换字段</button>}{sharingAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`共享查询 ${item.name}`} onClick={() => void changeShare(item)}>{item.groupId ? '管理共享' : '共享'}</button>}<button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, true)}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></>}</div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
       {uncertain && <div className="notice" role="status">请核对目录是否已保存此查询。<button type="button" className="button subtle" onClick={() => { setOpen(true); void list(); }}>刷新并核对</button><button type="button" className="button subtle" onClick={() => { setUncertain(false); setError(''); }}>已核对，允许重新创建</button></div>}
     </section>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status">{notice}</div>}
     {selected && <SavedQueryRunner key={`${selected.id}:${selected.etag}`} api={api} record={selected} onDenied={authorizationChanged} />}
     <div hidden={!!selected} inert={busy || !!selected}>{children}</div>
+    {replacing && <SavedQueryFieldReplacement api={api} item={replacing} onClose={() => setReplacing(undefined)}
+      onSaved={() => { setReplacing(undefined); setSelected(undefined); setNotice('查询字段已切换。'); void list(); }} />}
     {sharing && <Dialog title="共享查询" onClose={() => { if (!busy) setSharing(undefined); }}>
       <label>用户组<select className="field" value={groupId} disabled={busy} onChange={(event) => setGroupId(event.target.value)}>
         <option value="">仅本人</option>

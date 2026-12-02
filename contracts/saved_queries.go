@@ -43,6 +43,11 @@ type SavedQuerySharing struct {
 	GroupID string `json:"groupId"`
 }
 
+type SavedQueryFieldReplacement struct {
+	FromFieldID string `json:"fromFieldId"`
+	ToFieldID   string `json:"toFieldId"`
+}
+
 type SavedQuerySummary struct {
 	GroupID   string `json:"groupId,omitempty"`
 	Shared    bool   `json:"shared,omitempty"`

@@ -23,6 +23,7 @@ func (h *handler) registerSavedQueries(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /data/saved-queries/{id}", h.savedQueriesDeleteHTTP)
 	mux.HandleFunc("POST /data/saved-queries/{id}/execute", h.savedQueriesExecuteHTTP)
 	mux.HandleFunc("PUT /data/saved-queries/{id}/sharing", h.savedQuerySharingHTTP)
+	mux.HandleFunc("POST /data/saved-queries/{id}/replace-field-preview", h.savedQueryReplacePreviewHTTP)
 }
 
 func (h *handler) savedQueryPrincipal(r *http.Request) (c.Principal, error) {

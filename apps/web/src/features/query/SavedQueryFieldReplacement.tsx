@@ -1,0 +1,106 @@
+import { useEffect, useRef, useState } from 'react'
+import { Dialog } from '../../components/Dialog'
+import type { ApiClient } from '../../lib/api'
+import type { Expression, QueryContextField, QuerySpec, SavedQueryInput, SavedQuerySummary } from '../../lib/types'
+import { errorMessage } from './query'
+
+function referencedFields(query: QuerySpec) {
+  const fields = new Set(query.select ?? [])
+  function visit(expression?: Expression) {
+    if (expression?.field) fields.add(expression.field)
+    expression?.args?.forEach(visit)
+  }
+  visit(query.where)
+  query.orderBy?.forEach(({ field }) => fields.add(field))
+  query.aggregate?.groupBy?.forEach((field) => fields.add(field))
+  query.aggregate?.measures.forEach(({ field }) => { if (field) fields.add(field) })
+  return fields
+}
+
+export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
+  api: ApiClient
+  item: SavedQuerySummary
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [fields, setFields] = useState<QueryContextField[]>([])
+  const [used, setUsed] = useState(new Set<string>())
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [preview, setPreview] = useState<SavedQueryInput>()
+  const [hasSQLSource, setHasSQLSource] = useState(false)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  const source = fields.find((field) => field.id === from)
+  const targets = source ? fields.filter((field) => field.id !== from && !field.deprecated &&
+    field.dataType === source.dataType && field.nullable === source.nullable &&
+    field.precision === source.precision && field.scale === source.scale &&
+    field.enumId === source.enumId && field.fileKind === source.fileKind) : []
+
+  useEffect(() => {
+    const controller = new AbortController()
+    request.current = controller
+    async function load() {
+      const saved = await api.getSavedQuery(item.id, controller.signal)
+      if (saved.etag !== item.etag) throw new Error('查询模板已变化，请刷新目录。')
+      if (saved.query.rows) throw new Error('当前仅支持切换单模型模板的字段。')
+      const id = saved.query.from.schemaId
+      const context = await api.queryContext({ schemaId: id, limit: 1 }, controller.signal)
+      if (controller.signal.aborted) return
+      setFields(context.models.find((model) => model.schemaId === id)?.fields ?? [])
+      setUsed(referencedFields(saved.query))
+      setHasSQLSource(!!saved.source.text)
+    }
+    void load().catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(errorMessage(cause))
+    }).finally(() => { if (!controller.signal.aborted) setBusy(false) })
+    return () => request.current?.abort()
+  }, [api, item.id, item.etag])
+
+  async function submit() {
+    if (busy || !from || !to) return
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true)
+    setError('')
+    try {
+      if (!preview) {
+        const checked = await api.previewSavedQueryReplacement(item.id, from, to, item.etag, controller.signal)
+        if (!controller.signal.aborted) setPreview(checked)
+      } else {
+        await api.updateSavedQuery(item.id, preview, item.etag, controller.signal)
+        if (!controller.signal.aborted) onSaved()
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(errorMessage(cause))
+    } finally {
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+
+  return <Dialog title="切换查询字段" onClose={onClose} closeDisabled={busy}>
+    <div className="form-grid">
+      <label>原字段<select className="field" value={from} disabled={busy} onChange={(event) => {
+        setFrom(event.target.value); setTo(''); setPreview(undefined)
+      }}>
+        <option value="">选择已引用字段</option>
+        {fields.filter((field) => used.has(field.id)).map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+      </select></label>
+      <label>目标字段<select className="field" value={to} disabled={busy || !from} onChange={(event) => {
+        setTo(event.target.value); setPreview(undefined)
+      }}>
+        <option value="">选择目标字段</option>
+        {targets.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+      </select></label>
+    </div>
+    {preview && <p className="muted">此模板中「{source?.name}」的引用将改为「{targets.find((field) => field.id === to)?.name}」。{hasSQLSource && '确认后会清除原 SQL 编写文本。'}</p>}
+    {error && <p className="notice notice-error" role="alert">{error}</p>}
+    <div className="dialog-actions">
+      <button type="button" className="button" disabled={busy} onClick={onClose}>取消</button>
+      <button type="button" className="button primary" disabled={busy || !from || !to} onClick={() => void submit()}>
+        {preview ? '确认切换' : '预览切换'}
+      </button>
+    </div>
+  </Dialog>
+}

@@ -581,7 +581,7 @@ func queryContextModel(d c.Definition, decision c.Decision, category string) c.Q
 			_, err := calculationQueryColumn(d.Schema, property)
 			filterable = err == nil
 		}
-		model.Fields = append(model.Fields, c.QueryContextField{ID: property.ID, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind, Nullable: property.Nullable, Precision: property.Precision, Scale: property.Scale, Filterable: filterable && property.FileKind == "", Sortable: filterable && property.DataType != "text" && property.DataType != "longtext", EnumID: property.EnumID, EnumValues: property.EnumValues, EnumETag: property.EnumETag})
+		model.Fields = append(model.Fields, c.QueryContextField{ID: property.ID, Deprecated: property.Deprecated, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind, Nullable: property.Nullable, Precision: property.Precision, Scale: property.Scale, Filterable: filterable && property.FileKind == "", Sortable: filterable && property.DataType != "text" && property.DataType != "longtext", EnumID: property.EnumID, EnumValues: property.EnumValues, EnumETag: property.EnumETag})
 	}
 	return model
 }

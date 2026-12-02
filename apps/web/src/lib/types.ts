@@ -425,7 +425,11 @@ export interface SQLCompletion { label: string; insertText: string; detail: stri
 export interface OntologySQLCompletions { requestId: string; textHash: string; items: SQLCompletion[] }
 export interface OntologySQLFormat { requestId: string; textHash: string; text: string; diagnostics: SQLDiagnostic[] }
 export interface OntologySQLResult extends QueryResult { query: QuerySpec; requestId: string; textHash: string }
-export interface QueryContextField extends Property { filterable: boolean; sortable: boolean }
+export interface QueryContextField extends Property {
+  fileKind?: 'attachment' | 'image' | 'attachment-list' | 'image-list'
+  filterable: boolean
+  sortable: boolean
+}
 export interface QueryContextModel { schemaId: string; categoryId: string; category: string; name: string; fields: QueryContextField[] }
 export interface QueryContext { models: QueryContextModel[]; nextCursor?: string }
 export interface QueryPathsRequest extends OntologySQLRequest { targetSchemaId: string }
@@ -494,6 +498,7 @@ export interface DataCapabilities {
   maxAggregateMeasures?: number
   savedQueries?: boolean
   savedQuerySharing?: boolean
+  savedQueryFieldReplacement?: boolean
   savedQueryScope?: 'user'
   maxSavedQueries?: number
   maxSavedQueryBytes?: number

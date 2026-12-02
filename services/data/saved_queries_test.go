@@ -109,6 +109,55 @@ func (f savedQueryTestSession) CheckSession(ctx context.Context, check c.Session
 	return f(ctx, check)
 }
 
+func TestSavedQueryMySQLFieldReplacement(t *testing.T) {
+	f := newSavedQueriesFixture(t)
+	from := f.definition.Schema.Properties[1]
+	to := from
+	to.ID, to.Name = c.NewID(), "新版说明"
+	next := cloneMigrationDefinition(f.definition)
+	next.Schema.Properties = append(next.Schema.Properties, to)
+	operation := c.NewID()
+	if res := f.prepare(next, digest(f.definition), operation); res.Code != 200 {
+		t.Fatalf("prepare replacement field: %d %s", res.Code, res.Body)
+	}
+	f.activate(next, operation)
+	f.input.Source = c.SavedQuerySource{Kind: "ontology-sql", Text: "SELECT 原说明"}
+	f.input.Query.Select = []string{from.ID}
+	f.input.Query.OrderBy = []c.Order{{Field: from.ID, Direction: "asc"}}
+	f.input.Query.Where.Field = from.ID
+	f.input.Parameters = []c.SavedQueryParameter{declarationForProperty("state", from, false)}
+	saved := mutationDecode[c.SavedQuery](t, f.own("POST", "/data/saved-queries", "", f.input, 201))
+	path := "/data/saved-queries/" + saved.ID
+	body := c.SavedQueryFieldReplacement{FromFieldID: from.ID, ToFieldID: to.ID}
+	if res := f.call("POST", path+"/replace-field-preview", f.tenant, "other-user", saved.ETag, body); res.Code != 404 {
+		t.Fatalf("other account previewed a private template: %d", res.Code)
+	}
+	f.own("POST", path+"/replace-field-preview", "stale", body, 412)
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		decision := f.decision
+		if req.Operation == "instance.query" {
+			decision.ReadFields = []string{from.ID}
+		}
+		return decision
+	}
+	f.own("POST", path+"/replace-field-preview", saved.ETag, body, 403)
+	f.authorize = nil
+	preview := mutationDecode[c.SavedQueryInput](t, f.own("POST", path+"/replace-field-preview", saved.ETag, body, 200))
+	if preview.Query.Select[0] != to.ID || preview.Query.OrderBy[0].Field != to.ID ||
+		preview.Query.Where.Field != to.ID || preview.Query.Where.Parameter != "state" || preview.Source.Text != "" {
+		t.Fatalf("unexpected replacement: %+v", preview)
+	}
+	old := mutationDecode[c.SavedQuery](t, f.own("GET", path, "", nil, 200))
+	if old.ETag != saved.ETag || old.Query.Select[0] != from.ID {
+		t.Fatal("preview modified the saved template")
+	}
+	updated := mutationDecode[c.SavedQuery](t, f.own("PUT", path, saved.ETag, preview, 200))
+	if updated.Query.Select[0] != to.ID || updated.ETag == saved.ETag {
+		t.Fatal("explicit save did not replace the stable field reference")
+	}
+	f.own("PUT", path, saved.ETag, preview, 412)
+}
+
 func TestSavedQueryMySQLSharing(t *testing.T) {
 	f := newSavedQueriesFixture(t)
 	group := c.SessionGroup{ID: c.NewID(), Name: "复核组"}

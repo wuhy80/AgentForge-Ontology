@@ -54,6 +54,57 @@ async function fixture(page: Page) {
   return state;
 }
 
+for (const width of [1440, 390]) test(`保存查询在 ${width}px 下预览与切换字段`, async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width, height: 900 });
+  const saved: SavedQuery = { id: 'replace', name: '订单金额', etag: 'old', createdAt: '', updatedAt: '',
+    source: { kind: 'ontology-sql', text: 'SELECT "旧金额"' }, query: { from: { schemaId: 'orders' }, select: ['old-amount'], page: { limit: 10 } }, parameters: [] };
+  let confirmed = false;
+  await page.route('**/api/data/capabilities', route => route.fulfill({ json: {
+    backend: 'mysql', operations: ['query'], savedQueries: true, savedQueryFieldReplacement: true,
+  } }));
+  await page.route('**/api/data/saved-queries?*', route => route.fulfill({ json: { data: [saved], hasMore: false } }));
+  await page.route('**/api/data/query/context?*', route => route.fulfill({ json: { models: [{
+    schemaId: 'orders', categoryId: 'business', category: '业务', name: '订单',
+    fields: [{ id: 'old-amount', name: '旧金额', dataType: 'decimal', precision: 24, scale: 6, filterable: true, sortable: true },
+      { id: 'new-amount', name: '新金额', dataType: 'decimal', precision: 24, scale: 6, filterable: true, sortable: true }],
+  }] } }));
+  const preview = { name: saved.name, source: { kind: 'visual' }, query: { ...saved.query, select: ['new-amount'] }, parameters: [] };
+  await page.route('**/api/data/saved-queries/replace/replace-field-preview', route => {
+    expect(confirmed).toBe(false);
+    expect(route.request().headers()['if-match']).toBe('"old"');
+    expect(route.request().postDataJSON()).toEqual({ fromFieldId: 'old-amount', toFieldId: 'new-amount' });
+    return route.fulfill({ json: preview });
+  });
+  await page.route('**/api/data/saved-queries/replace', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: saved });
+    expect(route.request().headers()['if-match']).toBe('"old"');
+    expect(route.request().postDataJSON()).toEqual(preview);
+    confirmed = true;
+    return route.fulfill({ json: { ...saved, ...preview, etag: 'new' } });
+  });
+  await page.goto('/#query');
+  await page.getByRole('button', { name: '我的查询', exact: true }).click();
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click();
+    await page.getByRole('button', { name: '切换字段 订单金额', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '切换查询字段' });
+    const from = dialog.getByRole('combobox', { name: '原字段', exact: true });
+    await expect(from).toBeEnabled();
+    await from.focus();
+    await expect(from).toBeFocused();
+    await from.selectOption('old-amount');
+    await dialog.getByRole('combobox', { name: '目标字段', exact: true }).selectOption('new-amount');
+    await dialog.getByRole('button', { name: '预览切换' }).click();
+    await expect(dialog.getByText(/引用将改为/)).toBeVisible();
+    expect(confirmed).toBe(false);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await dialog.getByRole('button', { name: theme === '精密白' ? '取消' : '确认切换' }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+  expect(confirmed).toBe(true);
+});
+
 for (const width of [1440, 390]) test(`团队模板共享与撤回 ${width}px`, async ({ page }) => {
   await fixture(page);
   await page.setViewportSize({ width, height: 900 });
