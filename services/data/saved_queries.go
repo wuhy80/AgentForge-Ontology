@@ -22,6 +22,7 @@ func (h *handler) registerSavedQueries(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /data/saved-queries/{id}", h.savedQueriesSaveHTTP(true))
 	mux.HandleFunc("DELETE /data/saved-queries/{id}", h.savedQueriesDeleteHTTP)
 	mux.HandleFunc("POST /data/saved-queries/{id}/execute", h.savedQueriesExecuteHTTP)
+	mux.HandleFunc("PUT /data/saved-queries/{id}/sharing", h.savedQuerySharingHTTP)
 }
 
 func (h *handler) savedQueryPrincipal(r *http.Request) (c.Principal, error) {
@@ -46,7 +47,7 @@ func scanSavedQuery(row savedQueryScanner, details bool) (c.SavedQuery, error) {
 	var out c.SavedQuery
 	var created, updated time.Time
 	var encoded string
-	dest := []any{&out.ID, &out.Name, &out.ETag, &created, &updated}
+	dest := []any{&out.ID, &out.Name, &out.ETag, &created, &updated, &out.GroupID, &out.Shared}
 	if details {
 		dest = append(dest, &encoded)
 	}
@@ -67,13 +68,13 @@ func scanSavedQuery(row savedQueryScanner, details bool) (c.SavedQuery, error) {
 	return out, nil
 }
 
-const savedSummaryColumns = "id,name,etag,created_at,updated_at"
+const savedSummaryColumns = "id,name,etag,created_at,updated_at,COALESCE(share_group_id,''),"
 
 func (h *handler) loadSavedQuery(ctx context.Context, p c.Principal, id string) (c.SavedQuery, error) {
 	if !uuidPattern.MatchString(id) {
 		return c.SavedQuery{}, savedQueryNotFound()
 	}
-	return scanSavedQuery(h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT "+savedSummaryColumns+",template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?", p.TenantID, p.Subject, id), true)
+	return scanSavedQuery(h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT "+savedSummaryColumns+"FALSE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?", p.TenantID, p.Subject, id), true)
 }
 
 func savedQueryInput(out c.SavedQuery) c.SavedQueryInput {
@@ -93,13 +94,20 @@ func (h *handler) savedQueriesGetHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	out, err := h.loadSavedQuery(r.Context(), p, r.PathValue("id"))
+	out, err := h.accessSavedQuery(r, p, r.PathValue("id"))
 	if err == nil {
 		_, _, err = h.validateSavedInput(r.Context(), p, savedQueryInput(out))
 	}
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if out.Shared {
+		if err := h.recheckSavedShare(r, p, out); err != nil {
+			writeError(w, err)
+			return
+		}
+		out.Source.Text = ""
 	}
 	w.Header().Set("ETag", `"`+out.ETag+`"`)
 	writeJSON(w, 200, out)
@@ -125,7 +133,7 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		id, previous := c.NewID(), ""
+		id, previous, groupID := c.NewID(), "", ""
 		if update {
 			id = r.PathValue("id")
 			if !uuidPattern.MatchString(id) {
@@ -146,6 +154,7 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 				writeError(w, problem(412, "precondition_failed", "保存查询已改变，请重新读取后修改"))
 				return
 			}
+			groupID = owned.GroupID
 		}
 		input, _, err = h.validateSavedInput(r.Context(), p, input)
 		if err != nil {
@@ -155,6 +164,7 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 		encoded, _ := json.Marshal(input)
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		out := c.SavedQuery{SavedQuerySummary: c.SavedQuerySummary{ID: id, Name: input.Name, ETag: digest([]any{p.TenantID, p.Subject, id, c.NewID(), input}), CreatedAt: now.Format(time.RFC3339Nano), UpdatedAt: now.Format(time.RFC3339Nano)}, Source: input.Source, Query: input.Query, Parameters: input.Parameters}
+		out.GroupID = groupID
 		err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
 			if err := h.lockSavedQueryDefinitions(r, tx, p.TenantID, input.Query); err != nil {
 				return err
@@ -257,7 +267,7 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, after := 20, ""
 	for key, values := range r.URL.Query() {
-		if (key != "limit" && key != "cursor" && key != "definitionId") || len(values) != 1 {
+		if (key != "limit" && key != "cursor" && key != "definitionId" && key != "scope") || len(values) != 1 {
 			writeError(w, problem(400, "invalid_saved_query_page", "列表仅接受单项 limit、cursor 和 definitionId"))
 			return
 		}
@@ -266,6 +276,19 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 		limit, err = strconv.Atoi(raw)
 		if err != nil || limit < 1 || limit > c.MaxSavedQueryPageSize {
 			writeError(w, problem(422, "invalid_saved_query_page", "保存查询每页须为1..50项"))
+			return
+		}
+	}
+	shared := r.URL.Query().Get("scope") == "shared"
+	if r.URL.Query().Has("scope") && !shared {
+		writeError(w, problem(422, "invalid_saved_query_page", "scope 仅接受 shared"))
+		return
+	}
+	var groups []c.SessionGroup
+	if shared {
+		groups, err = h.savedShareGroups(r, p)
+		if err != nil {
+			writeError(w, err)
 			return
 		}
 	}
@@ -278,6 +301,9 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fingerprint = digest([]any{"private-saved-queries-v1", limit, definitionID})
 	}
+	if shared {
+		fingerprint = digest([]any{"shared-saved-queries", limit, definitionID, groups})
+	}
 	if encoded := r.URL.Query().Get("cursor"); encoded != "" {
 		cursor, parseErr := parseCursor(h.cfg.CursorSecret, encoded)
 		if len(encoded) > 4096 || parseErr != nil || cursor.TenantID != p.TenantID || cursor.Subject != p.Subject || cursor.SchemaID != "saved-queries" || cursor.Fingerprint != fingerprint || !uuidPattern.MatchString(cursor.LastID) {
@@ -286,8 +312,12 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		after = cursor.LastID
 	}
-	statement := "SELECT " + savedSummaryColumns + " FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id>?"
+	statement := "SELECT " + savedSummaryColumns + "FALSE FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id>?"
 	args := []any{p.TenantID, p.Subject, after}
+	if shared {
+		statement = "SELECT " + savedSummaryColumns + "TRUE FROM af_data_saved_queries WHERE tenant_id=? AND user_id<>? AND id>? AND " + savedShareGroupFilter
+		args = append(args, savedGroupJSON(groups))
+	}
 	if definitionID != "" {
 		statement += " AND " + savedQueryDefinitionMatch
 		args = append(args, definitionID)
@@ -322,6 +352,13 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if shared {
+		fresh, err := h.savedShareGroups(r, p)
+		if err != nil || digest(fresh) != digest(groups) {
+			writeError(w, savedQueryNotFound())
+			return
+		}
+	}
 	writeJSON(w, 200, out)
 }
 
@@ -340,12 +377,12 @@ func (h *handler) savedQueriesExecuteHTTP(w http.ResponseWriter, r *http.Request
 		writeError(w, problem(422, "saved_query_budget", "运行参数或游标超过预算"))
 		return
 	}
-	saved, err := h.loadSavedQuery(r.Context(), p, r.PathValue("id"))
+	saved, err := h.accessSavedQuery(r, p, r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if saved.Query.Rows == nil && len(request.Cursor) > 4096 {
+	if !saved.Shared && saved.Query.Rows == nil && len(request.Cursor) > 4096 {
 		writeError(w, problem(422, "saved_query_budget", "运行游标超过预算"))
 		return
 	}
@@ -357,11 +394,43 @@ func (h *handler) savedQueriesExecuteHTTP(w http.ResponseWriter, r *http.Request
 		writeError(w, err)
 		return
 	}
+	if saved.Shared && request.Cursor != "" {
+		cursor, err := parseBoundCursor(h.cfg.CursorSecret, request.Cursor, false)
+		if err != nil || cursor.SavedShare != savedSharedCursorKey(saved) {
+			writeError(w, problem(422, "invalid_cursor", "共享查询的续页凭证已失效"))
+			return
+		}
+		cursor.SavedShare = ""
+		request.Cursor, err = signCursor(h.cfg.CursorSecret, cursor)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	input.Query.Page.Cursor = request.Cursor
 	result, err := h.executeQuery(r.Context(), p, input.Query)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if saved.Shared {
+		if err := h.recheckSavedShare(r, p, saved); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	if saved.Shared && result.NextCursor != "" {
+		cursor, err := parseBoundCursor(h.cfg.CursorSecret, result.NextCursor, false)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		cursor.SavedShare = savedSharedCursorKey(saved)
+		result.NextCursor, err = signCursor(h.cfg.CursorSecret, cursor)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	result.Fields = safeQueryProperties(result.Fields)
 	writeJSON(w, 200, result)

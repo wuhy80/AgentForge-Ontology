@@ -335,9 +335,10 @@ export class ApiClient {
   query(spec: QuerySpec, signal?: AbortSignal): Promise<QueryResult> {
     return this.request('/api/data/query', { method: 'POST', body: spec, signal })
   }
-  listSavedQueries(cursor?: string, signal?: AbortSignal): Promise<Page<SavedQuerySummary>> {
+  listSavedQueries(cursor?: string, signal?: AbortSignal, shared = false): Promise<Page<SavedQuerySummary>> {
     const params = new URLSearchParams({ limit: '20' })
     if (cursor) params.set('cursor', cursor)
+    if (shared) params.set('scope', 'shared')
     return this.request(`/api/data/saved-queries?${params}`, { signal })
   }
   getSavedQuery(id: string, signal?: AbortSignal): Promise<SavedQuery> {
@@ -351,6 +352,9 @@ export class ApiClient {
   }
   updateSavedQuery(id: string, input: SavedQueryInput, etag: string, signal?: AbortSignal): Promise<SavedQuery> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}`, { method: 'PUT', body: input, etag, signal })
+  }
+  shareSavedQuery(id: string, groupId: string, etag: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/sharing`, { method: 'PUT', body: { groupId }, etag, signal })
   }
   deleteSavedQuery(id: string, etag: string, signal?: AbortSignal): Promise<void> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}`, { method: 'DELETE', etag, signal })

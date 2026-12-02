@@ -24,4 +24,7 @@ var SavedQueryMigrations = []storage.Migration{
  PRIMARY KEY(tenant_id,user_id,id),
  UNIQUE KEY saved_query_name(tenant_id,user_id,name_key)
 ) ENGINE=InnoDB`},
+	{ID: "030_data_saved_query_sharing", SQL: `ALTER TABLE af_data_saved_queries
+		ADD COLUMN share_group_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+		ADD KEY saved_query_share_group (tenant_id,share_group_id,id)`},
 }

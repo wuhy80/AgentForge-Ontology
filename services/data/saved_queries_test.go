@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -87,7 +88,10 @@ func newSavedQueriesFixture(t *testing.T) *savedQueriesFixture {
 func (f *savedQueriesFixture) call(method, path, tenant, user, etag string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
 	encoded, _ := json.Marshal(body)
-	r := httptest.NewRequest(method, path, bytes.NewReader(encoded))
+	r := httptest.NewRequest(method, "http://example.com"+path, bytes.NewReader(encoded))
+	r.Header.Set("Origin", "http://example.com")
+	r.Header.Set("X-CSRF-Token", strings.Repeat("b", 64))
+	r.AddCookie(&http.Cookie{Name: platform.SessionCookieName, Value: strings.Repeat("a", 64)})
 	ctx := platform.WithPrincipal(f.ctx, c.Principal{TenantID: tenant, Subject: user})
 	ctx = platform.WithSessionUser(ctx, c.User{TenantID: tenant, ID: user, Enabled: true})
 	r = r.WithContext(ctx)
@@ -97,6 +101,78 @@ func (f *savedQueriesFixture) call(method, path, tenant, user, etag string, body
 	w := httptest.NewRecorder()
 	f.app.ServeHTTP(w, r)
 	return w
+}
+
+type savedQueryTestSession func(context.Context, c.SessionCheck) (c.Session, error)
+
+func (f savedQueryTestSession) CheckSession(ctx context.Context, check c.SessionCheck) (c.Session, error) {
+	return f(ctx, check)
+}
+
+func TestSavedQueryMySQLSharing(t *testing.T) {
+	f := newSavedQueriesFixture(t)
+	group := c.SessionGroup{ID: c.NewID(), Name: "复核组"}
+	session := c.User{TenantID: f.tenant, ID: "saved-owner", Enabled: true, SessionGroups: []c.SessionGroup{group}}
+	f.config.SessionChecker = savedQueryTestSession(func(context.Context, c.SessionCheck) (c.Session, error) {
+		return c.Session{User: session, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+	})
+	f.app = NewHandler(f.config)
+	for range 2 {
+		response := f.request("POST", "/data/schemas/"+f.definition.ID+"/instances", c.WriteRequest{
+			IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{f.definition.Schema.Properties[0].ID: raw("A")},
+		}, false)
+		if response.Code != 201 {
+			t.Fatalf("seed shared query: %d %s", response.Code, response.Body)
+		}
+	}
+	saved := mutationDecode[c.SavedQuery](t, f.own("POST", "/data/saved-queries", "", f.input, 201))
+	path := "/data/saved-queries/" + saved.ID
+	f.own("PUT", path+"/sharing", saved.ETag, c.SavedQuerySharing{GroupID: group.ID}, 204)
+	owner := mutationDecode[c.SavedQuery](t, f.own("GET", path, "", nil, 200))
+	if owner.GroupID != group.ID || owner.ETag == saved.ETag {
+		t.Fatalf("share did not change the public concurrency token: %+v", owner)
+	}
+	session.ID = "member"
+	call := func(method, path string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		res := f.call(method, path, f.tenant, session.ID, owner.ETag, body)
+		if res.Code != status {
+			t.Fatalf("%s %s: got %d want %d: %s", method, path, res.Code, status, res.Body)
+		}
+		return res
+	}
+	page := mutationDecode[c.SavedQueryPage](t, call("GET", "/data/saved-queries?scope=shared", nil, 200))
+	if len(page.Data) != 1 || !page.Data[0].Shared || page.Data[0].ID != saved.ID {
+		t.Fatalf("unexpected shared list: %+v", page)
+	}
+	call("GET", path, nil, 200)
+	session.TenantID = f.tenant + "-other"
+	if response := f.call("GET", path, session.TenantID, session.ID, "", nil); response.Code != 404 {
+		t.Fatalf("shared template crossed tenant boundary: %d", response.Code)
+	}
+	session.TenantID = f.tenant
+	intent := c.SavedQueryExecuteRequest{Parameters: map[string]json.RawMessage{"state": raw("A")}}
+	result := mutationDecode[c.QueryResult](t, call("POST", path+"/execute", intent, 200))
+	if len(result.Data) != 1 || result.NextCursor == "" {
+		t.Fatalf("shared query did not return a continuation: %+v", result)
+	}
+	intent.Cursor = result.NextCursor
+	call("POST", path+"/execute", intent, 200)
+	call("PUT", path+"/sharing", c.SavedQuerySharing{}, 404)
+	call("DELETE", path, nil, 404)
+	session.SessionGroups = nil
+	call("GET", path, nil, 404)
+	call("POST", path+"/execute", intent, 404)
+	session.ID = "saved-owner"
+	f.own("PUT", path+"/sharing", owner.ETag, c.SavedQuerySharing{}, 204)
+	session.ID = "member"
+	session.SessionGroups = []c.SessionGroup{group}
+	call("GET", path, nil, 404)
+	owner = mutationDecode[c.SavedQuery](t, f.own("GET", path, "", nil, 200))
+	session.ID = "saved-owner"
+	f.own("PUT", path+"/sharing", owner.ETag, c.SavedQuerySharing{GroupID: group.ID}, 204)
+	session.ID = "member"
+	call("POST", path+"/execute", intent, 422)
 }
 
 func (f *savedQueriesFixture) own(method, path, etag string, body any, want int) *httptest.ResponseRecorder {

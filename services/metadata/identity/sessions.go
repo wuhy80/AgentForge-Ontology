@@ -101,6 +101,23 @@ func (s *Store) CheckSession(ctx context.Context, check contracts.SessionCheck) 
 				return &platform.AccessError{Status: 403, Code: "csrf_invalid", Message: "会话校验失败，请重新读取当前会话"}
 			}
 		}
+		rows, err := tx.QueryContext(ctx, `SELECT g.id,g.name FROM af_identity_user_group_members m
+			JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id AND g.enabled
+			WHERE m.tenant_id=? AND m.user_id=? ORDER BY g.id LIMIT 65`, tenant, userID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var group contracts.SessionGroup
+			if err := rows.Scan(&group.ID, &group.Name); err != nil {
+				return err
+			}
+			user.SessionGroups = append(user.SessionGroups, group)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		session.User = user
 		if check.SessionFingerprint == "" {
 			session.CSRFToken = csrf

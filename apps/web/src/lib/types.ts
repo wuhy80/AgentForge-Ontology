@@ -406,7 +406,7 @@ export interface QueryResult { data: Instance[]; fields: Property[]; rowMode?: b
 export interface SavedQueryParameter { name: string; dataType: DataType; nullable: boolean; precision?: number; scale?: number; array?: boolean; enumId?: string }
 export interface SavedQueryTemplate { query: QuerySpec; parameters: SavedQueryParameter[] }
 export interface SavedQueryInput extends SavedQueryTemplate { name: string; source: { kind: 'visual' | 'ontology-sql'; text?: string; defaultCategoryId?: string } }
-export interface SavedQuerySummary { id: string; name: string; etag: string; createdAt: string; updatedAt: string }
+export interface SavedQuerySummary { groupId?: string; shared?: boolean; id: string; name: string; etag: string; createdAt: string; updatedAt: string }
 export interface SavedQuery extends SavedQueryInput, SavedQuerySummary {}
 export interface SQLRange { from: number; to: number; line: number; column: number }
 export interface SQLDiagnostic { code: string; message: string; severity: 'error' | 'warning'; range: SQLRange }
@@ -491,6 +491,7 @@ export interface DataCapabilities {
   maxAggregateGroupFields?: number
   maxAggregateMeasures?: number
   savedQueries?: boolean
+  savedQuerySharing?: boolean
   savedQueryScope?: 'user'
   maxSavedQueries?: number
   maxSavedQueryBytes?: number
@@ -499,6 +500,7 @@ export interface DataCapabilities {
 }
 
 export interface User {
+  sessionGroups?: { id: string; name: string }[]
   id: string
   tenantId: string
   username: string

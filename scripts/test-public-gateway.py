@@ -167,6 +167,7 @@ func main() {
                 ('POST', '/api/data/saved-queries/compile', '/data/saved-queries/compile'),
                 ('POST', '/api/data/saved-queries/query-id/execute', '/data/saved-queries/query-id/execute'),
                 ('PUT', '/api/data/saved-queries/query-id', '/data/saved-queries/query-id'),
+                ('PUT', '/api/data/saved-queries/query-id/sharing', '/data/saved-queries/query-id/sharing'),
                 ('DELETE', '/api/data/saved-queries/query-id', '/data/saved-queries/query-id'),
                 ('GET', '/api/ontoapp-ontology/data/saved-queries', '/data/saved-queries'),
                 ('POST', '/api/ontoapp-ontology/data/saved-queries/compile', '/data/saved-queries/compile'),

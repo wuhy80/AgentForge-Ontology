@@ -10,11 +10,16 @@ import { errorMessage, propertyValueText } from './query';
 import { savedParameterValue } from './saved-query-template';
 
 const denied = (cause: unknown) => cause instanceof ApiError && ([401, 403, 404].includes(cause.status) || ['saved_query_binding_changed', 'definition_changed', 'authorization_changed', 'unsupported_authorization', 'source_unavailable', 'field_unavailable', 'link_unavailable'].includes(cause.code));
-const summary = ({ id, name, etag, createdAt, updatedAt }: SavedQuerySummary): SavedQuerySummary => ({ id, name, etag, createdAt, updatedAt });
+const summary = ({ id, name, etag, createdAt, updatedAt, groupId, shared }: SavedQuerySummary): SavedQuerySummary => ({ id, name, etag, createdAt, updatedAt, groupId, shared });
 type Capture = (signal: AbortSignal) => Promise<Omit<SavedQueryInput, 'name'>>;
 
 export function SavedQueries({ api, capture, onDenied, children }: { api: ApiClient; capture: Capture; onDenied: (message: string) => void; children: ReactNode }) {
   const [available, setAvailable] = useState(false);
+  const [sharingAvailable, setSharingAvailable] = useState(false);
+  const [shared, setShared] = useState(false);
+  const [sharing, setSharing] = useState<SavedQuerySummary>();
+  const [groups, setGroups] = useState<{ id: string; name: string }[]>([]);
+  const [groupId, setGroupId] = useState('');
   const [items, setItems] = useState<SavedQuerySummary[]>([]);
   const [cursor, setCursor] = useState<string>();
   const [selected, setSelected] = useState<SavedQuery>();
@@ -35,19 +40,20 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
   useEffect(() => {
     const capability = new AbortController();
     if (typeof api.dataCapabilities !== 'function') return;
-    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) setAvailable(!!value.savedQueries); }).catch(() => { /* Missing capability keeps the feature closed. */ });
+    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
     return () => { capability.abort(); sequence.current++; listSequence.current++; controller.current?.abort(); listController.current?.abort(); };
   }, [api]);
 
   function authorizationChanged(message: string) {
     sequence.current++; controller.current?.abort(); setSelected(undefined); setDialog(undefined); setBusy(false); setError(message);
+    if (shared) { setItems([]); setCursor(undefined); }
     deniedCallback.current(message);
   }
-  async function list(more = false) {
+  async function list(more = false, showShared = shared) {
     listController.current?.abort(); const request = new AbortController(); listController.current = request;
     const current = ++listSequence.current; setLoading(true); setError('');
     try {
-      const page = await api.listSavedQueries(more ? cursor : undefined, request.signal);
+      const page = showShared ? await api.listSavedQueries(more ? cursor : undefined, request.signal, true) : await api.listSavedQueries(more ? cursor : undefined, request.signal);
       if (request.signal.aborted || current !== listSequence.current) return;
       const summaries = page.data.map(summary);
       setItems((previous) => more ? [...previous, ...summaries.filter((item) => !previous.some((entry) => entry.id === item.id))] : summaries);
@@ -84,7 +90,8 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
         creating = action.kind === 'save';
         const saved = action.kind === 'rename' ? await api.updateSavedQuery(action.record!.id, input, action.record!.etag, request.signal) : await api.createSavedQuery(input, request.signal);
         if (request.signal.aborted || current !== sequence.current) return;
-        setItems((previous) => [summary(saved), ...previous.filter((item) => item.id !== saved.id)]); setSelected(saved); setUncertain(false);
+        setShared(false);
+        setItems((previous) => [summary(saved), ...previous.filter((item) => !item.shared && item.id !== saved.id)]); setSelected(saved); setUncertain(false);
         setNotice(action.kind === 'rename' ? '查询名称已更新。' : '查询模板已保存，运行参数需要重新填写。');
       }
       setDialog(undefined);
@@ -99,16 +106,48 @@ export function SavedQueries({ api, capture, onDenied, children }: { api: ApiCli
     } finally { if (!request.signal.aborted && current === sequence.current) setBusy(false); }
   }
 
+  async function changeShare(item: SavedQuerySummary) {
+    setBusy(true); setError('');
+    try {
+      const session = await api.getSession();
+      setGroups(session.user.sessionGroups ?? []);
+      setGroupId(item.groupId ?? ''); setSharing(item);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+  async function saveShare() {
+    if (!sharing || busy) return;
+    setBusy(true); setError('');
+    try {
+      await api.shareSavedQuery(sharing.id, groupId, sharing.etag);
+      setSharing(undefined); setSelected(undefined);
+      await list();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
   if (!available) return <>{children}</>;
   return <>
     <section className="card query-saved" aria-label="我的查询">
-      <div className="query-section-heading"><button type="button" className="button subtle" aria-expanded={open} onClick={() => { setOpen(!open); if (!open) void list(); }}><FolderOpen size={16} />我的查询<span className="badge">仅当前用户</span></button><div className="query-actions"><button type="button" className="button" disabled={busy || !!selected || uncertain} onClick={() => { setName(''); setError(''); setDialog({ kind: 'save' }); }}><Save size={15} />保存当前查询</button>{selected && <button type="button" className="button" onClick={() => { sequence.current++; controller.current?.abort(); setSelected(undefined); setNotice(''); }}>返回编写<ArrowRight size={14} /></button>}</div></div>
-      {open && <div className="query-saved-list"><div className="query-saved-list-heading"><p className="muted">保存查询结构与参数声明；加载后由当前用户权限重新校验。</p><button type="button" className="button subtle" disabled={loading || busy} onClick={() => void list()}><RefreshCw size={14} />刷新我的查询</button></div>{loading && !items.length && <p className="muted">正在读取查询目录…</p>}{!loading && !items.length && <p className="muted">还没有保存的查询。</p>}{items.map((item) => <div key={item.id} className="query-saved-item"><button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions"><button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, true)}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
+      <div className="query-section-heading"><button type="button" className="button subtle" aria-expanded={open} onClick={() => { setOpen(!open); if (!open) void list(); }}><FolderOpen size={16} />我的查询</button><div className="query-actions"><button type="button" className="button" disabled={busy || !!selected || uncertain} onClick={() => { setName(''); setError(''); setDialog({ kind: 'save' }); }}><Save size={15} />保存当前查询</button>{selected && <button type="button" className="button" onClick={() => { sequence.current++; controller.current?.abort(); setSelected(undefined); setNotice(''); }}>返回编写<ArrowRight size={14} /></button>}</div></div>
+      {open && <div className="query-saved-list">{sharingAvailable && <div className="query-actions">
+        <button type="button" className="button subtle" disabled={busy} aria-pressed={!shared} onClick={() => { setShared(false); setItems([]); void list(false, false); }}>我保存的</button>
+        <button type="button" className="button subtle" disabled={busy} aria-pressed={shared} onClick={() => { setShared(true); setItems([]); void list(false, true); }}>共享给我的</button>
+      </div>}<div className="query-saved-list-heading"><p className="muted">保存查询结构与参数声明；加载后由当前用户权限重新校验。</p><button type="button" className="button subtle" disabled={loading || busy} onClick={() => void list()}><RefreshCw size={14} />{shared ? '刷新共享查询' : '刷新我的查询'}</button></div>{loading && !items.length && <p className="muted">正在读取查询目录…</p>}{!loading && !items.length && <p className="muted">还没有保存的查询。</p>}{items.map((item) => <div key={item.id} className="query-saved-item"><button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions">{!item.shared && <>{sharingAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`共享查询 ${item.name}`} onClick={() => void changeShare(item)}>{item.groupId ? '管理共享' : '共享'}</button>}<button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, true)}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></>}</div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
       {uncertain && <div className="notice" role="status">请核对目录是否已保存此查询。<button type="button" className="button subtle" onClick={() => { setOpen(true); void list(); }}>刷新并核对</button><button type="button" className="button subtle" onClick={() => { setUncertain(false); setError(''); }}>已核对，允许重新创建</button></div>}
     </section>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status">{notice}</div>}
     {selected && <SavedQueryRunner key={`${selected.id}:${selected.etag}`} api={api} record={selected} onDenied={authorizationChanged} />}
     <div hidden={!!selected} inert={busy || !!selected}>{children}</div>
+    {sharing && <Dialog title="共享查询" onClose={() => { if (!busy) setSharing(undefined); }}>
+      <label>用户组<select className="field" value={groupId} disabled={busy} onChange={(event) => setGroupId(event.target.value)}>
+        <option value="">仅本人</option>
+        {groupId && !groups.some((group) => group.id === groupId) && <option value={groupId}>原用户组已不可选</option>}
+        {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+      </select></label>
+      {error && <div className="notice notice-error" role="alert">{error}</div>}
+      <div className="dialog-actions"><button type="button" className="button" disabled={busy} onClick={() => setSharing(undefined)}>取消</button><button type="button" className="button primary" disabled={busy || groupId === (sharing.groupId ?? '')} onClick={() => void saveShare()}>保存共享设置</button></div>
+    </Dialog>}
     {dialog && <Dialog title={dialog.kind === 'save' ? '保存查询' : dialog.kind === 'rename' ? '重命名查询' : '删除查询'} onClose={() => { if (!busy) setDialog(undefined); }}><p className="muted">{dialog.kind === 'save' ? '保存当前查询结构；条件输入将作为参数，每次运行重新填写。' : dialog.kind === 'rename' ? '修改名称不会改变查询对象和字段绑定。' : `删除“${dialog.item?.name}”后将无法恢复。`}</p>{dialog.kind !== 'delete' && <label>查询名称<input className="field" aria-label="查询名称" autoFocus maxLength={128} value={name} onChange={(event) => setName(event.target.value)} disabled={busy} /></label>}{error && <div className="notice notice-error" role="alert">{error}</div>}<div className="dialog-actions"><button type="button" className="button" disabled={busy} onClick={() => setDialog(undefined)}>取消</button><button type="button" className="button primary" disabled={busy || dialog.kind !== 'delete' && !name.trim()} onClick={() => void submit()}>{busy ? '正在保存…' : dialog.kind === 'delete' ? '确认删除' : '确认保存'}</button></div></Dialog>}
   </>;
 }

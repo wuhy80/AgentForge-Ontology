@@ -54,6 +54,47 @@ async function fixture(page: Page) {
   return state;
 }
 
+for (const width of [1440, 390]) test(`团队模板共享与撤回 ${width}px`, async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width, height: 900 });
+  let groupId = '';
+  let etag = 'initial';
+  await page.route('**/api/data/capabilities', route => route.fulfill({ json: {
+    backend: 'mysql', operations: ['query'], maxPageSize: 100, maxSortFields: 1, savedQueries: true, savedQuerySharing: true,
+  } }));
+  await page.route('**/api/metadata/auth/session', route => route.fulfill({ json: {
+    user: { id: 'reader', tenantId: 'saved-query-browser', username: 'reader', displayName: '查询用户', administrator: false, enabled: true, roleIds: [], etag: 'user', sessionGroups: [{ id: 'review', name: '复核组' }] },
+    csrfToken: 'fixture', expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  } }));
+  await page.route('**/api/data/saved-queries?*', route => {
+    const shared = new URL(route.request().url()).searchParams.get('scope') === 'shared';
+    return route.fulfill({ json: { data: [{ id: shared ? 'other' : 'owner', name: shared ? '共享订单' : '我的订单', etag, groupId, shared }], hasMore: false } });
+  });
+  await page.route('**/api/data/saved-queries/owner/sharing', route => {
+    expect(route.request().headers()['if-match']).toBe(`"${etag}"`);
+    groupId = route.request().postDataJSON().groupId;
+    etag = 'updated';
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/#query');
+  await page.getByRole('button', { name: '我的查询', exact: true }).click();
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click();
+    await page.getByRole('button', { name: '共享查询 我的订单' }).click();
+    const picker = page.getByRole('dialog', { name: '共享查询' }).getByLabel('用户组');
+    await picker.focus();
+    await expect(picker).toBeFocused();
+    await picker.selectOption(theme === '精密白' ? 'review' : '');
+    await page.getByRole('button', { name: '保存共享设置' }).click();
+    await expect(picker).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  }
+  expect(groupId).toBe('');
+  await page.getByRole('button', { name: '共享给我的' }).click();
+  await expect(page.getByRole('button', { name: '共享订单' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /重命名查询/ })).toHaveCount(0);
+});
+
 for (const width of [1440, 390]) {
   test(`SQL保存不含实参，加载不执行，显式运行、改名与删除 ${width}px`, async ({ page }) => {
     const state = await fixture(page); await page.setViewportSize({ width, height: 1000 }); await page.goto('/#query');

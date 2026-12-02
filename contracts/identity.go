@@ -2,15 +2,21 @@ package contracts
 
 // Identity records are tenant scoped; password and session digests never cross
 // the public API. ETags are optimistic concurrency tokens, not business versions.
+type SessionGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type User struct {
-	ID            string   `json:"id"`
-	TenantID      string   `json:"tenantId"`
-	Username      string   `json:"username"`
-	DisplayName   string   `json:"displayName"`
-	Enabled       bool     `json:"enabled"`
-	Administrator bool     `json:"administrator"`
-	RoleIDs       []string `json:"roleIds"`
-	ETag          string   `json:"etag"`
+	SessionGroups []SessionGroup `json:"sessionGroups,omitempty"`
+	ID            string         `json:"id"`
+	TenantID      string         `json:"tenantId"`
+	Username      string         `json:"username"`
+	DisplayName   string         `json:"displayName"`
+	Enabled       bool           `json:"enabled"`
+	Administrator bool           `json:"administrator"`
+	RoleIDs       []string       `json:"roleIds"`
+	ETag          string         `json:"etag"`
 }
 
 type Role struct {

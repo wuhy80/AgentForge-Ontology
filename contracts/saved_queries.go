@@ -39,7 +39,13 @@ type SavedQueryInput struct {
 	Parameters []SavedQueryParameter `json:"parameters"`
 }
 
+type SavedQuerySharing struct {
+	GroupID string `json:"groupId"`
+}
+
 type SavedQuerySummary struct {
+	GroupID   string `json:"groupId,omitempty"`
+	Shared    bool   `json:"shared,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	ETag      string `json:"etag"`

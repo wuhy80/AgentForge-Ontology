@@ -170,6 +170,7 @@ func (b *expressionCompiler) compile(e *c.Expression, depth int) (string, []any,
 }
 
 type pageCursor struct {
+	SavedShare    string          `json:"sq,omitempty"`
 	Fingerprint   string          `json:"f"`
 	TenantID      string          `json:"t"`
 	Subject       string          `json:"s"`
