@@ -499,6 +499,7 @@ export interface DataCapabilities {
   savedQueries?: boolean
   savedQuerySharing?: boolean
   savedQueryFieldReplacement?: boolean
+  savedQueryBatchReplacement?: boolean
   savedQueryScope?: 'user'
   maxSavedQueries?: number
   maxSavedQueryBytes?: number

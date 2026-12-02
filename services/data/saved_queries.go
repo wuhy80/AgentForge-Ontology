@@ -24,6 +24,8 @@ func (h *handler) registerSavedQueries(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/saved-queries/{id}/execute", h.savedQueriesExecuteHTTP)
 	mux.HandleFunc("PUT /data/saved-queries/{id}/sharing", h.savedQuerySharingHTTP)
 	mux.HandleFunc("POST /data/saved-queries/{id}/replace-field-preview", h.savedQueryReplacePreviewHTTP)
+	mux.HandleFunc("POST /data/saved-queries/replace-fields/preview", h.savedQueryReplaceBatchHTTP(true))
+	mux.HandleFunc("POST /data/saved-queries/replace-fields", h.savedQueryReplaceBatchHTTP(false))
 }
 
 func (h *handler) savedQueryPrincipal(r *http.Request) (c.Principal, error) {

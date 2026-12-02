@@ -169,6 +169,8 @@ func main() {
                 ('PUT', '/api/data/saved-queries/query-id', '/data/saved-queries/query-id'),
                 ('PUT', '/api/data/saved-queries/query-id/sharing', '/data/saved-queries/query-id/sharing'),
                 ('POST', '/api/data/saved-queries/query-id/replace-field-preview', '/data/saved-queries/query-id/replace-field-preview'),
+                ('POST', '/api/data/saved-queries/replace-fields/preview', '/data/saved-queries/replace-fields/preview'),
+                ('POST', '/api/data/saved-queries/replace-fields', '/data/saved-queries/replace-fields'),
                 ('DELETE', '/api/data/saved-queries/query-id', '/data/saved-queries/query-id'),
                 ('GET', '/api/ontoapp-ontology/data/saved-queries', '/data/saved-queries'),
                 ('POST', '/api/ontoapp-ontology/data/saved-queries/compile', '/data/saved-queries/compile'),

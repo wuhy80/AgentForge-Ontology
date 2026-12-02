@@ -156,6 +156,47 @@ func TestSavedQueryMySQLFieldReplacement(t *testing.T) {
 		t.Fatal("explicit save did not replace the stable field reference")
 	}
 	f.own("PUT", path, saved.ETag, preview, 412)
+
+	f.input.Name = "批量切换甲"
+	first := mutationDecode[c.SavedQuery](t, f.own("POST", "/data/saved-queries", "", f.input, 201))
+	f.input.Name = "批量切换乙"
+	second := mutationDecode[c.SavedQuery](t, f.own("POST", "/data/saved-queries", "", f.input, 201))
+	batch := c.SavedQueryReplacementBatch{SchemaID: next.ID, FromFieldID: from.ID, ToFieldID: to.ID,
+		Items: []c.SavedQueryReplacementItem{{ID: first.ID, ETag: first.ETag}, {ID: second.ID, ETag: second.ETag}}}
+	const batchPath = "/data/saved-queries/replace-fields"
+	f.own("POST", batchPath+"/preview", "", batch, 200)
+	batch.Items[1].ETag = "stale"
+	f.own("POST", batchPath, "", batch, 412)
+	firstPath := "/data/saved-queries/" + first.ID
+	unchanged := mutationDecode[c.SavedQuery](t, f.own("GET", firstPath, "", nil, 200))
+	if unchanged.ETag != first.ETag || unchanged.Query.Select[0] != from.ID {
+		t.Fatal("a stale item changed another template")
+	}
+	batch.Items[1].ETag = second.ETag
+	trigger := quote(physical("tr_batch_", second.ID))
+	lastID := max(first.ID, second.ID)
+	if _, err := f.engine.DB().Exec("CREATE TRIGGER " + trigger + " BEFORE UPDATE ON af_data_saved_queries FOR EACH ROW " +
+		"BEGIN IF OLD.id='" + lastID + "' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test batch failure'; END IF; END"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TRIGGER IF EXISTS " + trigger) })
+	f.own("POST", batchPath, "", batch, 500)
+	for _, original := range []c.SavedQuery{first, second} {
+		current := mutationDecode[c.SavedQuery](t, f.own("GET", "/data/saved-queries/"+original.ID, "", nil, 200))
+		if current.ETag != original.ETag {
+			t.Fatal("failure on the last update did not roll back the batch")
+		}
+	}
+	if _, err := f.engine.DB().Exec("DROP TRIGGER " + trigger); err != nil {
+		t.Fatal(err)
+	}
+	f.own("POST", batchPath, "", batch, 200)
+	for _, original := range []c.SavedQuery{first, second} {
+		current := mutationDecode[c.SavedQuery](t, f.own("GET", "/data/saved-queries/"+original.ID, "", nil, 200))
+		if current.ETag == original.ETag || current.Query.Select[0] != to.ID || current.Query.Where.Field != to.ID {
+			t.Fatalf("template was not replaced: %+v", current)
+		}
+	}
 }
 
 func TestSavedQueryMySQLSharing(t *testing.T) {

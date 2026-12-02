@@ -179,6 +179,10 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *handler) lockSavedQueryDefinitions(r *http.Request, tx *sql.Tx, tenant string, q c.QuerySpec) error {
+	return h.lockSavedQueryDefinitionIDs(r, tx, tenant, savedQueryDefinitionIDs(q))
+}
+
+func savedQueryDefinitionIDs(q c.QuerySpec) []string {
 	ids := []string{q.From.SchemaID}
 	if q.Relation != nil {
 		ids = append(ids, q.Relation.LinkID)
@@ -191,6 +195,10 @@ func (h *handler) lockSavedQueryDefinitions(r *http.Request, tx *sql.Tx, tenant 
 			ids = append(ids, join.LinkID)
 		}
 	}
+	return ids
+}
+
+func (h *handler) lockSavedQueryDefinitionIDs(r *http.Request, tx *sql.Tx, tenant string, ids []string) error {
 	sort.Strings(ids)
 	previous := ""
 	for _, id := range ids {

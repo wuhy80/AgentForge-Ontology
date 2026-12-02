@@ -54,6 +54,52 @@ async function fixture(page: Page) {
   return state;
 }
 
+for (const width of [1440, 390]) test(`批量切换字段在 ${width}px 下先预览后确认`, async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width, height: 900 });
+  const saved = (id: string, name: string): SavedQuery => ({
+    id, name, etag: id, createdAt: '', updatedAt: '', source: { kind: 'visual' }, parameters: [],
+    query: { from: { schemaId: 'orders' }, select: ['old'], page: { limit: 10 } },
+  });
+  const records = [saved('first', '模板甲'), saved('second', '模板乙')];
+  await page.route('**/api/data/capabilities', route => route.fulfill({ json: {
+    backend: 'mysql', operations: ['query'], savedQueries: true, savedQueryBatchReplacement: true,
+  } }));
+  await page.route('**/api/data/saved-queries?*', route => route.fulfill({ json: { data: records, hasMore: false } }));
+  await page.route('**/api/data/saved-queries/first', route => route.fulfill({ json: records[0] }));
+  await page.route('**/api/data/query/context?*', route => route.fulfill({ json: { models: [{
+    schemaId: 'orders', fields: ['old', 'new'].map((id) => ({ id, name: id, dataType: 'int64' })),
+  }] } }));
+  const calls: boolean[] = [];
+  await page.route(/\/api\/data\/saved-queries\/replace-fields(?:\/preview)?$/, route => {
+    calls.push(route.request().url().endsWith('/preview'));
+    expect(route.request().postDataJSON()).toEqual({ schemaId: 'orders', fromFieldId: 'old', toFieldId: 'new',
+      items: [{ id: 'first', etag: 'first' }, { id: 'second', etag: 'second' }] });
+    return route.fulfill({ json: { data: records, hasMore: false } });
+  });
+  await page.goto('/#query');
+  await page.getByRole('button', { name: '我的查询', exact: true }).click();
+  await page.getByRole('checkbox', { name: '选中查询 模板甲' }).check();
+  await page.getByRole('checkbox', { name: '选中查询 模板乙' }).check();
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click();
+    await page.getByRole('button', { name: '批量切换字段（2）' }).click();
+    const dialog = page.getByRole('dialog', { name: '批量切换查询字段' });
+    const original = dialog.getByRole('combobox', { name: '原字段', exact: true });
+    await expect(original).toBeEnabled();
+    await original.focus();
+    await expect(original).toBeFocused();
+    await original.selectOption('old');
+    await dialog.getByRole('combobox', { name: '目标字段', exact: true }).selectOption('new');
+    await dialog.getByRole('button', { name: '预览切换' }).click();
+    await expect(dialog.getByText(/所选模板中/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await dialog.getByRole('button', { name: theme === '精密白' ? '取消' : '确认切换' }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+  expect(calls).toEqual([true, true, false]);
+});
+
 for (const width of [1440, 390]) test(`保存查询在 ${width}px 下预览与切换字段`, async ({ page }) => {
   await fixture(page);
   await page.setViewportSize({ width, height: 900 });

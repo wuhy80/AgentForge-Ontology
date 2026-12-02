@@ -49,6 +49,21 @@ type SavedQueryFieldReplacement struct {
 	ToFieldID   string `json:"toFieldId"`
 }
 
+const MaxSavedQueryReplacementBatch = 8
+
+type SavedQueryReplacementItem struct {
+	ID     string `json:"id"`
+	ETag   string `json:"etag"`
+	NodeID string `json:"nodeId,omitempty"`
+}
+
+type SavedQueryReplacementBatch struct {
+	SchemaID    string                      `json:"schemaId"`
+	FromFieldID string                      `json:"fromFieldId"`
+	ToFieldID   string                      `json:"toFieldId"`
+	Items       []SavedQueryReplacementItem `json:"items"`
+}
+
 type SavedQuerySummary struct {
 	GroupID   string `json:"groupId,omitempty"`
 	Shared    bool   `json:"shared,omitempty"`

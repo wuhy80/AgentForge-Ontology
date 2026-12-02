@@ -358,6 +358,9 @@ export class ApiClient {
       method: 'POST', body: { fromFieldId, toFieldId, ...(nodeId ? { nodeId } : {}) }, etag, signal,
     })
   }
+  replaceSavedQueryBatch(input: { schemaId: string; fromFieldId: string; toFieldId: string; items: { id: string; etag: string; nodeId?: string }[] }, preview: boolean, signal?: AbortSignal): Promise<Page<SavedQuerySummary>> {
+    return this.request(`/api/data/saved-queries/replace-fields${preview ? '/preview' : ''}`, { method: 'POST', body: input, signal })
+  }
   shareSavedQuery(id: string, groupId: string, etag: string, signal?: AbortSignal): Promise<void> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/sharing`, { method: 'PUT', body: { groupId }, etag, signal })
   }

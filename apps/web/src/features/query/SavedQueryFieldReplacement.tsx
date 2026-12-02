@@ -17,9 +17,10 @@ function referencedFields(query: QuerySpec) {
   return fields
 }
 
-export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
+export function SavedQueryFieldReplacement({ api, item, batch, onClose, onSaved }: {
   api: ApiClient
   item: SavedQuerySummary
+  batch?: SavedQuerySummary[]
   onClose: () => void
   onSaved: () => void
 }) {
@@ -30,12 +31,13 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
   const [used, setUsed] = useState(new Set<string>())
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [preview, setPreview] = useState<SavedQueryInput>()
+  const [preview, setPreview] = useState<SavedQueryInput | true>()
   const [hasSQLSource, setHasSQLSource] = useState(false)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
-  const fields = catalog[roles.find((node) => node.id === role)?.schemaId ?? schemaId] ?? []
+  const selectedSchema = roles.find((node) => node.id === role)?.schemaId ?? schemaId
+  const fields = catalog[selectedSchema] ?? []
   const reference = (id: string) => role ? `${role}.${id}` : id
   const source = fields.find((field) => field.id === from)
   const targets = source ? fields.filter((field) => field.id !== from && !field.deprecated &&
@@ -79,10 +81,19 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
     setBusy(true)
     setError('')
     try {
-      if (!preview) {
+      if (batch) {
+        await api.replaceSavedQueryBatch({
+          schemaId: selectedSchema, fromFieldId: from, toFieldId: to,
+          items: batch.map(({ id, etag }) => ({ id, etag, ...(role ? { nodeId: role } : {}) })),
+        }, !preview, controller.signal)
+        if (!controller.signal.aborted) {
+          if (preview) onSaved()
+          else setPreview(true)
+        }
+      } else if (!preview) {
         const checked = await api.previewSavedQueryReplacement(item.id, from, to, item.etag, controller.signal, role)
         if (!controller.signal.aborted) setPreview(checked)
-      } else {
+      } else if (preview !== true) {
         await api.updateSavedQuery(item.id, preview, item.etag, controller.signal)
         if (!controller.signal.aborted) onSaved()
       }
@@ -93,7 +104,9 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
     }
   }
 
-  return <Dialog title="切换查询字段" onClose={onClose} closeDisabled={busy}>
+  return <Dialog title={batch ? '批量切换查询字段' : '切换查询字段'} onClose={onClose} closeDisabled={busy}>
+    {batch && <><ul>{batch.map((selected) => <li key={selected.id}>{selected.name}</li>)}</ul>
+      <p className="muted">所选模板须引用同一模型。关联行模板须在各模板使用相同角色标识。</p></>}
     <div className="form-grid">
       {!!roles.length && <label>关联角色<select className="field" value={role} disabled={busy} onChange={(event) => {
         setRole(event.target.value); setFrom(''); setTo(''); setPreview(undefined)
@@ -113,7 +126,7 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
         {targets.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
       </select></label>
     </div>
-    {preview && <p className="muted">此模板中「{source?.name}」的引用将改为「{targets.find((field) => field.id === to)?.name}」。{hasSQLSource && '确认后会清除原 SQL 编写文本。'}</p>}
+    {preview && <p className="muted">{batch ? '所选模板' : '此模板'}中「{source?.name}」的引用将改为「{targets.find((field) => field.id === to)?.name}」。{(batch || hasSQLSource) && '确认后会清除原 SQL 编写文本。'}</p>}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     <div className="dialog-actions">
       <button type="button" className="button" disabled={busy} onClick={onClose}>取消</button>

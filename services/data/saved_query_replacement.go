@@ -1,9 +1,13 @@
 package data
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -34,19 +38,134 @@ func (h *handler) savedQueryReplacePreviewHTTP(w http.ResponseWriter, r *http.Re
 		writeError(w, problem(412, "precondition_failed", "查询模板已变化，请刷新目录"))
 		return
 	}
-	input, schema, err := h.validateSavedInput(r.Context(), p, savedQueryInput(saved))
-	if err == nil {
-		err = replaceSavedQueryField(&input, schema, replacement)
-	}
-	if err == nil {
-		input, _, err = h.validateSavedInput(r.Context(), p, input)
-	}
+	input, err := h.checkedSavedQueryReplacement(r.Context(), p, saved, replacement)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	w.Header().Set("ETag", `"`+etag+`"`)
 	writeJSON(w, 200, input)
+}
+
+func (h *handler) checkedSavedQueryReplacement(ctx context.Context, p c.Principal, saved c.SavedQuery, replacement c.SavedQueryFieldReplacement) (c.SavedQueryInput, error) {
+	input, schema, err := h.validateSavedInput(ctx, p, savedQueryInput(saved))
+	if err == nil {
+		err = replaceSavedQueryField(&input, schema, replacement)
+	}
+	if err == nil {
+		input, _, err = h.validateSavedInput(ctx, p, input)
+	}
+	return input, err
+}
+
+func (h *handler) savedQueryReplaceBatchHTTP(preview bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, err := h.savedQueryPrincipal(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		var input c.SavedQueryReplacementBatch
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		if err := decode(w, r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+		out, err := h.replaceSavedQueryBatch(r, p, input, preview)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, c.SavedQueryPage{Data: out})
+	}
+}
+
+func (h *handler) replaceSavedQueryBatch(r *http.Request, p c.Principal, input c.SavedQueryReplacementBatch, preview bool) ([]c.SavedQuerySummary, error) {
+	if !uuidPattern.MatchString(input.SchemaID) || len(input.Items) == 0 || len(input.Items) > c.MaxSavedQueryReplacementBatch {
+		return nil, problem(422, "invalid_saved_query_batch", "请选择同一模型及 1 至 8 份保存查询")
+	}
+	ctx := r.Context()
+	seen := map[string]bool{}
+	var definitions []string
+	type change struct {
+		summary c.SavedQuerySummary
+		body    []byte
+	}
+	changes := make([]change, 0, len(input.Items))
+	for _, item := range input.Items {
+		if seen[item.ID] || item.ETag == "" {
+			return nil, problem(422, "invalid_saved_query_batch", "批量切换须提供不重复的模板 ID 及各自的 ETag")
+		}
+		seen[item.ID] = true
+		saved, err := h.loadSavedQuery(ctx, p, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		if saved.ETag != item.ETag {
+			return nil, problem(412, "precondition_failed", "所选查询已变化，请刷新后重新预览")
+		}
+		schemaID := saved.Query.From.SchemaID
+		if rows := saved.Query.Rows; rows != nil {
+			schemaID = ""
+			for _, node := range rows.Nodes {
+				if node.ID == item.NodeID {
+					schemaID = node.SchemaID
+					break
+				}
+			}
+		}
+		if schemaID != input.SchemaID {
+			return nil, problem(422, "invalid_saved_query_batch", "所选模板的目标角色必须引用同一模型")
+		}
+		candidate, err := h.checkedSavedQueryReplacement(ctx, p, saved, c.SavedQueryFieldReplacement{
+			NodeID: item.NodeID, FromFieldID: input.FromFieldID, ToFieldID: input.ToFieldID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		body, err := json.Marshal(candidate)
+		if err != nil {
+			return nil, err
+		}
+		definitions = append(definitions, savedQueryDefinitionIDs(candidate.Query)...)
+		changes = append(changes, change{summary: saved.SavedQuerySummary, body: body})
+	}
+	if !preview {
+		slices.SortFunc(changes, func(a, b change) int { return strings.Compare(a.summary.ID, b.summary.ID) })
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+			if err := h.lockSavedQueryDefinitionIDs(r, tx, p.TenantID, definitions); err != nil {
+				return err
+			}
+			for i := range changes {
+				item := &changes[i]
+				next := digest([]any{item.summary.ID, c.NewID(), item.body})
+				res, err := tx.ExecContext(ctx, `UPDATE af_data_saved_queries SET template_json=?,etag=?,updated_at=?
+					WHERE tenant_id=? AND user_id=? AND id=? AND etag=?`, string(item.body), next, now,
+					p.TenantID, p.Subject, item.summary.ID, item.summary.ETag)
+				if err != nil {
+					return err
+				}
+				count, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if count != 1 {
+					return problem(412, "precondition_failed", "所选查询已变化，本次批量切换未保存")
+				}
+				item.summary.ETag, item.summary.UpdatedAt = next, now.Format(time.RFC3339Nano)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]c.SavedQuerySummary, 0, len(changes))
+	for _, item := range changes {
+		out = append(out, item.summary)
+	}
+	return out, nil
 }
 
 func replaceSavedQueryField(input *c.SavedQueryInput, schema *c.Schema, request c.SavedQueryFieldReplacement) error {
