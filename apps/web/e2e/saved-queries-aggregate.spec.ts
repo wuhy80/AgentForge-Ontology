@@ -58,7 +58,10 @@ for (const width of [1440, 390]) test(`保存查询在 ${width}px 下预览与�
   await fixture(page);
   await page.setViewportSize({ width, height: 900 });
   const saved: SavedQuery = { id: 'replace', name: '订单金额', etag: 'old', createdAt: '', updatedAt: '',
-    source: { kind: 'ontology-sql', text: 'SELECT "旧金额"' }, query: { from: { schemaId: 'orders' }, select: ['old-amount'], page: { limit: 10 } }, parameters: [] };
+    source: { kind: 'ontology-sql', text: 'SELECT "旧金额"' }, query: { from: { schemaId: 'orders' },
+      rows: { nodes: [{ id: 'n0', schemaId: 'orders', alias: '订单' }, { id: 'n1', schemaId: 'orders', alias: '关联订单' }],
+        joins: [{ from: 'n0', to: 'n1', linkId: 'related', direction: 'out' }] },
+      select: ['n0.old-amount', 'n1.old-amount'], page: { limit: 10 } }, parameters: [] };
   let confirmed = false;
   await page.route('**/api/data/capabilities', route => route.fulfill({ json: {
     backend: 'mysql', operations: ['query'], savedQueries: true, savedQueryFieldReplacement: true,
@@ -69,11 +72,11 @@ for (const width of [1440, 390]) test(`保存查询在 ${width}px 下预览与�
     fields: [{ id: 'old-amount', name: '旧金额', dataType: 'decimal', precision: 24, scale: 6, filterable: true, sortable: true },
       { id: 'new-amount', name: '新金额', dataType: 'decimal', precision: 24, scale: 6, filterable: true, sortable: true }],
   }] } }));
-  const preview = { name: saved.name, source: { kind: 'visual' }, query: { ...saved.query, select: ['new-amount'] }, parameters: [] };
+  const preview = { name: saved.name, source: { kind: 'visual' }, query: { ...saved.query, select: ['n0.old-amount', 'n1.new-amount'] }, parameters: [] };
   await page.route('**/api/data/saved-queries/replace/replace-field-preview', route => {
     expect(confirmed).toBe(false);
     expect(route.request().headers()['if-match']).toBe('"old"');
-    expect(route.request().postDataJSON()).toEqual({ fromFieldId: 'old-amount', toFieldId: 'new-amount' });
+    expect(route.request().postDataJSON()).toEqual({ fromFieldId: 'old-amount', toFieldId: 'new-amount', nodeId: 'n1' });
     return route.fulfill({ json: preview });
   });
   await page.route('**/api/data/saved-queries/replace', route => {
@@ -91,6 +94,7 @@ for (const width of [1440, 390]) test(`保存查询在 ${width}px 下预览与�
     const dialog = page.getByRole('dialog', { name: '切换查询字段' });
     const from = dialog.getByRole('combobox', { name: '原字段', exact: true });
     await expect(from).toBeEnabled();
+    await dialog.getByRole('combobox', { name: '关联角色', exact: true }).selectOption('n1');
     await from.focus();
     await expect(from).toBeFocused();
     await from.selectOption('old-amount');

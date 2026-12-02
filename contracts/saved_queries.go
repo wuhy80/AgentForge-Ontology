@@ -44,6 +44,7 @@ type SavedQuerySharing struct {
 }
 
 type SavedQueryFieldReplacement struct {
+	NodeID      string `json:"nodeId,omitempty"`
 	FromFieldID string `json:"fromFieldId"`
 	ToFieldID   string `json:"toFieldId"`
 }

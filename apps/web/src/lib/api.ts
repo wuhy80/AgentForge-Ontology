@@ -353,9 +353,9 @@ export class ApiClient {
   updateSavedQuery(id: string, input: SavedQueryInput, etag: string, signal?: AbortSignal): Promise<SavedQuery> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}`, { method: 'PUT', body: input, etag, signal })
   }
-  previewSavedQueryReplacement(id: string, fromFieldId: string, toFieldId: string, etag: string, signal?: AbortSignal): Promise<SavedQueryInput> {
+  previewSavedQueryReplacement(id: string, fromFieldId: string, toFieldId: string, etag: string, signal?: AbortSignal, nodeId?: string): Promise<SavedQueryInput> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/replace-field-preview`, {
-      method: 'POST', body: { fromFieldId, toFieldId }, etag, signal,
+      method: 'POST', body: { fromFieldId, toFieldId, ...(nodeId ? { nodeId } : {}) }, etag, signal,
     })
   }
   shareSavedQuery(id: string, groupId: string, etag: string, signal?: AbortSignal): Promise<void> {

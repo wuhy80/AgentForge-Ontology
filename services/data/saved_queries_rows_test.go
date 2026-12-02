@@ -11,7 +11,9 @@ import (
 func TestSavedQueryMySQLInnerRowsParametersPaginationAndRevocation(t *testing.T) {
 	f := newSavedQueriesFixture(t)
 	amount := c.Property{ID: c.NewID(), Name: "金额", DataType: "decimal", Precision: 24, Scale: 4, Required: true}
-	target := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindSchema, Name: "关联明细", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{amount}}}
+	replacement := amount
+	replacement.ID, replacement.Name, replacement.Required, replacement.Default = c.NewID(), "新版金额", false, raw("9007199254740994.0001")
+	target := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindSchema, Name: "关联明细", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{amount, replacement}}}
 	publishRowDefinition(t, f.mappedIntegrationFixture, target)
 	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TABLE IF EXISTS " + quote(tableName(target.ID))) })
 	link := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindLink, Name: "对象明细", Link: &c.Link{SourceSchemaID: f.definition.ID, TargetSchemaID: target.ID, ForwardName: "明细", ReverseName: "对象", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}
@@ -92,6 +94,22 @@ func TestSavedQueryMySQLInnerRowsParametersPaginationAndRevocation(t *testing.T)
 		}
 	}
 	f.own("POST", path+"/execute", "", c.SavedQueryExecuteRequest{Parameters: map[string]json.RawMessage{"最低金额": raw("0.0000")}, Cursor: firstCursor}, 422)
+	swap := c.SavedQueryFieldReplacement{FromFieldID: amount.ID, ToFieldID: replacement.ID}
+	f.own("POST", path+"/replace-field-preview", saved.ETag, swap, 422)
+	swap.NodeID = "n1"
+	preview := mutationDecode[c.SavedQueryInput](t, f.own("POST", path+"/replace-field-preview", saved.ETag, swap, 200))
+	if preview.Query.Select[1] != "n1."+replacement.ID || preview.Query.Select[2] != "n2."+amount.ID ||
+		preview.Query.Where.Field != "n1."+replacement.ID || preview.Query.Where.Parameter != "最低金额" ||
+		preview.Query.OrderBy[0].Field != "n2."+amount.ID {
+		t.Fatalf("role replacement changed unrelated fields or lost the parameter: %+v", preview.Query)
+	}
+	saved = mutationDecode[c.SavedQuery](t, f.own("PUT", path, saved.ETag, preview, 200))
+	f.own("POST", path+"/execute", "", c.SavedQueryExecuteRequest{Parameters: parameters, Cursor: firstCursor}, 422)
+	replaced := mutationDecode[c.QueryResult](t, f.own("POST", path+"/execute", "", c.SavedQueryExecuteRequest{Parameters: parameters}, 200))
+	if len(replaced.Rows) != 1 || string(replaced.Rows[0].Values["n1."+replacement.ID]) != `"9007199254740994.0001"` ||
+		string(replaced.Rows[0].Values["n2."+amount.ID]) != `"9007199254740993.0001"` {
+		t.Fatalf("wrong data after role replacement: %+v", replaced)
+	}
 	var persisted string
 	if err := f.engine.DB().QueryRow("SELECT template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?", f.tenant, "saved-owner", saved.ID).Scan(&persisted); err != nil || strings.Contains(persisted, "9007199254740993") || strings.Contains(persisted, `"value"`) {
 		t.Fatal("runtime parameter persisted", err)

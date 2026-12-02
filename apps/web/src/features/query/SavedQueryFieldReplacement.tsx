@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../../components/Dialog'
 import type { ApiClient } from '../../lib/api'
-import type { Expression, QueryContextField, QuerySpec, SavedQueryInput, SavedQuerySummary } from '../../lib/types'
+import type { Expression, QueryContextField, QuerySpec, RowQueryNode, SavedQueryInput, SavedQuerySummary } from '../../lib/types'
 import { errorMessage } from './query'
 
 function referencedFields(query: QuerySpec) {
@@ -23,7 +23,10 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
   onClose: () => void
   onSaved: () => void
 }) {
-  const [fields, setFields] = useState<QueryContextField[]>([])
+  const [catalog, setCatalog] = useState<Record<string, QueryContextField[]>>({})
+  const [roles, setRoles] = useState<RowQueryNode[]>([])
+  const [role, setRole] = useState('')
+  const [schemaId, setSchemaId] = useState('')
   const [used, setUsed] = useState(new Set<string>())
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -32,6 +35,8 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
+  const fields = catalog[roles.find((node) => node.id === role)?.schemaId ?? schemaId] ?? []
+  const reference = (id: string) => role ? `${role}.${id}` : id
   const source = fields.find((field) => field.id === from)
   const targets = source ? fields.filter((field) => field.id !== from && !field.deprecated &&
     field.dataType === source.dataType && field.nullable === source.nullable &&
@@ -44,12 +49,21 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
     async function load() {
       const saved = await api.getSavedQuery(item.id, controller.signal)
       if (saved.etag !== item.etag) throw new Error('查询模板已变化，请刷新目录。')
-      if (saved.query.rows) throw new Error('当前仅支持切换单模型模板的字段。')
-      const id = saved.query.from.schemaId
-      const context = await api.queryContext({ schemaId: id, limit: 1 }, controller.signal)
+      const nodes = saved.query.rows?.nodes ?? []
+      const id = saved.query.from.schemaId ?? ''
+      const ids = [...new Set(nodes.length ? nodes.map((node) => node.schemaId) : [id])]
+      const entries = await Promise.all(ids.map(async (schemaId) => {
+        const context = await api.queryContext({ schemaId, limit: 1 }, controller.signal)
+        return [schemaId, context.models.find((model) => model.schemaId === schemaId)?.fields ?? []] as const
+      }))
       if (controller.signal.aborted) return
-      setFields(context.models.find((model) => model.schemaId === id)?.fields ?? [])
-      setUsed(referencedFields(saved.query))
+      const referenced = referencedFields(saved.query)
+      const selectable = nodes.filter((node) => [...referenced].some((field) => field.startsWith(node.id + '.')))
+      setCatalog(Object.fromEntries(entries))
+      setSchemaId(id)
+      setRoles(selectable)
+      setRole(selectable[0]?.id ?? '')
+      setUsed(referenced)
       setHasSQLSource(!!saved.source.text)
     }
     void load().catch((cause: unknown) => {
@@ -66,7 +80,7 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
     setError('')
     try {
       if (!preview) {
-        const checked = await api.previewSavedQueryReplacement(item.id, from, to, item.etag, controller.signal)
+        const checked = await api.previewSavedQueryReplacement(item.id, from, to, item.etag, controller.signal, role)
         if (!controller.signal.aborted) setPreview(checked)
       } else {
         await api.updateSavedQuery(item.id, preview, item.etag, controller.signal)
@@ -81,11 +95,16 @@ export function SavedQueryFieldReplacement({ api, item, onClose, onSaved }: {
 
   return <Dialog title="切换查询字段" onClose={onClose} closeDisabled={busy}>
     <div className="form-grid">
+      {!!roles.length && <label>关联角色<select className="field" value={role} disabled={busy} onChange={(event) => {
+        setRole(event.target.value); setFrom(''); setTo(''); setPreview(undefined)
+      }}>
+        {roles.map((node) => <option key={node.id} value={node.id}>{node.alias}</option>)}
+      </select></label>}
       <label>原字段<select className="field" value={from} disabled={busy} onChange={(event) => {
         setFrom(event.target.value); setTo(''); setPreview(undefined)
       }}>
         <option value="">选择已引用字段</option>
-        {fields.filter((field) => used.has(field.id)).map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+        {fields.filter((field) => used.has(reference(field.id))).map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
       </select></label>
       <label>目标字段<select className="field" value={to} disabled={busy || !from} onChange={(event) => {
         setTo(event.target.value); setPreview(undefined)

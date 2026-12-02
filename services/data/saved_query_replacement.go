@@ -2,6 +2,8 @@ package data
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -32,10 +34,6 @@ func (h *handler) savedQueryReplacePreviewHTTP(w http.ResponseWriter, r *http.Re
 		writeError(w, problem(412, "precondition_failed", "查询模板已变化，请刷新目录"))
 		return
 	}
-	if saved.Query.Rows != nil {
-		writeError(w, problem(422, "unsupported_saved_query", "关联行查询的字段切换需要指定关联角色"))
-		return
-	}
 	input, schema, err := h.validateSavedInput(r.Context(), p, savedQueryInput(saved))
 	if err == nil {
 		err = replaceSavedQueryField(&input, schema, replacement)
@@ -52,9 +50,19 @@ func (h *handler) savedQueryReplacePreviewHTTP(w http.ResponseWriter, r *http.Re
 }
 
 func replaceSavedQueryField(input *c.SavedQueryInput, schema *c.Schema, request c.SavedQueryFieldReplacement) error {
-	from, fromOK := findProjectionProperty(schema, request.FromFieldID)
-	to, toOK := findProjectionProperty(schema, request.ToFieldID)
-	if !fromOK || !toOK || from.ID != request.FromFieldID || to.ID != request.ToFieldID || from.ID == to.ID ||
+	fromID, toID := request.FromFieldID, request.ToFieldID
+	if rows := input.Query.Rows; rows != nil {
+		if !slices.ContainsFunc(rows.Nodes, func(node c.RowQueryNode) bool { return node.ID == request.NodeID }) ||
+			strings.Contains(fromID, ".") || strings.Contains(toID, ".") {
+			return problem(422, "invalid_saved_query_role", "请选择当前关联角色及该角色的稳定字段 ID")
+		}
+		fromID, toID = request.NodeID+"."+fromID, request.NodeID+"."+toID
+	} else if request.NodeID != "" {
+		return problem(422, "invalid_saved_query_role", "单模型模板不使用关联角色")
+	}
+	from, fromOK := findProjectionProperty(schema, fromID)
+	to, toOK := findProjectionProperty(schema, toID)
+	if !fromOK || !toOK || from.ID != fromID || to.ID != toID || from.ID == to.ID ||
 		to.Deprecated || from.DataType != to.DataType || from.FileKind != to.FileKind ||
 		from.Precision != to.Precision || from.Scale != to.Scale || from.Nullable != to.Nullable || from.EnumID != to.EnumID {
 		return problem(422, "incompatible_saved_query_field", "请选择同类型、精度、可空性及枚举的有效目标字段")

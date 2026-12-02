@@ -287,7 +287,7 @@ DataSet.从("生产管理", "设备")
 
 所有者可为单模型模板选择已引用的原字段及兼容的新字段。预览替换投影、筛选、排序及聚合引用中的稳定字段 ID，保留参数声明。系统重新校验当前授权和查询结构。原 SQL 编写文本随切换清除，保存后的模板以结构化计划为准。
 
-工作台在「我的查询」提供「切换字段」。`POST /data/saved-queries/{id}/replace-field-preview` 接受 `{fromFieldId,toFieldId}` 和强 `If-Match`，返回可提交到既有 PUT 路由的候选内容。确认保存时继续使用原 ETag。预览无业务写入，也不修改模板。关联行查询和跨模板替换仍待后续。
+工作台在「我的查询」提供「切换字段」。`POST /data/saved-queries/{id}/replace-field-preview` 接受 `{fromFieldId,toFieldId}` 和强 `If-Match`，返回可提交到既有 PUT 路由的候选内容。关联行模板还须提供稳定 `nodeId`，两个字段 ID 均属于该角色。切换只作用于该角色，保留同模型其他角色的引用和关联结构。确认保存时继续使用原 ETag。预览无业务写入，也不修改模板。跨模板替换仍待后续。
 
 ### 用户组共享查询模板
 
