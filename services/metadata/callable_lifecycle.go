@@ -166,8 +166,9 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 				if restore {
 					event = "definition.restored"
 				}
-				if _, err := tx.ExecContext(ctx, "INSERT INTO af_meta_outbox (id,tenant_id,event_type,object_id,payload) VALUES (?,?,?,?,?)",
-					c.NewID(), p.TenantID, event, id, "{\"status\":\""+next+"\"}"); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO af_meta_outbox (id,tenant_id,event_type,object_id,payload)
+					VALUES (?,?,?,?,JSON_OBJECT('status',?,'actor',?,'kind',?,'digest',?))`,
+					c.NewID(), p.TenantID, event, id, next, p.Subject, d.Kind, row.currentDigest); err != nil {
 					return err
 				}
 			}

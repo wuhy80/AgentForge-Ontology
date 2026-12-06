@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 )
 
 func verifyDefinitionStableID(t *testing.T, ctx context.Context, client *publicSecurityHTTP, db *sql.DB, base, tenant string, publish func(c.Definition) c.CurrentDefinition) {
+	var session c.Session
+	client.request("GET", base+"/metadata/auth/session", nil, nil, 200, &session)
 	current := publish(c.Definition{Kind: c.KindEnum, Name: "稳定标识选项", Enum: &c.Enum{Values: []c.EnumValue{{Code: "x", Label: "甲"}}}})
 	id := current.Definition.ID
 	spelling := strings.ToUpper(id)
@@ -88,7 +91,27 @@ func verifyDefinitionStableID(t *testing.T, ctx context.Context, client *publicS
 	if preview.DefinitionID != id {
 		t.Fatal("lifecycle preview lost stored identity")
 	}
+	// A failed audit insert must roll back the Metadata status. Limit fault
+	// injection to this one definition in the isolated test database.
+	trigger := "lifecycle_audit_" + strings.ReplaceAll(c.NewID(), "-", "")
+	if _, err := db.ExecContext(ctx, "CREATE TRIGGER "+trigger+" BEFORE INSERT ON af_meta_outbox FOR EACH ROW "+
+		"BEGIN IF NEW.object_id='"+id+"' AND NEW.event_type='definition.disabled' THEN "+
+		"SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'; END IF; END"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+trigger)
+	client.request("POST", path+"/disable", nil, match, 500, nil)
+	var afterFailure c.CurrentDefinition
+	client.request("GET", path, nil, nil, 200, &afterFailure)
+	if afterFailure.Status != "active" || fmt.Sprintf("%q", afterFailure.ETag) != match["If-Match"] {
+		t.Fatal("failed status audit changed the definition")
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER "+trigger); err != nil {
+		t.Fatal(err)
+	}
 	client.request("POST", path+"/disable", nil, match, 200, nil)
+	client.request("POST", path+"/disable", nil, match, 200, nil)
+	client.request("POST", path+"/restore", nil, match, 200, nil)
 	client.request("POST", path+"/restore", nil, match, 200, nil)
 	client.request("POST", path+"/disable", nil, match, 200, nil)
 	client.request("DELETE", path, nil, match, 204, nil)
@@ -97,5 +120,32 @@ func verifyDefinitionStableID(t *testing.T, ctx context.Context, client *publicS
 		AND event_type IN ('definition.draft_discarded','definition.disabled','definition.restored','definition.deleted')`, tenant, id).Scan(&events)
 	if err != nil || events != 5 {
 		t.Fatalf("lifecycle audit recorded %d events for the stored identity: %v", events, err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT event_type,payload FROM af_meta_outbox WHERE tenant_id=? AND BINARY object_id=?
+		AND event_type IN ('definition.disabled','definition.restored')`, tenant, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var event string
+		var payload []byte
+		if err := rows.Scan(&event, &payload); err != nil {
+			t.Fatal(err)
+		}
+		status := "disabled"
+		if event == "definition.restored" {
+			status = "active"
+		}
+		want := map[string]string{"actor": session.User.ID, "kind": "enum", "status": status, "digest": afterFailure.ETag}
+		var fields map[string]string
+		if err := json.Unmarshal(payload, &fields); err != nil || !maps.Equal(fields, want) {
+			t.Fatal("incorrect lifecycle audit payload")
+		}
+		counts[status]++
+	}
+	if err := rows.Err(); err != nil || counts["disabled"] != 2 || counts["active"] != 1 {
+		t.Fatalf("unexpected audited transitions: %v err=%v", counts, err)
 	}
 }
