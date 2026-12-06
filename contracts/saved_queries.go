@@ -101,5 +101,11 @@ type SavedQueryCompileRequest struct {
 
 // SavedQueryDefinitionImpact reports existence within one tenant without template details.
 type SavedQueryDefinitionImpact struct {
-	Referenced bool `json:"referenced"`
+	Referenced           bool `json:"referenced"`
+	EnumAdmissionChecked bool `json:"enumAdmissionChecked,omitempty"`
+}
+
+// SavedQueryEnumAdmission is sent by Data while its template rows are locked.
+type SavedQueryEnumAdmission struct {
+	EnumIDs []string `json:"enumIds"`
 }

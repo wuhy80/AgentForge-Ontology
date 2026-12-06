@@ -152,7 +152,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 					}
 				}
 			}
-			impact, err := savedQueryImpact(ctx, tx, tenant, id)
+			impact, err := savedQueryImpact(ctx, tx, tenant, id, false)
 			if err != nil {
 				return err
 			}

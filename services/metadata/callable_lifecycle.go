@@ -117,7 +117,7 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 					if err := checkDefinitionReferences(ctx, tx, p.TenantID, id); err != nil {
 						return err
 					}
-					if err := h.checkSavedQueryReferences(ctx, p.TenantID, id); err != nil {
+					if err := h.checkSavedQueryReferences(ctx, p.TenantID, id, d.Kind == c.KindEnum && !preview); err != nil {
 						return err
 					}
 					if definitionOnlyLink(d) {
@@ -300,7 +300,7 @@ func checkDefinitionReferences(ctx context.Context, tx *sql.Tx, tenant, id strin
 	return nil
 }
 
-func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id string) error {
+func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id string, finalEnum bool) error {
 	if h.cfg.DataURL == "" || len(h.cfg.ServiceToken) < 32 {
 		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
 	}
@@ -313,6 +313,9 @@ func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id stri
 	}
 	req.Header.Set("Authorization", "Bearer "+h.cfg.ServiceToken)
 	req.Header.Set("X-Tenant-ID", tenant)
+	if finalEnum {
+		req.Header.Set("X-Ontology-Enum-Admission", "final")
+	}
 	client := *h.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
@@ -320,17 +323,27 @@ func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id stri
 		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
 	}
 	defer response.Body.Close()
+	if finalEnum && response.StatusCode == 409 {
+		var failure c.Error
+		if json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&failure) == nil && failure.Code == "saved_query_admission_busy" {
+			return problem(409, failure.Code, "保存查询正在变更，请稍后重试")
+		}
+	}
 	if err := lifecycleImpactFailure(response); err != nil {
 		return err
 	}
 	var impact struct {
-		Referenced *bool `json:"referenced"`
+		Referenced           *bool `json:"referenced"`
+		EnumAdmissionChecked bool  `json:"enumAdmissionChecked"`
 	}
 	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&impact) != nil || impact.Referenced == nil {
 		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
 	}
 	if *impact.Referenced {
 		return problem(409, "definition_saved_query_in_use", "仍有保存查询引用此定义")
+	}
+	if finalEnum && !impact.EnumAdmissionChecked {
+		return problem(503, "saved_query_impact_unavailable", "无法确认保存查询的并发变更")
 	}
 	return nil
 }

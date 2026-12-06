@@ -255,6 +255,8 @@ OntologySQL编译器和HTTP测试覆盖残缺文本与fuzz seeds、有界嵌套�
 
 `GET /internal/definitions/{id}/saved-query-impact` 要求内部服务凭据与 `X-Tenant-ID`，返回 `{"referenced":true|false}`。匹配范围沿用[本人保存查询筛选](../../docs/数据查询/DataSet.md#个人保存查询2026-11-08本批实现)。检查最多读取 201 份模板。发现直接引用即可确认存在，未发现且超过 200 份时返回 422 `saved_query_impact_budget`。查询只提供检查时的存在性，不返回所有者、模板详情或总数。
 
+`X-Ontology-Enum-Admission: final` 要求在模板事务上复查 Enum 的影响，成功响应包含 `enumAdmissionChecked: true`。并发冲突、重试及升级条件见[Enum 停用与恢复](../../docs/发布与迁移.md#enum-停用与恢复)。
+
 ### 托管实例与关系存量检查
 
 托管单表 Schema 的停用和受控删除还会核对保留的阶段计算投递，详见[生命周期操作影响检查](../../docs/发布与迁移.md#生命周期操作影响检查候选)。

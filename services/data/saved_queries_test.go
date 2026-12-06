@@ -381,6 +381,27 @@ func TestSavedQueryMySQLTenantImpact(t *testing.T) {
 		t.Fatal("fixture did not persist an enum parameter binding")
 	}
 	enumPath := "/internal/definitions/" + saved.Parameters[0].EnumID + "/saved-query-impact"
+	t.Run("OtherTenantDuringWrite", func(t *testing.T) {
+		tx, err := f.engine.DB().BeginTx(f.ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var id string
+		if err := tx.QueryRowContext(f.ctx, "SELECT id FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=? FOR UPDATE", f.tenant, "saved-owner", saved.ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", enumPath, nil)
+		r.Header.Set("Authorization", "Bearer "+f.service)
+		r.Header.Set("X-Tenant-ID", f.tenant+"-other")
+		r.Header.Set("X-Ontology-Enum-Admission", "final")
+		w := httptest.NewRecorder()
+		f.app.ServeHTTP(w, r)
+		var impact c.SavedQueryDefinitionImpact
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &impact) != nil || !impact.EnumAdmissionChecked || impact.Referenced {
+			t.Fatalf("foreign tenant's pending write contaminated final check: %d", w.Code)
+		}
+	})
 	check(enumPath, f.tenant, 200, true)
 	check(enumPath, f.tenant+"-other", 200, false)
 	check(path, "", 400, false)

@@ -87,6 +87,7 @@ func (h *handler) replaceSavedQueryBatch(r *http.Request, p c.Principal, input c
 	ctx := r.Context()
 	seen := map[string]bool{}
 	var definitions []string
+	var enumIDs []string
 	type change struct {
 		summary c.SavedQuerySummary
 		body    []byte
@@ -128,6 +129,7 @@ func (h *handler) replaceSavedQueryBatch(r *http.Request, p c.Principal, input c
 			return nil, err
 		}
 		definitions = append(definitions, savedQueryDefinitionIDs(candidate.Query)...)
+		enumIDs = append(enumIDs, savedQueryEnumIDs(candidate.Parameters)...)
 		changes = append(changes, change{summary: saved.SavedQuerySummary, body: body})
 	}
 	if !preview {
@@ -155,7 +157,7 @@ func (h *handler) replaceSavedQueryBatch(r *http.Request, p c.Principal, input c
 				}
 				item.summary.ETag, item.summary.UpdatedAt = next, now.Format(time.RFC3339Nano)
 			}
-			return nil
+			return h.confirmSavedQueryEnums(ctx, p.TenantID, enumIDs)
 		})
 		if err != nil {
 			return nil, err

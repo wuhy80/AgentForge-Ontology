@@ -41,6 +41,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}()
 	var blockDelete atomic.Bool
 	var executionImpact atomic.Int32
+	var legacySavedQueryImpact atomic.Bool
 	var savedQueryReference, impactOverBudget, loseStorageResponse, storagePaused, storageUnavailable atomic.Bool
 	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/execution-impact") {
@@ -97,7 +98,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/saved-query-impact") {
-			writeJSON(w, 200, c.SavedQueryDefinitionImpact{Referenced: savedQueryReference.Load()})
+			writeJSON(w, 200, c.SavedQueryDefinitionImpact{Referenced: savedQueryReference.Load(), EnumAdmissionChecked: !legacySavedQueryImpact.Load() && r.Header.Get("X-Ontology-Enum-Admission") == "final"})
 			return
 		}
 		if r.URL.Path == "/internal/publications/prepare" || r.URL.Path == "/internal/publications/preview" {
@@ -460,8 +461,31 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	deletableEnum := create(c.Definition{Kind: c.KindEnum, Name: "待删除枚举", Enum: &c.Enum{Values: []c.EnumValue{{Code: "on", Label: "有效"}}}})
 	publish(deletableEnum, 200)
 	enumDeletePath := "/metadata/definitions/" + deletableEnum.Definition.ID
+	checkEnum := func(scope string, status int) {
+		t.Helper()
+		body, _ := json.Marshal(c.SavedQueryEnumAdmission{EnumIDs: []string{deletableEnum.Definition.ID}})
+		r := httptest.NewRequest("POST", "/internal/metadata/saved-query-enums", bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+config.ServiceToken)
+		r.Header.Set("X-Tenant-ID", scope)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("internal Enum check: got %d want %d", w.Code, status)
+		}
+	}
+	request("POST", "/internal/metadata/saved-query-enums", "", c.SavedQueryEnumAdmission{EnumIDs: []string{deletableEnum.Definition.ID}}, 401, nil)
+	checkEnum(tenant, 204)
+	checkEnum(tenant+"-other", 409)
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, nil)
+	legacySavedQueryImpact.Store(true)
+	request("GET", enumDeletePath+"/disable-preview", deletableEnum.ETag, nil, 200, nil)
+	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 503, nil)
+	legacySavedQueryImpact.Store(false)
 	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 200, nil)
+	checkEnum(tenant, 409)
+	legacySavedQueryImpact.Store(true)
+	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 503, nil)
+	legacySavedQueryImpact.Store(false)
 	request("GET", enumDeletePath+"/delete-preview", deletableEnum.ETag, nil, 204, nil)
 	request("POST", enumDeletePath+"/restore", deletableEnum.ETag, nil, 200, nil)
 	var restoredDeletion c.Error

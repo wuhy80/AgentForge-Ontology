@@ -12,6 +12,8 @@
 
 属性持久化只接受 `enumId`；GET当前/草稿及授权最小调用签名可附加服务端解析的 `enumValues`、`enumEtag`。这些为只读派生元数据，客户端保存前须移除，服务器拒绝伪造上下文；原定义ETag不因只读展开变为业务版本。Enum更新对当前依赖默认值执行检查，实际编码/废弃规则唯一见[Enum](../../docs/模块/Enum.md#当前实现协议2026-11-08)。
 
+内部 `POST /internal/metadata/saved-query-enums` 使用服务凭据、`X-Tenant-ID` 和 `{"enumIds":[...]}`。提供的枚举全部生效且可加锁读取时返回 204。Data 在保存查询的写事务内调用，详见[Enum 停用与恢复](../../docs/发布与迁移.md#enum-停用与恢复)。
+
 本模块使用独立 `go.mod`，可以在 `GOWORK=off` 下构建。
 
 ```powershell

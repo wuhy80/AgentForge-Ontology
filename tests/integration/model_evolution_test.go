@@ -269,6 +269,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("SavedQueryEnumAdmission", func(t *testing.T) {
+		client := *admin
+		client.t = t
+		verifySavedQueryEnumAdmission(t, ctx, &client, me.DB(), de.DB(), metaServer.URL, dataServer.URL, tenant, publish)
+	})
 	t.Run("VirtualCalculation", func(t *testing.T) {
 		base, quantity, total := c.NewID(), c.NewID(), c.NewID()
 		model := publish(c.Definition{Kind: c.KindSchema, Name: "Virtual calculation fixture", Schema: &c.Schema{

@@ -131,7 +131,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 				return err
 			}
 			if disabledEnum || unboundLink {
-				if err := h.checkSavedQueryReferences(ctx, p.TenantID, id); err != nil {
+				if err := h.checkSavedQueryReferences(ctx, p.TenantID, id, disabledEnum && !preview); err != nil {
 					return err
 				}
 			}

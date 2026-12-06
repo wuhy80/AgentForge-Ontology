@@ -186,7 +186,10 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 				}
 				out.CreatedAt = created.UTC().Format(time.RFC3339Nano)
 				_, err := tx.ExecContext(r.Context(), "UPDATE af_data_saved_queries SET name=?,name_key=?,template_json=?,etag=?,updated_at=? WHERE tenant_id=? AND user_id=? AND id=?", out.Name, nameKey(out.Name), string(encoded), out.ETag, now, p.TenantID, p.Subject, id)
-				return err
+				if err != nil {
+					return err
+				}
+				return h.confirmSavedQueryEnums(r.Context(), p.TenantID, savedQueryEnumIDs(input.Parameters))
 			}
 			if err := lockSavedQueryOwner(r.Context(), tx, p); err != nil {
 				return err
@@ -199,7 +202,10 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 				return problem(422, "saved_query_quota", "每个用户最多保存100份查询，请先删除不再使用的模板")
 			}
 			_, err := tx.ExecContext(r.Context(), "INSERT INTO af_data_saved_queries (tenant_id,user_id,id,name,name_key,template_json,etag,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)", p.TenantID, p.Subject, id, out.Name, nameKey(out.Name), string(encoded), out.ETag, now, now)
-			return err
+			if err != nil {
+				return err
+			}
+			return h.confirmSavedQueryEnums(r.Context(), p.TenantID, savedQueryEnumIDs(input.Parameters))
 		})
 		if err != nil {
 			writeError(w, err)

@@ -92,6 +92,22 @@ func newMappedSourcePair(t *testing.T, primaryDriver, primaryDSN, secondaryDrive
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.URL.Path == "/internal/metadata/saved-query-enums" {
+			var input c.SavedQueryEnumAdmission
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+f.service || json.NewDecoder(r.Body).Decode(&input) != nil || len(input.EnumIDs) == 0 {
+				w.WriteHeader(400)
+				return
+			}
+			for _, id := range input.EnumIDs {
+				record := f.current[id]
+				if record.Status != "active" || record.Definition.Kind != c.KindEnum || record.Definition.TenantID != r.Header.Get("X-Tenant-ID") {
+					writeJSON(w, 409, c.Error{Code: "enum_unavailable"})
+					return
+				}
+			}
+			w.WriteHeader(204)
+			return
+		}
 		id := strings.TrimPrefix(r.URL.Path, "/metadata/definitions/")
 		record, exists := f.current[id]
 		if !exists || record.Definition.TenantID != r.Header.Get("X-Tenant-ID") {
