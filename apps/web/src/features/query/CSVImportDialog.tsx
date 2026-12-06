@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../../components/Dialog'
-import type { ApiClient } from '../../lib/api'
-import type { CSVImportRepair, CSVImportRow, CSVImportSummary, DefinitionRecord } from '../../lib/types'
+import { ApiError, type ApiClient } from '../../lib/api'
+import type { CSVImportRepair, CSVImportRow, CSVImportSkippedRow, CSVImportSummary, DefinitionRecord } from '../../lib/types'
 import { readImportRows } from './csv-import'
 import { errorMessage } from './query'
 
@@ -16,6 +16,8 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
 }) {
   const [jobs, setJobs] = useState<CSVImportSummary[]>()
   const [repair, setRepair] = useState<(CSVImportRepair & { id: string })>()
+  const [skipKeys, setSkipKeys] = useState<string[] | null>(null)
+  const [history, setHistory] = useState<{ id: string; rows: CSVImportSkippedRow[]; chunk: number }>()
   const [file, setFile] = useState<File>()
   const [cancel, setCancel] = useState('')
   const [error, setError] = useState('')
@@ -32,6 +34,7 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
         const current = await api.listCSVImports(schemaId, controller.signal)
         if (controller.signal.aborted) return
         setJobs(current)
+        setHistory((previous) => previous && current.some((job) => job.id === previous.id && job.skippedRows === previous.rows.length) ? previous : undefined)
         if (current.some((job) => job.status === 'queued')) timer = setTimeout(() => void load(), 3000)
       } catch (reason) {
         if (!controller.signal.aborted) { setJobs(undefined); setError(errorMessage(reason)) }
@@ -47,11 +50,23 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
     setError('')
     setBusy(true)
     try { await action() }
-    catch (reason) { setError(errorMessage(reason)) }
+    catch (reason) {
+      if (repair && reason instanceof ApiError && reason.code === 'invalid_import_state') {
+        editRepair()
+        refresh((value) => value + 1)
+        setError('任务状态已更新，请重新打开失败块，核对剩余记录。')
+      } else setError(errorMessage(reason))
+    }
     finally { active.current = false; setBusy(false) }
   }
 
-  async function submit() {
+  function editRepair(info?: CSVImportRepair & { id: string }) {
+    setRepair(info)
+    setFile(undefined)
+    setSkipKeys(null)
+  }
+
+  async function submitFile() {
     if (!file) return
     if (file.size > 8 * 1024 * 1024) throw new Error('CSV 文件不能超过 8 MiB')
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
@@ -73,12 +88,18 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
       await api.createCSVImport(schemaId, schemaEtag, chunks, key)
       intents.delete(signature)
     }
-    setFile(undefined)
-    setRepair(undefined)
+    editRepair()
     refresh((value) => value + 1)
   }
 
-  return <Dialog title="CSV 导入任务" description={schema.definition.name} onClose={() => { if (!active.current) onClose() }} wide>
+  async function skipRows() {
+    if (!repair?.canSkipRows || !skipKeys?.length) return
+    await api.skipCSVImportRows(repair.id, repair.revision, repair.clientKeys.filter((key) => skipKeys.includes(key)))
+    editRepair()
+    refresh((value) => value + 1)
+  }
+
+  return <Dialog title="CSV 导入任务" description={schema.definition.name} onClose={() => { if (!active.current) onClose() }} closeDisabled={busy} wide>
     {error && <p role="alert" className="notice notice-error">{error}</p>}
     <section aria-label="导入任务列表">
       <div className="query-actions">
@@ -87,15 +108,22 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
       {!visible && !error && <p role="status">正在读取任务…</p>}
       {visible?.length === 0 && <p className="muted">此模型暂无导入任务</p>}
       {visible?.map((job) => <div className="query-instance-field" key={job.id}>
-        <p>{labels[job.status] ?? job.status} · 已提交 {job.completedChunks} / {job.totalChunks} 块</p>
+        <p>{labels[job.status] ?? job.status} · 已处理 {job.completedChunks} / {job.totalChunks} 块{job.skippedRows ? ` · 已跳过 ${job.skippedRows} 行` : ''}</p>
         <p className="muted query-lifecycle-result">{job.id}</p>
         {job.error && <p>{job.error.message}{job.error.clientKey && `（${job.error.clientKey}）`}</p>}
         <div className="query-actions">
+          {!!job.skippedRows && <button type="button" className="button subtle" disabled={busy}
+            aria-expanded={history?.id === job.id} onClick={() => void run(async () => {
+              if (history?.id === job.id) { setHistory(undefined); return }
+              const detail = await api.getCSVImport(job.id)
+              if (detail.id !== job.id || !detail.skipped?.length) throw new Error('跳过记录已变化，请刷新任务')
+              setHistory({ id: job.id, rows: detail.skipped, chunk: detail.skipped[0].chunk })
+            })}>{history?.id === job.id ? '收起跳过记录' : '查看跳过记录'}</button>}
           {['queued', 'failed'].includes(job.status) && (cancel === job.id
             ? <><button type="button" className="button query-danger" disabled={busy} onClick={() => void run(async () => {
               await api.cancelCSVImport(job.id)
               setCancel('')
-              if (repair?.id === job.id) { setRepair(undefined); setFile(undefined) }
+              if (repair?.id === job.id) editRepair()
               refresh((value) => value + 1)
             })}>确认取消未提交块</button><button type="button" className="button subtle" onClick={() => setCancel('')}>保留任务</button></>
             : <button type="button" className="button subtle" disabled={busy} onClick={() => setCancel(job.id)}>取消任务</button>)}
@@ -103,20 +131,45 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
             <button type="button" className="button subtle" disabled={busy} onClick={() => void run(async () => {
               const info = await api.getCSVImportRepair(job.id)
               if (info.schemaId !== schemaId || info.schemaEtag !== schema.etag) throw new Error('模型已变更，请取消此任务后重新导入未提交的数据')
-              setFile(undefined)
-              setRepair({ ...info, id: job.id })
+              editRepair({ ...info, id: job.id })
             })}>修正失败块</button>}
         </div>
+        {history?.id === job.id && <section aria-label="跳过记录">
+          <label className="field">原始块号<select value={history.chunk} onChange={(event) => setHistory({ ...history, chunk: Number(event.target.value) })}>
+            {[...new Set(history.rows.map((row) => row.chunk))].map((chunk) => <option value={chunk} key={chunk}>第 {chunk} 块</option>)}
+          </select></label>
+          <ul className="csv-skipped-list">{history.rows.filter((row) => row.chunk === history.chunk).map((row) => <li key={row.clientKey}>{row.clientKey}</li>)}</ul>
+        </section>}
       </div>)}
     </section>
     {allowCreate && <section aria-label={repair ? '修正失败块' : '新建导入任务'}>
       <h3>{repair ? '修正失败块' : '新建导入任务'}</h3>
-      <p className="muted">使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。</p>
-      {repair && <p>仅上传失败块的 {repair.clientKeys.length} 行，保留原有顺序。已提交的块无需上传。</p>}
-      <label className="field">CSV 文件<input key={repair?.id ?? 'new'} type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => setFile(event.target.files?.[0])} /></label>
+      {repair?.canSkipRows && <fieldset className="query-aggregate-groups" disabled={busy}>
+        <legend>处理方式</legend>
+        <label className="query-check"><input type="radio" name="csv-repair" checked={skipKeys === null} onChange={() => setSkipKeys(null)} />上传修正文件</label>
+        <label className="query-check"><input type="radio" name="csv-repair" checked={skipKeys !== null} onChange={() => { setFile(undefined); setSkipKeys([]) }} />按记录键跳过</label>
+      </fieldset>}
+      {repair && skipKeys !== null ? <>
+        <fieldset className="query-aggregate-groups csv-skip-keys" disabled={busy}>
+          <legend>选择要跳过的记录键</legend>
+          {repair.clientKeys.map((key) => <label key={key} className="query-check">
+            <input type="checkbox" checked={skipKeys.includes(key)} onChange={(event) => setSkipKeys(event.target.checked ? [...skipKeys, key] : skipKeys.filter((value) => value !== key))} />
+            <span>{key}</span>
+          </label>)}
+        </fieldset>
+        <p className="muted" role="status">{skipKeys.length === repair.clientKeys.length
+          ? '已选中本块全部记录，本块将跳过并计入已处理块数。'
+          : `已选 ${skipKeys.length} 行，剩余 ${repair.clientKeys.length - skipKeys.length} 行将按原顺序重试。`}</p>
+      </> : <>
+        <p className="muted">使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。</p>
+        {repair && <p>上传失败块中剩余的 {repair.clientKeys.length} 行，保留原有顺序。</p>}
+        <label className="field">CSV 文件<input key={repair ? `${repair.id}-${repair.revision}` : 'new'} type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => setFile(event.target.files?.[0])} /></label>
+      </>}
       <div className="query-dialog-footer">
-        {repair && <button type="button" className="button subtle" disabled={busy} onClick={() => { setRepair(undefined); setFile(undefined) }}>返回新建</button>}
-        <button type="button" className="button primary" disabled={!file || busy} onClick={() => void run(submit)}>{repair ? '提交修正并继续' : '开始导入'}</button>
+        {repair && <button type="button" className="button subtle" disabled={busy} onClick={() => editRepair()}>返回新建</button>}
+        {skipKeys !== null
+          ? <button type="button" className="button primary" disabled={!skipKeys.length || busy} onClick={() => void run(skipRows)}>跳过所选行并继续</button>
+          : <button type="button" className="button primary" disabled={!file || busy} onClick={() => void run(submitFile)}>{repair ? '提交修正并继续' : '开始导入'}</button>}
       </div>
     </section>}
   </Dialog>

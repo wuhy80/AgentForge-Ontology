@@ -358,6 +358,9 @@
 .query-saved-runner { margin-bottom: 14px; min-width: 0; }
 .query-aggregate-editor { min-width: 0; }
 .query-aggregate-groups { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; margin: 12px 0; }
+.csv-skip-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); max-height: 14rem; overflow-y: auto; min-width: 0; }
+.csv-skip-keys .query-check { min-width: 0; overflow-wrap: anywhere; }
+.csv-skipped-list { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; color: var(--muted); }
 .query-aggregate-measure { display: grid; grid-template-columns: minmax(90px, .8fr) minmax(100px, 1fr) minmax(100px, 1fr) auto; gap: 8px; align-items: end; margin-bottom: 12px; }
 .query-aggregate-measure label, .query-result-mode { display: flex; flex-direction: column; gap: 5px; font-size: 12px; min-width: 0; }
 .query-result-mode { max-width: 240px; margin-bottom: 14px; }

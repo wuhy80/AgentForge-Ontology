@@ -91,10 +91,12 @@ export interface CSVImportSummary {
   status: string
   completedChunks: number
   totalChunks: number
+  skippedRows?: number
   error?: { code: string; message: string; clientKey?: string }
 }
 
-export interface CSVImportRepair { schemaId: string; schemaEtag: string; revision: number; clientKeys: string[] }
+export interface CSVImportRepair { schemaId: string; schemaEtag: string; revision: number; clientKeys: string[]; canSkipRows?: boolean }
+export interface CSVImportSkippedRow { chunk: number; clientKey: string }
 export interface CSVImportRow { schemaId: string; schemaEtag: string; operation: 'create'; clientKey: string; values: Values }
 
 export interface RecordLifecycle {

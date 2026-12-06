@@ -246,12 +246,94 @@ for (const width of [1440, 390]) test(`CSV 导入任务在 ${width}px 重开后�
     await repair.focus()
     await expect(repair).toBeFocused()
     await page.keyboard.press('Enter')
+    await expect(dialog.getByRole('radio', { name: '按记录键跳过' })).toHaveCount(0)
     await dialog.getByRole('region', { name: '修正失败块' }).getByLabel('CSV 文件').setInputFiles({ name: 'repair.csv', mimeType: 'text/csv', buffer: Buffer.from('金额\r\n123.456\r\n') })
     await dialog.getByRole('button', { name: '提交修正并继续' }).click()
     await expect(dialog.getByText(/处理中.*1 \/ 2/)).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
+  }
+  isolated(state)
+})
+
+for (const width of [1440, 390]) test(`CSV 导入在 ${width}px 核对失败行并跳过`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const state = await fixture(page)
+  const longKey = 'r'.repeat(128)
+  const original = [...Array.from({ length: 99 }, (_, i) => `row-${i + 1}`), longKey]
+  let revision = 4, done = false
+  await page.route('**/api/data/schemas/orders/write-capabilities', (route) => route.fulfill({ json: {
+    schemaId: 'orders', operations: [{ name: 'create', allowed: true, writeFields: ['*'] }],
+  } }))
+  await page.route('**/api/data/csv-imports?schemaId=orders', (route) => route.fulfill({ json: [{
+    id: 'failed-job', schemaId: 'orders', status: done ? 'succeeded' : 'failed', completedChunks: done ? 2 : 1, totalChunks: 2,
+    skippedRows: done ? 101 : revision === 4 ? 1 : 99, ...(done ? {} : { error: { code: 'constraint_conflict', message: '记录冲突' } }),
+  }] }))
+  await page.route('**/api/data/csv-imports/failed-job', (route) => route.fulfill({ json: {
+    id: 'failed-job', skipped: [{ chunk: 1, clientKey: 'previous' }, ...original.map((clientKey) => ({ chunk: 2, clientKey }))],
+  } }))
+  await page.route('**/api/data/csv-imports/failed-job/failed-chunk', (route) => {
+    const keys = revision === 4 ? original : [original[0], longKey]
+    if (route.request().method() === 'GET') return route.fulfill({ json: {
+      schemaId: 'orders', schemaEtag: 'orders', revision, clientKeys: keys, canSkipRows: true,
+    } })
+    if (revision === 4) {
+      expect(route.request().postDataJSON()).toEqual({ revision: 4, skipClientKeys: [longKey] })
+      revision++
+      return route.fulfill({ status: 409, json: { error: { code: 'invalid_import_state', message: '修订号已过期' } } })
+    }
+    expect(route.request().postDataJSON()).toEqual({ revision: 5, skipClientKeys: keys })
+    done = true
+    return route.fulfill({ json: {} })
+  })
+  await page.goto('/#query')
+  await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+  const open = page.getByRole('button', { name: 'CSV 导入任务', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'CSV 导入任务' })
+  const selectRows = async () => {
+    await dialog.getByRole('button', { name: '修正失败块' }).click()
+    await dialog.getByRole('radio', { name: '按记录键跳过' }).check()
+  }
+  for (const theme of ['深空蓝', '精密白']) {
+    revision = 4; done = false
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await open.click()
+    await selectRows()
+    const group = dialog.getByRole('group', { name: '选择要跳过的记录键' })
+    const last = group.getByRole('checkbox', { name: longKey, exact: true })
+    const submit = dialog.getByRole('button', { name: '跳过所选行并继续' })
+    await expect(submit).toBeDisabled()
+    await expect(group.getByRole('checkbox')).toHaveCount(100)
+    await last.focus()
+    await expect(last).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(last).toBeChecked()
+    expect(await group.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollTop > 0 && el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await submit.click()
+    await expect(dialog.getByRole('alert')).toContainText('重新打开失败块')
+    await selectRows()
+    await expect(last).not.toBeChecked()
+    await last.check()
+    await group.getByRole('checkbox', { name: 'row-1', exact: true }).check()
+    await expect(dialog.getByText(/本块全部记录/)).toBeVisible()
+    await submit.click()
+    await expect(dialog.getByText(/已完成.*2 \/ 2 块.*已跳过 101 行/)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await open.click()
+    await expect(dialog.getByText(/已跳过 101 行/)).toBeVisible()
+    await dialog.getByRole('button', { name: '查看跳过记录' }).click()
+    const history = dialog.getByRole('region', { name: '跳过记录' })
+    await expect(history.getByText('previous', { exact: true })).toBeVisible()
+    await history.getByLabel('原始块号').selectOption('2')
+    await expect(history.getByRole('listitem')).toHaveCount(100)
+    await expect(history.getByRole('listitem').last()).toHaveText(longKey)
+    await dialog.getByRole('button', { name: '收起跳过记录' }).click()
+    await expect(history).toBeHidden()
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    await page.keyboard.press('Escape')
   }
   isolated(state)
 })

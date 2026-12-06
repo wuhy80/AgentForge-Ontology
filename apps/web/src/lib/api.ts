@@ -7,7 +7,7 @@ import type {
   SchemaLink, LinkInstance, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
-  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow,
+  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -428,6 +428,9 @@ export class ApiClient {
   listCSVImports(schemaId: string, signal?: AbortSignal): Promise<CSVImportSummary[]> {
     return this.request(`/api/data/csv-imports?schemaId=${encodeURIComponent(schemaId)}`, { signal })
   }
+  getCSVImport(id: string): Promise<{ id: string; skipped?: CSVImportSkippedRow[] }> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`)
+  }
   createCSVImport(schemaId: string, schemaEtag: string, chunks: CSVImportRow[][], idempotencyKey: string): Promise<unknown> {
     return this.request('/api/data/csv-imports', { method: 'POST', body: { schemaId, schemaEtag, chunks }, idempotencyKey })
   }
@@ -439,6 +442,9 @@ export class ApiClient {
   }
   repairCSVImport(id: string, revision: number, chunk: CSVImportRow[]): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, chunk } })
+  }
+  skipCSVImportRows(id: string, revision: number, skipClientKeys: string[]): Promise<unknown> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, skipClientKeys } })
   }
   decideStageApproval(schemaId: string, id: string, approvalId: string, decision: 'approve' | 'return', note: string, signal?: AbortSignal): Promise<void> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}`, { method: 'PUT', body: { decision, note }, signal })
