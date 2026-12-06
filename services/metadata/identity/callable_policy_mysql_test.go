@@ -9,6 +9,45 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func TestMySQLPolicySaveRejectsInFlightFieldRetirement(t *testing.T) {
+	f := newGroupFixture(t)
+	t.Cleanup(func() {
+		for _, table := range []string{"af_meta_tenant_guards", "af_meta_publications", "af_meta_definitions"} {
+			if _, err := f.db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.tenant); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	role := f.seedRoles(1)[0]
+	field := c.NewID()
+	d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: "退役测试",
+		Schema: &c.Schema{Properties: []c.Property{{ID: field, DataType: "string"}}}}
+	current, _ := json.Marshal(d)
+	d.Schema.Properties[0].Deprecated = true
+	candidate, _ := json.Marshal(d)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')",
+		d.ID, f.tenant, d.CategoryID, d.GroupID, d.Kind, d.Name, []byte(d.Name), string(current), strings.Repeat("a", 64))
+	publication := c.NewID()
+	exec("INSERT INTO af_meta_publications (id,tenant_id,definition_id,candidate_json,candidate_digest,previous_digest,status,error_text) VALUES (?,?,?,?,?,?,'preparing','')",
+		publication, f.tenant, d.ID, string(candidate), strings.Repeat("b", 64), strings.Repeat("a", 64))
+	exec("INSERT INTO af_meta_tenant_guards (tenant_id,publication_id) VALUES (?,?)", f.tenant, publication)
+	policy := f.policy()
+	policy.Current.Rules = append(policy.Current.Rules, c.PermissionRule{RoleID: role, Effect: "allow", Operation: "instance.read", ResourceID: d.ID, ReadFields: []string{field}})
+	response := f.request("PUT", "/metadata/admin/policy", &f.admin, policy.ETag, policy.Current)
+	f.check(response, 409)
+	if failure := groupDecode[c.Error](t, response); failure.Code != "field_retirement_in_progress" {
+		t.Fatalf("unexpected policy error: %+v", failure)
+	}
+	exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", f.tenant)
+	f.check(f.request("PUT", "/metadata/admin/policy", &f.admin, policy.ETag, policy.Current), 200)
+}
+
 func TestMySQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
 	f := newGroupFixture(t)
 	defer func() {

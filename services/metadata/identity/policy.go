@@ -113,6 +113,9 @@ func (s *Store) savePolicy(w http.ResponseWriter, r *http.Request) error {
 		if err := validatePolicy(r.Context(), tx, actor.TenantID, input); err != nil {
 			return err
 		}
+		if err := checkPendingFieldRetirement(r.Context(), tx, actor.TenantID, input); err != nil {
+			return err
+		}
 		etag, err := randomToken()
 		if err != nil {
 			return err
@@ -149,6 +152,9 @@ func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		if err := validatePolicy(r.Context(), tx, actor.TenantID, *old.Draft); err != nil {
+			return err
+		}
+		if err := checkPendingFieldRetirement(r.Context(), tx, actor.TenantID, *old.Draft); err != nil {
 			return err
 		}
 		etag, err := randomToken()

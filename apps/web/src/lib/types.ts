@@ -374,7 +374,7 @@ export interface Preview {
   operationId: string
   status: string
   statements?: string[]
-  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; actionRecordRead?: boolean; scanIncomplete: boolean }[]
+  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; actionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
 }
 export interface PermissionValueRef {
   source: 'user' | 'object'

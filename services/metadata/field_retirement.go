@@ -7,7 +7,11 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func actionFieldRetirement(ctx context.Context, db *sql.DB, tx *sql.Tx, current sql.NullString, next c.Definition) ([]string, error) {
+type fieldPolicyReferences interface {
+	FieldPolicyReferences(context.Context, *sql.Tx, string, string, map[string]bool, bool) (map[string]bool, error)
+}
+
+func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, current sql.NullString, next c.Definition) ([]c.FieldRetirementImpact, error) {
 	if next.Schema == nil || !current.Valid {
 		return nil, nil
 	}
@@ -33,8 +37,9 @@ func actionFieldRetirement(ctx context.Context, db *sql.DB, tx *sql.Tx, current 
 	if len(retiring) == 0 {
 		return nil, nil
 	}
-	if tx == nil {
-		tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	lock := tx != nil
+	if !lock {
+		tx, err = h.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		if err != nil {
 			return nil, err
 		}
@@ -44,14 +49,31 @@ func actionFieldRetirement(ctx context.Context, db *sql.DB, tx *sql.Tx, current 
 	if err != nil {
 		return nil, err
 	}
-	return actionRetirementReferences(next, retiring, definitions), nil
+	policies, ok := h.cfg.CallablePolicyReferences.(fieldPolicyReferences)
+	if !ok {
+		return nil, problem(503, "policy_impact_unavailable", "无法复核字段相关策略")
+	}
+	policyFields, err := policies.FieldPolicyReferences(ctx, tx, next.TenantID, next.ID, retiring, lock)
+	if err != nil {
+		return nil, err
+	}
+	actionFields := actionRetirementReferences(next.ID, retiring, definitions)
+	var result []c.FieldRetirementImpact
+	for _, field := range next.Schema.Properties {
+		if actionFields[field.ID] || policyFields[field.ID] {
+			result = append(result, c.FieldRetirementImpact{
+				FieldID: field.ID, ActionRecordRead: actionFields[field.ID], PermissionPolicy: policyFields[field.ID],
+			})
+		}
+	}
+	return result, nil
 }
 
-func actionRetirementReferences(next c.Definition, retiring map[string]bool, definitions []impactDefinition) []string {
+func actionRetirementReferences(schemaID string, retiring map[string]bool, definitions []impactDefinition) map[string]bool {
 	referenced := make(map[string]bool)
 	for _, entry := range definitions {
 		action := entry.d.Action
-		if action == nil || action.RecordRead == nil || action.RecordRead.SchemaID != next.ID {
+		if action == nil || action.RecordRead == nil || action.RecordRead.SchemaID != schemaID {
 			continue
 		}
 		for _, id := range action.RecordRead.FieldIDs {
@@ -60,11 +82,5 @@ func actionRetirementReferences(next c.Definition, retiring map[string]bool, def
 			}
 		}
 	}
-	var result []string
-	for _, field := range next.Schema.Properties {
-		if referenced[field.ID] {
-			result = append(result, field.ID)
-		}
-	}
-	return result
+	return referenced
 }

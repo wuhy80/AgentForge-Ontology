@@ -205,6 +205,7 @@ type FieldRetirementImpact struct {
 	Calculation      bool   `json:"calculation"`
 	StageCalculation bool   `json:"stageCalculation,omitempty"`
 	ActionRecordRead bool   `json:"actionRecordRead,omitempty"`
+	PermissionPolicy bool   `json:"permissionPolicy,omitempty"`
 	ScanIncomplete   bool   `json:"scanIncomplete"`
 }
 

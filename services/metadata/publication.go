@@ -205,12 +205,12 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		if err := h.authorizeSchemaCopy(ctx, p, row.current, candidate); err != nil {
 			return err
 		}
-		blocked, err := actionFieldRetirement(ctx, h.db, tx, row.current, candidate)
+		blocked, err := h.metadataFieldRetirement(ctx, tx, row.current, candidate)
 		if err != nil {
 			return err
 		}
 		if len(blocked) > 0 {
-			return problem(422, "field_retirement_blocked", "仍有 Action 读取待退役字段，请重新预览存储计划")
+			return problem(422, "field_retirement_blocked", "仍有 Action 或权限策略引用待退役字段，请重新预览存储计划")
 		}
 		_, nameKey, _ := normalizeName(candidate.Name)
 		var duplicate int
@@ -608,7 +608,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	if err := h.authorizeSchemaCopy(r.Context(), p, row.current, d); err != nil {
 		return err
 	}
-	blocked, err := actionFieldRetirement(r.Context(), h.db, nil, row.current, d)
+	blocked, err := h.metadataFieldRetirement(r.Context(), nil, row.current, d)
 	if err != nil {
 		return err
 	}
@@ -633,12 +633,13 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 		return problem(503, "preview_unavailable", "无法完成Data计划预览；候选未执行或生效")
 	}
 	w.Header().Set("ETag", etagHeader(digest))
-	for _, id := range blocked {
-		index := slices.IndexFunc(result.FieldRetirement, func(field contracts.FieldRetirementImpact) bool { return field.FieldID == id })
+	for _, impact := range blocked {
+		index := slices.IndexFunc(result.FieldRetirement, func(field contracts.FieldRetirementImpact) bool { return field.FieldID == impact.FieldID })
 		if index < 0 {
-			result.FieldRetirement = append(result.FieldRetirement, contracts.FieldRetirementImpact{FieldID: id, ActionRecordRead: true})
+			result.FieldRetirement = append(result.FieldRetirement, impact)
 		} else {
-			result.FieldRetirement[index].ActionRecordRead = true
+			result.FieldRetirement[index].ActionRecordRead = impact.ActionRecordRead
+			result.FieldRetirement[index].PermissionPolicy = impact.PermissionPolicy
 		}
 	}
 	writeJSON(w, 200, result)

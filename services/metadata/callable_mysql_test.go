@@ -598,6 +598,20 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	publish(readDraft, 200)
 	assertRetirementBlocked()
+	policyField := c.PermissionRule{Operation: "instance.read", ResourceID: retirement.ID, ReadFields: []string{retiringSchema.Properties[0].ID}}
+	policyJSON, _ := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{policyField}})
+	if _, err := engine.DB().Exec(`INSERT INTO af_identity_tenants
+ (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,'state','{"rules":[]}',?,'etag')
+ ON DUPLICATE KEY UPDATE draft_policy=VALUES(draft_policy)`, tenant, string(policyJSON)); err != nil {
+		t.Fatal(err)
+	}
+	assertRetirementBlocked()
+	if !retirementPreview.FieldRetirement[0].PermissionPolicy {
+		t.Fatalf("policy impact missing: %+v", retirementPreview)
+	}
+	if _, err := engine.DB().Exec("UPDATE af_identity_tenants SET draft_policy=NULL WHERE tenant_id=?", tenant); err != nil {
+		t.Fatal(err)
+	}
 	savedEnumReference.Store(true)
 	request("POST", enumPath+"/disable", enum.ETag, nil, 409, &blocked)
 	if blocked.Code != "definition_saved_query_in_use" {
