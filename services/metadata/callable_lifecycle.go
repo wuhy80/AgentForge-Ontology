@@ -150,11 +150,11 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 					return err
 				}
 			}
-			if writeLifecycle && !restore && row.status != next {
+			if callable != nil && !restore && row.status != next {
 				// A write invocation claims its durable record before a locking
 				// Metadata read. Holding this definition row through the
 				// impact check makes a later claim wait until disable commits.
-				if err := h.checkCallableExecution(ctx, p.TenantID, id, true); err != nil {
+				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{writes: writeLifecycle, preview: preview}); err != nil {
 					return err
 				}
 			}

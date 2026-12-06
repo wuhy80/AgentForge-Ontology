@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -140,7 +141,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 				}
 			}
 			if disabledCallable {
-				if err := h.checkCallableExecution(ctx, p.TenantID, id, writeCallable); err != nil {
+				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{writes: writeCallable, deleting: true, preview: preview}); err != nil {
 					return err
 				}
 			}
@@ -188,8 +189,12 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 	}
 }
 
-func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string, requireWriteFence bool) error {
-	unavailable := problem(503, "execution_impact_unavailable", "无法复核未完成执行")
+type callableImpactCheck struct {
+	writes, deleting, preview bool
+}
+
+func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string, check callableImpactCheck) error {
+	unavailable := problem(503, "execution_impact_unavailable", "无法复核执行任务或周期规则")
 	if h.cfg.ExecutionURL == "" || len(h.cfg.ServiceToken) < 32 {
 		return unavailable
 	}
@@ -200,6 +205,12 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 	if err != nil {
 		return unavailable
 	}
+	if !check.writes {
+		req.URL.RawQuery = "schedules=final"
+		if check.preview {
+			req.URL.RawQuery = "schedules=preview"
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+h.cfg.ServiceToken)
 	req.Header.Set("X-Tenant-ID", tenant)
 	client := *h.client
@@ -209,14 +220,29 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 		return unavailable
 	}
 	defer response.Body.Close()
-	var impact struct {
-		Pending             *bool
-		WriteAdmissionFence bool
-	}
-	if response.StatusCode != 200 || json.NewDecoder(http.MaxBytesReader(nil, response.Body, 1024)).Decode(&impact) != nil || impact.Pending == nil || requireWriteFence && !impact.WriteAdmissionFence {
+	body, err := io.ReadAll(http.MaxBytesReader(nil, response.Body, 1024))
+	if err != nil {
 		return unavailable
 	}
-	if *impact.Pending {
+	if response.StatusCode == 409 {
+		var failure c.Error
+		if json.Unmarshal(body, &failure) == nil && failure.Code == "execution_admission_busy" {
+			return problem(409, failure.Code, "执行请求正在登记，请稍后重试")
+		}
+		return unavailable
+	}
+	var impact struct {
+		Pending             *bool
+		ActiveSchedule      *bool
+		WriteAdmissionFence bool
+	}
+	if response.StatusCode != 200 || json.Unmarshal(body, &impact) != nil || impact.Pending == nil || check.writes && !impact.WriteAdmissionFence || !check.writes && impact.ActiveSchedule == nil {
+		return unavailable
+	}
+	if !check.writes && *impact.ActiveSchedule {
+		return problem(409, "definition_schedule_in_use", "仍有有效周期规则引用此定义")
+	}
+	if (check.deleting || check.writes) && *impact.Pending {
 		return problem(409, "definition_execution_in_use", "定义仍有未完成执行")
 	}
 	return nil

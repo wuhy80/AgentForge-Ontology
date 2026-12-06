@@ -31,6 +31,27 @@ type observedJobStore struct {
 	ready chan struct{}
 }
 
+type scheduleAdmissionReader struct {
+	MetadataReader
+	entered chan bool
+	resume  chan struct{}
+}
+
+func (m scheduleAdmissionReader) Current(ctx context.Context, tenant, id string) (c.CurrentDefinition, error) {
+	locked, _ := ctx.Value(callableAdmissionKey{}).(bool)
+	select {
+	case m.entered <- locked:
+	case <-ctx.Done():
+		return c.CurrentDefinition{}, ctx.Err()
+	}
+	select {
+	case <-m.resume:
+		return m.MetadataReader.Current(ctx, tenant, id)
+	case <-ctx.Done():
+		return c.CurrentDefinition{}, ctx.Err()
+	}
+}
+
 type jobAdmissionFixtureStore struct {
 	*SQLStore
 	beforeAdmit func()
@@ -115,6 +136,58 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		return w
 	}
 	const collection = "/execution/invocations"
+	t.Run("ScheduleLifecycleAdmission", func(t *testing.T) {
+		config := cfg
+		reader := scheduleAdmissionReader{MetadataReader: f.meta, entered: make(chan bool, 1), resume: make(chan struct{})}
+		config.Store, config.ExternalWorkers, config.Metadata = store, true, reader
+		previous := app
+		app = NewHandler(config)
+		defer func() {
+			app = previous
+			_, _ = store.DB.Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
+		}()
+		resume := sync.OnceFunc(func() { close(reader.resume) })
+		defer resume()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			done <- call("POST", "/execution/schedules", "lifecycle", strings.TrimSuffix(validBody, "}")+`,"everySeconds":60}`, tenant)
+		}()
+		select {
+		case locked := <-reader.entered:
+			if !locked {
+				t.Fatal("registration read Metadata without its lifecycle lock")
+			}
+		case w := <-done:
+			t.Fatalf("registration returned before reading Metadata: HTTP %d", w.Code)
+		case <-time.After(3 * time.Second):
+			t.Fatal("registration did not read Metadata")
+		}
+		check := func(scope string, final, want bool) {
+			t.Helper()
+			found, err := store.hasActiveDefinitionSchedule(ctx, scope, f.fn.ID, final)
+			if err != nil || found != want {
+				t.Fatalf("schedule impact final=%t: got %v want %v err=%v", final, found, want, err)
+			}
+		}
+		check(tenant, false, false)
+		check(tenant+"-other", true, false)
+		var conflict *apiError
+		if _, err := store.hasActiveDefinitionSchedule(ctx, tenant, f.fn.ID, true); !errors.As(err, &conflict) || conflict.code != "execution_admission_busy" {
+			t.Fatalf("in-flight registration did not block final lifecycle check: %v", err)
+		}
+		resume()
+		w := <-done
+		var rule c.ScheduleSummary
+		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &rule) != nil {
+			t.Fatalf("registration failed: HTTP %d", w.Code)
+		}
+		check(tenant, true, true)
+		check(tenant+"-other", true, false)
+		if _, err := store.DB.Exec("UPDATE af_execution_schedules SET expires_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+			t.Fatal(err)
+		}
+		check(tenant, true, false)
+	})
 	t.Run("ScheduleAtomicAdmission", func(t *testing.T) {
 		config := cfg
 		config.Store, config.ExternalWorkers = store, true

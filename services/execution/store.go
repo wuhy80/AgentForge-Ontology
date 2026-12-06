@@ -56,6 +56,34 @@ func (s *SQLStore) hasUnfinishedDefinitionInvocation(ctx context.Context, tenant
 	return pending, err
 }
 
+func (s *SQLStore) hasActiveDefinitionSchedule(ctx context.Context, tenant, id string, final bool) (bool, error) {
+	query := s.DB.QueryRowContext
+	if final {
+		tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		// Registration may already hold this row and be waiting for the
+		// Metadata lock held by the caller. Let it finish before retrying.
+		var guard string
+		err = tx.QueryRowContext(ctx, "SELECT tenant_id FROM af_execution_job_admissions WHERE tenant_id=? FOR SHARE NOWAIT", tenant).Scan(&guard)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			var conflict *mysql.MySQLError
+			if errors.As(err, &conflict) && conflict.Number == 3572 {
+				return false, problem(409, "execution_admission_busy", "执行请求正在登记，请稍后重试")
+			}
+			return false, err
+		}
+		query = tx.QueryRowContext
+	}
+	var active bool
+	err := query(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_schedules
+		WHERE tenant_id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()
+		AND BINARY JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId'))=?)`, tenant, id).Scan(&active)
+	return active, err
+}
+
 // PreparingStore persists a validated write plan before any Data request.
 // A restart resumes this exact plan and never re-executes user code.
 type PreparingStore interface {

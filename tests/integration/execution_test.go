@@ -130,6 +130,9 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	tenant, otherTenant := "python-e2e-"+c.NewID(), "python-other-"+c.NewID()
 	t.Cleanup(func() {
 		for _, tenantID := range []string{tenant, otherTenant} {
+			if _, err := ee.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenantID); err != nil {
+				t.Error(err)
+			}
 			if _, err := ee.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=?", tenantID); err != nil {
 				t.Error(err)
 			}
@@ -195,13 +198,14 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		platform.WriteJSON(w, 200, result)
 	}))
-	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, DataURL: dataServer.URL, ServiceToken: serviceToken, HTTPClient: dataServer.Client()}))
 	roots := x509.NewCertPool()
 	roots.AddCert(metaServer.Certificate())
 	roots.AddCert(dataServer.Certificate())
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
 	browserClient := &http.Client{Transport: transport, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, CallablePolicyReferences: accounts, SessionChecker: accounts,
+		DataURL: dataServer.URL, ExecutionURL: execServer.URL, ServiceToken: serviceToken, HTTPClient: browserClient}))
 	login := func(tenantID, username string) (*executionHTTP, c.Session) {
 		h := &executionHTTP{t: t, client: browserClient}
 		var session c.Session
@@ -288,6 +292,40 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	savePolicy(policy.Current.Rules)
 	var lifecycleInvocationID string
+	t.Run("ScheduleLifecycle", func(t *testing.T) {
+		browser := *admin
+		browser.t = t
+		for _, kind := range []c.Kind{c.KindFunction, c.KindAction} {
+			def := c.Definition{Kind: kind, Name: "周期依赖" + string(kind)}
+			body := &c.Callable{SideEffects: "none", Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {}\n"}}
+			if kind == c.KindFunction {
+				def.Function = body
+			} else {
+				def.Action = body
+			}
+			current := publish(def)
+			path := metaServer.URL + "/metadata/definitions/" + current.Definition.ID
+			match := map[string]string{"If-Match": `"` + current.ETag + `"`}
+			browser.request("GET", path+"/disable-preview", nil, match, 200, nil)
+			schedules := execServer.URL + "/execution/schedules"
+			var rule c.ScheduleSummary
+			interval := int64(300)
+			input := c.ScheduleRequest{DefinitionID: current.Definition.ID, ScheduleTiming: c.ScheduleTiming{EverySeconds: &interval}}
+			browser.request("POST", schedules, input, nil, 201, &rule)
+			for _, op := range []struct{ method, route string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
+				var blocked c.Error
+				browser.request(op.method, path+op.route, nil, match, 409, &blocked)
+				if blocked.Code != "definition_schedule_in_use" || strings.Contains(blocked.Message, rule.ID) {
+					t.Fatalf("unexpected schedule impact: %+v", blocked)
+				}
+			}
+			browser.request("DELETE", schedules+"/"+rule.ID, nil, nil, 204, nil)
+			browser.request("POST", path+"/disable", nil, match, 200, nil)
+			browser.request("POST", schedules, input, nil, 404, nil)
+			browser.request("GET", path+"/delete-preview", nil, match, 204, nil)
+			browser.request("DELETE", path, nil, match, 204, nil)
+		}
+	})
 	t.Run("LifecycleCompute", func(t *testing.T) {
 		parent := admin.t
 		admin.t = t

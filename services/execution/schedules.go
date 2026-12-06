@@ -71,9 +71,6 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if check.Token == "" || check.AccessToken != "" {
 		return problem(403, "connection_scope_denied", "周期调度仅支持浏览器会话")
 	}
-	if _, _, err := h.schedulePlan(r.Context(), p, input); err != nil {
-		return err
-	}
 	item := schedule{ScheduleRequest: input, ID: c.NewID(), Fingerprint: sourceDigest(check.Token)}
 	var identity []byte
 	if key != "" {
@@ -92,6 +89,12 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
  ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, p.TenantID); err != nil {
+		return err
+	}
+	// Lifecycle holds the Metadata definition row through its final impact
+	// check. Keep the admission lock from this current read until commit.
+	admission := context.WithValue(r.Context(), callableAdmissionKey{}, true)
+	if _, _, err := h.schedulePlan(admission, p, input); err != nil {
 		return err
 	}
 	if identity != nil {

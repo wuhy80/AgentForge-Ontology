@@ -111,11 +111,30 @@ func (h *handler) definitionExecutionImpact(w http.ResponseWriter, r *http.Reque
 	}
 	store, ok := h.cfg.Store.(interface {
 		hasUnfinishedDefinitionInvocation(context.Context, string, string) (bool, error)
+		hasActiveDefinitionSchedule(context.Context, string, string, bool) (bool, error)
 	})
 	if ok {
-		pending, err := store.hasUnfinishedDefinitionInvocation(r.Context(), tenant, id)
-		if err == nil {
-			writeJSON(w, 200, map[string]bool{"pending": pending, "writeAdmissionFence": true})
+		impact := map[string]bool{"writeAdmissionFence": true}
+		if mode := r.URL.Query().Get("schedules"); mode != "" {
+			if mode != "final" && mode != "preview" {
+				writeProblem(w, problem(422, "invalid_definition_impact", "周期规则检查模式无效"))
+				return
+			}
+			active, err := store.hasActiveDefinitionSchedule(r.Context(), tenant, id, mode == "final")
+			if err != nil {
+				var conflict *apiError
+				if errors.As(err, &conflict) {
+					writeProblem(w, conflict)
+				} else {
+					writeProblem(w, problem(503, "execution_impact_unavailable", "无法复核周期规则"))
+				}
+				return
+			}
+			impact["activeSchedule"] = active
+		}
+		if pending, err := store.hasUnfinishedDefinitionInvocation(r.Context(), tenant, id); err == nil {
+			impact["pending"] = pending
+			writeJSON(w, 200, impact)
 			return
 		}
 	}

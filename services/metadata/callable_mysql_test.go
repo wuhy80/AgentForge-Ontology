@@ -50,11 +50,17 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			}
 			switch executionImpact.Load() {
 			case 1:
-				writeJSON(w, 200, map[string]bool{"pending": true, "writeAdmissionFence": true})
+				writeJSON(w, 200, map[string]bool{"pending": true, "activeSchedule": false, "writeAdmissionFence": true})
 			case 2:
 				writeJSON(w, 200, map[string]bool{})
+			case 4:
+				writeJSON(w, 200, map[string]bool{"pending": false, "activeSchedule": true, "writeAdmissionFence": true})
+			case 5:
+				writeJSON(w, 200, map[string]bool{"pending": false, "writeAdmissionFence": true})
+			case 6:
+				_, _ = w.Write([]byte(`{"pending":false,"activeSchedule":false} {}`))
 			default:
-				writeJSON(w, 200, map[string]bool{"pending": false, "writeAdmissionFence": executionImpact.Load() != 3})
+				writeJSON(w, 200, map[string]bool{"pending": false, "activeSchedule": false, "writeAdmissionFence": executionImpact.Load() != 3})
 			}
 			return
 		}
@@ -500,8 +506,25 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		publish(item, 200)
 		path := "/metadata/definitions/" + item.Definition.ID
 		request("DELETE", path, item.ETag, nil, 409, nil)
+		executionImpact.Store(5)
+		request("GET", path+"/disable-preview", item.ETag, nil, 503, nil)
+		executionImpact.Store(6)
+		request("POST", path+"/disable", item.ETag, nil, 503, nil)
+		executionImpact.Store(4)
+		var scheduled c.Error
+		request("POST", path+"/disable", item.ETag, nil, 409, &scheduled)
+		if scheduled.Code != "definition_schedule_in_use" {
+			t.Fatalf("unexpected schedule blocker: %s", scheduled.Code)
+		}
+		executionImpact.Store(1) // Pure computations already running may finish after disable.
 		request("POST", path+"/disable", item.ETag, nil, 200, nil)
+		executionImpact.Store(0)
 		request("GET", path+"/delete-preview", item.ETag, nil, 204, nil)
+		executionImpact.Store(4)
+		request("DELETE", path, item.ETag, nil, 409, &scheduled)
+		if scheduled.Code != "definition_schedule_in_use" {
+			t.Fatal("active schedule was not rechecked on deletion")
+		}
 		executionImpact.Store(1)
 		var blocked c.Error
 		request("DELETE", path, item.ETag, nil, 409, &blocked)
