@@ -111,7 +111,7 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 	if done.Status != "succeeded" || done.Completed != 2 || done.SkippedRows != 1 {
 		t.Fatalf("replay after repair: %+v", done)
 	}
-	for _, finish := range []string{"resume", "cancel", "expire"} {
+	for _, finish := range []string{"resume", "cancel", "expire", "pause"} {
 		t.Run(finish, func(t *testing.T) {
 			id := c.NewID()
 			input.Chunks = [][]c.TransactionOperation{{row(finish)}, {row(finish + "-next")}}
@@ -151,6 +151,11 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 			defer func() { revoked = false }()
 			want := "queued"
 			switch finish {
+			case "pause":
+				if got := call("PUT", "/"+id+"/pause", "", c.CSVImportPause{Paused: true}, 200); got.Status != "pausing" {
+					t.Fatal(got.Status)
+				}
+				want = "paused"
 			case "cancel":
 				if got := call("DELETE", "/"+id, "", nil, 200); got.Status != "canceling" {
 					t.Fatal(got.Status)
@@ -175,9 +180,19 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 				}
 				call("DELETE", "/"+id, "", nil, 200)
 			}
+			if finish == "pause" {
+				process()
+				call("PUT", "/"+id+"/pause", "", c.CSVImportPause{ControlRevision: got.ControlRevision}, 403)
+				revoked = false
+				call("PUT", "/"+id+"/pause", "", c.CSVImportPause{ControlRevision: got.ControlRevision}, 200)
+				process()
+				if job := call("GET", "/"+id, "", nil, 200); job.Status != "succeeded" || job.Completed != 2 {
+					t.Fatalf("resumed mapped import: %+v", job)
+				}
+			}
 		})
 	}
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || rows != 5 {
+	if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || rows != 7 {
 		t.Fatalf("incorrect source row count after recovery: %d %v", rows, err)
 	}
 	t.Run("concurrent workers", func(t *testing.T) {
@@ -206,7 +221,7 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox WHERE tenant_id=? AND schema_id=?", p.TenantID, schema).Scan(&events); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || receipts != 2 || events != 8 || rows != 8 {
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || receipts != 2 || events != 10 || rows != 10 {
 			t.Fatalf("unexpected concurrent effects: %d receipts, %d events, %d rows: %v", receipts, events, rows, err)
 		}
 	})

@@ -8,6 +8,19 @@ from tools.knowledge_base.client import ImportFailure
 
 
 class CSVImportTests(unittest.TestCase):
+    def test_pause_and_resume_use_server_control_revision(self):
+        task = "12345678-1234-1234-1234-123456789abc"
+        path = "/api/data/csv-imports/" + task
+        for mode in ("--pause", "--resume"):
+            args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant", "--username", "owner", mode, task]
+            with patch("sys.argv", args), patch("tools.csv_import.Client") as create_client, \
+                    patch("tools.csv_import.getpass.getpass", return_value="password"), patch("builtins.print"):
+                client = create_client.return_value
+                client.request.side_effect = [{"controlRevision": 2}, {"controlRevision": 3}]
+                self.assertEqual(main(), 0)
+                client.request.assert_called_with("PUT", path + "/pause", {"paused": mode == "--pause", "controlRevision": 2})
+                client.logout.assert_called_once()
+
     def test_skip_requires_the_reviewed_revision_and_explicit_keys(self):
         task = "12345678-1234-1234-1234-123456789abc"
         args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant",

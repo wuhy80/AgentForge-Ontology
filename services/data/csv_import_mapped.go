@@ -115,7 +115,7 @@ func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string
 	}
 	if err := process(); err != nil {
 		// Keep the intent on uncertainty and let other jobs make progress.
-		_, retryErr := h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+csvStepMatch+" AND status IN ('queued','canceling','expiring')", args...)
+		_, retryErr := h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+csvStepMatch+" AND status IN ('queued','pausing','canceling','expiring')", args...)
 		return errors.Join(err, retryErr)
 	}
 	return nil
@@ -133,7 +133,7 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 	if err != nil {
 		return err
 	}
-	if pending == "" || status != "queued" && status != "canceling" && status != "expiring" {
+	if pending == "" || status != "queued" && status != "pausing" && status != "canceling" && status != "expiring" {
 		return nil
 	}
 	committed, err := h.mappedCSVCommitted(ctx, p, chunk.target, chunk.schema, chunk.key, pending)
@@ -152,9 +152,12 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 			nextStatus = "canceled"
 		case expired || status == "expiring":
 			nextStatus = "expired"
+		case status == "pausing":
+			nextStatus = "paused"
 		}
+		keepInput := nextStatus == "queued" || nextStatus == "paused"
 		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET next_chunk=?,status=?,mapped_pending='',
- chunk_data=IF(?='queued',chunk_data,NULL),fingerprint=IF(?='queued',fingerprint,''),retry_at=UTC_TIMESTAMP(6)`+csvStepMatch, append([]any{next, nextStatus, nextStatus, nextStatus}, args...)...)
+ chunk_data=IF(?,chunk_data,NULL),fingerprint=IF(?,fingerprint,''),retry_at=UTC_TIMESTAMP(6)`+csvStepMatch, append([]any{next, nextStatus, keepInput, keepInput}, args...)...)
 		return err
 	}
 	if pending != chunk.hash || len(chunk.rows) == 0 {

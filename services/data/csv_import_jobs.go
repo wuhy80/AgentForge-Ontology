@@ -50,6 +50,7 @@ func (h *handler) registerCSVImports(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /data/csv-imports/{job}", h.csvImportHTTP)
 	mux.HandleFunc("PUT /data/csv-imports/{job}/failed-chunk", h.csvImportHTTP)
 	mux.HandleFunc("GET /data/csv-imports/{job}/failed-chunk", h.csvImportHTTP)
+	mux.HandleFunc("PUT /data/csv-imports/{job}/pause", h.csvImportHTTP)
 }
 
 func validateCSVChunk(schema, etag string, chunk []c.TransactionOperation) error {
@@ -114,6 +115,18 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 		err = sql.ErrNoRows
 	case r.Method == http.MethodDelete:
 		job, err = h.changeCSVImport(ctx, p, id, nil, true)
+	case strings.HasSuffix(r.URL.Path, "/pause"):
+		var input struct {
+			Paused          *bool `json:"paused"`
+			ControlRevision *int  `json:"controlRevision"`
+		}
+		if err = decode(w, r, &input); err == nil {
+			if input.Paused == nil || input.ControlRevision == nil || *input.ControlRevision < 0 {
+				err = problem(422, "invalid_csv_import", "请提供暂停状态及当前控制修订号")
+				break
+			}
+			job, err = h.pauseCSVImport(ctx, p, id, c.CSVImportPause{Paused: *input.Paused, ControlRevision: *input.ControlRevision})
+		}
 	case r.Method == http.MethodPut:
 		var input struct {
 			c.CSVImportCorrection
@@ -150,9 +163,9 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema string) ([]c.CSVImportSummary, error) {
-	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,error_json,COALESCE(JSON_LENGTH(skipped_rows),0)
+	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,control_revision,error_json,COALESCE(JSON_LENGTH(skipped_rows),0)
 		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND schema_id=?
-		ORDER BY status IN ('queued','failed','canceling','expiring') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema)
+		ORDER BY status IN ('queued','failed','paused','pausing','canceling','expiring') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +174,7 @@ func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema stri
 	for rows.Next() {
 		var item c.CSVImportSummary
 		var raw []byte
-		if err := rows.Scan(&item.ID, &item.SchemaID, &item.Status, &item.Completed, &item.Total, &item.Revision, &raw, &item.SkippedRows); err != nil {
+		if err := rows.Scan(&item.ID, &item.SchemaID, &item.Status, &item.Completed, &item.Total, &item.Revision, &item.ControlRevision, &raw, &item.SkippedRows); err != nil {
 			return nil, err
 		}
 		if len(raw) != 0 {
@@ -199,12 +212,12 @@ func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string)
 	return repair, nil
 }
 
-const csvImportStatusSQL = "SELECT id,status,next_chunk,total_chunks,revision,error_json,skipped_rows FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"
+const csvImportStatusSQL = "SELECT id,status,next_chunk,total_chunks,revision,control_revision,error_json,skipped_rows FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"
 
 func readCSVImport(row *sql.Row) (c.CSVImportStatus, error) {
 	var status c.CSVImportStatus
 	var raw, skipped []byte
-	err := row.Scan(&status.ID, &status.Status, &status.Completed, &status.Total, &status.Revision, &raw, &skipped)
+	err := row.Scan(&status.ID, &status.Status, &status.Completed, &status.Total, &status.Revision, &status.ControlRevision, &raw, &skipped)
 	if err == nil && len(raw) != 0 {
 		err = json.Unmarshal(raw, &status.Error)
 	}
@@ -260,7 +273,7 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		}
 		var pending int
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_data_csv_imports
- WHERE tenant_id=? AND subject_id=? AND status IN ('queued','failed','canceling','expiring')`, p.TenantID, p.Subject).Scan(&pending); err != nil {
+ WHERE tenant_id=? AND subject_id=? AND status IN ('queued','failed','paused','pausing','canceling','expiring')`, p.TenantID, p.Subject).Scan(&pending); err != nil {
 			return err
 		}
 		if pending >= 4 {
@@ -357,18 +370,8 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			if err != nil {
 				return err
 			}
-			if err := h.checkCSVImportSession(ctx, p, fingerprint); err != nil {
+			if err := h.checkCSVImportContinuation(ctx, tx, p, schema, etag, fingerprint, targetJSON); err != nil {
 				return err
-			}
-			target, err := h.checkCSVImportTarget(ctx, tx, p, schema, etag)
-			if err != nil {
-				return err
-			}
-			if target != nil || len(targetJSON) != 0 {
-				var original mappedCSVTarget
-				if target == nil || json.Unmarshal(targetJSON, &original) != nil || *target != original {
-					return problem(409, "source_changed", "导入来源身份已改变")
-				}
 			}
 			job.Skipped = append(job.Skipped, skipped...)
 			job.SkippedRows = len(job.Skipped)
@@ -474,7 +477,7 @@ func (h *handler) checkCSVImportSession(ctx context.Context, p c.Principal, fing
 func (h *handler) processCSVImport(ctx context.Context) error {
 	if _, err := h.cfg.Engine.DB().ExecContext(ctx, `UPDATE af_data_csv_imports
  SET status=IF(mapped_pending='','expired','expiring'),chunk_data=NULL,error_json=NULL,fingerprint='',retry_at=UTC_TIMESTAMP(6)
- WHERE status IN ('queued','failed') AND expires_at<=UTC_TIMESTAMP(6) ORDER BY expires_at LIMIT 16`); err != nil {
+ WHERE status IN ('queued','failed','pausing','paused') AND expires_at<=UTC_TIMESTAMP(6) ORDER BY expires_at LIMIT 16`); err != nil {
 		return err
 	}
 	var p c.Principal
@@ -482,7 +485,7 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	var raw, target []byte
 	var index, total, revision int
 	err := h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,fingerprint,chunk_data,next_chunk,total_chunks,revision,mapped_target
- FROM af_data_csv_imports WHERE retry_at<=UTC_TIMESTAMP(6) AND ((status='queued' AND expires_at>UTC_TIMESTAMP(6)) OR status IN ('canceling','expiring'))
+ FROM af_data_csv_imports WHERE retry_at<=UTC_TIMESTAMP(6) AND ((status='queued' AND expires_at>UTC_TIMESTAMP(6)) OR status IN ('pausing','canceling','expiring'))
  ORDER BY retry_at,id LIMIT 1`).
 		Scan(&p.TenantID, &p.Subject, &id, &fingerprint, &raw, &index, &total, &revision, &target)
 	if errors.Is(err, sql.ErrNoRows) {

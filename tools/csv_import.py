@@ -159,6 +159,8 @@ def main():
     mode.add_argument("--submit", type=uuid.UUID, metavar="任务UUID")
     mode.add_argument("--status", type=uuid.UUID, metavar="任务UUID")
     mode.add_argument("--cancel", type=uuid.UUID, metavar="任务UUID")
+    mode.add_argument("--pause", type=uuid.UUID, metavar="任务UUID")
+    mode.add_argument("--resume", type=uuid.UUID, metavar="任务UUID")
     mode.add_argument("--correct", type=uuid.UUID, metavar="任务UUID")
     mode.add_argument("--skip-rows", type=uuid.UUID, metavar="任务UUID")
     parser.add_argument("--revision", type=int, help="待处理失败块的修订号")
@@ -172,13 +174,20 @@ def main():
                 raise ImportFailure("跳过记录须指定 --revision 及至少一个互不重复的 --row-key")
         elif args.revision is not None or args.row_key:
             raise ImportFailure("--revision 和 --row-key 仅用于 --skip-rows")
-        if args.status or args.cancel or args.skip_rows:
+        job_id = args.status or args.cancel or args.pause or args.resume or args.skip_rows
+        if job_id:
             client = Client(args.url)
             client.login(args.tenant, args.username, getpass.getpass("密码："))
-            path = f"/api/data/csv-imports/{args.status or args.cancel or args.skip_rows}"
+            path = f"/api/data/csv-imports/{job_id}"
             if args.skip_rows:
                 result = client.request("PUT", path + "/failed-chunk",
                                         {"revision": args.revision, "skipClientKeys": args.row_key})
+            elif args.pause or args.resume:
+                job = client.request("GET", path)
+                if "controlRevision" not in job:
+                    raise ImportFailure("当前服务未提供导入任务暂停与继续功能")
+                result = client.request("PUT", path + "/pause",
+                                        {"paused": bool(args.pause), "controlRevision": job["controlRevision"]})
             else:
                 result = client.request("GET" if args.status else "DELETE", path)
             print(json.dumps(result, ensure_ascii=False))

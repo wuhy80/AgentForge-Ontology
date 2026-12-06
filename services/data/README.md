@@ -135,7 +135,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 | `POST /data/csv-imports` | 以 UUID `Idempotency-Key` 和 `CSVImportRequest` 提交，返回 202。相同用户、键及正文重放返回原任务，改正文返回 409。 |
 | `GET /data/csv-imports?schemaId={id}` | 按模型列出本人任务状态，待处理任务在前，最多 50 条。 |
 | `GET /data/csv-imports/{id}` | 查看本人任务状态与分块进度。 |
-| `DELETE /data/csv-imports/{id}` | 取消排队或失败任务。保留此前已提交的块。 |
+| `DELETE /data/csv-imports/{id}` | 取消排队、暂停中、已暂停或失败的任务，保留此前已提交的块。 |
+| `PUT /data/csv-imports/{id}/pause` | 提交 `{"paused":true,"controlRevision":0}` 暂停，使用最新控制修订号及 `paused:false` 继续。返回本人任务状态。 |
 | `PUT /data/csv-imports/{id}/failed-chunk` | 修正已确认回滚且可修正的当前块。传 `chunk` 替换剩余行时保留记录键和次序。传 `skipClientKeys` 跳过一个或多个不同的记录键时必须显式提供 `revision`。两种方式互斥。 |
 | `GET /data/csv-imports/{id}/failed-chunk` | 获取可修正块的模型、修订号和剩余的有序记录键。支持按行跳过时返回 `canSkipRows: true`。 |
 
@@ -143,7 +144,9 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 失败块修正写入时再次按数据库时间检查任务截止时间。请求处理期间到期会返回 409，原修订号、跳行记录和分块进度保持原值，后台按原期限清理任务。
 
-运行前显式应用 Data 迁移 `026_data_csv_import_owners`、`027_data_csv_imports`、`031_data_csv_import_skipped_rows` 和 `032_data_csv_import_mapped_target`。升级时先停旧 Data 工作器，显式迁移并更新全部工作器后再接纳映射任务。历史托管任务可由新工作器接续。单机网关通过工作台同源 API 提供这些路由。
+暂停与继续使用独立的 `controlRevision`，初始为 0，每次改变控制状态递增。相同命令立即重放会返回现状，过时的相反请求返回 409。暂停保留上传内容、原会话指纹、块号与修正版本。托管块以平台提交为界；有待核对回执的映射块先进入 `pausing`，工作器核对后转为 `paused` 或 `succeeded`。暂停的任务仍可取消或到期。继续前复核原会话、创建权限、当前模型及来源写入条件，再由工作器按原流程执行。
+
+运行前显式应用 Data 迁移 `026_data_csv_import_owners`、`027_data_csv_imports`、`031_data_csv_import_skipped_rows`、`032_data_csv_import_mapped_target` 和 `033_data_csv_import_pause`。升级时先停旧 Data 工作器，显式迁移并更新全部工作器后再接纳映射任务或开放暂停控制。历史任务的控制修订号从 0 起。单机网关通过工作台同源 API 提供这些路由，暂停操作需同步更新网关规则。
 
 当 `GET /data/capabilities` 返回 `mappedCSVImports: true` 时，任务接口支持已显式初始化写入的专用 MySQL 单主表。模型级创建权限仍由 `write-capabilities` 和实际请求校验。每个映射块先持久化意图摘要，再由来源事务一并提交记录、outbox 与块回执，最后提交平台进度。工作器重启后按原租户、来源身份、模型、提交人、任务、块号及修订号核对回执。
 

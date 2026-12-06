@@ -452,6 +452,9 @@ export class ApiClient {
   cancelCSVImport(id: string): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
+  setCSVImportPaused(id: string, paused: boolean, controlRevision: number): Promise<unknown> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/pause`, { method: 'PUT', body: { paused, controlRevision } })
+  }
   getCSVImportRepair(id: string): Promise<CSVImportRepair> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`)
   }

@@ -136,6 +136,7 @@ func main() {
                 ('POST', '/api/metadata/auth/login', '/metadata/auth/login'),
                 ('GET', '/api/data/csv-imports?schemaId=sample', '/data/csv-imports?schemaId=sample'),
                 ('GET', '/api/data/csv-imports/aa/failed-chunk', '/data/csv-imports/aa/failed-chunk'),
+                ('PUT', '/api/data/csv-imports/aa/pause', '/data/csv-imports/aa/pause'),
                 ('POST', '/api/ontoapp-ontology/metadata/auth/login', '/metadata/auth/login'),
                 ('GET', '/api/ontoapp-ontology/metadata/auth/session', '/metadata/auth/session'),
                 ('GET', '/api/ontoapp-ontology/metadata/auth/mention-accounts?prefix=review', '/metadata/auth/mention-accounts?prefix=review'),
@@ -233,6 +234,8 @@ func main() {
                 assert status == 200 and value['path'] == '/data/schemas/model/write-capabilities'
                 checks += 1
             for method, path in [('GET','/api/data/transactions'),('PUT','/api/data/transactions/status'),
+                                 ('GET','/api/data/csv-imports/aa/pause'),('POST','/api/data/csv-imports/aa/pause'),
+                                 ('PUT','/api/data/csv-imports/aa/pause/extra'),
                                  ('POST','/api/metadata/definitions/model/dependencies'),
                                  ('GET','/api/data/schemas/model/instances/record/lifecycle/runs/run/retry-notification'),
                                  ('GET','/api/data/schemas/model/instances/record/lifecycle/runs/run/retry-compute'),

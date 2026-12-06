@@ -120,7 +120,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			if schema || mappedSchema {
 				var pending bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_data_csv_imports
-					WHERE tenant_id=? AND schema_id=? AND (mapped_pending<>'' OR (status IN ('queued','failed') AND expires_at>UTC_TIMESTAMP(6))))`, tenant, id).Scan(&pending); err != nil {
+					WHERE tenant_id=? AND schema_id=? AND (mapped_pending<>'' OR (status IN ('queued','failed','paused','pausing') AND expires_at>UTC_TIMESTAMP(6))))`, tenant, id).Scan(&pending); err != nil {
 					return err
 				}
 				if pending {

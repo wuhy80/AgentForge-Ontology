@@ -14,6 +14,13 @@ type CSVImportCorrection struct {
 	SkipClientKeys []string               `json:"skipClientKeys,omitempty"`
 }
 
+// CSVImportPause changes only scheduling. Its revision is independent of
+// failed-chunk corrections and their source receipt keys.
+type CSVImportPause struct {
+	Paused          bool `json:"paused"`
+	ControlRevision int  `json:"controlRevision"`
+}
+
 type CSVImportSkippedRow struct {
 	Chunk     int    `json:"chunk"` // One-based original chunk number.
 	ClientKey string `json:"clientKey"`
@@ -21,14 +28,15 @@ type CSVImportSkippedRow struct {
 
 // CSVImportStatus is scoped to the submitting tenant and user.
 type CSVImportStatus struct {
-	ID          string                `json:"id"`
-	Status      string                `json:"status"`
-	Completed   int                   `json:"completedChunks"`
-	Total       int                   `json:"totalChunks"`
-	Revision    int                   `json:"revision"`
-	Error       *Error                `json:"error,omitempty"`
-	SkippedRows int                   `json:"skippedRows,omitempty"`
-	Skipped     []CSVImportSkippedRow `json:"skipped,omitempty"` // Omitted on list responses.
+	ID              string                `json:"id"`
+	Status          string                `json:"status"`
+	Completed       int                   `json:"completedChunks"`
+	Total           int                   `json:"totalChunks"`
+	Revision        int                   `json:"revision"`
+	ControlRevision int                   `json:"controlRevision"`
+	Error           *Error                `json:"error,omitempty"`
+	SkippedRows     int                   `json:"skippedRows,omitempty"`
+	Skipped         []CSVImportSkippedRow `json:"skipped,omitempty"` // Omitted on list responses.
 }
 
 type CSVImportSummary struct {

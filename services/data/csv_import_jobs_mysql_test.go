@@ -84,11 +84,40 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	outside := f.p
 	outside.Subject = c.NewID()
 	call(outside, "GET", path+"/"+id, "", nil, 404)
+	control := path + "/" + id + "/pause"
+	pause := c.CSVImportPause{Paused: true}
+	call(outside, "PUT", control, "", pause, 404)
+	call(f.p, "PUT", control, "", map[string]any{"controlRevision": 0}, 422)
+	call(f.p, "PUT", control, "", map[string]any{"paused": true}, 422)
 	process()
 	progress := call(f.p, "GET", path+"/"+id, "", nil, 200)
 	if progress.Completed != 1 || progress.Status != "queued" {
 		t.Fatalf("unexpected first progress: %+v", progress)
 	}
+	paused := call(f.p, "PUT", control, "", pause, 200)
+	if paused.Status != "paused" || paused.Completed != 1 || paused.ControlRevision != 1 || paused.Revision != 0 {
+		t.Fatalf("unexpected paused job: %+v", paused)
+	}
+	call(f.p, "PUT", control, "", pause, 200)
+	process()
+	if got := call(f.p, "GET", path+"/"+id, "", nil, 200); got.Status != "paused" || f.transactionCounts()[1] != 1 {
+		t.Fatal("worker advanced paused job")
+	}
+	resume := c.CSVImportPause{ControlRevision: paused.ControlRevision}
+	revoked.Store(true)
+	call(f.p, "PUT", control, "", resume, 403)
+	revoked.Store(false)
+	f.policy["instance.create"] = c.Decision{}
+	call(f.p, "PUT", control, "", resume, 403)
+	delete(f.policy, "instance.create")
+	old := f.second
+	old.ETag = "changed"
+	f.defs[input.SchemaID] = old
+	call(f.p, "PUT", control, "", resume, 409)
+	f.defs[input.SchemaID] = f.second
+	call(f.p, "PUT", control, "", resume, 200)
+	call(f.p, "PUT", control, "", resume, 200)
+	call(f.p, "PUT", control, "", pause, 409)
 	process()
 	failed := call(f.p, "GET", path+"/"+id, "", nil, 200)
 	if failed.Completed != 1 || failed.Status != "failed" || f.transactionCounts()[1] != 1 {
@@ -263,5 +292,30 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	expired := call(f.p, "GET", path+"/"+id, "", nil, 200)
 	if expired.Status != "expired" || expired.Revision != 0 || expired.SkippedRows != 0 || expired.Completed != 0 || f.transactionCounts()[1] != 6 {
 		t.Fatalf("expired correction changed task: %+v", expired)
+	}
+
+	cfg.SessionChecker = checker
+	api = NewHandler(cfg)
+	var pausedIDs []string
+	for range 4 {
+		jobID := c.NewID()
+		call(f.p, "POST", path, jobID, input, 202)
+		call(f.p, "PUT", path+"/"+jobID+"/pause", "", pause, 200)
+		pausedIDs = append(pausedIDs, jobID)
+	}
+	call(f.p, "POST", path, c.NewID(), input, 429)
+	jobPath := path + "/" + pausedIDs[0]
+	if _, err := f.engine.DB().Exec("UPDATE af_data_csv_imports SET expires_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, pausedIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	call(f.p, "PUT", jobPath+"/pause", "", resume, 409)
+	process()
+	if got := call(f.p, "GET", jobPath, "", nil, 200); got.Status != "expired" || got.Completed != 0 {
+		t.Fatalf("paused import did not expire: %+v", got)
+	}
+	for _, jobID := range pausedIDs[1:] {
+		if got := call(f.p, "DELETE", path+"/"+jobID, "", nil, 200); got.Status != "canceled" {
+			t.Fatal("paused import did not cancel")
+		}
 	}
 }

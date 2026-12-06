@@ -90,6 +90,7 @@ export interface CSVImportSummary {
   schemaId: string
   status: string
   completedChunks: number
+  controlRevision?: number
   totalChunks: number
   skippedRows?: number
   error?: { code: string; message: string; clientKey?: string }

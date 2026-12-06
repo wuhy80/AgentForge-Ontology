@@ -227,12 +227,12 @@ async function addCustomer(page: Page, left = false) {
 for (const width of [1440, 390]) test(`映射 CSV 在 ${width}px 上传并等待取消回执`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const state = await fixture(page, false, false, true)
-  let status = '', createAllowed = true
+  let status = '', createAllowed = true, controlRevision = 0
   const base = '**/api/data/csv-imports'
   await page.route('**/api/data/schemas/orders/write-capabilities', (route) => route.fulfill({ json: {
     schemaId: 'orders', operations: [{ name: 'create', allowed: createAllowed, writeFields: ['*'] }],
   } }))
-  const job = () => ({ id: 'import-job', schemaId: 'orders', status, completedChunks: 0, totalChunks: 1 })
+  const job = () => ({ id: 'import-job', schemaId: 'orders', status, completedChunks: 0, totalChunks: 1, controlRevision })
   await page.route(base + '?schemaId=orders', (route) => route.fulfill({ json: status ? [job()] : [] }))
   await page.route(base, (route) => {
     expect(route.request().method()).toBe('POST')
@@ -245,6 +245,14 @@ for (const width of [1440, 390]) test(`映射 CSV 在 ${width}px 上传并等待
   await page.route(base + '/import-job', (route) => {
     expect(route.request().method()).toBe('DELETE')
     status = 'canceling'
+    return route.fulfill({ json: job() })
+  })
+  await page.route(base + '/import-job/pause', (route) => {
+    const paused = status === 'queued'
+    expect(route.request().method()).toBe('PUT')
+    expect(route.request().postDataJSON()).toEqual({ paused, controlRevision })
+    controlRevision++
+    status = paused ? 'pausing' : 'queued'
     return route.fulfill({ json: job() })
   })
   await page.goto('/#query')
@@ -263,6 +271,17 @@ for (const width of [1440, 390]) test(`映射 CSV 在 ${width}px 上传并等待
     await start.focus()
     await expect(start).toBeFocused()
     await page.keyboard.press('Enter')
+    const pause = dialog.getByRole('button', { name: '暂停导入' })
+    await pause.focus()
+    await expect(pause).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(dialog.getByText(/暂停中，正在核对来源回执/)).toBeVisible()
+    status = 'paused'
+    await page.keyboard.press('Escape')
+    await open.click()
+    await expect(dialog.getByText(/已暂停.*0 \/ 1/)).toBeVisible()
+    await dialog.getByRole('button', { name: '继续导入' }).click()
+    await expect(pause).toBeVisible()
     await dialog.getByRole('button', { name: '取消任务' }).click()
     await dialog.getByRole('button', { name: '确认取消未提交块' }).click()
     await expect(dialog.getByText(/正在核对来源回执/)).toBeVisible()

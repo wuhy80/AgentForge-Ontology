@@ -84,4 +84,5 @@ FOREIGN KEY(id) REFERENCES af_data_outbox(id) ON DELETE CASCADE) ENGINE=InnoDB`}
 	{ID: "032_data_csv_import_mapped_target", SQL: `ALTER TABLE af_data_csv_imports
 		ADD COLUMN mapped_target JSON NULL,
 		ADD COLUMN mapped_pending CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''`},
+	{ID: "033_data_csv_import_pause", SQL: `ALTER TABLE af_data_csv_imports ADD COLUMN control_revision BIGINT NOT NULL DEFAULT 0`},
 }, SavedQueryMigrations...)

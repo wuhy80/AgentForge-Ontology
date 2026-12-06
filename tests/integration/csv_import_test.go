@@ -106,6 +106,11 @@ func verifyCSVImportSession(t *testing.T, ctx context.Context, cfg data.Config, 
 			ClientKey: key, Values: map[string]json.RawMessage{schema.Definition.Schema.Properties[0].ID: raw}}
 	}
 	good := post(admin, [][]c.TransactionOperation{{row("1", "first")}, {row("2", "second")}})
+	var paused c.CSVImportStatus
+	admin.request("PUT", path+"/"+good+"/pause", c.CSVImportPause{Paused: true}, nil, 200, &paused)
+	if paused.Status != "paused" || paused.ControlRevision != 1 {
+		t.Fatalf("unexpected pause: %+v", paused)
+	}
 	blocked := post(revoked, [][]c.TransactionOperation{{row("1", "revoked")}})
 	repaired := post(admin, [][]c.TransactionOperation{{row("keep", "third"), row("skip", "third")}})
 	revoked.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
@@ -132,7 +137,12 @@ func verifyCSVImportSession(t *testing.T, ctx context.Context, cfg data.Config, 
 		t.Fatalf("timed out waiting for CSV job %s", id)
 		return job
 	}
-	success, denied := wait(good, "succeeded"), wait(blocked, "failed")
+	denied := wait(blocked, "failed")
+	if held := wait(good, "paused"); held.Completed != 0 {
+		t.Fatalf("paused import advanced: %+v", held)
+	}
+	admin.request("PUT", path+"/"+good+"/pause", c.CSVImportPause{ControlRevision: paused.ControlRevision}, nil, 200, nil)
+	success := wait(good, "succeeded")
 	if success.Completed != 2 || denied.Completed != 0 || denied.Error == nil || denied.Error.Code != "import_session_changed" {
 		t.Fatalf("unexpected progress: %+v / %+v", success, denied)
 	}
