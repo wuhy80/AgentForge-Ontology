@@ -287,6 +287,19 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 				t.Fatalf("hidden right side changed root row or leaked: %+v", row)
 			}
 		}
+		left.Rows.Nodes = q.Rows.Nodes[:3]
+		left.Rows.Joins = append(left.Rows.Joins, q.Rows.Joins[1])
+		left.Rows.Joins[1].Type = "left"
+		left.Select = append(left.Select, "n2."+property.ID)
+		result = allRowPages(t, f, left)
+		if len(result) != 2 {
+			t.Fatalf("two LEFT hops must preserve visible roots: %+v", result)
+		}
+		for _, row := range result {
+			if string(row.Values[left.Select[2]]) != "null" || len(row.Entities) > 2 {
+				t.Fatalf("hidden or absent downstream object leaked: %+v", row)
+			}
+		}
 	})
 	t.Run("Action current record", func(t *testing.T) {
 		action := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindAction, Action: &c.Callable{

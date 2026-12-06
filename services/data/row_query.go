@@ -71,8 +71,8 @@ func validateRowQueryShape(q c.QuerySpec) error {
 		aliases[alias] = true
 	}
 	for i, join := range q.Rows.Joins {
-		if join.Type != "" && (join.Type != "left" || len(q.Rows.Joins) != 1) {
-			return problem(422, "unsupported_row_join", "LEFT Link 首批只支持单跳")
+		if join.Type != "" && join.Type != "left" {
+			return problem(422, "unsupported_row_join", "关联类型必须是 INNER 或 LEFT")
 		}
 		validFrom := false
 		for j := 0; j <= i; j++ {
@@ -86,7 +86,12 @@ func validateRowQueryShape(q c.QuerySpec) error {
 }
 
 func leftRowTarget(plan *rowQueryPlan, node string) bool {
-	return len(plan.edges) == 1 && plan.edges[0].join.Type == "left" && plan.edges[0].join.To == node
+	for _, edge := range plan.edges {
+		if edge.join.To == node {
+			return edge.join.Type == "left"
+		}
+	}
+	return false
 }
 
 func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec) (*rowQueryPlan, error) {
@@ -401,12 +406,18 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		return compiled, err
 	}
 	conditions, args := []string{"(" + user + ")"}, userArgs
-	var rightConditions []string
-	var rightArgs []any
+	type joinPredicate struct {
+		conditions []string
+		args       []any
+	}
+	right := make(map[string]*joinPredicate)
+	var joinArgs []any
 	for _, node := range plan.nodes {
 		nodeConditions, nodeArgs := &conditions, &args
 		if leftRowTarget(plan, node.node.ID) {
-			nodeConditions, nodeArgs = &rightConditions, &rightArgs
+			predicate := &joinPredicate{}
+			right[node.node.ID] = predicate
+			nodeConditions, nodeArgs = &predicate.conditions, &predicate.args
 		}
 		if node.table.tenantColumn != "" {
 			column := rowColumn(node, node.table.tenantColumn)
@@ -465,16 +476,17 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 				edgeTenant = column + "=" + mark
 			}
 			if edge.join.Type == "left" {
+				predicate := right[target.node.ID]
 				// Join only visible edges and targets before null-extending the root.
 				from += " LEFT JOIN (" + tableName + " AS " + quoteID(edgeAlias) +
 					" JOIN " + rowTableSQL(target) + " AS " + quoteID(target.node.ID) +
-					" ON " + toEdge + "=" + targetKey + " AND " + strings.Join(rightConditions, " AND ") +
+					" ON " + toEdge + "=" + targetKey + " AND " + strings.Join(predicate.conditions, " AND ") +
 					") ON " + fromEdge + "=" + originKey
 				if edgeTenant != "" {
 					from += " AND " + edgeTenant
-					rightArgs = append(rightArgs, p.TenantID)
+					predicate.args = append(predicate.args, p.TenantID)
 				}
-				args = append(rightArgs, args...)
+				joinArgs = append(joinArgs, predicate.args...)
 				continue
 			}
 			edgeIndex, targetIndex := "", ""
@@ -505,13 +517,15 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			reference, _ := rowKey(referenced)
 			join, on := " JOIN ", foreign+"="+reference
 			if edge.join.Type == "left" {
+				predicate := right[target.node.ID]
 				join = " LEFT JOIN "
-				on += " AND " + strings.Join(rightConditions, " AND ")
-				args = append(rightArgs, args...)
+				on += " AND " + strings.Join(predicate.conditions, " AND ")
+				joinArgs = append(joinArgs, predicate.args...)
 			}
 			from += join + rowTableSQL(target) + " AS " + target.table.quoted(target.node.ID) + " ON " + on
 		}
 	}
+	args = append(joinArgs, args...)
 	if q.Aggregate != nil {
 		fields, err := rowCountFields(q)
 		if err != nil {

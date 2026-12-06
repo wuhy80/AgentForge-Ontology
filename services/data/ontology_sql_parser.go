@@ -530,11 +530,6 @@ func parseOntologySQL(text string) (*ontologySQLStatement, []c.SQLDiagnostic) {
 			p.fail("budget_exceeded", "关系行查询最多支持 4 个 Link", join.Range)
 		}
 	}
-	for _, join := range s.Joins {
-		if join.Type == "left" && len(s.Joins) != 1 {
-			p.fail("unsupported_row_join", "LEFT Link 首批只支持单跳", join.Range)
-		}
-	}
 	if p.accept("WHERE") {
 		start := p.index
 		negated := p.accept("NOT")

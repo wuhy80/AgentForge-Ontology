@@ -181,8 +181,11 @@ func (b *ontologySQLBinder) rowField(field ontologySQLField) (c.Property, bool) 
 			}
 			bound := property
 			bound.ID, bound.Name = node.ID+"."+property.ID, node.Alias+"."+property.Name
-			if len(b.rowScope.Plan.Joins) == 1 && b.rowScope.Plan.Joins[0].Type == "left" && b.rowScope.Plan.Joins[0].To == node.ID {
-				bound.Required, bound.Nullable = false, true
+			for _, join := range b.rowScope.Plan.Joins {
+				if join.Type == "left" && join.To == node.ID {
+					bound.Required, bound.Nullable = false, true
+					break
+				}
 			}
 			selected = &bound
 		}

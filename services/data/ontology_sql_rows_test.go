@@ -158,8 +158,12 @@ WHERE "工单"."金额" >= :下限 ORDER BY "产线"."编号" ASC LIMIT 7;`
 	if _, diagnostics = parseOntologySQL(formatted); len(diagnostics) != 0 {
 		t.Fatal(diagnostics)
 	}
+	mixed := `SELECT "设备编码" FROM "设备" LEFT JOIN LINK "设备"."工单" AS "工单" JOIN LINK "工单"."产线" AS "产线";`
+	stmt, diagnostics = parseOntologySQL(mixed)
+	if len(diagnostics) != 0 || stmt == nil || len(stmt.Joins) != 2 || stmt.Joins[0].Type != "left" || stmt.Joins[1].Type == "left" {
+		t.Fatalf("mixed LEFT and INNER: %+v %v", stmt, diagnostics)
+	}
 	for _, invalid := range []string{
-		`SELECT "设备编码" FROM "设备" LEFT JOIN LINK "设备"."工单" AS "工单" JOIN LINK "工单"."产线" AS "产线";`,
 		`SELECT "设备编码" FROM "设备" JOIN LINK "设备" VIA "生产管理"."设备工单" DIRECTION BOTH AS "工单";`,
 		`SELECT "设备编码" FROM "设备" JOIN LINK "设备"."工单" AS "工单" ON TRUE;`,
 		`SELECT "设备编码" FROM "设备"` + strings.Repeat(` JOIN LINK "设备"."工单" AS "工单"`, 5),

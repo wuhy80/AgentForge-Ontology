@@ -135,11 +135,10 @@ export function VisualRelations(props: Props) {
     try {
       const added = appendVisualPath({ rows, editor }, candidate, proposal.context);
       if (left) {
-        if (added.rows.joins.length !== 1) throw new Error('左关联只支持单跳');
-        added.rows.joins[0].type = 'left';
+        for (const edge of added.rows.joins.slice(rows?.joins.length ?? 0)) edge.type = 'left';
       }
       const expected = compileRowQuery(added.rows, added.context, added.editor);
-      const draft = left ? queryToSQLDraft(expected, added.context.models[0], added.context) : undefined;
+      const draft = added.rows.joins.some((edge) => edge.type === 'left') ? queryToSQLDraft(expected, added.context.models[0], added.context) : undefined;
       const request = { text: draft?.text ?? candidate.text, parameters: draft?.parameters ?? proposal.parameters, defaultCategoryId: schema.definition.categoryId, requestId: crypto.randomUUID() };
       const analysis = await api.analyzeOntologySQL(request, pending.signal);
       await checkResponse(request, analysis);
@@ -159,7 +158,7 @@ export function VisualRelations(props: Props) {
 
   return <section className="visual-relations" aria-label="关联查询配置">
     <div className="query-section-heading"><div><Link2 size={18} /><h3>{rows ? `关联明细 · ${rows.joins.length} 条 Link` : '关联查询'}</h3></div>
-      <button type="button" className="button" disabled={(rows?.joins.length ?? 0) >= 4 || rows?.joins.some((join) => join.type === 'left')} onClick={() => setOpen((value) => !value)}><Plus size={14} />添加关联</button></div>
+      <button type="button" className="button" disabled={(rows?.joins.length ?? 0) >= 4} onClick={() => setOpen((value) => !value)}><Plus size={14} />添加关联</button></div>
     <p className="muted">{rows ? '每行是一组匹配对象；同一对象可能出现多行。字段和条件按模型角色区分，结果只读。' : '先选择返回字段，再沿现有 Link 关联其他模型；添加后按匹配关系逐行展示。'}</p>
     {rows && <><ol className="visual-role-list">{rows.nodes.map((node, index) => {
       const join = rows.joins[index - 1], link = context?.links.find((item) => item.id === join?.linkId);
@@ -183,7 +182,7 @@ export function VisualRelations(props: Props) {
         {!proposal.candidates.length && !proposal.message && <p>当前可用关系无法连接目标模型。</p>}
         {!proposal.truncated && proposal.candidates.map((candidate, index) => <article key={candidate.id}><strong>路径 {index + 1} · 从 {candidate.fromAlias} 接入</strong><ol>{candidate.steps.map((step, stepIndex) => <li key={stepIndex}>{step.fromAlias} → {step.category} / {step.name}（{step.direction === 'out' ? '正向' : '反向'}）→ {step.target.name} · 角色 {step.toAlias}</li>)}</ol>
           <button type="button" className="button" disabled={busy} onClick={() => void apply(candidate)}>采用关联路径 {index + 1}</button>
-          {props.leftAvailable && !rows && candidate.steps.length === 1 && <button type="button" className="button subtle" disabled={busy} onClick={() => void apply(candidate, true)}>保留无匹配的主对象 · 路径 {index + 1}</button>}
+          {props.leftAvailable && <button type="button" className="button subtle" disabled={busy} onClick={() => void apply(candidate, true)}>保留无匹配的主对象 · 路径 {index + 1}</button>}
         </article>)}
       </div>}
     </div>}
