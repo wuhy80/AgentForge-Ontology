@@ -86,6 +86,11 @@ func admitJobTx(ctx context.Context, tx *sql.Tx, record Record) (bool, error) {
 	return claimRecord(ctx, tx, record)
 }
 
+func awaitingFirstClaim(record Record) bool {
+	return record.Invocation.Attempt == 0 && record.Invocation.FirstClaimedAt == "" &&
+		(lifecycleJobGeneration(record) == 0 || record.Job.Lifecycle.NeverPreviouslyClaimed)
+}
+
 func (s *SQLStore) leaseJob(ctx context.Context) (Record, error) {
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -117,6 +122,9 @@ func (s *SQLStore) leaseJob(ctx context.Context) (Record, error) {
 		return Record{}, err
 	}
 	record.Invocation.Status = "running"
+	if awaitingFirstClaim(record) {
+		record.Invocation.FirstClaimedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	record.Invocation.Attempt++
 	record.Invocation.Error = nil
 	raw, err := json.Marshal(record)

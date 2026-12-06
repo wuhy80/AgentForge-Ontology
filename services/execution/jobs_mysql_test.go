@@ -136,6 +136,52 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		return w
 	}
 	const collection = "/execution/invocations"
+	t.Run("LifecycleRetryKeepsFirstClaim", func(t *testing.T) {
+		now := time.Now().UTC()
+		original := now.Add(-time.Minute).Format(time.RFC3339Nano)
+		for _, tc := range []struct {
+			name       string
+			generation int
+			attempt    int
+			first      string
+			expectNew  bool
+		}{
+			{name: "previously claimed", attempt: 1, first: original},
+			{name: "canceled before first lease", expectNew: true},
+			{name: "legacy claimed", attempt: 1},
+			{name: "legacy retry with unknown history", generation: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				created := now.Add(-2 * time.Minute).Format(jobTimeLayout)
+				record := Record{TenantID: tenant, SubjectID: "user", RequestKey: c.NewID(), DeadlineAt: now,
+					Job:        &jobAdmission{Lifecycle: &lifecycleJob{Retry: tc.generation}},
+					Invocation: c.Invocation{ID: c.NewID(), Status: "canceled", CreatedAt: created, FirstClaimedAt: tc.first, Attempt: tc.attempt}}
+				if inserted, err := claimRecord(ctx, store.DB, record); err != nil || !inserted {
+					t.Fatalf("create previous generation: inserted=%v err=%v", inserted, err)
+				}
+				record.Job.Lifecycle.Retry++
+				record.Invocation = c.Invocation{ID: record.Invocation.ID, Status: "queued"}
+				if err := store.retryLifecycleJob(ctx, record); err != nil {
+					t.Fatal(err)
+				}
+				job, err := store.leaseJob(ctx)
+				if err != nil || job.Invocation.ID != record.Invocation.ID || job.Invocation.CreatedAt != created {
+					t.Fatalf("lease retried generation: %v", err)
+				}
+				first := job.Invocation.FirstClaimedAt
+				if tc.expectNew {
+					if stamp, err := time.Parse(time.RFC3339Nano, first); err != nil || stamp.Before(now) {
+						t.Fatal("missing first claim after pre-lease cancellation")
+					}
+				} else if first != tc.first {
+					t.Fatal("retry replaced the original first claim")
+				}
+				if _, err := store.cancelJob(ctx, tenant, "user", job.Invocation.ID); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	})
 	t.Run("ScheduleLifecycleAdmission", func(t *testing.T) {
 		config := cfg
 		reader := scheduleAdmissionReader{MetadataReader: f.meta, entered: make(chan bool, 1), resume: make(chan struct{})}
@@ -322,7 +368,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 	})
 	job := invocation(t, call("POST", collection, "same-job", body, tenant), 202)
 	path := collection + "/" + job.ID
-	if job.Status != "queued" || invocation(t, call("POST", collection, "same-job", body, tenant), 202).ID != job.ID {
+	if job.Status != "queued" || job.FirstClaimedAt != "" || invocation(t, call("POST", collection, "same-job", body, tenant), 202).ID != job.ID {
 		t.Fatal("idempotent task admission did not return the same queued task")
 	}
 	if w := call("POST", collection, "same-job", validBody, tenant); w.Code != 409 {
@@ -349,6 +395,10 @@ func TestMySQLJobLifecycle(t *testing.T) {
 	workers.Wait()
 	if len(winners) != 1 || winners[0].Invocation.ID != job.ID || winners[0].Invocation.Attempt != 1 {
 		t.Fatalf("unexpected lease winners: %d", len(winners))
+	}
+	firstClaimedAt := winners[0].Invocation.FirstClaimedAt
+	if _, err := time.Parse(time.RFC3339Nano, firstClaimedAt); err != nil {
+		t.Fatalf("invalid first claim timestamp: %v", err)
 	}
 	if _, err := store.cancelJob(ctx, tenant+"-other", "user", job.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("cross-tenant cancel: %v", err)
@@ -380,7 +430,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		response := call("GET", path, "", "", tenant)
 		if response.Code == 200 {
 			state := invocation(t, response, 200)
-			if state.Status != "succeeded" || state.Attempt != 2 || string(state.Output["fn-out"]) != `"9007199254740993.10"` {
+			if state.Status != "succeeded" || state.Attempt != 2 || state.FirstClaimedAt != firstClaimedAt || string(state.Output["fn-out"]) != `"9007199254740993.10"` {
 				t.Fatalf("unexpected recovered task: %+v", state)
 			}
 			break

@@ -24,7 +24,7 @@
 | `GET /execution/capabilities` | 已登录用户读取运行器实际可用状态；`actionInlineSource=true`表示支持Action直接源码 |
 | `POST /execution/invocations` | 默认同步。纯计算可显式提交 `async:true`，必须带 `Idempotency-Key` |
 | `GET /execution/invocations` | 分页查看本人后台任务摘要 |
-| `GET /execution/invocations/{id}` | 当前发起用户按 ID 核对状态与读取结果 |
+| `GET /execution/invocations/{id}` | 当前发起用户按 ID 核对状态与读取结果。持久任务的可选 `firstClaimedAt` 为首次取得租约的 UTC 时间，重试保留原值 |
 | `DELETE /execution/invocations/{id}` | 当前发起用户取消排队或运行中的持久任务 |
 | `POST /execution/schedules` | 浏览器会话登记当前态纯计算规则，支持原会话内按请求标识重放。可用计时方式见能力响应 `scheduleModes`，参数与响应见[公开类型](../../contracts/schedules.go) |
 | `GET /execution/schedules` | 当前用户查看本人规则摘要 |

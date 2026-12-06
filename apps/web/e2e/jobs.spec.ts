@@ -205,6 +205,52 @@ test('任务自动刷新在页面隐藏时暂停', async ({ page }) => {
   await expect(item).toContainText('成功')
 })
 
+for (const width of [1440, 390]) test(`任务详情在 ${width}px 按已记录的时间展示领取过程`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const createdAt = '2026-12-06T02:03:04.000000000Z'
+  const firstClaimedAt = '2026-12-06T02:03:06.123456789Z'
+  const finishedAt = '2026-12-06T02:03:08.000000000Z'
+  const jobs = [
+    { id: 'waiting', definitionName: '等待处理', status: 'queued', attempt: 0, createdAt },
+    { id: 'done', definitionName: '已领取两次', status: 'succeeded', attempt: 2, createdAt, firstClaimedAt, finishedAt },
+    { id: 'legacy', definitionName: '历史结果', status: 'succeeded', attempt: 1, createdAt, finishedAt },
+  ]
+  await page.route('**/api/execution/invocations', route => route.fulfill({ json: { data: jobs.map(job => ({
+    id: job.id, definitionName: job.definitionName, kind: 'function', status: job.status, attempt: job.attempt, createdAt, finishedAt: job.finishedAt,
+  })) } }))
+  await page.route('**/api/execution/invocations/*', route => {
+    const job = jobs.find(job => route.request().url().endsWith('/' + job.id))!
+    return route.fulfill({ status: job.status === 'queued' ? 202 : 200, json: job })
+  })
+  await page.goto('/#jobs')
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    for (const job of jobs) {
+      const row = page.getByRole('listitem').filter({ hasText: job.definitionName })
+      const open = row.getByRole('button', { name: '查看详情' })
+      await open.focus()
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog', { name: job.definitionName })
+      await expect(dialog).toBeFocused()
+      const times = dialog.locator('time')
+      const expected = [job.createdAt, job.firstClaimedAt, job.finishedAt].filter(Boolean)
+      await expect(times).toHaveCount(expected.length)
+      expect(await times.evaluateAll(nodes => nodes.map(node => node.getAttribute('datetime')))).toEqual(expected)
+      await expect(dialog.getByText('首次领取', { exact: false })).toHaveCount(job.firstClaimedAt ? 1 : 0)
+      await expect(dialog.getByText('结束时间', { exact: false })).toHaveCount(job.finishedAt ? 1 : 0)
+      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      await page.keyboard.press('Tab')
+      await expect(dialog.getByRole('button', { name: '关闭对话框' })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+  }
+  expect(fixture.errors).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
 for (const width of [1440, 390]) test(`任务列表在 ${width}px 下可分页、查看并取消`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)

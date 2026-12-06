@@ -19,6 +19,9 @@ type lifecycleJob struct {
 	SchemaID       string            `json:"schemaId"`
 	StageID        string            `json:"stageId"`
 	Retry          int               `json:"retry,omitempty"`
+	// A new generation resets Attempt. Preserve whether earlier generations
+	// were all canceled before any worker obtained a lease.
+	NeverPreviouslyClaimed bool `json:"neverPreviouslyClaimed,omitempty"`
 }
 
 func (h *handler) lifecycleCompute(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +130,6 @@ func (h *handler) admitLifecycleCompute(ctx context.Context, tenant string, deli
 		if !ok {
 			return Record{}, problem(503, "async_unavailable", "持久任务尚未配置")
 		}
-		record.Invocation.CreatedAt = previous.Invocation.CreatedAt
 		if err := store.retryLifecycleJob(ctx, record); err != nil {
 			return Record{}, err
 		}
@@ -221,6 +223,9 @@ func (s *SQLStore) retryLifecycleJob(ctx context.Context, record Record) error {
 	if pending >= 32 {
 		return problem(429, "job_queue_full", "当前租户待处理任务已满，请稍后重试")
 	}
+	record.Invocation.CreatedAt = previous.Invocation.CreatedAt
+	record.Invocation.FirstClaimedAt = previous.Invocation.FirstClaimedAt
+	record.Job.Lifecycle.NeverPreviouslyClaimed = awaitingFirstClaim(previous)
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err

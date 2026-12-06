@@ -319,6 +319,7 @@ export interface Invocation {
   output?: Values
   error?: { code: string; message: string }
   createdAt: string
+  firstClaimedAt?: string
   finishedAt?: string
   codeDigest: string
   mode?: 'current' | 'draft'

@@ -96,6 +96,25 @@ func executionInternal(service string, action func(http.ResponseWriter, *http.Re
 	})
 }
 
+func executionLengthFunction() c.Definition {
+	return c.Definition{Kind: c.KindFunction, Name: "计算字符数", Function: &c.Callable{
+		Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}}, SideEffects: "none",
+		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    print('private diagnostic must not escape')\n    return {'字符数': str(len(inputs['正文']))}\n"},
+	}}
+}
+
+func publishExecutionDefinition(admin *executionHTTP, metaURL, category, group string, def c.Definition) c.CurrentDefinition {
+	admin.t.Helper()
+	def.CategoryID, def.GroupID = category, group
+	var draft, current c.CurrentDefinition
+	path := metaURL + "/metadata/definitions"
+	headers := admin.request("POST", path, def, nil, 201, &draft)
+	path += "/" + draft.Definition.ID
+	admin.request("POST", path+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
+	admin.request("GET", path, nil, nil, 200, &current)
+	return current
+}
+
 // Uses the real account store, current OPA policy, public cookie/CSRF routes,
 // three independent MySQL databases and actual restricted language containers.
 func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
@@ -104,7 +123,11 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	if mdsn == "" || ddsn == "" || edsn == "" || opaURL == "" || os.Getenv("EXECUTION_TEST_DOCKER") != "1" {
 		t.Skip("set three ONTOLOGY_TEST_*_DSN values, ONTOLOGY_TEST_OPA_URL and EXECUTION_TEST_DOCKER=1 for real callable/session/OPA integration")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	suiteTimeout := 5 * time.Minute
+	if os.Getenv("ONTOLOGY_TEST_WORKER_MULTI_TENANT") == "1" {
+		suiteTimeout += multiTenantOfferDuration
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), suiteTimeout)
 	defer cancel()
 	open := func(dsn string) *storage.Engine {
 		e, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 6, MaxIdle: 2})
@@ -257,18 +280,9 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	admin.request("POST", metaServer.URL+"/metadata/categories", map[string]string{"name": "Python执行验收"}, nil, 201, &category)
 	admin.request("POST", metaServer.URL+"/metadata/groups", map[string]string{"name": "计算", "categoryId": category.ID}, nil, 201, &group)
 	publish := func(def c.Definition) c.CurrentDefinition {
-		def.CategoryID, def.GroupID = category.ID, group.ID
-		var draft c.CurrentDefinition
-		headers := admin.request("POST", metaServer.URL+"/metadata/definitions", def, nil, 201, &draft)
-		admin.request("POST", metaServer.URL+"/metadata/definitions/"+draft.Definition.ID+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
-		var current c.CurrentDefinition
-		admin.request("GET", metaServer.URL+"/metadata/definitions/"+draft.Definition.ID, nil, nil, 200, &current)
-		return current
+		return publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, def)
 	}
-	fn := publish(c.Definition{Kind: c.KindFunction, Name: "计算字符数", Function: &c.Callable{
-		Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}}, SideEffects: "none",
-		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    print('private diagnostic must not escape')\n    return {'字符数': str(len(inputs['正文']))}\n"},
-	}})
+	fn := publish(executionLengthFunction())
 	action := publish(c.Definition{Kind: c.KindAction, Name: "统计笔记", Action: &c.Callable{FunctionID: fn.Definition.ID, SideEffects: "none", Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}}}})
 	inline := publish(c.Definition{Kind: c.KindAction, Name: "独立源码统计笔记", Action: &c.Callable{
 		Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}}, SideEffects: "none",
@@ -541,7 +555,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		second, _ := login(tenant, "admin")
 		second.t = t
-		verifyExecutionProcesses(t, binary, admin, second, metaServer, dataServer, fn.Definition)
+		verifyExecutionProcesses(t, binary, admin, second, other, metaServer, dataServer, fn.Definition)
 	})
 	key := c.NewID()
 	var result c.Invocation

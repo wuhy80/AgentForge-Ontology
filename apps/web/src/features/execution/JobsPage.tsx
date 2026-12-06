@@ -137,6 +137,9 @@ export function JobsPage({ api }: { api: ApiClient }) {
     <SchedulesSection api={api} />
     {selected && <Dialog title={selected.definitionName} description={labels[selected.status]} onClose={() => setSelected(undefined)}>
       <p>尝试 {selected.attempt ?? 0} 次</p>
+      <p>提交时间 <time dateTime={selected.createdAt}>{new Date(selected.createdAt).toLocaleString()}</time></p>
+      {selected.firstClaimedAt && <p>首次领取 <time dateTime={selected.firstClaimedAt}>{new Date(selected.firstClaimedAt).toLocaleString()}</time></p>}
+      {selected.finishedAt && <p>结束时间 <time dateTime={selected.finishedAt}>{new Date(selected.finishedAt).toLocaleString()}</time></p>}
       {selected.error && <p role="status">{selected.status === 'queued' ? '等待重试。' : ''}{selected.error.message}</p>}
       {selected.status === 'succeeded' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(selected.output ?? {}, null, 2)}</pre>}
       {['queued', 'running', 'committing'].includes(selected.status) && <button type="button" className="button" onClick={() => load(selected.id)}>核对状态</button>}

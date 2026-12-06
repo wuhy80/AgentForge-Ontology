@@ -83,6 +83,7 @@ type Invocation struct {
 	Output         map[string]json.RawMessage `json:"output,omitempty"`
 	Error          *Error                     `json:"error,omitempty"`
 	CreatedAt      string                     `json:"createdAt"`
+	FirstClaimedAt string                     `json:"firstClaimedAt,omitempty"`
 	FinishedAt     string                     `json:"finishedAt,omitempty"`
 	CodeDigest     string                     `json:"codeDigest"`
 	Mode           InvocationMode             `json:"mode"`
