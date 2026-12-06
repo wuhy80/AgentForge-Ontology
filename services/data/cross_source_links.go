@@ -33,16 +33,33 @@ func crossSourceTenantPredicate(table *mappedTable, tenant string) sqlPredicate 
 	if table.tenantColumn == "" {
 		return sqlPredicate{SQL: "1=1"}
 	}
-	return sqlPredicate{SQL: sourceExactStringColumn(table, table.tenantColumn) + "=" + sourceExactStringParameter(table), Args: []any{tenant}}
+	// Let the source use its composite index, then exclude collation-equivalent
+	// tenants with the exact comparison used by all mapped reads.
+	column := table.quoted(table.tenantColumn)
+	return sqlPredicate{SQL: column + "=? AND " + sourceExactStringColumn(table, table.tenantColumn) + "=" + sourceExactStringParameter(table), Args: []any{tenant, tenant}}
 }
 
 func crossSourceKeyPredicate(table *mappedTable, keys []any) sqlPredicate {
 	if len(keys) == 0 {
 		return sqlPredicate{SQL: "1=0"}
 	}
-	column, mark := mappedKeySQL(table)
+	column := table.quoted(table.keyColumn)
+	mark := crossSourceKeyParameter(table.source.Driver, mappedKeyProperty(table).DataType)
 	marks := strings.TrimSuffix(strings.Repeat(mark+",", len(keys)), ",")
 	return sqlPredicate{SQL: column + " IN (" + marks + ")", Args: keys}
+}
+
+func crossSourceKeyParameter(driver, kind string) string {
+	if driver == "postgresql" {
+		if kind == "uuid" {
+			return "CAST(? AS uuid)"
+		}
+		return "CAST(? AS bigint)"
+	}
+	if kind == "uuid" {
+		return "BINARY ?"
+	}
+	return "?"
 }
 
 func (h *handler) recheckCrossSourceLink(ctx context.Context, tenant string, plan *linkPlan) error {
@@ -78,10 +95,7 @@ func crossSourceLinkPredicate(ctx context.Context, tenant string, plan *linkPlan
 	if via.Direction == "in" {
 		from, to = to, from
 	}
-	mark := "?"
-	if mappedKeyProperty(origin).DataType == "uuid" && edge.source.Driver == "mysql" {
-		mark = "BINARY ?"
-	}
+	mark := crossSourceKeyParameter(edge.source.Driver, mappedKeyProperty(origin).DataType)
 	scope := crossSourceTenantPredicate(edge, tenant)
 	args := append(scope.Args, anchor)
 	statement := "SELECT " + edge.quoted(to) + " FROM " + edge.qualified() + " WHERE " + scope.SQL + " AND " + edge.quoted(from) + "=" + mark +

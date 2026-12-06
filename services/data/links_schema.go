@@ -238,7 +238,7 @@ func linkLookupIndex(table *mappedTable, endpoint string) bool {
 		if len(columns) > 0 && table.tenantColumn != "" && columns[0] == table.tenantColumn {
 			columns = columns[1:]
 		}
-		if index.Predicate == "" && len(columns) > 0 && columns[0] == endpoint {
+		if !index.LookupDisabled && index.Predicate == "" && len(columns) > 0 && columns[0] == endpoint {
 			return true
 		}
 	}

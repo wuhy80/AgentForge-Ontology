@@ -344,9 +344,9 @@ func sourceLogicalType(driver, native, complete string, maxLength int64) string 
 }
 
 func readSourceIndexes(ctx context.Context, db *sql.DB, source c.DataSource, out *c.SourceTable) error {
-	query := `SELECT INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COALESCE(COLUMN_NAME,''),'' FROM information_schema.statistics WHERE table_schema=? AND table_name=? ORDER BY INDEX_NAME,SEQ_IN_INDEX LIMIT 1025`
+	query := `SELECT INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COALESCE(COLUMN_NAME,''),'',IS_VISIBLE='NO' FROM information_schema.statistics WHERE table_schema=? AND table_name=? ORDER BY INDEX_NAME,SEQ_IN_INDEX LIMIT 1025`
 	if source.Driver == "postgresql" {
-		query = `SELECT idx.relname,NOT (ix.indisunique AND ix.indisvalid AND ix.indisready),k.ordinality,COALESCE(a.attname,''),COALESCE(pg_catalog.pg_get_expr(ix.indpred,ix.indrelid),'') FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace JOIN pg_catalog.pg_index ix ON ix.indrelid=t.oid JOIN pg_catalog.pg_class idx ON idx.oid=ix.indexrelid JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY k(attnum,ordinality) ON k.ordinality<=ix.indnkeyatts LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum WHERE n.nspname=$1 AND t.relname=$2 ORDER BY idx.relname,k.ordinality LIMIT 1025`
+		query = `SELECT idx.relname,NOT (ix.indisunique AND ix.indisvalid AND ix.indisready),k.ordinality,COALESCE(a.attname,''),COALESCE(pg_catalog.pg_get_expr(ix.indpred,ix.indrelid),''),NOT (ix.indisvalid AND ix.indisready AND ix.indislive) FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace JOIN pg_catalog.pg_index ix ON ix.indrelid=t.oid JOIN pg_catalog.pg_class idx ON idx.oid=ix.indexrelid JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY k(attnum,ordinality) ON k.ordinality<=ix.indnkeyatts LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum WHERE n.nspname=$1 AND t.relname=$2 ORDER BY idx.relname,k.ordinality LIMIT 1025`
 	}
 	rows, err := db.QueryContext(ctx, query, out.Namespace, out.Name)
 	if err != nil {
@@ -357,9 +357,9 @@ func readSourceIndexes(ctx context.Context, db *sql.DB, source c.DataSource, out
 	count := 0
 	for rows.Next() {
 		var name, column, predicate string
-		var nonUnique bool
+		var nonUnique, lookupDisabled bool
 		var position int
-		if err = rows.Scan(&name, &nonUnique, &position, &column, &predicate); err != nil {
+		if err = rows.Scan(&name, &nonUnique, &position, &column, &predicate, &lookupDisabled); err != nil {
 			return problem(422, "source_catalog_failed", "源表索引目录格式无法识别")
 		}
 		count++
@@ -367,7 +367,7 @@ func readSourceIndexes(ctx context.Context, db *sql.DB, source c.DataSource, out
 			return problem(422, "budget_exceeded", "源表索引列超过1024项发现预算")
 		}
 		if indexes[name] == nil {
-			indexes[name] = &c.SourceIndex{Name: name, Unique: !nonUnique, Primary: source.Driver == "mysql" && name == "PRIMARY", Columns: []string{}, Predicate: predicate}
+			indexes[name] = &c.SourceIndex{Name: name, Unique: !nonUnique, Primary: source.Driver == "mysql" && name == "PRIMARY", Columns: []string{}, Predicate: predicate, LookupDisabled: lookupDisabled}
 		}
 		indexes[name].Columns = append(indexes[name].Columns, column)
 	}

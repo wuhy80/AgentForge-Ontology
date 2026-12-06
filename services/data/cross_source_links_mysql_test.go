@@ -61,10 +61,15 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 		root = "abcdef12-0000-4000-8000-000000000001"
 	}
 	if rightKind == "uuid" {
-		firstID, secondID, missing = "abcdef12-0000-4000-8000-000000000002", "abcdef12-0000-4000-8000-000000000003", c.NewID()
+		firstID, secondID, missing = "abcdef12-0000-4000-8000-000000000002", "abcdef12-0000-4000-8000-000000000003", "abcdef12-0000-4000-8000-000000000099"
 	}
 	f.exec(0, "INSERT INTO "+f.qualified(0, left)+" VALUES (?,?,'root')", f.tenant, root)
 	f.exec(1, "INSERT INTO "+f.qualified(1, right)+" VALUES (?,?,'first'),(?,?,'second')", f.tenant, firstID, f.tenant, secondID)
+	if rightKind == "uuid" && f.sources[1].Driver == "mysql" {
+		// Default case-insensitive collation must not turn this dangling edge
+		// into a match for a different byte representation of the identity.
+		f.exec(1, "INSERT INTO "+f.qualified(1, right)+" VALUES (?,?,'other case')", f.tenant, strings.ToUpper(missing))
+	}
 	f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES (?,?,?),(?,?,?),(?,?,?)", f.tenant, root, firstID, f.tenant, root, secondID, f.tenant, root, missing)
 	models := make([]c.Definition, 2)
 	for i, table := range []string{left, right} {
@@ -87,6 +92,38 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 	if noIndex.Code != 422 || !strings.Contains(noIndex.Body.String(), "link_lookup_index_required") {
 		t.Fatalf("missing reverse index: %d %s", noIndex.Code, noIndex.Body)
 	}
+	if edgeDriver == "mysql" {
+		f.exec(edgeOwner, "CREATE INDEX inactive_"+suffix+" ON "+edgeTable+"(tenant,r) INVISIBLE")
+	} else {
+		// A failed concurrent build leaves an invalid index in the PostgreSQL catalog.
+		temporaryRoot := "-5"
+		if leftKind == "uuid" {
+			temporaryRoot = c.NewID()
+		}
+		f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES (?,?,?)", f.tenant, temporaryRoot, firstID)
+		if _, err := f.dbs[edgeOwner].ExecContext(f.ctx, "CREATE UNIQUE INDEX CONCURRENTLY inactive_"+suffix+" ON "+edgeTable+"(tenant,r)"); err == nil {
+			t.Fatal("expected a duplicate to prevent the unique index build")
+		}
+		f.exec(edgeOwner, "DELETE FROM "+edgeTable+" WHERE tenant=? AND l=?", f.tenant, temporaryRoot)
+	}
+	namespace, _ := sourceNamespace(f.sources[edgeOwner], "")
+	catalog, err := readSourceTable(f.ctx, f.dbs[edgeOwner], f.sources[edgeOwner], namespace, edges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	for _, idx := range catalog.Indexes {
+		if idx.Name == "inactive_"+suffix {
+			disabled = idx.LookupDisabled
+		}
+	}
+	if !disabled {
+		t.Fatal("unavailable reverse index missing from the catalog or advertised as usable")
+	}
+	unavailable := f.request("POST", "/internal/publications/preview", c.PrepareRequest{Definition: link}, true)
+	if unavailable.Code != 422 || !strings.Contains(unavailable.Body.String(), "link_lookup_index_required") {
+		t.Fatalf("unavailable reverse index: %d %s", unavailable.Code, unavailable.Body)
+	}
 	f.exec(edgeOwner, "CREATE INDEX reverse_"+suffix+" ON "+edgeTable+"(tenant,r,l)")
 	preview := f.request("POST", "/internal/publications/preview", c.PrepareRequest{Definition: link}, true)
 	if preview.Code != 200 || strings.Contains(preview.Body.String(), "CREATE TABLE") {
@@ -95,6 +132,21 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 	publishRowDefinition(t, f, link)
 	q := c.QuerySpec{From: c.Source{SchemaID: models[1].ID}, Via: &c.LinkTraversal{LinkID: link.ID, Direction: "out", InstanceID: root},
 		Select: []string{models[1].Schema.Properties[0].ID}, Page: c.Page{Limit: 1}}
+	if edgeDriver == "mysql" {
+		f.exec(edgeOwner, "ALTER TABLE "+edgeTable+" ALTER INDEX reverse_"+suffix+" INVISIBLE")
+	} else {
+		f.exec(edgeOwner, "DROP INDEX "+f.qualified(edgeOwner, "reverse_"+suffix))
+	}
+	drift := f.request("POST", "/data/query", q, false)
+	if drift.Code != 422 || !strings.Contains(drift.Body.String(), "link_lookup_index_required") {
+		t.Fatalf("runtime reverse index drift: %d %s", drift.Code, drift.Body)
+	}
+	if edgeDriver == "mysql" {
+		f.exec(edgeOwner, "ALTER TABLE "+edgeTable+" ALTER INDEX reverse_"+suffix+" VISIBLE")
+	} else {
+		f.exec(edgeOwner, "DROP INDEX "+f.qualified(edgeOwner, "inactive_"+suffix))
+		f.exec(edgeOwner, "CREATE INDEX reverse_"+suffix+" ON "+edgeTable+"(tenant,r,l)")
+	}
 	first := f.query(q, 200)
 	if len(first.Data) != 1 || first.Data[0].ID != firstID || first.NextCursor == "" {
 		t.Fatalf("first page: %+v", first)
@@ -105,6 +157,9 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 		t.Fatalf("second page: %+v", second)
 	}
 	f.exec(edgeOwner, "DELETE FROM "+edgeTable+" WHERE tenant=? AND r=?", f.tenant, missing)
+	if rightKind == "uuid" && f.sources[1].Driver == "mysql" {
+		f.exec(1, "DELETE FROM "+f.qualified(1, right)+" WHERE tenant=? AND id=?", f.tenant, strings.ToUpper(missing))
+	}
 	f.query(q, 422)
 	q.Page.Cursor = ""
 	if edgeDriver == "mysql" && rightKind == "uuid" {

@@ -91,11 +91,12 @@ type SourceOverview struct {
 }
 
 type SourceIndex struct {
-	Name      string   `json:"name"`
-	Unique    bool     `json:"unique"`
-	Primary   bool     `json:"primary"`
-	Columns   []string `json:"columns"`
-	Predicate string   `json:"predicate,omitempty"`
+	Name           string   `json:"name"`
+	Unique         bool     `json:"unique"`
+	Primary        bool     `json:"primary"`
+	Columns        []string `json:"columns"`
+	Predicate      string   `json:"predicate,omitempty"`
+	LookupDisabled bool     `json:"lookupDisabled,omitempty"`
 }
 
 type SourceTable struct {
