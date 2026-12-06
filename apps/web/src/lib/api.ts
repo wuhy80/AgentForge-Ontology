@@ -206,6 +206,9 @@ export class ApiClient {
   publishPolicy(etag: string): Promise<PolicyRecord> {
     return this.request('/api/metadata/admin/policy/publish', { method: 'POST', etag })
   }
+  discardPolicyDraft(etag: string): Promise<PolicyRecord> {
+    return this.request('/api/metadata/admin/policy/draft', { method: 'DELETE', etag })
+  }
   simulatePolicy(input: SimulationRequest, signal?: AbortSignal): Promise<SimulationResult> {
     return this.request('/api/metadata/admin/simulate', { method: 'POST', body: input, signal })
   }

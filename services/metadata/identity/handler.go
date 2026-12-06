@@ -43,6 +43,7 @@ func (s *Store) NewHandler() http.Handler {
 	mux.HandleFunc("PUT /metadata/admin/user-groups/{id}", wrap(s.updateUserGroup))
 	mux.HandleFunc("GET /metadata/admin/policy", wrap(s.getPolicy))
 	mux.HandleFunc("PUT /metadata/admin/policy", wrap(s.savePolicy))
+	mux.HandleFunc("DELETE /metadata/admin/policy/draft", wrap(s.discardPolicyDraft))
 	mux.HandleFunc("POST /metadata/admin/policy/publish", wrap(s.publishPolicy))
 	mux.HandleFunc("POST /metadata/admin/simulate", wrap(s.simulate))
 	mux.HandleFunc("GET /metadata/admin/audit", wrap(s.listAudit))

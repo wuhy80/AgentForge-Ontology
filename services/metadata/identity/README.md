@@ -1,5 +1,7 @@
 # 本地身份与权限管理
 
+管理员可通过 `DELETE /metadata/admin/policy/draft` 放弃已保存的策略草稿。编辑凭证、返回值及审计见[放弃租户权限策略草稿](../../../docs/权限/权限设计.md#放弃租户权限策略草稿)。
+
 本包拥有租户账号、身份用户组、角色绑定、会话、当前权限策略/草稿及审计。使用 `identity.NewStore(db, opa, origin)`，将 `store.NewHandler()` 接入公开 `/metadata/auth/`、`/metadata/admin/`；所有管理接口自行检查当前 cookie 会话与管理员标记。`identity.Migrations` 须追加到 Metadata 迁移列表并显式执行，普通请求不建表。013/014 迁移新增身份用户组及成员关联表，原有迁移保持不变。
 
 公网登录保护新增显式迁移 `021_identity_login_budget_key`、`022_identity_login_budget_key_seed`、`023_identity_login_budgets`，分别保存共享随机密钥、初始化密钥和建立固定桶表。未迁移、密钥缺失或共享存储不可用时登录返回受控 503，不回退到各进程独立计数。多个副本必须连接同一 Metadata 主库，不能在只读副本或延迟读库执行此保护。

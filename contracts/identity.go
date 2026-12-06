@@ -91,10 +91,11 @@ type PermissionPolicy struct {
 }
 
 type PolicyRecord struct {
-	Current PermissionPolicy  `json:"current"`
-	Draft   *PermissionPolicy `json:"draft,omitempty"`
-	ETag    string            `json:"etag"`
-	State   string            `json:"state"`
+	Current         PermissionPolicy  `json:"current"`
+	Draft           *PermissionPolicy `json:"draft,omitempty"`
+	ETag            string            `json:"etag"`
+	State           string            `json:"state"`
+	CanDiscardDraft bool              `json:"canDiscardDraft,omitempty"`
 }
 
 type AuditRecord struct {

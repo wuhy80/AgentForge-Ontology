@@ -16,7 +16,9 @@ import (
 )
 
 func policyRecord(ctx context.Context, tx *sql.Tx, tenant string) (contracts.PolicyRecord, error) {
-	return scanPolicy(tx.QueryRowContext(ctx, "SELECT "+policyColumns+" FROM af_identity_tenants WHERE tenant_id=?", tenant))
+	record, err := scanPolicy(tx.QueryRowContext(ctx, "SELECT "+policyColumns+" FROM af_identity_tenants WHERE tenant_id=?", tenant))
+	record.CanDiscardDraft = record.Draft != nil
+	return record, err
 }
 
 // HasCallablePolicyReference shares the lifecycle transaction so a policy save
@@ -128,6 +130,41 @@ func (s *Store) savePolicy(w http.ResponseWriter, r *http.Request) error {
 		}
 		result, err = policyRecord(r.Context(), tx, actor.TenantID)
 		return err
+	})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", `"`+result.ETag+`"`)
+	writeJSON(w, 200, result)
+	return nil
+}
+
+func (s *Store) discardPolicyDraft(w http.ResponseWriter, r *http.Request) error {
+	var result contracts.PolicyRecord
+	err := s.mutation(r, true, func(tx *sql.Tx, actor contracts.User) error {
+		old, err := policyRecord(r.Context(), tx, actor.TenantID)
+		if err != nil {
+			return err
+		}
+		if err := match(r, old.ETag); err != nil {
+			return err
+		}
+		if old.Draft == nil {
+			return problem(404, "draft_missing", "没有可放弃的策略草稿")
+		}
+		etag, err := randomToken()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET draft_policy=NULL,policy_etag=? WHERE tenant_id=?", etag, actor.TenantID); err != nil {
+			return err
+		}
+		if err := audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.discard_draft", actor.TenantID); err != nil {
+			return err
+		}
+		result = old
+		result.Draft, result.CanDiscardDraft, result.ETag = nil, false, etag
+		return nil
 	})
 	if err != nil {
 		return err

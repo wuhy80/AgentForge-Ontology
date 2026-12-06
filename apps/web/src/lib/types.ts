@@ -568,7 +568,7 @@ export interface PermissionRule {
   newRowFilter?: Expression | null
 }
 export interface PermissionPolicy { rules: PermissionRule[] }
-export interface PolicyRecord { current: PermissionPolicy; draft?: PermissionPolicy | null; etag: string; state: string }
+export interface PolicyRecord { current: PermissionPolicy; draft?: PermissionPolicy | null; etag: string; state: string; canDiscardDraft?: boolean }
 export interface AuditRecord { id: string; actorId: string; operation: string; targetId: string; createdAt: string }
 export interface Decision {
   allow: boolean

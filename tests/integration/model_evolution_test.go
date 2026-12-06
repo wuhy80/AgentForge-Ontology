@@ -602,9 +602,13 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				if retained.Status != "disabled" || retained.ETag != current.ETag {
 					t.Fatal("rejected deletion changed the retained Link")
 				}
-				headers = admin.request("PUT", policyPath, original.Current, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
-				admin.request("POST", policyPath+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
-				admin = login(tenant, "admin")
+				var discarded c.PolicyRecord
+				draftMatch := map[string]string{"If-Match": headers.Get("ETag")}
+				outsider.request("DELETE", policyPath+"/draft", nil, draftMatch, 412, nil)
+				admin.request("DELETE", policyPath+"/draft", nil, draftMatch, 200, &discarded)
+				if discarded.Draft != nil || discarded.State != original.State || discarded.ETag == original.ETag {
+					t.Fatal("discarding the blocking policy draft changed effective authorization or reused its token")
+				}
 			}
 			admin.request("DELETE", path, nil, match, 204, nil)
 			admin.request("DELETE", path, nil, match, 204, nil)

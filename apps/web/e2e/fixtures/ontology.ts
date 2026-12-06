@@ -40,7 +40,7 @@ export async function ontologyFixture(page: Page) {
   ]
   const draft: DefinitionRecord = { ...schema('draft-only', '未发布的秘密模型'), status: 'draft', etag: 'draft-only' }
   const state = {
-    current, drafts: [draft], categories, groups,
+    current, drafts: [draft], categories, groups, administrator: false,
     denyKnowledge: false,
     delayKnowledge: undefined as Promise<void> | undefined,
     heldKnowledge: 0,
@@ -58,7 +58,7 @@ export async function ontologyFixture(page: Page) {
       state.businessRequests.push(`${method} ${path}`)
       return reply({ error: { code: 'readonly_fixture', message: '只读浏览不应提交业务请求' } }, 405)
     }
-    if (path === '/api/metadata/auth/session') return reply({ user: { id: 'reader', tenantId, username: 'reader', displayName: '本体浏览用户', enabled: true, administrator: false, roleIds: [], etag: 'reader-current' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture-csrf' })
+    if (path === '/api/metadata/auth/session') return reply({ user: { id: 'reader', tenantId, username: 'reader', displayName: '本体浏览用户', enabled: true, administrator: state.administrator, roleIds: [], etag: 'reader-current' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture-csrf' })
     if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, maxSortFields: 1, operations: ['query'], links: true })
     if (path === '/api/execution/capabilities') return reply({ invocation: true, runtimes: ['python', 'javascript', 'go'], synchronous: true })

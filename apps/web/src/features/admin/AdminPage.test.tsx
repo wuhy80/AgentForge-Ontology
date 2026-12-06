@@ -209,7 +209,7 @@ describe('permission policy editor', () => {
     expect((screen.getByRole('button', { name: '使策略生效' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '移除规则：查询实例' }))
     fireEvent.click(screen.getByRole('button', { name: '保存策略草稿' }))
-    await waitFor(() => expect(onRecord).toHaveBeenCalledWith(saved))
+    await waitFor(() => expect(onRecord).toHaveBeenCalledWith(saved, expect.stringContaining('策略草稿已保存')))
     expect(savePolicy).toHaveBeenCalledWith({ rules: [] }, 'policy-one')
     rerender(<PolicyPanel key="saved" {...props} record={saved} />)
     fireEvent.click(screen.getByRole('button', { name: '使策略生效' }))

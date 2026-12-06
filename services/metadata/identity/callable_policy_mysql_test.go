@@ -3,11 +3,61 @@ package identity_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+func TestMySQLDiscardPolicyDraft(t *testing.T) {
+	f := newGroupFixture(t)
+	member := f.login(f.seedUsers(1)[0].Username)
+	const policyPath = "/metadata/admin/policy"
+	const path = policyPath + "/draft"
+	current := f.policy()
+	f.check(f.request("DELETE", path, &f.admin, current.ETag, nil), 404)
+	// Saving an identical policy still produces a discardable draft.
+	save := f.request("PUT", policyPath, &f.admin, current.ETag, current.Current)
+	f.check(save, 200)
+	draft := groupDecode[c.PolicyRecord](t, save)
+	if !draft.CanDiscardDraft || draft.Draft == nil {
+		t.Fatal("saved draft did not advertise discard")
+	}
+	f.check(f.request("DELETE", path, &member, draft.ETag, nil), 403)
+	f.check(f.request("DELETE", path, &f.admin, "", nil), 428)
+	f.check(f.request("DELETE", path, &f.admin, current.ETag, nil), 412)
+	f.check(f.request("GET", "/metadata/auth/session", &member, "", nil), 200)
+	trigger := "policy_discard_" + strings.ReplaceAll(c.NewID(), "-", "")
+	if _, err := f.db.Exec("CREATE TRIGGER " + trigger + " BEFORE INSERT ON af_identity_audit FOR EACH ROW " +
+		"BEGIN IF NEW.operation='policy.discard_draft' AND NEW.tenant_id='" + f.tenant +
+		"' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'; END IF; END"); err != nil {
+		t.Fatal(err)
+	}
+	defer f.db.Exec("DROP TRIGGER IF EXISTS " + trigger)
+	f.check(f.request("DELETE", path, &f.admin, draft.ETag, nil), 503)
+	if !reflect.DeepEqual(f.policy(), draft) {
+		t.Fatal("failed discard changed the draft or current policy")
+	}
+	if _, err := f.db.Exec("DROP TRIGGER " + trigger); err != nil {
+		t.Fatal(err)
+	}
+	response := f.request("DELETE", path, &f.admin, draft.ETag, nil)
+	f.check(response, 200)
+	after := groupDecode[c.PolicyRecord](t, response)
+	if after.Draft != nil || after.CanDiscardDraft || after.State != current.State || !reflect.DeepEqual(after.Current, current.Current) ||
+		after.ETag == draft.ETag || response.Header().Get("ETag") != `"`+after.ETag+`"` || !reflect.DeepEqual(after, f.policy()) {
+		t.Fatal("discard did not return the retained current policy with a fresh token")
+	}
+	f.check(f.request("POST", policyPath+"/publish", &f.admin, draft.ETag, nil), 412)
+	f.check(f.request("DELETE", path, &f.admin, draft.ETag, nil), 412)
+	f.check(f.request("DELETE", path, &f.admin, after.ETag, nil), 404)
+	f.check(f.request("GET", "/metadata/auth/session", &member, "", nil), 200)
+	var events int
+	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=? AND actor_id=? AND target_id=? AND operation='policy.discard_draft'", f.tenant, f.admin.session.User.ID, f.tenant).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("discard audit count %d, err %v", events, err)
+	}
+}
 
 func TestMySQLPolicySaveRejectsInFlightFieldRetirement(t *testing.T) {
 	f := newGroupFixture(t)
