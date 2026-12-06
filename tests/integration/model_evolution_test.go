@@ -152,6 +152,8 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	authorizer := &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}
 	dataConfig := data.Config{Engine: de, Authorizer: authorizer, SessionChecker: checker, MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client()}
 	var mappedSource *c.DataSourceInput
+	var postgresSource *c.DataSourceInput
+	crossLinkDSN := os.Getenv("ONTOLOGY_TEST_CROSS_LINK_PG_DSN")
 	sourceDSN, err := mysql.ParseDSN(ddsn)
 	if err != nil {
 		t.Fatal("invalid isolated Data DSN")
@@ -162,7 +164,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal("invalid isolated Data port")
 		}
-		dataConfig.SourceNetworkPolicy, err = data.ParseSourceNetworkPolicy(`[{"cidr":"127.0.0.1/32","ports":[` + portText + `],"allowInsecureTLS":true}]`)
+		ports := portText
+		if crossLinkDSN != "" {
+			postgresSource = crossLinkPostgresSource(t, crossLinkDSN)
+			ports += "," + strconv.Itoa(postgresSource.Port)
+		}
+		dataConfig.SourceNetworkPolicy, err = data.ParseSourceNetworkPolicy(`[{"cidr":"127.0.0.1/32","ports":[` + ports + `],"allowInsecureTLS":true}]`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,8 +318,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected ancestor graph: %+v", graph)
 		}
 	})
+	var mysqlSource c.DataSource
 	if mappedSource != nil {
-		verifyMappedLinkLifecycle(t, de, admin, outsider, dataServer.URL, definitionURL, publish, tenant, *mappedSource)
+		mysqlSource = verifyMappedLinkLifecycle(t, de, admin, outsider, dataServer.URL, definitionURL, publish, tenant, *mappedSource)
 	} else {
 		t.Log("mapped Link fixture requires a loopback MySQL Data DSN")
 	}
@@ -958,4 +966,13 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	destructive.Schema = &changedSchema
 	update(schema, destructive, 422)
 	admin.request("GET", baseURL+"/"+legacy.ID, nil, nil, 200, nil)
+	t.Run("CrossSourceLinkSessions", func(t *testing.T) {
+		if crossLinkDSN == "" {
+			t.Skip("set ONTOLOGY_TEST_CROSS_LINK_PG_DSN to an isolated PostgreSQL source")
+		}
+		if postgresSource == nil {
+			t.Fatal("cross-source fixture needs a loopback MySQL Data source")
+		}
+		verifyCrossSourceLinkSessions(t, de, mysqlSource, *postgresSource, crossLinkDSN, tenant, password, metaServer.URL, dataServer.URL, login, publish, outsider)
+	})
 }

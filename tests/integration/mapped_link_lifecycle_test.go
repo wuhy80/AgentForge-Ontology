@@ -10,7 +10,7 @@ import (
 
 func verifyMappedLinkLifecycle(t *testing.T, de *storage.Engine, admin, outsider *publicSecurityHTTP,
 	dataURL string, definitionURL func(string) string, publish func(c.Definition) c.CurrentDefinition,
-	tenant string, input c.DataSourceInput) {
+	tenant string, input c.DataSourceInput) c.DataSource {
 	t.Helper()
 	t.Log("mapped Link lifecycle over public Metadata/Data HTTP")
 	var source c.DataSource
@@ -174,4 +174,5 @@ func verifyMappedLinkLifecycle(t *testing.T, de *storage.Engine, admin, outsider
 		t.Fatalf("forward Schema logical deletion must retain its table: %v", err)
 	}
 
+	return source
 }

@@ -1,7 +1,7 @@
 param([switch]$Integration, [switch]$SourceIntegration, [switch]$ExecutionIntegration)
 $ErrorActionPreference='Stop'
 $repoRoot=Split-Path -Parent $PSScriptRoot
-$names=@('GOCACHE','GOWORK','MYSQL_TEST_DSN','MYSQL_SOURCE_TEST_DSN','POSTGRES_SOURCE_TEST_DSN','METADATA_TEST_DSN','IDENTITY_TEST_DSN','IDENTITY_TEST_OPA_URL','ONTOLOGY_TEST_METADATA_DSN','ONTOLOGY_TEST_DATA_DSN','ONTOLOGY_TEST_OPA_URL','STORAGE_RELOCATION_TEST_DSN','EXECUTION_TEST_DSN','EXECUTION_TEST_DOCKER','ONTOLOGY_TEST_EXECUTION_DSN')
+$names=@('GOCACHE','GOWORK','MYSQL_TEST_DSN','MYSQL_SOURCE_TEST_DSN','POSTGRES_SOURCE_TEST_DSN','ONTOLOGY_TEST_CROSS_LINK_PG_DSN','METADATA_TEST_DSN','IDENTITY_TEST_DSN','IDENTITY_TEST_OPA_URL','ONTOLOGY_TEST_METADATA_DSN','ONTOLOGY_TEST_DATA_DSN','ONTOLOGY_TEST_OPA_URL','STORAGE_RELOCATION_TEST_DSN','EXECUTION_TEST_DSN','EXECUTION_TEST_DOCKER','ONTOLOGY_TEST_EXECUTION_DSN')
 $prior=@{}
 foreach($name in $names){$prior[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 try {
@@ -24,10 +24,12 @@ try {
         $env:IDENTITY_TEST_OPA_URL=$env:ONTOLOGY_TEST_OPA_URL
         $env:STORAGE_RELOCATION_TEST_DSN=$env:ONTOLOGY_TEST_DATA_DSN
         $env:POSTGRES_SOURCE_TEST_DSN=$null
+        $env:ONTOLOGY_TEST_CROSS_LINK_PG_DSN=$null
         if($SourceIntegration){
             if(-not $secrets.SourcePostgresPassword){throw 'Run scripts/start-dev.ps1 -DependenciesOnly -SourceDatabases first.'}
             $sourcePassword=[Uri]::EscapeDataString($secrets.SourcePostgresPassword)
             $env:POSTGRES_SOURCE_TEST_DSN="postgres://ontology:$sourcePassword@127.0.0.1:25432/ontology_sources?sslmode=disable"
+            $env:ONTOLOGY_TEST_CROSS_LINK_PG_DSN=$env:POSTGRES_SOURCE_TEST_DSN
         }
     } else {
         foreach($name in $names|Where-Object{$_ -notin @('GOCACHE','GOWORK')}){[Environment]::SetEnvironmentVariable($name,$null,'Process')}
