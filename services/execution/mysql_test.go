@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -103,8 +104,10 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		w = httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
-		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"pending":false}` {
-			t.Fatalf("authorized terminal impact check returned %d", w.Code)
+		var impact map[string]bool
+		if err := json.Unmarshal(w.Body.Bytes(), &impact); w.Code != 200 || err != nil ||
+			!maps.Equal(impact, map[string]bool{"pending": false, "writeAdmissionFence": true}) {
+			t.Fatalf("unexpected authorized terminal impact response: %d %s", w.Code, w.Body.String())
 		}
 	})
 	// A second repository observes the durable operation, without process cache.
