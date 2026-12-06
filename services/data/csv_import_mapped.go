@@ -88,7 +88,7 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, targetJSON, raw []byte) error {
 	args := []any{p.TenantID, p.Subject, id, index, revision}
 	chunk := mappedCSVChunk{key: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision)}
-	process := func() error {
+	process := func(ctx context.Context) error {
 		if err := json.Unmarshal(targetJSON, &chunk.target); err != nil {
 			return err
 		}
@@ -113,9 +113,14 @@ func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string
 			return h.advanceMappedCSV(ctx, tx, p, chunk, index, args)
 		})
 	}
-	if err := process(); err != nil {
+	workCtx, stopWork := context.WithTimeout(ctx, dataRequestTimeout)
+	err := process(workCtx)
+	stopWork()
+	if err != nil {
 		// Keep the intent on uncertainty and let other jobs make progress.
-		_, retryErr := h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+csvStepMatch+" AND status IN ('queued','pausing','canceling','expiring')", args...)
+		retryCtx, stopRetry := context.WithTimeout(ctx, dataRequestTimeout)
+		defer stopRetry()
+		_, retryErr := h.cfg.Engine.DB().ExecContext(retryCtx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+csvStepMatch+" AND status IN ('queued','pausing','canceling','expiring')", args...)
 		return errors.Join(err, retryErr)
 	}
 	return nil

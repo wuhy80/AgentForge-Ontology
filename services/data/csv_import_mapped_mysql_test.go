@@ -190,10 +190,14 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 					t.Fatalf("resumed mapped import: %+v", job)
 				}
 			}
+			wantRows := 1
+			if finish == "pause" {
+				wantRows = 2
+			}
+			if err := f.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE code IN (?,?)", finish, finish+"-next").Scan(&rows); err != nil || rows != wantRows {
+				t.Fatalf("incorrect source rows after %s: %d %v", finish, rows, err)
+			}
 		})
-	}
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || rows != 7 {
-		t.Fatalf("incorrect source row count after recovery: %d %v", rows, err)
 	}
 	t.Run("concurrent workers", func(t *testing.T) {
 		id := c.NewID()
@@ -218,11 +222,58 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_receipts WHERE tenant_id=? AND operation=? AND request_key LIKE ?", p.TenantID, csvReceiptOperation, "csv-job:"+id+":%").Scan(&receipts); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox WHERE tenant_id=? AND schema_id=?", p.TenantID, schema).Scan(&events); err != nil {
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox o JOIN "+table+" r ON r.id=o.entity_id WHERE o.tenant_id=? AND o.schema_id=? AND r.code LIKE 'parallel-%'", p.TenantID, schema).Scan(&events); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || receipts != 2 || events != 10 || rows != 10 {
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE code LIKE 'parallel-%'").Scan(&rows); err != nil || receipts != 2 || events != 3 || rows != 3 {
 			t.Fatalf("unexpected concurrent effects: %d receipts, %d events, %d rows: %v", receipts, events, rows, err)
+		}
+	})
+	t.Run("timed out chunk releases worker", func(t *testing.T) {
+		slow, other := c.NewID(), c.NewID()
+		input.Chunks = [][]c.TransactionOperation{{row("slow")}}
+		call("POST", "", slow, input, 202)
+		input.Chunks = [][]c.TransactionOperation{{row("other")}}
+		call("POST", "", other, input, 202)
+		if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE tenant_id=? AND id=?", p.TenantID, slow); err != nil {
+			t.Fatal(err)
+		}
+		delayed := cfg
+		checks := 0
+		delayed.SessionChecker = csvTestSessionChecker(func(ctx context.Context, check c.SessionCheck) (c.Session, error) {
+			checks++
+			if checks == 2 {
+				deadline, ok := ctx.Deadline()
+				if !ok || time.Until(deadline) > dataRequestTimeout {
+					t.Fatal("mapped chunk has no bounded write deadline")
+				}
+				<-ctx.Done() // fail the final guard after the INSERT
+				return c.Session{}, ctx.Err()
+			}
+			return cfg.SessionChecker.CheckSession(ctx, check)
+		})
+		worker := handler{cfg: delayed, client: cfg.HTTPClient}
+		if err := worker.processCSVImport(f.ctx); err == nil || checks != 2 {
+			t.Fatal("worker did not time out at the final guard")
+		}
+		var deferred bool
+		if err := cfg.Engine.DB().QueryRow(`SELECT status='queued' AND next_chunk=0 AND mapped_pending<>'' AND retry_at>UTC_TIMESTAMP(6)
+ FROM af_data_csv_imports WHERE tenant_id=? AND id=?`, p.TenantID, slow).Scan(&deferred); err != nil || !deferred {
+			t.Fatal("timed-out work must retain its intent and yield to the next job")
+		}
+		process()
+		if got := call("GET", "/"+other, "", nil, 200); got.Status != "succeeded" {
+			t.Fatalf("second job did not advance: %+v", got)
+		}
+		if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?", p.TenantID, slow); err != nil {
+			t.Fatal(err)
+		}
+		process()
+		if got := call("GET", "/"+slow, "", nil, 200); got.Status != "succeeded" {
+			t.Fatalf("retry did not succeed: %+v", got)
+		}
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE code IN ('slow','other')").Scan(&rows); err != nil || rows != 2 {
+			t.Fatalf("incorrect timeout recovery rows: %d %v", rows, err)
 		}
 	})
 }
