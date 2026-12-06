@@ -9,6 +9,7 @@ type DefinitionDependencySummary struct {
 	CategoryID string `json:"categoryId"`
 	GroupID    string `json:"groupId"`
 	View       string `json:"view"`
+	Status     string `json:"status"` // draft for a draft view, active or disabled for current
 	ETag       string `json:"etag"`
 }
 

@@ -120,7 +120,7 @@ func TestMySQLDefinitionDependencyImpact(t *testing.T) {
 	store(nil, &unpublished)
 	url := "/metadata/definitions/" + schema.ID + "/dependencies"
 	result := request(url, tenant, 200)
-	if result.Scope != "direct-definition-references" || result.Definition.ID != schema.ID || len(result.Dependencies) != 1 || result.Dependencies[0].Definition.ID != enum.ID || len(result.Dependents) != 4 {
+	if result.Scope != "direct-definition-references" || result.Definition.ID != schema.ID || result.Definition.Status != "active" || len(result.Dependencies) != 1 || result.Dependencies[0].Definition.ID != enum.ID || len(result.Dependents) != 4 {
 		t.Fatalf("wrong direct report: %+v", result)
 	}
 	for _, edge := range result.Dependents {
@@ -133,7 +133,7 @@ func TestMySQLDefinitionDependencyImpact(t *testing.T) {
 		t.Fatalf("saved draft reference missing: %+v", result)
 	}
 	result = request("/metadata/definitions/"+action.ID+"/dependencies?view=draft", tenant, 200)
-	if result.Definition.Name != draft.Name || result.Definition.ETag != "draft-etag" || len(result.Dependencies) != 1 || result.Dependencies[0].Definition.ID != enum.ID {
+	if result.Definition.Name != draft.Name || result.Definition.ETag != "draft-etag" || result.Definition.Status != "draft" || len(result.Dependencies) != 1 || result.Dependencies[0].Definition.ID != enum.ID {
 		t.Fatalf("draft/current mixed: %+v", result)
 	}
 	request("/metadata/definitions/"+unpublished.ID+"/dependencies", tenant, 404)
@@ -160,6 +160,23 @@ func TestMySQLDefinitionDependencyImpact(t *testing.T) {
 	revokeID = link.ID
 	request(url, tenant, 409)
 	revokeID = ""
+	// Disabling or restoring a definition keeps its content digest.
+	for _, tc := range []struct {
+		id, status string
+		hidden     bool
+		want       int
+	}{{schema.ID, "disabled", false, 409}, {link.ID, "disabled", false, 409}, {link.ID, "active", true, 200}} {
+		checks = map[string]int{}
+		denied = map[string]bool{"definition.read:" + tc.id: tc.hidden}
+		onAuthorize = func(req c.AuthorizationRequest) {
+			if req.ResourceID == fn.ID && checks["definition.read:"+fn.ID] == 2 {
+				if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET status=? WHERE tenant_id=? AND id=?", tc.status, tenant, tc.id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		request(url, tenant, tc.want)
+	}
 	for _, tc := range []struct {
 		id     string
 		hidden bool

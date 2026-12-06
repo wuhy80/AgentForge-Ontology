@@ -140,18 +140,28 @@ for (const width of [1440, 390]) {
       if (denied) return route.fulfill({ status: 404, json: { code: 'not_found', message: '依赖读取资格已变化' } })
       const id = new URL(route.request().url()).pathname.split('/').at(-2)!
       const record = state.current.find((entry) => entry.definition.id === id)!
-      const summary = { ...record.definition, view: 'current', etag: record.etag }
+      const summary = { ...record.definition, view: 'current', status: record.status, etag: record.etag }
       return route.fulfill({ json: { scope: 'direct-definition-references', definition: summary,
         dependencies: id === 'equipment-report' ? [{ definition: { ...summary, id: 'equipment', name: '生产设备', kind: 'schema' }, reasons: ['link-source'] }] : [],
-        dependents: id === 'equipment' ? [{ definition: { ...summary, id: 'calibrate', name: '校准动作草稿引用', kind: 'action', categoryId: 'quality', view: 'draft' }, reasons: ['action-target'] }] : [],
+        dependents: id === 'equipment' ? [
+          { definition: { ...summary, id: 'calibrate', name: '校准动作草稿引用', kind: 'action', categoryId: 'quality', view: 'draft', status: 'draft' }, reasons: ['action-target'] },
+          { definition: { ...summary, id: 'retained-link', name: '保留关系', kind: 'link', status: 'disabled' }, reasons: ['link-source'] },
+        ] : [],
       } })
     })
     await page.goto('/#models/equipment')
     const panel = page.getByRole('region', { name: '定义依赖影响', exact: true })
     await panel.getByRole('button', { name: '查看定义依赖', exact: true }).click()
     await expect(panel.getByText('校准动作草稿引用', { exact: true })).toBeVisible()
-    await expect(panel.getByText('已保存草稿 · 跨分类', { exact: true })).toBeVisible()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    for (const theme of ['深空蓝', '精密白']) {
+      await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+      await expect(panel.getByText('已保存草稿 · 跨分类', { exact: true })).toBeVisible()
+      await expect(panel.getByText('已停用', { exact: true })).toBeVisible()
+      const retained = panel.getByRole('link', { name: '保留关系', exact: true })
+      await retained.focus()
+      await expect(retained).toBeFocused()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    }
     denied = true
     await panel.getByRole('button', { name: '刷新依赖', exact: true }).click()
     await expect(panel.getByRole('alert')).toContainText('依赖读取资格已变化')

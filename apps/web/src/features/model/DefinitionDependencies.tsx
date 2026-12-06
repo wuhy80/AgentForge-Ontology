@@ -7,6 +7,7 @@ import './definition-dependencies.css'
 const reasons: Record<string, string> = {
   enum: '枚举取值', 'link-source': '关系来源', 'link-target': '关系目标',
   'action-target': '动作关联对象', 'data-write': '业务写入范围', 'record-read': '当前记录读取', implementation: '函数实现',
+  'lifecycle-compute': '记录阶段计算函数',
 }
 
 export function DefinitionDependencies({ api, record, dirty, active = true }: {
@@ -40,7 +41,9 @@ function DependencyReport({ api, record, view }: { api: ApiClient; record: Defin
     api.definitionDependencies(record.definition.id, view, controller.signal).then((value) => {
       if (controller.signal.aborted) return
       const sameView = view === (record.status === 'draft' ? 'draft' : 'current')
-      if (value.scope !== 'direct-definition-references' || value.definition.id !== record.definition.id || value.definition.view !== view || (sameView && value.definition.etag !== record.etag)) throw new Error('定义内容已变化，请重新载入模型后查看依赖。')
+      const root = value.definition
+      if (value.scope !== 'direct-definition-references' || root.id !== record.definition.id || root.view !== view ||
+        (sameView && (root.etag !== record.etag || (root.status !== undefined && root.status !== record.status)))) throw new Error('定义内容已变化，请重新载入模型后查看依赖。')
       setReport(value)
     }).catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '依赖读取失败。') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
@@ -61,7 +64,7 @@ function DependencyList({ label, items, categoryId }: { label: string; items: De
   return <section aria-label={label}><h4>{label}<span className="badge">{items.length} 项可见</span></h4>
     {!items.length ? <p className="model-inline-empty">暂无可展示的直接定义引用。</p> : <ul>{items.map(({ definition: d, reasons: tags }) => <li key={`${d.id}:${d.view}`}>
       <div>{d.categoryId === categoryId ? <a href={`#models/${encodeURIComponent(d.id)}`}>{d.name}</a> : <strong>{d.name}</strong>}<span className="badge">{kindLabels[d.kind]}</span></div>
-      <small>{d.view === 'draft' ? '已保存草稿' : '当前生效'}{d.categoryId !== categoryId ? ' · 跨分类' : ''}</small>
+      <small>{d.view === 'draft' ? '已保存草稿' : d.status === 'disabled' ? '已停用' : d.status === 'active' ? '当前生效' : '当前定义'}{d.categoryId !== categoryId ? ' · 跨分类' : ''}</small>
       <p>{tags.map((tag) => reasons[tag] ?? '定义引用').join('、')}</p>
     </li>)}</ul>}
   </section>

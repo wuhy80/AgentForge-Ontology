@@ -575,6 +575,17 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			if current.Definition.Kind == c.KindLink {
 				for _, endpoint := range []c.CurrentDefinition{model, target} {
 					endpointPath := definitionURL(endpoint.Definition.ID)
+					var report c.DefinitionDependencyImpact
+					admin.request("GET", endpointPath+"/dependencies", nil, nil, 200, &report)
+					found := false
+					for _, ref := range report.Dependents {
+						if ref.Definition.ID == current.Definition.ID && ref.Definition.View == "current" && ref.Definition.Status == "disabled" {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatal("dependency report lost the disabled Link blocking its endpoint")
+					}
 					endpointMatch := map[string]string{"If-Match": `"` + endpoint.ETag + `"`}
 					for _, attempt := range []struct{ method, suffix string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
 						var blocked c.Error

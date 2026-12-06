@@ -124,7 +124,7 @@ func readImpactSnapshot(ctx context.Context, tx *sql.Tx, tenant string) ([]impac
 	if count > impactDefinitionBudget || bytes > impactByteBudget || maxJSON > impactJSONBudget {
 		return nil, impactBudgetError()
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,current_json,current_digest,draft_json,draft_digest
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,status,current_json,current_digest,draft_json,draft_digest
  FROM af_meta_definitions WHERE tenant_id=? AND status<>'deleted' ORDER BY id LIMIT ?`, tenant, impactDefinitionBudget+1)
 	if err != nil {
 		return nil, err
@@ -133,16 +133,16 @@ func readImpactSnapshot(ctx context.Context, tx *sql.Tx, tenant string) ([]impac
 	result := []impactDefinition{}
 	edges := 0
 	for rows.Next() {
-		var id, currentETag, draftETag string
+		var id, status, currentETag, draftETag string
 		var kind contracts.Kind
 		var current, draft sql.NullString
-		if err := rows.Scan(&id, &kind, &current, &currentETag, &draft, &draftETag); err != nil {
+		if err := rows.Scan(&id, &kind, &status, &current, &currentETag, &draft, &draftETag); err != nil {
 			return nil, err
 		}
 		for _, item := range []struct {
-			raw        sql.NullString
-			etag, view string
-		}{{current, currentETag, "current"}, {draft, draftETag, "draft"}} {
+			raw                sql.NullString
+			etag, view, status string
+		}{{current, currentETag, "current", status}, {draft, draftETag, "draft", "draft"}} {
 			if !item.raw.Valid {
 				continue
 			}
@@ -158,7 +158,10 @@ func readImpactSnapshot(ctx context.Context, tx *sql.Tx, tenant string) ([]impac
 			if edges > impactEdgeBudget {
 				return nil, impactBudgetError()
 			}
-			result = append(result, impactDefinition{d: d, refs: refs, summary: contracts.DefinitionDependencySummary{ID: id, Kind: kind, Name: d.Name, CategoryID: d.CategoryID, GroupID: d.GroupID, View: item.view, ETag: item.etag}})
+			result = append(result, impactDefinition{d: d, refs: refs, summary: contracts.DefinitionDependencySummary{
+				ID: id, Kind: kind, Name: d.Name, CategoryID: d.CategoryID, GroupID: d.GroupID,
+				View: item.view, Status: item.status, ETag: item.etag,
+			}})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -172,18 +175,18 @@ func readImpactSnapshot(ctx context.Context, tx *sql.Tx, tenant string) ([]impac
 
 // Read only the identities already exposed by the report. Hidden references
 // do not affect whether a visible report is rejected.
-func (h *handler) verifyImpactDigests(ctx context.Context, tenant string, visible []impactDefinition) error {
-	expected := make(map[string]map[string]string, len(visible))
+func (h *handler) verifyImpactViews(ctx context.Context, tenant string, visible []impactDefinition) error {
+	expected := make(map[string]map[string]contracts.DefinitionDependencySummary, len(visible))
 	args := []any{tenant}
 	for _, item := range visible {
 		summary := item.summary
 		if expected[summary.ID] == nil {
-			expected[summary.ID] = map[string]string{}
+			expected[summary.ID] = map[string]contracts.DefinitionDependencySummary{}
 			args = append(args, summary.ID)
 		}
-		expected[summary.ID][summary.View] = summary.ETag
+		expected[summary.ID][summary.View] = summary
 	}
-	rows, err := h.db.QueryContext(ctx, `SELECT id,current_json IS NOT NULL,current_digest,draft_json IS NOT NULL,draft_digest
+	rows, err := h.db.QueryContext(ctx, `SELECT id,status,current_json IS NOT NULL,current_digest,draft_json IS NOT NULL,draft_digest
  FROM af_meta_definitions WHERE tenant_id=? AND id IN (?`+strings.Repeat(",?", len(args)-2)+`)`, args...)
 	if err != nil {
 		return err
@@ -193,16 +196,16 @@ func (h *handler) verifyImpactDigests(ctx context.Context, tenant string, visibl
 		return problem(409, "dependency_context_changed", "依赖中的定义已变化，请重新读取")
 	}
 	for rows.Next() {
-		var id, current, draft string
+		var id, status, current, draft string
 		var hasCurrent, hasDraft bool
-		if err := rows.Scan(&id, &hasCurrent, &current, &hasDraft, &draft); err != nil {
+		if err := rows.Scan(&id, &status, &hasCurrent, &current, &hasDraft, &draft); err != nil {
 			return err
 		}
 		views := expected[id]
-		if digest, ok := views["current"]; ok && (!hasCurrent || digest != current) {
+		if summary, ok := views["current"]; ok && (!hasCurrent || summary.ETag != current || summary.Status != status) {
 			return changed()
 		}
-		if digest, ok := views["draft"]; ok && (!hasDraft || digest != draft) {
+		if summary, ok := views["draft"]; ok && (!hasDraft || summary.ETag != draft) {
 			return changed()
 		}
 		delete(expected, id)
@@ -299,7 +302,7 @@ func (h *handler) dependencyImpact(w http.ResponseWriter, r *http.Request, p con
 			return err
 		}
 	}
-	if err := h.verifyImpactDigests(r.Context(), p.TenantID, visible); err != nil {
+	if err := h.verifyImpactViews(r.Context(), p.TenantID, visible); err != nil {
 		return err
 	}
 	writeJSON(w, 200, result)

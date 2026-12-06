@@ -365,7 +365,7 @@ export interface DefinitionRecord {
 export interface Organization { id: string; tenantId: string; categoryId?: string; name: string }
 export interface DefinitionDependencySummary {
   id: string; kind: Kind; name: string; categoryId: string; groupId: string
-  view: 'current' | 'draft'; etag: string
+  view: 'current' | 'draft'; status?: DefinitionRecord['status']; etag: string
 }
 export interface DefinitionDependency { definition: DefinitionDependencySummary; reasons: string[] }
 export interface DefinitionDependencyImpact {
