@@ -1,15 +1,31 @@
 package data
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+func (f *mutationFixture) addLifecycleTestEvent(t *testing.T, id, tenant, payload string) {
+	t.Helper()
+	db := f.engine.DB()
+	if _, err := db.Exec(`INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload)
+		VALUES (?,?,?,?,'record.lifecycle.transitioned',?)`, id, tenant, f.current.Definition.ID, c.NewID(), payload); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DELETE FROM af_data_outbox WHERE id=?", id); err != nil {
+			t.Error(err)
+		}
+	})
+}
 
 func TestMySQLDamagedLifecycleEventsDoNotBlockOtherTenants(t *testing.T) {
 	f := newMutationFixture(t)
@@ -24,15 +40,7 @@ func TestMySQLDamagedLifecycleEventsDoNotBlockOtherTenants(t *testing.T) {
 		{f.p.TenantID, mismatched, healthyEvent, "2000-01-02"},
 		{otherTenant, healthy, healthyEvent, "2000-01-03"},
 	} {
-		if _, err := db.Exec(`INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload)
-			VALUES (?,?,?,?,'record.lifecycle.transitioned',?)`, event.id, event.tenant, c.NewID(), c.NewID(), event.payload); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if _, err := db.Exec("DELETE FROM af_data_outbox WHERE id=?", event.id); err != nil {
-				t.Error(err)
-			}
-		})
+		f.addLifecycleTestEvent(t, event.id, event.tenant, event.payload)
 		if _, err := db.Exec(`INSERT INTO af_data_lifecycle_computations (id,fingerprint,expires_at,retry_at,status)
 			VALUES (?,'',UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,?,'pending')`, event.id, event.due); err != nil {
 			t.Fatal(err)
@@ -91,16 +99,7 @@ func TestMySQLUnconfirmedLifecycleReceipts(t *testing.T) {
 			}))
 			defer server.Close()
 			f.core.cfg.ExecutionURL = server.URL
-			if _, err := db.Exec(`INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload)
-				VALUES (?,?,?,?,'record.lifecycle.transitioned',?)`, id, f.p.TenantID, f.current.Definition.ID, c.NewID(),
-				string(mustMutationJSON(t, c.RecordTransitionEvent{RunID: id}))); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := db.Exec("DELETE FROM af_data_outbox WHERE id=?", id); err != nil {
-					t.Error(err)
-				}
-			})
+			f.addLifecycleTestEvent(t, id, f.p.TenantID, string(mustMutationJSON(t, c.RecordTransitionEvent{RunID: id})))
 			state, confirmedID, hours := "pending", "", 1
 			if tc.accepted {
 				state, confirmedID = "queued", id
@@ -128,5 +127,67 @@ func TestMySQLUnconfirmedLifecycleReceipts(t *testing.T) {
 				t.Fatalf("unconfirmed receipt changed the delivery: %q %q %q deferred=%t", status, code, invocation, deferred)
 			}
 		})
+	}
+}
+
+func TestMySQLSlowLifecycleDeliveryYieldsToNextTenant(t *testing.T) {
+	f := newMutationFixture(t)
+	db := f.engine.DB()
+	slow, next := c.NewID(), c.NewID()
+	for _, row := range []struct{ id, tenant, due string }{{slow, f.p.TenantID, "2000-01-01"}, {next, c.NewID(), "2000-01-02"}} {
+		f.addLifecycleTestEvent(t, row.id, row.tenant, string(mustMutationJSON(t, c.RecordTransitionEvent{RunID: row.id})))
+		if _, err := db.Exec(`INSERT INTO af_data_lifecycle_computations (id,fingerprint,expires_at,retry_at,status)
+			VALUES (?,'',UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,?,'pending')`, row.id, row.due); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delivered := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var delivery c.LifecycleComputeDelivery
+		if err := json.NewDecoder(r.Body).Decode(&delivery); err != nil {
+			t.Error(err)
+			return
+		}
+		if delivery.Event.RunID == slow {
+			<-r.Context().Done()
+			return
+		}
+		if delivery.Event.RunID != next {
+			t.Error("unexpected lifecycle delivery")
+			return
+		}
+		writeJSON(w, 200, c.LifecycleComputeStatus{InvocationID: next, Status: "succeeded"})
+		delivered <- struct{}{}
+	}))
+	defer server.Close()
+	f.core.cfg.ExecutionURL = server.URL
+	ctx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.core.deliverLifecycleComputations(ctx)
+	}()
+	defer func() { stop(); <-stopped }()
+	select {
+	case <-delivered:
+	case <-time.After(16 * time.Second):
+		t.Fatal("slow delivery did not yield to the next tenant after timeout")
+	}
+	var deferred bool
+	if err := db.QueryRow(`SELECT status='pending' AND retry_at>UTC_TIMESTAMP(6) FROM af_data_lifecycle_computations WHERE id=?`, slow).Scan(&deferred); err != nil || !deferred {
+		t.Fatalf("timed out request did not persist its backoff: %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		var status, invocation string
+		if err := db.QueryRow("SELECT status,invocation_id FROM af_data_lifecycle_computations WHERE id=?", next).Scan(&status, &invocation); err != nil {
+			t.Fatal(err)
+		}
+		if status == "succeeded" && invocation == next {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("next tenant's delivery did not complete: %s", status)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

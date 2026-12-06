@@ -48,9 +48,7 @@ func (h *handler) deliverLifecycleComputations(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		runCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-		err := h.deliverLifecycleComputation(runCtx)
-		stop()
+		err := h.deliverLifecycleComputation(ctx)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
 			log.Printf("lifecycle computation delivery failed: %T", err)
 		}
@@ -64,10 +62,12 @@ func (h *handler) deliverLifecycleComputations(ctx context.Context) {
 
 func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	db := h.cfg.Engine.DB()
+	attemptCtx, stopAttempt := context.WithTimeout(ctx, 10*time.Second)
+	defer stopAttempt()
 	var delivery c.LifecycleComputeDelivery
 	var id, tenant, payload, invocationID string
 	var revision int
-	err := db.QueryRowContext(ctx, `SELECT q.id,o.tenant_id,o.schema_id,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
+	err := db.QueryRowContext(attemptCtx, `SELECT q.id,o.tenant_id,o.schema_id,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
 		FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON o.id=q.id
 		WHERE q.status IN ('pending','queued','running') AND q.retry_at<=UTC_TIMESTAMP(6)
 		ORDER BY q.retry_at,q.id LIMIT 1`).Scan(&id, &tenant, &delivery.SchemaID, &payload, &delivery.SessionFingerprint,
@@ -75,19 +75,24 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal([]byte(payload), &delivery.Event); err != nil || delivery.Event.RunID != id {
+	var result c.LifecycleComputeStatus
+	if json.Unmarshal([]byte(payload), &delivery.Event) != nil || delivery.Event.RunID != id {
 		// The stored event is immutable. Re-reading it would starve the
 		// shared queue or send a different run under this delivery's identity.
-		_, err = db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations
-			SET status='failed',failure_code=?,revision=revision+1 WHERE id=? AND revision=?`, invalidLifecycleEvent, id, revision)
-		return err
+		result = c.LifecycleComputeStatus{Status: "failed", FailureCode: invalidLifecycleEvent}
+	} else {
+		result, err = h.sendLifecycleComputation(attemptCtx, tenant, delivery)
 	}
-	result, err := h.sendLifecycleComputation(ctx, tenant, delivery)
+	stopAttempt()
+	// Even when Execution consumes the entire attempt deadline, persist
+	// the outcome with a fresh DB deadline that still honors worker shutdown.
+	updateCtx, stopUpdate := context.WithTimeout(ctx, 3*time.Second)
+	defer stopUpdate()
 	if err != nil {
 		if time.Now().After(delivery.ExpiresAt.Add(time.Hour)) {
 			result = c.LifecycleComputeStatus{Status: "failed", FailureCode: "delivery_expired"}
 		} else {
-			_, updateErr := db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations
+			_, updateErr := db.ExecContext(updateCtx, `UPDATE af_data_lifecycle_computations
 				SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 SECOND WHERE id=? AND revision=?`, id, revision)
 			return updateErr
 		}
@@ -95,7 +100,7 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	if result.InvocationID == "" {
 		result.InvocationID = invocationID
 	}
-	_, err = db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations SET status=?,invocation_id=?,failure_code=?,
+	_, err = db.ExecContext(updateCtx, `UPDATE af_data_lifecycle_computations SET status=?,invocation_id=?,failure_code=?,
 		fingerprint=IF(?='succeeded','',fingerprint),
 		retry_at=UTC_TIMESTAMP(6)+INTERVAL 3 SECOND,revision=revision+1 WHERE id=? AND revision=?`,
 		result.Status, result.InvocationID, result.FailureCode, result.Status, id, revision)
