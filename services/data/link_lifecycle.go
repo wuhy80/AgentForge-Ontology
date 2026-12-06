@@ -126,6 +126,16 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 				if pending {
 					return problem(409, "definition_csv_import_in_use", "模型仍有未处理的 CSV 导入任务")
 				}
+				// Record deletion clears its transition history, but the outbox
+				// owns delivery until the stage computation reaches a terminal state.
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON o.id=q.id
+ WHERE o.tenant_id=? AND o.schema_id=? AND q.status NOT IN ('succeeded','failed','timed_out','canceled','interrupted'))`, tenant, id).Scan(&pending); err != nil {
+					return err
+				}
+				if pending {
+					return problem(409, "definition_stage_compute_in_use", "模型仍有未结束的记录阶段计算")
+				}
 			}
 			if deletionCheck && (schema || mappedSchema) {
 				for _, table := range []string{

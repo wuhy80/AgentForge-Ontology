@@ -500,6 +500,65 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			admin.request("POST", path+"/restore", nil, match, 404, nil)
 		}
 	}
+	if execStore != nil {
+		t.Run("StageComputationBlocksSchemaDisable", func(t *testing.T) {
+			browser := *admin
+			browser.t = t
+			fn := publish(c.Definition{Kind: c.KindFunction, Name: "Queued stage calculation", Function: &c.Callable{
+				SideEffects: "none", Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {}\n"},
+			}})
+			from, to, move, field := c.NewID(), c.NewID(), c.NewID(), c.NewID()
+			model := publish(c.Definition{Kind: c.KindSchema, Name: "Stage calculation owner", Schema: &c.Schema{
+				Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: field, Name: "Label", DataType: "string"}},
+				Lifecycle: &c.SchemaLifecycle{InitialStageID: from, Stages: []c.LifecycleStage{
+					{ID: from, Name: "Draft"}, {ID: to, Name: "Submitted", ComputeFunctionID: fn.Definition.ID},
+				}, Transitions: []c.LifecycleTransition{{ID: move, Name: "Submit", From: from, To: to}}},
+			}})
+			path := definitionURL(model.Definition.ID)
+			match := map[string]string{"If-Match": `"` + model.ETag + `"`}
+			browser.request("GET", path+"/disable-preview", nil, match, 200, nil)
+			instances := dataServer.URL + "/data/schemas/" + model.Definition.ID + "/instances"
+			var row c.Instance
+			browser.request("POST", instances, c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{field: raw("test")}}, nil, 201, &row)
+			rowPath := instances + "/" + row.ID
+			browser.request("POST", rowPath+"/lifecycle/transitions", map[string]string{"transitionId": move}, nil, 204, nil)
+			var flow c.RecordLifecycle
+			browser.request("GET", rowPath+"/lifecycle", nil, nil, 200, &flow)
+			if len(flow.History) != 1 {
+				t.Fatal("stage transition did not create a single run")
+			}
+			browser.request("GET", rowPath, nil, nil, 200, &row)
+			browser.request("DELETE", rowPath, nil, map[string]string{"If-Match": `"` + row.ETag + `"`}, 204, nil)
+			for _, check := range []struct{ method, route string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
+				var blocked c.Error
+				browser.request(check.method, path+check.route, nil, match, 409, &blocked)
+				if blocked.Code != "definition_stage_compute_in_use" {
+					t.Fatalf("pending stage computation did not block lifecycle request: %s", blocked.Code)
+				}
+			}
+			// Start delivery only after the record and its local history are gone.
+			worker := dataConfig
+			worker.WorkerContext, worker.ExecutionURL, worker.HTTPClient = t.Context(), executionURL, client
+			data.NewHandler(worker)
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				var state string
+				if err := de.DB().QueryRowContext(ctx, "SELECT status FROM af_data_lifecycle_computations WHERE id=?", flow.History[0].ID).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				if state == "succeeded" {
+					break
+				}
+				if time.Now().After(deadline) || state != "pending" && state != "queued" && state != "running" {
+					t.Fatalf("stage calculation did not finish successfully: %s", state)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			browser.request("POST", path+"/disable", nil, match, 200, nil)
+			browser.request("GET", path+"/delete-preview", nil, match, 204, nil)
+			browser.request("DELETE", path, nil, match, 204, nil)
+		})
+	}
 	// Check deletion both with a managed edge table and for a definition-only Link.
 	for _, binding := range []*c.LinkStorageBinding{{Mode: "managed"}, nil} {
 		prefix := "Managed"

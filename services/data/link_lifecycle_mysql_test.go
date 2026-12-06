@@ -10,22 +10,24 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func (f *mutationFixture) schemaLifecycle(route string, restore, preview bool, expected int) *httptest.ResponseRecorder {
+	f.t.Helper()
+	req := httptest.NewRequest("POST", "/internal/definitions/"+f.current.Definition.ID+"/"+route,
+		bytes.NewReader(mustMutationJSON(f.t, c.ManagedLinkLifecycle{Digest: f.current.ETag, Restore: restore, Preview: preview})))
+	req.Header.Set("Authorization", "Bearer "+f.core.cfg.ServiceToken)
+	req.Header.Set("X-Tenant-ID", f.p.TenantID)
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	if w.Code != expected {
+		f.t.Errorf("lifecycle HTTP %d, want %d: %s", w.Code, expected, w.Body)
+	}
+	return w
+}
+
 func TestMySQLManagedSchemaLifecycle(t *testing.T) {
 	f := newMutationFixture(t)
 	id := f.current.Definition.ID
-	invokeRoute := func(route string, restore, preview bool, expected int) *httptest.ResponseRecorder {
-		t.Helper()
-		req := httptest.NewRequest("POST", "/internal/definitions/"+id+"/"+route,
-			bytes.NewReader(mustMutationJSON(t, c.ManagedLinkLifecycle{Digest: f.current.ETag, Restore: restore, Preview: preview})))
-		req.Header.Set("Authorization", "Bearer "+f.core.cfg.ServiceToken)
-		req.Header.Set("X-Tenant-ID", f.p.TenantID)
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, req)
-		if w.Code != expected {
-			t.Errorf("lifecycle HTTP %d, want %d: %s", w.Code, expected, w.Body)
-		}
-		return w
-	}
+	invokeRoute := f.schemaLifecycle
 	invoke := func(restore, preview bool, expected int) *httptest.ResponseRecorder {
 		return invokeRoute("managed-storage-lifecycle", restore, preview, expected)
 	}
@@ -206,6 +208,85 @@ func TestMySQLManagedSchemaLifecycle(t *testing.T) {
 	f.create("restored")
 	invoke(false, true, 409)
 	invoke(false, false, 409)
+}
+
+func TestMySQLStageComputationLifecycle(t *testing.T) {
+	f := newMutationFixture(t)
+	ctx, db := t.Context(), f.engine.DB()
+	schemaID, tenant, run := f.current.Definition.ID, f.p.TenantID, c.NewID()
+	const lifecycle = "managed-storage-lifecycle"
+	const deletion = "managed-storage-delete-check"
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := f.core.gate(ctx, tx, f.p, f.current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload)
+ VALUES (?,?,?,?,'record.lifecycle.transitioned','{}')`, run, tenant, schemaID, c.NewID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO af_data_lifecycle_computations (id,fingerprint,expires_at,status)
+ VALUES (?,'',UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,'pending')`, run); err != nil {
+		t.Fatal(err)
+	}
+	// Preview is read-only. The final operation waits for the admitted writer.
+	f.schemaLifecycle(lifecycle, false, true, 204)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- f.schemaLifecycle(lifecycle, false, false, 409) }()
+	select {
+	case <-done:
+		t.Fatal("disable passed the gate before the stage transition committed")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DELETE FROM af_data_outbox WHERE id=?", run); err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case w := <-done:
+		if !bytes.Contains(w.Body.Bytes(), []byte("definition_stage_compute_in_use")) {
+			t.Fatal("disable missed the newly committed stage computation")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("disable did not resume after commit")
+	}
+	setStatus := func(state string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, "UPDATE af_data_lifecycle_computations SET status=? WHERE id=?", state, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus("succeeded")
+	f.schemaLifecycle(lifecycle, false, false, 204)
+	// Previously paused definitions may retain deliveries. Recheck them on
+	// deletion, including expired but not yet reconciled work.
+	for _, state := range []string{"pending", "queued", "running", "unknown"} {
+		setStatus(state)
+		for _, preview := range []bool{true, false} {
+			w := f.schemaLifecycle(deletion, false, preview, 409)
+			if !bytes.Contains(w.Body.Bytes(), []byte("definition_stage_compute_in_use")) {
+				t.Fatalf("unexpected blocker for %s: %s", state, w.Body)
+			}
+		}
+	}
+	for _, state := range []string{"succeeded", "failed", "canceled", "interrupted", "timed_out"} {
+		setStatus(state)
+		f.schemaLifecycle(deletion, false, false, 204)
+	}
+	setStatus("running")
+	for _, scope := range [][2]string{{tenant, c.NewID()}, {c.NewID(), schemaID}} {
+		if _, err := db.ExecContext(ctx, "UPDATE af_data_outbox SET tenant_id=?,schema_id=? WHERE id=?", scope[0], scope[1], run); err != nil {
+			t.Fatal(err)
+		}
+		f.schemaLifecycle(deletion, false, false, 204)
+	}
 }
 
 func TestMySQLManagedLinkLifecycleFencesWrites(t *testing.T) {
