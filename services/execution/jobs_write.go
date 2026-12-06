@@ -29,11 +29,6 @@ func asyncWriteAction(root, implementation c.Definition) bool {
 		if call == nil || call.SideEffects != "dataWrite" || !supportedSideEffects(call) {
 			return false
 		}
-		for _, grant := range call.DataWrite {
-			if grant.LinkID != "" {
-				return false
-			}
-		}
 	}
 	return true
 }
@@ -42,12 +37,17 @@ func prepareJobPlan(record *Record, result c.ScriptExecutionResult) error {
 	if err := constrainRecordWrite(*record, result); err != nil {
 		return err
 	}
-	if len(result.Operations) > c.MaxBulkWriteItems || len(result.Links)+len(result.LinkDeletes) != 0 {
-		return problem(422, "invalid_write_plan", "异步动作写计划超限或包含关系写入")
+	count := len(result.Operations) + len(result.Links) + len(result.LinkDeletes)
+	if count > c.MaxBulkWriteItems {
+		return problem(422, "invalid_write_plan", "异步动作写计划超过事务操作上限")
 	}
-	for _, op := range result.Operations {
-		for _, definition := range []c.Definition{record.Root, record.Implementation} {
-			if !definitionCallable(definition).AllowsDataWrite(op.SchemaID, "", op.Operation) {
+	for _, definition := range []c.Definition{record.Root, record.Implementation} {
+		call := definitionCallable(definition)
+		if !call.AllowsLinkPlan(result.Links, result.LinkDeletes) {
+			return problem(403, "data_scope_denied", "写入计划超出定义声明的关系操作范围")
+		}
+		for _, op := range result.Operations {
+			if !call.AllowsDataWrite(op.SchemaID, "", op.Operation) {
 				return problem(403, "data_scope_denied", "写入计划超出定义声明的数据操作范围")
 			}
 		}
@@ -55,10 +55,12 @@ func prepareJobPlan(record *Record, result c.ScriptExecutionResult) error {
 	record.Transaction = &c.WriteTransactionRequest{
 		IdempotencyKey: "execution:" + record.Invocation.ID,
 		Operations:     result.Operations,
+		Links:          result.Links,
+		LinkDeletes:    result.LinkDeletes,
 	}
 	record.PreparedOutput, record.Invocation.Output = record.Invocation.Output, nil
 	record.Invocation.Status = "committing"
-	record.Invocation.Transaction = &c.InvocationTransaction{Status: "pending", OperationCount: len(result.Operations)}
+	record.Invocation.Transaction = &c.InvocationTransaction{Status: "pending", OperationCount: count}
 	return nil
 }
 
@@ -100,7 +102,8 @@ func (h *handler) resolveJobTransaction(ctx context.Context, record Record) {
 		return
 	}
 	record.Invocation.Transaction = &c.InvocationTransaction{
-		Status: result.Status, Committed: result.Committed, OperationCount: len(record.Transaction.Operations),
+		Status: result.Status, Committed: result.Committed,
+		OperationCount: len(record.Transaction.Operations) + len(record.Transaction.Links) + len(record.Transaction.LinkDeletes),
 	}
 	record.Invocation.Error = nil
 	if result.Committed {

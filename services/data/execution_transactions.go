@@ -117,9 +117,8 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 	if rootCall == nil || implCall == nil || rootCall.SideEffects != "dataWrite" || implCall.SideEffects != "dataWrite" || implCall.Runtime == nil || implCall.ArtifactRef != "" || implCall.FunctionID != "" || c.ValidateScriptRuntime(implCall.Runtime) != nil {
 		return problem(422, "invalid_execution_context", "定义未声明可执行的数据写入实现")
 	}
-	if body.Session.SessionFingerprint != "" && (root.Definition.Kind != c.KindAction ||
-		len(body.Transaction.Links)+len(body.Transaction.LinkDeletes) != 0) {
-		return problem(422, "unsupported_async", "异步动作仅支持声明范围内的托管对象写入")
+	if body.Session.SessionFingerprint != "" && root.Definition.Kind != c.KindAction {
+		return problem(422, "unsupported_async", "异步事务仅支持动作")
 	}
 	if rootCall.RecordRead != nil {
 		guard := body.RecordRead

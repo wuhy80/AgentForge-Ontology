@@ -103,6 +103,10 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 	if err := h.checkExecutionTransaction(context.Background(), p, valid); err != nil {
 		t.Fatal(err)
 	}
+	valid.Session = c.SessionCheck{Method: http.MethodGet, SessionFingerprint: strings.Repeat("a", 64)}
+	if err := h.checkExecutionTransaction(context.Background(), p, valid); err != nil {
+		t.Fatalf("async relation plan rejected: %v", err)
+	}
 	for _, name := range []string{"root_invoke", "function_invoke", "snapshot", "scope", "undeclared_link", "undeclared_link_delete", "unbound"} {
 		t.Run(name, func(t *testing.T) {
 			raw, _ := json.Marshal(valid)

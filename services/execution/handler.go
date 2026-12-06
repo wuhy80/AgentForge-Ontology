@@ -373,6 +373,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p c.Princ
 			out["sideEffects"] = []string{"none", "dataWrite"}
 			out["dataWriteTransactions"] = true
 			out["asyncWriteActions"] = h.asyncWritesReady()
+			out["asyncLinkWriteActions"] = h.asyncWritesReady()
 			out["dataWriteDraftInvocation"] = false
 			out["maxTransactionItems"] = c.MaxBulkWriteItems
 		}

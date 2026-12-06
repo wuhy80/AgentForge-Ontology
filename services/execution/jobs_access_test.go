@@ -85,6 +85,42 @@ func TestJobReadWritePlanUsesOriginalSnapshotGuard(t *testing.T) {
 	}
 }
 
+func TestAsyncLinkPlanPreservesReferencesAndChecksBothDeclarations(t *testing.T) {
+	f, _, runner := dataFixture()
+	function := f.fn
+	function.Function.DataWrite = append(function.Function.DataWrite, c.DataWriteCapability{LinkID: "link", Operations: []string{"create", "delete"}})
+	action := c.Definition{Kind: c.KindAction, Action: &c.Callable{SideEffects: "dataWrite", DataWrite: function.Function.DataWrite}}
+	result := runner.result
+	result.Links = []c.TransactionLinkCreate{{LinkID: "link", ClientKey: "edge", Source: c.TransactionEndpoint{ClientKey: result.Operations[0].ClientKey}, Target: c.TransactionEndpoint{ID: c.NewID()}}}
+	result.LinkDeletes = []c.TransactionLinkDelete{{LinkID: "link", ClientKey: "old", ID: c.NewID(), IfMatch: `"original"`}}
+	record := Record{Root: action, Implementation: function, Invocation: c.Invocation{ID: c.NewID()}}
+	if !asyncWriteAction(action, function) {
+		t.Fatal("declared link transaction cannot be queued")
+	}
+	if err := prepareJobPlan(&record, result); err != nil {
+		t.Fatal(err)
+	}
+	if record.Invocation.Status != "committing" || record.Invocation.Transaction.OperationCount != 3 ||
+		digest(record.Transaction.Links) != digest(result.Links) || digest(record.Transaction.LinkDeletes) != digest(result.LinkDeletes) {
+		t.Fatal("prepared job lost its relation operations")
+	}
+	for _, dropRoot := range []bool{false, true} {
+		rejected := Record{Root: action, Implementation: function}
+		if dropRoot {
+			call := *rejected.Root.Action
+			call.DataWrite = call.DataWrite[:1]
+			rejected.Root.Action = &call
+		} else {
+			call := *rejected.Implementation.Function
+			call.DataWrite = call.DataWrite[:1]
+			rejected.Implementation.Function = &call
+		}
+		if err := prepareJobPlan(&rejected, result); err == nil || rejected.Transaction != nil {
+			t.Fatal("relation write accepted without a declaration on both definitions")
+		}
+	}
+}
+
 type jobReadinessRunner struct {
 	*fakeRunner
 	onReady func()

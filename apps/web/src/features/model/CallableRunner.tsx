@@ -64,7 +64,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       setCurrent(record); setDrafts(initialDrafts(target.input ?? []))
       const pure = target.sideEffects === 'none' && !target.dataWrite?.length
       const writeAction = record.definition.action && target.sideEffects === 'dataWrite' &&
-        target.dataWrite?.length && target.dataWrite.every((grant) => !grant.linkId)
+        target.dataWrite?.length && (target.dataWrite.every((grant) => !grant.linkId) || capabilities.asyncLinkWriteActions)
       setAsyncAvailable(!!capabilities.async && !isDraft &&
         (target.recordRead ? pure && !!capabilities.asyncActionRecordRead || !!writeAction && !!capabilities.asyncActionRecordWrite
           : pure || !!capabilities.asyncWriteActions && !!writeAction))
