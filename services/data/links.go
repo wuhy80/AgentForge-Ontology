@@ -288,7 +288,14 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			} else if err != nil {
 				return err
 			}
-			predicate, err := externalLinkPredicate(plan, via.Direction, via.InstanceID, originDecision, nil)
+			var predicate sqlPredicate
+			if plan.crossSource() {
+				var keys []int64
+				predicate, keys, err = crossSourceLinkPredicate(ctx, p.TenantID, plan, via, originTables[0], returnedTables[0])
+				bound.State = digest([]any{bound.State, keys})
+			} else {
+				predicate, err = externalLinkPredicate(plan, via.Direction, via.InstanceID, originDecision, nil)
+			}
 			if err != nil {
 				return err
 			}
@@ -316,6 +323,17 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 		}
 		if err := h.recheckEnums(ctx, origin); err != nil {
 			return err
+		}
+		if plan.crossSource() {
+			for _, table := range []*mappedTable{plan.sourceTables[0], plan.targetTables[0]} {
+				source, _, err := h.loadSource(ctx, p.TenantID, table.source.ID)
+				if err != nil {
+					return err
+				}
+				if !source.Enabled || source.ETag != table.source.ETag {
+					return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
+				}
+			}
 		}
 		return h.recheckEnums(ctx, target)
 	})

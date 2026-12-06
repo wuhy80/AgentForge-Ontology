@@ -59,6 +59,11 @@ type linkPlan struct {
 	junction                   *mappedTable
 }
 
+func (p *linkPlan) crossSource() bool {
+	a, b := p.source.Definition.Schema.StorageBinding, p.target.Definition.Schema.StorageBinding
+	return a != nil && b != nil && a.DataSourceID != b.DataSourceID
+}
+
 func (p *linkPlan) close() {
 	closeMappedTables(p.sourceTables)
 	closeMappedTables(p.targetTables)
@@ -94,7 +99,8 @@ func (h *handler) logicalLinkPlan(ctx context.Context, definition c.Definition) 
 		return p, nil
 	}
 	sb, tb := p.source.Definition.Schema.StorageBinding, p.target.Definition.Schema.StorageBinding
-	if sb == nil || tb == nil || sb.DataSourceID != tb.DataSourceID || sb.DataSourceID != b.DataSourceID {
+	crossJunction := b.Mode == "junction" && sb != nil && tb != nil && (b.DataSourceID == sb.DataSourceID || b.DataSourceID == tb.DataSourceID)
+	if !crossJunction && (sb == nil || tb == nil || sb.DataSourceID != tb.DataSourceID || sb.DataSourceID != b.DataSourceID) {
 		return nil, problem(422, "cross_source_link_unsupported", "外部 Link 当前仅支持两端主表和关系表位于同一数据源，跨数据源关系明确拒绝")
 	}
 	return p, nil
@@ -151,20 +157,27 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 		}
 	}
 	source, target := p.sourceTables[0], p.targetTables[0]
+	if p.crossSource() && (source.source.Driver != "mysql" || target.source.Driver != "mysql") {
+		return fail(problem(422, "cross_source_link_unsupported", "跨源关联首批仅支持两个 MySQL 来源"))
+	}
 	if b.Mode == "junction" {
-		namespace, err := sourceNamespace(source.source, b.Namespace)
+		owner := source
+		if b.DataSourceID == target.source.ID {
+			owner = target
+		}
+		namespace, err := sourceNamespace(owner.source, b.Namespace)
 		if err != nil {
 			return fail(err)
 		}
-		catalog, err := readSourceTable(ctx, source.db, source.source, namespace, b.Table)
+		catalog, err := readSourceTable(ctx, owner.db, owner.source, namespace, b.Table)
 		if err != nil {
 			return fail(err)
 		}
-		p.junction = &mappedTable{db: source.db, source: source.source, namespace: namespace, name: b.Table, tenantColumn: b.TenantColumn, catalog: catalog, exists: true}
-		if source.source.TenantIsolation == "column" && b.TenantColumn == "" {
+		p.junction = &mappedTable{db: owner.db, source: owner.source, namespace: namespace, name: b.Table, tenantColumn: b.TenantColumn, catalog: catalog, exists: true}
+		if owner.source.TenantIsolation == "column" && b.TenantColumn == "" {
 			return fail(problem(422, "tenant_mapping_required", "共享关系表必须指定租户列"))
 		}
-		if source.source.TenantIsolation == "dedicated" && b.TenantColumn != "" {
+		if owner.source.TenantIsolation == "dedicated" && b.TenantColumn != "" {
 			return fail(problem(422, "invalid_tenant_mapping", "专属关系表不能混用租户列"))
 		}
 		for _, pair := range []struct {
@@ -176,6 +189,9 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 			if !ok || column.Nullable || column.Generated || sourceKeyType(column) == "" || sourceKeyType(column) != sourceKeyType(key) {
 				return fail(problem(422, "incompatible_link_key", "关系表端点列必须非空且类型与对应对象主键匹配"))
 			}
+			if p.crossSource() && (column.DataType != "int64" || key.DataType != "int64") {
+				return fail(problem(422, "incompatible_link_key", "跨源关联首批仅支持 int64 端点键"))
+			}
 		}
 		if p.junction.tenantColumn != "" {
 			column, ok := p.junction.column(p.junction.tenantColumn)
@@ -186,6 +202,9 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 		}
 		if !linkUniqueColumns(p.junction, []string{b.SourceColumn, b.TargetColumn}) {
 			return fail(problem(422, "link_unique_key_required", "关系表必须以租户范围内两端列建立唯一约束，不能保存重复边"))
+		}
+		if p.crossSource() && (!linkLookupIndex(p.junction, b.SourceColumn) || !linkLookupIndex(p.junction, b.TargetColumn)) {
+			return fail(problem(422, "link_lookup_index_required", "跨源关系表需要正反方向的端点索引"))
 		}
 		if (definition.Link.Cardinality == "1:1" || definition.Link.Cardinality == "N:1") && !linkUniqueColumns(p.junction, []string{b.SourceColumn}) {
 			return fail(problem(422, "link_cardinality_constraint_required", "当前基数要求关系表来源列在租户内唯一"))
@@ -211,6 +230,19 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 		}
 	}
 	return p, nil
+}
+
+func linkLookupIndex(table *mappedTable, endpoint string) bool {
+	for _, index := range table.catalog.Indexes {
+		columns := index.Columns
+		if len(columns) > 0 && table.tenantColumn != "" && columns[0] == table.tenantColumn {
+			columns = columns[1:]
+		}
+		if index.Predicate == "" && len(columns) > 0 && columns[0] == endpoint {
+			return true
+		}
+	}
+	return false
 }
 
 func linkUniqueColumns(table *mappedTable, columns []string) bool {

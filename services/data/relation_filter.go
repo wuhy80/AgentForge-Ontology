@@ -49,6 +49,9 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if err != nil {
 		return nil, err
 	}
+	if plan.crossSource() {
+		return nil, problem(422, "cross_source_link_unsupported", "跨源关系仅支持固定实例导航")
+	}
 	start, neighbor, err := linkDirection(plan, f.Direction)
 	if err != nil {
 		return nil, err

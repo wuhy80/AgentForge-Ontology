@@ -86,8 +86,12 @@ func TestLinkMappingEndpointScopeAndStorageAreChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	target.Schema.StorageBinding.DataSourceID = "other"
+	if err := validateLinkEndpoints(l, source, target, "tenant-1"); err != nil {
+		t.Fatal(err)
+	}
+	l.StorageBinding.DataSourceID = "third"
 	if err := validateLinkEndpoints(l, source, target, "tenant-1"); err == nil {
-		t.Fatal("cross-source relation accepted")
+		t.Fatal("junction outside both endpoint sources accepted")
 	}
 	target.Schema.StorageBinding.DataSourceID = "db"
 	l.StorageBinding = &c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: "db", ForeignKeySide: "source", ForeignKeyColumn: "tenant"}

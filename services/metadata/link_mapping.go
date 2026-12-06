@@ -64,7 +64,8 @@ func validateLinkEndpoints(l *c.Link, source, target c.Definition, tenant string
 		}
 		return nil
 	}
-	if sb == nil || tb == nil || sb.DataSourceID != b.DataSourceID || tb.DataSourceID != b.DataSourceID {
+	crossJunction := b.Mode == "junction" && sb != nil && tb != nil && (b.DataSourceID == sb.DataSourceID || b.DataSourceID == tb.DataSourceID)
+	if !crossJunction && (sb == nil || tb == nil || sb.DataSourceID != b.DataSourceID || tb.DataSourceID != b.DataSourceID) {
 		return problem(422, "unsupported_link_mapping", "外部关系映射要求两端主表与关系使用同一数据源，暂不支持跨源关系查询")
 	}
 	if b.Mode == "foreign_key" {
