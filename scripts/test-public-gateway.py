@@ -181,6 +181,9 @@ func main() {
                 ('POST', '/api/execution/invocations', '/execution/invocations'),
                 ('GET', '/api/execution/invocations', '/execution/invocations'),
                 ('DELETE', '/api/execution/invocations/example', '/execution/invocations/example'),
+                ('GET', '/api/execution/schedules', '/execution/schedules'),
+                ('POST', '/api/execution/schedules', '/execution/schedules'),
+                ('DELETE', '/api/execution/schedules/example', '/execution/schedules/example'),
                 ('GET', '/api/data/sources/source/tables/a%20b', '/data/sources/source/tables/a%20b'),
                 ('GET', '/api/ontoapp/workspace', '/api/ontoapp/workspace'),
             ]:

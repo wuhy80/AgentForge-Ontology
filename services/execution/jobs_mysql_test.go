@@ -114,6 +114,42 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		return w
 	}
 	const collection = "/execution/invocations"
+	t.Run("ScheduleAtomicAdmission", func(t *testing.T) {
+		config := cfg
+		config.Store, config.ExternalWorkers = store, true
+		previous := app
+		app = NewHandler(config)
+		defer func() {
+			app = previous
+			_, _ = engine.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
+			_, _ = engine.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant)
+		}()
+		created := call("POST", "/execution/schedules", "", strings.TrimSuffix(validBody, "}")+`,"everySeconds":60}`, tenant)
+		var rule scheduleStatus
+		if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &rule) != nil {
+			t.Fatalf("create schedule: %d %s", created.Code, created.Body)
+		}
+		if _, err := engine.DB().Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-180 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+			t.Fatal(err)
+		}
+		worker := newExecutionHandler(config)
+		var group sync.WaitGroup
+		for range 2 {
+			group.Go(func() { worker.scheduleTick(ctx, store) })
+		}
+		group.Wait()
+		var count int
+		if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected one task after concurrent ticks: count=%d err=%v", count, err)
+		}
+		list := call("GET", "/execution/schedules", "", "", tenant+"-other")
+		if list.Code != 401 || strings.Contains(list.Body.String(), rule.ID) {
+			t.Fatalf("cross-tenant list: %d %s", list.Code, list.Body)
+		}
+		if deleted := call("DELETE", "/execution/schedules/"+rule.ID, "", "", tenant); deleted.Code != 204 {
+			t.Fatalf("delete schedule: %d %s", deleted.Code, deleted.Body)
+		}
+	})
 	body := strings.Replace(validBody, `{"definitionId"`, `{"async":true,"definitionId"`, 1)
 	t.Run("LateDefinitionAdmission", func(t *testing.T) {
 		defer f.meta.set(f.fn)

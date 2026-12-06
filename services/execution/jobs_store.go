@@ -42,7 +42,7 @@ func (s *SQLStore) jobActive(ctx context.Context, record Record) (bool, error) {
 }
 
 func (s *SQLStore) CheckJobs(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, "SELECT job_attempt,job_created,job_purge_at FROM af_execution_invocations, af_execution_job_admissions LIMIT 0")
+	rows, err := s.DB.QueryContext(ctx, "SELECT job_attempt,job_created,job_purge_at FROM af_execution_invocations, af_execution_job_admissions, af_execution_schedules LIMIT 0")
 	if err != nil {
 		return err
 	}
@@ -55,6 +55,14 @@ func (s *SQLStore) admitJob(ctx context.Context, record Record) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
+	claimed, err := admitJobTx(ctx, tx, record)
+	if err != nil {
+		return false, err
+	}
+	return claimed, tx.Commit()
+}
+
+func admitJobTx(ctx context.Context, tx *sql.Tx, record Record) (bool, error) {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
 		ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, record.TenantID); err != nil {
 		return false, err
@@ -75,11 +83,7 @@ func (s *SQLStore) admitJob(ctx context.Context, record Record) (bool, error) {
 	if pending >= 32 {
 		return false, problem(429, "job_queue_full", "当前租户待处理任务已满，请稍后重试")
 	}
-	claimed, err := claimRecord(ctx, tx, record)
-	if err != nil {
-		return false, err
-	}
-	return claimed, tx.Commit()
+	return claimRecord(ctx, tx, record)
 }
 
 func (s *SQLStore) leaseJob(ctx context.Context) (Record, error) {

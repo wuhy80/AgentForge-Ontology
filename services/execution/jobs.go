@@ -30,6 +30,9 @@ func RunWorker(ctx context.Context, cfg Config) error {
 func (h *handler) runWorkers(ctx context.Context) {
 	var group sync.WaitGroup
 	group.Go(func() { h.reapJobs(ctx) })
+	if store, ok := h.cfg.Store.(*SQLStore); ok {
+		group.Go(func() { h.runSchedules(ctx, store) })
+	}
 	for range cap(h.slots) {
 		group.Go(func() { h.workJobs(ctx) })
 	}

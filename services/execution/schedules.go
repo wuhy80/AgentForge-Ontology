@@ -1,0 +1,243 @@
+package execution
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+)
+
+type scheduleInput struct {
+	DefinitionID string                     `json:"definitionId"`
+	Input        map[string]json.RawMessage `json:"input"`
+	EverySeconds int64                      `json:"everySeconds"`
+}
+
+type schedule struct {
+	scheduleInput
+	ID          string `json:"id"`
+	Fingerprint string `json:"sessionFingerprint"`
+}
+
+type scheduleStatus struct {
+	ID           string `json:"id"`
+	DefinitionID string `json:"definitionId"`
+	EverySeconds int64  `json:"everySeconds"`
+	NextAt       int64  `json:"nextAt"`
+	ExpiresAt    int64  `json:"expiresAt"`
+}
+
+func (h *handler) scheduleStore(r *http.Request) (*SQLStore, error) {
+	store, ok := h.cfg.Store.(*SQLStore)
+	if !ok || h.jobs == nil {
+		return nil, problem(503, "schedules_unavailable", "周期调度尚未配置")
+	}
+	if platform.ValidAccessToken(platform.Bearer(r)) {
+		return nil, problem(403, "connection_scope_denied", "周期调度仅支持浏览器会话")
+	}
+	return store, nil
+}
+
+func (h *handler) schedulePlan(ctx context.Context, p c.Principal, input scheduleInput) (plan, map[string]json.RawMessage, error) {
+	current, err := h.plan(ctx, p, input.DefinitionID)
+	if err != nil {
+		return current, nil, err
+	}
+	if !pureJobCallable(current.root) || !pureJobCallable(current.implementation) {
+		return current, nil, problem(422, "unsupported_schedule", "周期调度仅支持当前态纯计算")
+	}
+	values, err := buildInput(definitionCallable(current.root).Input, input.Input)
+	return current, values, err
+}
+
+func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Principal) error {
+	store, err := h.scheduleStore(r)
+	if err != nil {
+		return err
+	}
+	var input scheduleInput
+	if err := decodeRequest(w, r, &input); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if input.EverySeconds < 60 || input.EverySeconds > 86400 ||
+		p.ExpiresAt <= now+input.EverySeconds || !validID(input.DefinitionID) {
+		return problem(422, "invalid_schedule", "周期须为 60 至 86400 秒，首次触发须在当前会话有效期内")
+	}
+	check, err := platform.SessionRequest(r)
+	if err != nil {
+		return err
+	}
+	if check.Token == "" || check.AccessToken != "" {
+		return problem(403, "connection_scope_denied", "周期调度仅支持浏览器会话")
+	}
+	if _, _, err := h.schedulePlan(r.Context(), p, input); err != nil {
+		return err
+	}
+	item := schedule{scheduleInput: input, ID: c.NewID(), Fingerprint: sourceDigest(check.Token)}
+	out := scheduleStatus{item.ID, input.DefinitionID, input.EverySeconds, now + input.EverySeconds, p.ExpiresAt}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	tx, err := store.DB.BeginTx(r.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
+ ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, p.TenantID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM af_execution_schedules WHERE tenant_id=? AND expires_at>?`, p.TenantID, now).Scan(&count); err != nil {
+		return err
+	}
+	if count >= 32 {
+		return problem(429, "schedule_limit", "当前租户的周期规则已达上限")
+	}
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_schedules
+ (tenant_id,subject_id,id,next_at,expires_at,schedule_json) VALUES (?,?,?,?,?,?)`,
+		p.TenantID, p.Subject, item.ID, out.NextAt, out.ExpiresAt, string(raw)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	writeJSON(w, 201, out)
+	return nil
+}
+
+func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Principal) error {
+	store, err := h.scheduleStore(r)
+	if err != nil {
+		return err
+	}
+	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,
+ JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId')),JSON_EXTRACT(schedule_json,'$.everySeconds')
+ FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? ORDER BY next_at,id LIMIT 32`,
+		p.TenantID, p.Subject, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	items := []scheduleStatus{}
+	for rows.Next() {
+		var item scheduleStatus
+		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &item.DefinitionID, &item.EverySeconds); err != nil {
+			return err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"data": items})
+	return nil
+}
+
+func (h *handler) deleteSchedule(w http.ResponseWriter, r *http.Request, p c.Principal) error {
+	store, err := h.scheduleStore(r)
+	if err != nil {
+		return err
+	}
+	_, err = store.DB.ExecContext(r.Context(), "DELETE FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND id=?", p.TenantID, p.Subject, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (h *handler) runSchedules(ctx context.Context, store *SQLStore) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			step, cancel := context.WithTimeout(ctx, 10*time.Second)
+			h.scheduleTick(step, store)
+			cancel()
+		}
+	}
+}
+
+func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
+	now := time.Now().UTC()
+	_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE expires_at<=? LIMIT 32", now.Unix())
+	var tenant, subject, id, raw string
+	var due, expires int64
+	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,schedule_json
+ FROM af_execution_schedules WHERE next_at<=? AND expires_at>? ORDER BY next_at,id LIMIT 1`, now.Unix(), now.Unix()).
+		Scan(&tenant, &subject, &id, &due, &expires, &raw)
+	if err != nil {
+		return
+	}
+	var item schedule
+	if json.Unmarshal([]byte(raw), &item) != nil || item.ID != id || item.EverySeconds < 60 || item.EverySeconds > 86400 {
+		_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND id=?", tenant, subject, id)
+		return
+	}
+	record := Record{TenantID: tenant, SubjectID: subject,
+		RequestKey: "schedule:" + id + ":" + strconv.FormatInt(due, 10), RequestHash: digest(item.scheduleInput),
+		DeadlineAt: now, Job: &jobAdmission{SessionFingerprint: item.Fingerprint}}
+	record.Job.ExpiresAt = now.Add(15 * time.Minute)
+	if end := time.Unix(expires, 0); end.Before(record.Job.ExpiresAt) {
+		record.Job.ExpiresAt = end
+	}
+	p, err := h.jobPrincipal(ctx, record)
+	if err == nil {
+		var current plan
+		current, record.Input, err = h.schedulePlan(ctx, p, item.scheduleInput)
+		if err == nil {
+			record.Root, record.Implementation = current.root, current.implementation
+			record.Invocation = c.Invocation{ID: c.NewID(), DefinitionID: current.root.ID, DefinitionName: current.root.Name,
+				Kind: current.root.Kind, Status: "queued", CreatedAt: now.Format(jobTimeLayout), Mode: c.InvocationModeCurrent,
+				CodeDigest: sourceDigest(definitionCallable(current.implementation).Runtime.Source)}
+		}
+	}
+	next := due + ((now.Unix()-due)/item.EverySeconds+1)*item.EverySeconds
+	_ = store.advanceSchedule(ctx, record, id, due, next)
+}
+
+func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string, due, next int64) error {
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?
+ WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND expires_at>UNIX_TIMESTAMP()`, next, record.TenantID, record.SubjectID, id, due)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count != 1 {
+		return err
+	}
+	if record.Invocation.ID != "" {
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
+ WHERE tenant_id=? AND subject_id=? AND request_key LIKE ? AND status IN ('queued','job_running','committing'))`,
+			record.TenantID, record.SubjectID, "schedule:"+id+":%").Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			if _, err := admitJobTx(ctx, tx, record); err != nil {
+				var failure *apiError
+				if !errors.As(err, &failure) || failure.code != "job_queue_full" {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
+}

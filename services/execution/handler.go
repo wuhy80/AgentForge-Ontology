@@ -90,6 +90,9 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /execution/invocations", h.wrap(h.listJobs))
 	mux.HandleFunc("GET /execution/invocations/{id}", h.wrap(h.get))
 	mux.HandleFunc("DELETE /execution/invocations/{id}", h.wrap(h.cancelJob))
+	mux.HandleFunc("POST /execution/schedules", h.wrap(h.createSchedule))
+	mux.HandleFunc("GET /execution/schedules", h.wrap(h.listSchedules))
+	mux.HandleFunc("DELETE /execution/schedules/{id}", h.wrap(h.deleteSchedule))
 	mux.HandleFunc("GET /internal/definitions/{id}/execution-impact", h.definitionExecutionImpact)
 	mux.HandleFunc("POST /internal/lifecycle-computations", h.lifecycleCompute)
 	return mux
@@ -412,7 +415,7 @@ func (h *handler) invoke(w http.ResponseWriter, r *http.Request, p c.Principal) 
 		return problem(503, "execution_unavailable", "执行服务未完整配置")
 	}
 	key := r.Header.Get("Idempotency-Key")
-	if !requestKeyPattern.MatchString(key) {
+	if !requestKeyPattern.MatchString(key) || strings.HasPrefix(key, "schedule:") {
 		return problem(400, "idempotency_required", "须提供1至128字符的Idempotency-Key请求标识")
 	}
 	var request c.InvocationRequest
