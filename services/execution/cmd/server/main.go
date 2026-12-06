@@ -27,7 +27,11 @@ func main() {
 func run() error {
 	migrate := flag.Bool("migrate", false, "显式应用Execution平台迁移后退出")
 	checkIsolation := flag.Bool("check-isolation", false, "只检查执行隔离环境后退出")
+	mode := flag.String("mode", "combined", "运行模式：combined、api 或 worker")
 	flag.Parse()
+	if *mode != "combined" && *mode != "api" && *mode != "worker" {
+		return fmt.Errorf("Execution运行模式须为 combined、api 或 worker")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *checkIsolation {
@@ -63,7 +67,12 @@ func run() error {
 	if err := store.CheckJobs(start); err != nil {
 		return fmt.Errorf("Execution持久任务存储不可用，请检查显式迁移: %w", err)
 	}
-	app := execution.NewHandler(execution.Config{WorkerContext: ctx, ServiceToken: service, Store: store, Authorizer: &platform.RemoteAuthorizer{URL: metadataURL, ServiceToken: service}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metadataURL, ServiceToken: service}, Runner: &execution.DockerRunner{Isolation: isolation, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"), Image: os.Getenv("ONTOLOGY_PYTHON_IMAGE"), JavaScriptImage: os.Getenv("ONTOLOGY_JAVASCRIPT_IMAGE"), GoImage: os.Getenv("ONTOLOGY_GO_IMAGE")}, MaxConcurrent: maxConcurrent, DataTransactions: &execution.RemoteDataTransactions{URL: os.Getenv("ONTOLOGY_DATA_URL"), ServiceToken: service}})
+	cfg := execution.Config{WorkerContext: ctx, ExternalWorkers: *mode == "api", ServiceToken: service, Store: store, Authorizer: &platform.RemoteAuthorizer{URL: metadataURL, ServiceToken: service}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metadataURL, ServiceToken: service}, Runner: &execution.DockerRunner{Isolation: isolation, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"), Image: os.Getenv("ONTOLOGY_PYTHON_IMAGE"), JavaScriptImage: os.Getenv("ONTOLOGY_JAVASCRIPT_IMAGE"), GoImage: os.Getenv("ONTOLOGY_GO_IMAGE")}, MaxConcurrent: maxConcurrent, DataTransactions: &execution.RemoteDataTransactions{URL: os.Getenv("ONTOLOGY_DATA_URL"), ServiceToken: service}}
+	if *mode == "worker" {
+		log.Print("Execution worker started")
+		return execution.RunWorker(ctx, cfg)
+	}
+	app := execution.NewHandler(cfg)
 	addr := os.Getenv("ONTOLOGY_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:18082"

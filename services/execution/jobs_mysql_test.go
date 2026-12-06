@@ -179,7 +179,16 @@ func TestMySQLJobLifecycle(t *testing.T) {
 	}
 	cfg.WorkerContext, stop = context.WithCancel(ctx)
 	defer stop()
+	cfg.ExternalWorkers = true
 	app = NewHandler(cfg)
+	workerDone := make(chan error, 1)
+	go func(config Config) { workerDone <- RunWorker(config.WorkerContext, config) }(cfg)
+	defer func(cancel context.CancelFunc) {
+		cancel()
+		if err := <-workerDone; err != nil {
+			t.Errorf("standalone worker: %v", err)
+		}
+	}(stop)
 	for deadline := time.Now().Add(8 * time.Second); ; {
 		response := call("GET", path, "", "", tenant)
 		if response.Code == 200 {

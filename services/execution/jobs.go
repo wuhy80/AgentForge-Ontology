@@ -9,11 +9,32 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
+
+// RunWorker serves durable jobs without starting an HTTP listener.
+func RunWorker(ctx context.Context, cfg Config) error {
+	cfg.WorkerContext = ctx
+	h := newExecutionHandler(cfg)
+	if h.jobs == nil || cfg.Authorizer == nil || cfg.Metadata == nil {
+		return errors.New("独立 Worker 缺少任务存储、运行器或授权配置")
+	}
+	h.runWorkers(ctx)
+	return nil
+}
+
+func (h *handler) runWorkers(ctx context.Context) {
+	var group sync.WaitGroup
+	group.Go(func() { h.reapJobs(ctx) })
+	for range cap(h.slots) {
+		group.Go(func() { h.workJobs(ctx) })
+	}
+	group.Wait()
+}
 
 type jobAdmission struct {
 	Lifecycle          *lifecycleJob `json:"lifecycle,omitempty"`

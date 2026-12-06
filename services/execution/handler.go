@@ -25,6 +25,7 @@ import (
 
 type Config struct {
 	WorkerContext    context.Context
+	ExternalWorkers  bool
 	Store            Store
 	Authorizer       platform.Authorizer
 	SessionChecker   platform.SessionChecker
@@ -63,20 +64,22 @@ func validID(id string) bool {
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 var draftETagPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-func NewHandler(cfg Config) http.Handler {
+func newExecutionHandler(cfg Config) *handler {
 	limit := cfg.MaxConcurrent
 	if limit <= 0 || limit > 4 {
 		limit = 4
 	}
 	h := &handler{cfg: cfg, slots: make(chan struct{}, limit)}
-	if cfg.WorkerContext != nil && cfg.SessionChecker != nil && cfg.Runner != nil {
+	if (cfg.WorkerContext != nil || cfg.ExternalWorkers) && cfg.SessionChecker != nil && cfg.Runner != nil {
 		h.jobs, _ = cfg.Store.(jobStore)
-		if h.jobs != nil && cfg.WorkerContext.Err() == nil {
-			go h.reapJobs(cfg.WorkerContext)
-			for range limit {
-				go h.workJobs(cfg.WorkerContext)
-			}
-		}
+	}
+	return h
+}
+
+func NewHandler(cfg Config) http.Handler {
+	h := newExecutionHandler(cfg)
+	if h.jobs != nil && !cfg.ExternalWorkers && cfg.WorkerContext != nil {
+		go h.runWorkers(cfg.WorkerContext)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
