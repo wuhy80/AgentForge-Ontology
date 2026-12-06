@@ -60,9 +60,10 @@ describe('Link物理映射', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('禁止跨源关系、外部端点使用平台表及不匹配的外键基数', () => {
+  it('要求跨源关联表位于端点来源，并校验平台映射和外键基数', () => {
     expect(validateLinkStorage({ ...link, storageBinding: { mode: 'managed' } }, [schema('notes', 'source'), schema('tags')])).toContain('平台默认存储')
-    expect(validateLinkStorage({ ...link, storageBinding: { mode: 'junction', dataSourceId: 'source', table: 'edges', sourceColumn: 'a', targetColumn: 'b' } }, [schema('notes', 'source'), schema('tags', 'other')])).toContain('跨数据源')
+    expect(validateLinkStorage({ ...link, storageBinding: { mode: 'junction', dataSourceId: 'source', table: 'edges', sourceColumn: 'a', targetColumn: 'b' } }, [schema('notes', 'source'), schema('tags', 'other')])).toBeUndefined()
+    expect(validateLinkStorage({ ...link, storageBinding: { mode: 'junction', dataSourceId: 'third', table: 'edges', sourceColumn: 'a', targetColumn: 'b' } }, [schema('notes', 'source'), schema('tags', 'other')])).toContain('任一端')
     expect(validateLinkStorage({ ...link, storageBinding: { mode: 'foreign_key', dataSourceId: 'source', foreignKeySide: 'source', foreignKeyColumn: 'tag_id' } }, [schema('notes', 'source'), schema('tags', 'source')])).toContain('基数不匹配')
     expect(validateLinkStorage({ ...link, cardinality: 'N:1', storageBinding: { mode: 'foreign_key', dataSourceId: 'source', foreignKeySide: 'source', foreignKeyColumn: 'tag_id' } }, [schema('notes', 'source'), schema('tags', 'source')])).toBeUndefined()
   })

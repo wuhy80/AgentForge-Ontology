@@ -3,7 +3,7 @@ import type { Definition, DefinitionRecord, LinkInstance, QuerySpec } from '../s
 
 // This UI contract test intercepts every API request and never touches the
 // user's database. Real SQL and authorization are covered by Data integration.
-async function fixture(page: Page) {
+async function fixture(page: Page, crossSource = false) {
   const tenantId = 'link-runtime-fixture'
   const base = { tenantId, categoryId: 'knowledge', groupId: 'group' }
   const current: DefinitionRecord[] = [
@@ -11,6 +11,13 @@ async function fixture(page: Page) {
     { status: 'active', etag: 'tags-current', definition: { ...base, id: 'tags', kind: 'schema', name: '标签', schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'label', name: '标签名称', dataType: 'string' }] } } },
     { status: 'active', etag: 'link-current', definition: { ...base, id: 'note-tags', kind: 'link', name: '笔记标记标签', link: { sourceSchemaId: 'notes', targetSchemaId: 'tags', forwardName: '标记标签', reverseName: '标记笔记', cardinality: 'N:M', onDelete: 'restrict' } } },
   ]
+  if (crossSource) {
+    for (const [index, dataSourceId] of ['left', 'right'].entries()) {
+      const schema = current[index].definition.schema!
+      schema.mode = 'db_2_schema'
+      schema.storageBinding = { dataSourceId, table: current[index].definition.id, idColumn: 'id' }
+    }
+  }
   const drafts = new Map<string, DefinitionRecord>()
   const queries: QuerySpec[] = []
   const writes: Definition[] = []
@@ -27,12 +34,22 @@ async function fixture(page: Page) {
     if (path === '/api/metadata/auth/session') return reply({ user: { id: 'author', tenantId, username: 'author', displayName: '模型作者', enabled: true, administrator: false, roleIds: [], etag: 'account' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture-csrf' })
     if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', links: true, maxPageSize: 100, maxSortFields: 1, operations: ['query'] })
-    if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
+    if (path === '/api/data/sources') return reply({ data: crossSource ? [
+      { id: 'left', name: '来源数据库', driver: 'mysql', enabled: true },
+      { id: 'right', name: '目标数据库', driver: 'mysql', enabled: true },
+    ] : [], hasMore: false })
+    if (crossSource && /^\/api\/data\/sources\/(left|right)\/tables$/.test(path)) {
+      return reply({ data: [{ namespace: '', name: path.includes('/left/') ? 'left_edges' : 'right_edges', type: 'table' }], hasMore: false })
+    }
+    if (crossSource && /^\/api\/data\/sources\/(left|right)\/tables\/(left|right)_edges$/.test(path)) {
+      return reply({ columns: ['from_id', 'to_id', 'tenant'].map((name) => ({ name, databaseType: 'bigint' })) })
+    }
     if (path === '/api/data/query/context') return reply({ models: [] })
+    if (/^\/api\/data\/schemas\/(notes|tags)\/write-capabilities$/.test(path)) return reply({ schemaId: path.split('/')[4], operations: [] })
     if (path === '/api/metadata/categories') return reply({ data: [{ id: 'knowledge', tenantId, name: '个人知识库' }], hasMore: false })
     if (path === '/api/metadata/groups') return reply({ data: [{ id: 'group', tenantId, categoryId: 'knowledge', name: '知识结构' }], hasMore: false })
     if (path === '/api/metadata/definitions') return reply({ data: url.searchParams.get('view') === 'draft' ? [...drafts.values()] : current, hasMore: false })
-    if (path === '/api/metadata/definitions/note-tags/preview') return reply({ status: 'ready', operationId: 'preview', statements: ['CREATE TABLE platform_link (...)'] })
+    if (path === '/api/metadata/definitions/note-tags/preview') return reply({ status: 'ready', operationId: 'preview', statements: crossSource ? [] : ['CREATE TABLE platform_link (...)'] })
     if (path === '/api/metadata/definitions/note-tags/publish') {
       const draft = drafts.get('note-tags')!
       current[2] = { ...draft, status: 'active', etag: 'link-published' }; drafts.delete('note-tags')
@@ -81,6 +98,40 @@ async function fixture(page: Page) {
   })
   return { queries, writes, creates, deletes, unhandled }
 }
+
+for (const width of [1440, 390]) test(`跨源关系在 ${width}px 下可配置、预览并发布`, async ({ page }) => {
+  const state = await fixture(page, true)
+  await page.setViewportSize({ width, height: 844 })
+  await page.goto('/#models/note-tags')
+  const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+  await editor.getByRole('tab', { name: '数据映射', exact: true }).click()
+  await editor.getByLabel('关系存储方式').selectOption('junction')
+  const source = editor.getByLabel('关系数据源', { exact: true })
+  await expect(source.getByRole('option', { name: '来源端 · 来源数据库' })).toBeAttached()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await source.focus()
+    await expect(source).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await source.selectOption('left')
+  await editor.getByLabel('关联表', { exact: true }).selectOption({ label: 'left_edges' })
+  await editor.getByLabel('来源对象关联列').selectOption('from_id')
+  await source.selectOption('right')
+  await expect(editor.getByLabel('关联表', { exact: true })).toHaveValue('')
+  await expect(editor.getByLabel('来源对象关联列')).toHaveValue('')
+  await editor.getByLabel('关联表', { exact: true }).selectOption({ label: 'right_edges' })
+  await editor.getByLabel('来源对象关联列').selectOption('from_id')
+  await editor.getByLabel('目标对象关联列').selectOption('to_id')
+  await editor.getByLabel('关联表租户列').selectOption('tenant')
+  await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect.poll(() => state.writes[0]?.link?.storageBinding).toMatchObject({ mode: 'junction', dataSourceId: 'right', table: 'right_edges', sourceColumn: 'from_id', targetColumn: 'to_id', tenantColumn: 'tenant' })
+  await editor.getByRole('button', { name: '预览计划', exact: true }).click()
+  await expect(editor.getByText('此变更没有需要执行的存储语句。')).toBeVisible()
+  await editor.getByRole('button', { name: '发布定义', exact: true }).click()
+  await expect(source).toBeDisabled()
+  expect(state.unhandled).toEqual([])
+})
 
 test('配置关系存储后发布，正反向查询与增删关系，并适配390px', async ({ page }) => {
   const state = await fixture(page)
