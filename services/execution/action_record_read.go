@@ -71,24 +71,28 @@ func (d *RemoteDataTransactions) readRecordSnapshot(ctx context.Context, path st
 }
 
 func (h *handler) actionRecordSnapshot(ctx context.Context, r *http.Request, record Record) (c.ActionRecordSnapshot, error) {
+	check, err := platform.SessionRequest(r)
+	if err != nil {
+		return c.ActionRecordSnapshot{}, err
+	}
+	if check.AccessToken != "" || check.Token == "" {
+		return c.ActionRecordSnapshot{}, problem(403, "connection_scope_denied", "当前记录读取仅开放浏览器会话")
+	}
+	return h.readActionRecordSnapshot(ctx, check, record)
+}
+
+func (h *handler) readActionRecordSnapshot(ctx context.Context, check c.SessionCheck, record Record) (c.ActionRecordSnapshot, error) {
 	var out c.ActionRecordSnapshot
 	read := record.Root.Action.RecordRead
 	client, ok := h.cfg.DataTransactions.(actionRecordClient)
 	if !ok || !dataTransactionsConfigured(h.cfg.DataTransactions) {
 		return out, problem(503, "record_read_unavailable", "当前记录读取服务尚未配置")
 	}
-	check, err := platform.SessionRequest(r)
-	if err != nil {
-		return out, err
-	}
-	if check.AccessToken != "" || check.Token == "" {
-		return out, problem(403, "connection_scope_denied", "当前记录读取仅开放浏览器会话")
-	}
 	instanceID := actionRecordInstanceID(record)
 	if instanceID == "" {
 		return out, problem(422, "invalid_record_read", "缺少当前记录实例参数")
 	}
-	out, err = client.ReadActionRecord(ctx, c.ActionRecordReadRequest{
+	out, err := client.ReadActionRecord(ctx, c.ActionRecordReadRequest{
 		Session: check, ActionID: record.Root.ID, DefinitionDigest: digest(record.Root), InstanceID: instanceID,
 		TenantID: record.TenantID, SubjectID: record.SubjectID,
 	})

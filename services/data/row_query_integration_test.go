@@ -363,6 +363,13 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 		if got.ETag == "" || len(got.Values) != 1 || string(got.Values[property.ID]) != string(raw("可见")) {
 			t.Fatalf("unexpected snapshot: %+v", got)
 		}
+		body.Session = c.SessionCheck{Method: "GET", SessionFingerprint: strings.Repeat("a", 64)}
+		if snapshot := read(200); snapshot.ETag != got.ETag {
+			t.Fatal("worker snapshot differs from browser snapshot")
+		}
+		body.Session.Token = "fixture-session"
+		read(403)
+		body.Session.Token = ""
 		f.authorize = func(req c.AuthorizationRequest) c.Decision {
 			decision := f.decision
 			if req.Operation == "instance.read" {

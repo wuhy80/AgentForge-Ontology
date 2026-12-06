@@ -2,11 +2,52 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+func TestJobReadsAuthorizedSnapshotWithoutPersistingIt(t *testing.T) {
+	f := newFixture()
+	action := f.fn
+	action.Kind, action.ID, action.Action, action.Function = c.KindAction, "read-action", action.Function, nil
+	action.Action.Input = []c.Property{{ID: "anchor", Name: "对象", DataType: "uuid", Required: true}}
+	action.Action.TargetSchemaIDs = []string{"schema"}
+	action.Action.RecordRead = &c.ActionRecordRead{SchemaID: "schema", InstanceInputID: "anchor", FieldIDs: []string{"field"}}
+	f.meta.set(action)
+	snapshot := c.ActionRecordSnapshot{ETag: "etag", Values: map[string]json.RawMessage{"field": json.RawMessage(`"transient"`)}}
+	client := recordReadFixture{read: func(req c.ActionRecordReadRequest) (c.ActionRecordSnapshot, error) {
+		if req.Session.Token != "" || req.Session.SessionFingerprint != "original-session" || req.Session.Method != "GET" {
+			t.Fatal("worker did not use the original session fingerprint")
+		}
+		return snapshot, nil
+	}}
+	worker := handler{cfg: Config{Authorizer: f.auth, SessionChecker: f.auth, Metadata: f.meta, Runner: f.runner, DataTransactions: client}}
+	f.runner.run = func(_ context.Context, _ *c.ScriptRuntime, input map[string]json.RawMessage, _ string) (map[string]json.RawMessage, error) {
+		if string(input[c.ActionRecordInputName]) != `{"field":"transient"}` {
+			t.Fatal("record was not injected")
+		}
+		return map[string]json.RawMessage{"结果": json.RawMessage(`"1.00"`)}, nil
+	}
+	record := Record{TenantID: "tenant", SubjectID: "user", Root: action, Implementation: action,
+		Input:            map[string]json.RawMessage{"对象": json.RawMessage(`"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"`)},
+		RecordReadDigest: actionRecordDigest(snapshot),
+		Job:              &jobAdmission{ExpiresAt: time.Now().Add(time.Minute), SessionFingerprint: "original-session"},
+		Invocation:       c.Invocation{ID: c.NewID(), Status: "running", Attempt: 1},
+	}
+	changed := record
+	changed.RecordReadDigest = "stale"
+	worker.computeJob(context.Background(), &changed)
+	if changed.Invocation.Status != "failed" || f.runner.calls.Load() != 0 {
+		t.Fatal("changed record was executed")
+	}
+	worker.computeJob(context.Background(), &record)
+	if record.Invocation.Status != "succeeded" || record.Input[c.ActionRecordInputName] != nil {
+		t.Fatalf("unexpected job status or persisted input: %s", record.Invocation.Status)
+	}
+}
 
 type jobReadinessRunner struct {
 	*fakeRunner

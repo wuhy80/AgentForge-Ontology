@@ -98,7 +98,8 @@ func newMappedIntegrationFixture(t *testing.T, secondaryDriver, secondaryDSN str
 	t.Cleanup(metadata.Close)
 	f.config = Config{SourceNetworkPolicy: testSourceNetworkPolicy(t), Engine: engine, DataSourceKey: strings.Repeat("mapped-encryption-", 3), ServiceToken: f.service, CursorSecret: strings.Repeat("mapped-cursor-", 3), MetadataURL: metadata.URL, HTTPClient: metadata.Client(),
 		SessionChecker: transactionSessionFunc(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
-			return c.Session{User: c.User{ID: "mapped-reader", TenantID: f.tenant, Enabled: check.Token == "fixture-session"},
+			return c.Session{User: c.User{ID: "mapped-reader", TenantID: f.tenant, Enabled: check.Token == "fixture-session" ||
+				check.SessionFingerprint == strings.Repeat("a", 64)},
 				CSRFToken: strings.Repeat("c", 64), ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
 		}), Authorizer: authorizerFunc(func(_ context.Context, _ c.Principal, request c.AuthorizationRequest) (c.Decision, error) {
 			if f.authorize != nil {

@@ -21,7 +21,9 @@ func (h *handler) actionRecordReadHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	check := request.Session
-	if check.Token == "" || check.AccessToken != "" || check.Path != "" || check.Resource != "" ||
+	if (check.Token == "") == (check.SessionFingerprint == "") ||
+		check.SessionFingerprint != "" && (check.Method != http.MethodGet || !lifecycleFingerprint.MatchString(check.SessionFingerprint)) ||
+		check.AccessToken != "" || check.Path != "" || check.Resource != "" ||
 		(check.Method != http.MethodPost && check.Method != http.MethodGet) || !uuidPattern.MatchString(request.InstanceID) {
 		writeError(w, problem(403, "invalid_execution_context", "读取当前记录需要原调用者会话与实例 ID"))
 		return

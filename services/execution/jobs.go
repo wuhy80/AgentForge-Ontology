@@ -29,7 +29,8 @@ func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		if !h.asyncWritesReady() {
 			return problem(503, "data_transactions_unavailable", "异步数据事务服务尚未配置")
 		}
-	} else if !pureJobCallable(initial.root) || !pureJobCallable(initial.implementation) {
+	} else if !pureJobCallable(initial.root) && !recordReadJobCallable(initial.root) ||
+		!pureJobCallable(initial.implementation) && !recordReadJobCallable(initial.implementation) {
 		return problem(422, "unsupported_async", "持久任务支持当前态纯计算和声明范围内的托管对象写入动作")
 	}
 	check, err := platform.SessionRequest(r)
@@ -47,6 +48,13 @@ func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		Invocation: c.Invocation{ID: c.NewID(), DefinitionID: initial.root.ID, DefinitionName: initial.root.Name,
 			Kind: initial.root.Kind, Status: "queued", CreatedAt: now.Format(jobTimeLayout),
 			CodeDigest: sourceDigest(definitionCallable(initial.implementation).Runtime.Source), Mode: c.InvocationModeCurrent}}
+	if recordReadJobCallable(record.Root) {
+		snapshot, err := h.actionRecordSnapshot(r.Context(), r, record)
+		if err != nil {
+			return err
+		}
+		record.RecordReadDigest = actionRecordDigest(snapshot)
+	}
 	claimed, err := h.jobs.admitJob(r.Context(), record)
 	if err != nil {
 		return err
@@ -65,6 +73,20 @@ func pureJobCallable(definition c.Definition) bool {
 	callable := definitionCallable(definition)
 	return callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") &&
 		callable.RecordRead == nil && len(callable.DataWrite) == 0
+}
+
+func recordReadJobCallable(d c.Definition) bool {
+	return d.Action != nil && d.Action.RecordRead != nil &&
+		(d.Action.SideEffects == "" || d.Action.SideEffects == "none") && len(d.Action.DataWrite) == 0
+}
+
+func (h *handler) jobActionRecord(ctx context.Context, record Record) (c.ActionRecordSnapshot, error) {
+	check := c.SessionCheck{Method: http.MethodGet, SessionFingerprint: record.Job.SessionFingerprint}
+	snapshot, err := h.readActionRecordSnapshot(ctx, check, record)
+	if err == nil && (record.RecordReadDigest == "" || actionRecordDigest(snapshot) != record.RecordReadDigest) {
+		err = problem(409, "record_changed", "当前记录已改变，请重新提交任务")
+	}
+	return snapshot, err
 }
 
 func (h *handler) jobPrincipal(ctx context.Context, record Record) (c.Principal, error) {
@@ -122,6 +144,11 @@ func (h *handler) deliverJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		}
 		if err := h.jobPlan(r.Context(), p, record); err != nil {
 			return err
+		}
+		if recordReadJobCallable(record.Root) {
+			if _, err := h.jobActionRecord(r.Context(), record); err != nil {
+				return err
+			}
 		}
 	}
 	w.Header().Set("Location", "/execution/invocations/"+record.Invocation.ID)
@@ -311,6 +338,23 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 		failJobAccess(record, err)
 		return
 	}
+	input := record.Input
+	if recordReadJobCallable(record.Root) {
+		snapshot, err := h.jobActionRecord(ctx, *record)
+		if err != nil {
+			failJobAccess(record, err)
+			return
+		}
+		input = make(map[string]json.RawMessage, len(record.Input)+1)
+		for key, value := range record.Input {
+			input[key] = value
+		}
+		input[c.ActionRecordInputName], err = json.Marshal(snapshot.Values)
+		if err != nil {
+			closeJob(record, "failed", "record_read_unavailable", "当前记录无法传入运行器")
+			return
+		}
+	}
 	scriptCtx, stop := context.WithTimeout(ctx, time.Duration(runtime.TimeoutSeconds)*time.Second)
 	var result c.ScriptExecutionResult
 	if asyncWriteAction(record.Root, record.Implementation) {
@@ -321,7 +365,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 		}
 		result, err = h.cfg.Runner.(DataRunner).RunWithData(scriptCtx, runtime, record.Input, image)
 	} else {
-		result.Output, err = h.cfg.Runner.Run(scriptCtx, runtime, record.Input, image)
+		result.Output, err = h.cfg.Runner.Run(scriptCtx, runtime, input, image)
 	}
 	stop()
 	if err != nil {
@@ -346,6 +390,12 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 	if err := h.checkJobAccess(ctx, *record); err != nil {
 		failJobAccess(record, err)
 		return
+	}
+	if recordReadJobCallable(record.Root) {
+		if _, err := h.jobActionRecord(ctx, *record); err != nil {
+			failJobAccess(record, err)
+			return
+		}
 	}
 	record.Invocation.Output = output
 	record.ImageID = image

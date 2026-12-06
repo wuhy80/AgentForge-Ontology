@@ -65,8 +65,8 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       const pure = target.sideEffects === 'none' && !target.dataWrite?.length
       const writeAction = record.definition.action && target.sideEffects === 'dataWrite' &&
         target.dataWrite?.length && target.dataWrite.every((grant) => !grant.linkId)
-      setAsyncAvailable(!!capabilities.async && !isDraft && !target.recordRead &&
-        (pure || !!capabilities.asyncWriteActions && !!writeAction))
+      setAsyncAvailable(!!capabilities.async && !isDraft &&
+        (target.recordRead ? pure && !!capabilities.asyncActionRecordRead : pure || !!capabilities.asyncWriteActions && !!writeAction))
     } catch (cause) {
       if (!controller.signal.aborted) { setCurrent(undefined); setInvocation(undefined); setError(errorMessage(cause)) }
     } finally { if (!controller.signal.aborted) setBusy(false) }
