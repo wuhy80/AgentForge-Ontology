@@ -124,10 +124,19 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			_, _ = engine.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
 			_, _ = engine.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant)
 		}()
-		created := call("POST", "/execution/schedules", "", strings.TrimSuffix(validBody, "}")+`,"everySeconds":60}`, tenant)
+		scheduleBody := strings.TrimSuffix(validBody, "}") + `,"everySeconds":60}`
+		created := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant)
 		var rule scheduleStatus
 		if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &rule) != nil {
 			t.Fatalf("create schedule: %d %s", created.Code, created.Body)
+		}
+		replayed := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant)
+		var existing scheduleStatus
+		if replayed.Code != 200 || json.Unmarshal(replayed.Body.Bytes(), &existing) != nil || existing != rule {
+			t.Fatalf("replayed schedule: %d %s", replayed.Code, replayed.Body)
+		}
+		if changed := call("POST", "/execution/schedules", "schedule-request", strings.Replace(scheduleBody, ":60}", ":120}", 1), tenant); changed.Code != 409 {
+			t.Fatalf("changed schedule request: %d %s", changed.Code, changed.Body)
 		}
 		if _, err := engine.DB().Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-180 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
 			t.Fatal(err)
@@ -148,6 +157,9 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		if deleted := call("DELETE", "/execution/schedules/"+rule.ID, "", "", tenant); deleted.Code != 204 {
 			t.Fatalf("delete schedule: %d %s", deleted.Code, deleted.Body)
+		}
+		if retry := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant); retry.Code != 409 {
+			t.Fatalf("stopped schedule was recreated: %d %s", retry.Code, retry.Body)
 		}
 	})
 	body := strings.Replace(validBody, `{"definitionId"`, `{"async":true,"definitionId"`, 1)

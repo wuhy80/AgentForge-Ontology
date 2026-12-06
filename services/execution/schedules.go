@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -65,10 +66,14 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if err := decodeRequest(w, r, &input); err != nil {
 		return err
 	}
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" && !requestKeyPattern.MatchString(key) {
+		return problem(422, "invalid_idempotency_key", "周期规则的请求标识不合法")
+	}
 	now := time.Now().Unix()
 	if input.EverySeconds < 60 || input.EverySeconds > 86400 ||
-		p.ExpiresAt <= now+input.EverySeconds || !validID(input.DefinitionID) {
-		return problem(422, "invalid_schedule", "周期须为 60 至 86400 秒，首次触发须在当前会话有效期内")
+		!validID(input.DefinitionID) {
+		return problem(422, "invalid_schedule", "周期须为 60 至 86400 秒，且需要有效的定义标识")
 	}
 	check, err := platform.SessionRequest(r)
 	if err != nil {
@@ -81,6 +86,11 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		return err
 	}
 	item := schedule{scheduleInput: input, ID: c.NewID(), Fingerprint: sourceDigest(check.Token)}
+	var identity []byte
+	if key != "" {
+		hash := sha256.Sum256([]byte(item.Fingerprint + ":" + key))
+		identity = hash[:]
+	}
 	out := scheduleStatus{item.ID, input.DefinitionID, input.EverySeconds, now + input.EverySeconds, p.ExpiresAt}
 	raw, err := json.Marshal(item)
 	if err != nil {
@@ -95,6 +105,33 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
  ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, p.TenantID); err != nil {
 		return err
 	}
+	if identity != nil {
+		var previous schedule
+		var raw string
+		var stopped bool
+		err := tx.QueryRowContext(r.Context(), `SELECT schedule_json,next_at,expires_at,stopped FROM af_execution_schedules
+ WHERE tenant_id=? AND subject_id=? AND request_identity=?`, p.TenantID, p.Subject, identity).Scan(&raw, &out.NextAt, &out.ExpiresAt, &stopped)
+		if err == nil {
+			if err := json.Unmarshal([]byte(raw), &previous); err != nil {
+				return err
+			}
+			if digest(previous.scheduleInput) != digest(input) {
+				return problem(409, "idempotency_conflict", "请求标识已用于不同的周期规则")
+			}
+			if stopped {
+				return problem(409, "schedule_stopped", "原周期规则已停止，请使用新的请求标识")
+			}
+			out.ID = previous.ID
+			writeJSON(w, 200, out)
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if p.ExpiresAt <= now+input.EverySeconds {
+		return problem(422, "invalid_schedule", "首次触发须在当前会话有效期内")
+	}
 	var count int
 	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM af_execution_schedules WHERE tenant_id=? AND expires_at>?`, p.TenantID, now).Scan(&count); err != nil {
 		return err
@@ -103,8 +140,8 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		return problem(429, "schedule_limit", "当前租户的周期规则已达上限")
 	}
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_schedules
- (tenant_id,subject_id,id,next_at,expires_at,schedule_json) VALUES (?,?,?,?,?,?)`,
-		p.TenantID, p.Subject, item.ID, out.NextAt, out.ExpiresAt, string(raw)); err != nil {
+ (tenant_id,subject_id,id,next_at,expires_at,schedule_json,request_identity) VALUES (?,?,?,?,?,?,?)`,
+		p.TenantID, p.Subject, item.ID, out.NextAt, out.ExpiresAt, string(raw), identity); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -121,7 +158,7 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 	}
 	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,
  JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId')),JSON_EXTRACT(schedule_json,'$.everySeconds')
- FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? ORDER BY next_at,id LIMIT 32`,
+ FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 32`,
 		p.TenantID, p.Subject, time.Now().Unix())
 	if err != nil {
 		return err
@@ -147,7 +184,8 @@ func (h *handler) deleteSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if err != nil {
 		return err
 	}
-	_, err = store.DB.ExecContext(r.Context(), "DELETE FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND id=?", p.TenantID, p.Subject, r.PathValue("id"))
+	_, err = store.DB.ExecContext(r.Context(), `UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at
+ WHERE tenant_id=? AND subject_id=? AND id=?`, p.TenantID, p.Subject, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -176,7 +214,7 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 	var tenant, subject, id, raw string
 	var due, expires int64
 	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,schedule_json
- FROM af_execution_schedules WHERE next_at<=? AND expires_at>? ORDER BY next_at,id LIMIT 1`, now.Unix(), now.Unix()).
+ FROM af_execution_schedules WHERE next_at<=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 1`, now.Unix(), now.Unix()).
 		Scan(&tenant, &subject, &id, &due, &expires, &raw)
 	if err != nil {
 		return
@@ -215,7 +253,7 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?
- WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND expires_at>UNIX_TIMESTAMP()`, next, record.TenantID, record.SubjectID, id, due)
+ WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE`, next, record.TenantID, record.SubjectID, id, due)
 	if err != nil {
 		return err
 	}

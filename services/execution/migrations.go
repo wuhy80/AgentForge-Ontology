@@ -45,4 +45,9 @@ var Migrations = []storage.Migration{
 		PRIMARY KEY (tenant_id,subject_id,id),
 		KEY schedule_due (next_at,id)
 	) ENGINE=InnoDB`},
+	{ID: "007_execution_schedule_requests", SQL: `ALTER TABLE af_execution_schedules
+		ADD COLUMN request_identity BINARY(32) NULL,
+		ADD COLUMN stopped BOOLEAN NOT NULL DEFAULT FALSE,
+		ADD UNIQUE KEY schedule_request (tenant_id,subject_id,request_identity),
+		ADD KEY schedule_expiration (expires_at)`},
 }
