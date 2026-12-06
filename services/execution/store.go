@@ -57,7 +57,7 @@ func (s *SQLStore) hasUnfinishedDefinitionInvocation(ctx context.Context, tenant
 }
 
 func (s *SQLStore) hasActiveDefinitionSchedule(ctx context.Context, tenant, id string, final bool) (bool, error) {
-	query := s.DB.QueryRowContext
+	query := s.DB.QueryContext
 	if final {
 		tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
@@ -75,13 +75,35 @@ func (s *SQLStore) hasActiveDefinitionSchedule(ctx context.Context, tenant, id s
 			}
 			return false, err
 		}
-		query = tx.QueryRowContext
+		query = tx.QueryContext
 	}
-	var active bool
-	err := query(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_schedules
-		WHERE tenant_id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()
-		AND BINARY JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId'))=?)`, tenant, id).Scan(&active)
-	return active, err
+	rows, err := query(ctx, `SELECT IF(JSON_TYPE(target)='STRING' AND OCTET_LENGTH(JSON_UNQUOTE(target))<=128,JSON_UNQUOTE(target),'')
+		FROM (SELECT IF(OCTET_LENGTH(schedule_json)<=? AND JSON_VALID(schedule_json),JSON_EXTRACT(schedule_json,'$.definitionId'),NULL) AS target
+		  FROM af_execution_schedules WHERE tenant_id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()) rules`, maxStoredScheduleBytes, tenant)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var unknown bool
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			return false, err
+		}
+		if target == id {
+			return true, nil
+		}
+		if !validID(target) {
+			unknown = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if unknown {
+		return false, problem(503, "execution_impact_unavailable", "无法确认有效周期规则的目标")
+	}
+	return false, nil
 }
 
 // PreparingStore persists a validated write plan before any Data request.

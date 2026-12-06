@@ -20,6 +20,21 @@ type schedule struct {
 	Fingerprint string `json:"sessionFingerprint"`
 }
 
+// JSON marshaling can expand a single input byte to a six-byte escape.
+// Allow for the server-added ID and fingerprint in addition to request data.
+const maxStoredScheduleBytes = 6*MaxPayloadBytes + 1024
+
+// The separate row ID and owner columns remain usable when the saved
+// request cannot be decoded. Never expose its inputs or session fingerprint.
+func readStoredSchedule(raw []byte, id string, anchor, now int64) (schedule, int64, bool) {
+	var item schedule
+	if json.Unmarshal(raw, &item) != nil || item.ID != id || !validID(item.DefinitionID) || !draftETagPattern.MatchString(item.Fingerprint) {
+		return schedule{}, 0, false
+	}
+	next, err := nextScheduleTime(item.ScheduleTiming, anchor, now)
+	return item, next, err == nil
+}
+
 func (h *handler) scheduleStore(r *http.Request) (*SQLStore, error) {
 	store, ok := h.cfg.Store.(*SQLStore)
 	if !ok || h.jobs == nil {
@@ -98,14 +113,15 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		return err
 	}
 	if identity != nil {
-		var previous schedule
-		var raw string
+		var storedID string
+		var raw []byte
 		var stopped bool
-		err := tx.QueryRowContext(r.Context(), `SELECT schedule_json,next_at,expires_at,stopped FROM af_execution_schedules
- WHERE tenant_id=? AND subject_id=? AND request_identity=?`, p.TenantID, p.Subject, identity).Scan(&raw, &out.NextAt, &out.ExpiresAt, &stopped)
+		err := tx.QueryRowContext(r.Context(), `SELECT id,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),next_at,expires_at,stopped FROM af_execution_schedules
+ WHERE tenant_id=? AND subject_id=? AND request_identity=?`, maxStoredScheduleBytes, p.TenantID, p.Subject, identity).Scan(&storedID, &raw, &out.NextAt, &out.ExpiresAt, &stopped)
 		if err == nil {
-			if err := json.Unmarshal([]byte(raw), &previous); err != nil {
-				return err
+			previous, _, valid := readStoredSchedule(raw, storedID, now, now)
+			if !valid {
+				return problem(409, "schedule_record_invalid", "原周期规则配置损坏，请使用新的请求标识")
 			}
 			if digest(previous.ScheduleRequest) != digest(input) {
 				return problem(409, "idempotency_conflict", "请求标识已用于不同的周期规则")
@@ -148,10 +164,10 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 	if err != nil {
 		return err
 	}
-	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,
- JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId')),JSON_EXTRACT(schedule_json,'$.everySeconds'),JSON_EXTRACT(schedule_json,'$.calendar')
+	now := time.Now().Unix()
+	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL)
  FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 32`,
-		p.TenantID, p.Subject, time.Now().Unix())
+		maxStoredScheduleBytes, p.TenantID, p.Subject, now)
 	if err != nil {
 		return err
 	}
@@ -159,14 +175,15 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 	items := []c.ScheduleSummary{}
 	for rows.Next() {
 		var item c.ScheduleSummary
-		var calendar []byte
-		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &item.DefinitionID, &item.EverySeconds, &calendar); err != nil {
+		var raw []byte
+		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &raw); err != nil {
 			return err
 		}
-		if len(calendar) != 0 {
-			if err := json.Unmarshal(calendar, &item.Calendar); err != nil {
-				return err
-			}
+		saved, _, valid := readStoredSchedule(raw, item.ID, now, now)
+		if valid {
+			item.DefinitionID, item.ScheduleTiming = saved.DefinitionID, saved.ScheduleTiming
+		} else {
+			item.Invalid = true
 		}
 		items = append(items, item)
 	}
@@ -209,21 +226,17 @@ func (h *handler) runSchedules(ctx context.Context, store *SQLStore) {
 func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 	now := time.Now().UTC()
 	_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE expires_at<=? LIMIT 32", now.Unix())
-	var tenant, subject, id, raw string
+	var tenant, subject, id string
+	var raw []byte
 	var due, expires int64
-	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,schedule_json
- FROM af_execution_schedules WHERE next_at<=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 1`, now.Unix(), now.Unix()).
+	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL)
+ FROM af_execution_schedules WHERE next_at<=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 1`, maxStoredScheduleBytes, now.Unix(), now.Unix()).
 		Scan(&tenant, &subject, &id, &due, &expires, &raw)
 	if err != nil {
 		return
 	}
-	var item schedule
-	if json.Unmarshal([]byte(raw), &item) != nil || item.ID != id {
-		_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND id=?", tenant, subject, id)
-		return
-	}
-	next, timingErr := nextScheduleTime(item.ScheduleTiming, due, now.Unix())
-	if timingErr != nil {
+	item, next, valid := readStoredSchedule(raw, id, due, now.Unix())
+	if !valid {
 		// Keep the idempotency identity for an unprocessable stored rule.
 		_, _ = store.DB.ExecContext(ctx, "UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=?", tenant, subject, id, due)
 		return

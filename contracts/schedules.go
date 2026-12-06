@@ -23,7 +23,8 @@ type ScheduleRequest struct {
 
 type ScheduleSummary struct {
 	ID           string `json:"id"`
-	DefinitionID string `json:"definitionId"`
+	DefinitionID string `json:"definitionId,omitempty"`
+	Invalid      bool   `json:"invalid,omitempty"`
 	ScheduleTiming
 	NextAt    int64 `json:"nextAt"`
 	ExpiresAt int64 `json:"expiresAt"`

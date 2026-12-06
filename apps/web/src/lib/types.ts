@@ -329,7 +329,10 @@ export interface InvocationPage { data: InvocationSummary[]; nextCursor?: string
 export type ScheduleMode = 'interval' | 'daily' | 'weekly'
 export type ScheduleTiming = { everySeconds: number; calendar?: never } | { calendar: { at: string; timeZone: string; weekday?: number }; everySeconds?: never }
 export type ScheduleRequest = ScheduleTiming & { definitionId: string; input: Values }
-export type ScheduleSummary = ScheduleTiming & { id: string; definitionId: string; nextAt: number; expiresAt: number }
+export type ScheduleSummary = { id: string; nextAt: number; expiresAt: number } & (
+  (ScheduleTiming & { definitionId: string; invalid?: false }) |
+  { invalid: true; definitionId?: never; everySeconds?: never; calendar?: never }
+)
 export interface Definition {
   id: string
   tenantId: string

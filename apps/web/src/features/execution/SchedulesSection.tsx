@@ -57,9 +57,9 @@ export function SchedulesSection({ api }: { api: ApiClient }) {
     {rules?.length === 0 && !busy && <p className="empty-state">暂无周期规则。可在动作或函数的运行面板中创建。</p>}
     <ul>{rules?.map((rule) => <li key={rule.id}>
       <div className="connections-item-title"><strong>{scheduleTimingText(rule)}</strong></div>
-      <div className="connections-item-detail"><span>定义标识 {rule.definitionId}</span><span>规则标识 {rule.id}</span></div>
+      <div className="connections-item-detail">{rule.definitionId && <span>定义标识 {rule.definitionId}</span>}<span>规则标识 {rule.id}</span></div>
       <div className="connections-item-detail">
-        <span>{rule.nextAt < rule.expiresAt ? `下次触发 ${new Date(rule.nextAt * 1000).toLocaleString()}` : '有效期内无后续触发'}</span>
+        {!rule.invalid && <span>{rule.nextAt < rule.expiresAt ? `下次触发 ${new Date(rule.nextAt * 1000).toLocaleString()}` : '有效期内无后续触发'}</span>}
         <span>到期时间 {new Date(rule.expiresAt * 1000).toLocaleString()}</span>
       </div>
       <button className="button subtle" type="button" disabled={busy} onClick={() => { setError(''); setSelected(rule) }}>停止规则</button>

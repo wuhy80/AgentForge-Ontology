@@ -319,6 +319,37 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 					t.Fatalf("unexpected schedule impact: %+v", blocked)
 				}
 			}
+			if kind == c.KindAction {
+				// Only the isolated fixture is damaged. Management and recovery
+				// must remain available through ordinary session routes.
+				if _, err := ee.DB().ExecContext(ctx, "UPDATE af_execution_schedules SET schedule_json='{' WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+					t.Fatal(err)
+				}
+				var healthy c.ScheduleSummary
+				browser.request("POST", schedules, input, nil, 201, &healthy)
+				var page struct{ Data []c.ScheduleSummary }
+				browser.request("GET", schedules, nil, nil, 200, &page)
+				if len(page.Data) != 2 || !slices.ContainsFunc(page.Data, func(row c.ScheduleSummary) bool { return row.ID == rule.ID && row.Invalid }) ||
+					!slices.ContainsFunc(page.Data, func(row c.ScheduleSummary) bool {
+						return row.ID == healthy.ID && !row.Invalid && row.DefinitionID == input.DefinitionID
+					}) {
+					t.Fatal("owner cannot distinguish damaged and valid rules")
+				}
+				other.request("GET", schedules, nil, nil, 200, &page)
+				if len(page.Data) != 0 {
+					t.Fatal("damaged rule escaped tenant scope")
+				}
+				var unknown c.Error
+				browser.request("GET", path+"/disable-preview", nil, match, 409, &unknown)
+				if unknown.Code != "definition_schedule_in_use" {
+					t.Fatalf("known schedule no longer blocked its target: %s", unknown.Code)
+				}
+				browser.request("DELETE", schedules+"/"+healthy.ID, nil, nil, 204, nil)
+				browser.request("POST", path+"/disable", nil, match, 503, &unknown)
+				if unknown.Code != "execution_impact_unavailable" {
+					t.Fatalf("unreadable rule target did not reject disable: %s", unknown.Code)
+				}
+			}
 			browser.request("DELETE", schedules+"/"+rule.ID, nil, nil, 204, nil)
 			browser.request("POST", path+"/disable", nil, match, 200, nil)
 			browser.request("POST", schedules, input, nil, 404, nil)

@@ -236,6 +236,71 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatalf("stopped schedule was recreated: %d %s", retry.Code, retry.Body)
 		}
 	})
+	t.Run("DamagedScheduleRecovery", func(t *testing.T) {
+		config := cfg
+		config.Store, config.ExternalWorkers = store, true
+		previous := app
+		app = NewHandler(config)
+		defer func() {
+			app = previous
+			_, _ = store.DB.Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
+		}()
+		body := strings.TrimSuffix(validBody, "}") + `,"everySeconds":60}`
+		for _, damage := range []struct {
+			raw         string
+			knownTarget bool
+		}{
+			{raw: "{"},
+			{raw: `{"id":"wrong","input":{"secret":"private-input"}}`},
+			{raw: `{"id":"RULE","definitionId":"*","everySeconds":60}`},
+			{raw: `{"id":"RULE","definitionId":"fn","everySeconds":0,"sessionFingerprint":"` + strings.Repeat("a", 64) + `"}`, knownTarget: true},
+			{raw: strings.Repeat("x", maxStoredScheduleBytes+1)},
+		} {
+			key := c.NewID()
+			w := call("POST", "/execution/schedules", key, body, tenant)
+			var rule c.ScheduleSummary
+			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &rule) != nil {
+				t.Fatalf("create schedule: HTTP %d", w.Code)
+			}
+			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET schedule_json=?,next_at=0 WHERE tenant_id=? AND id=?", strings.ReplaceAll(damage.raw, "RULE", rule.ID), tenant, rule.ID); err != nil {
+				t.Fatal(err)
+			}
+			found, err := store.hasActiveDefinitionSchedule(ctx, tenant, "fn", true)
+			var failure *apiError
+			if damage.knownTarget {
+				if !found || err != nil {
+					t.Fatalf("known target of damaged rule was lost: found=%t err=%v", found, err)
+				}
+			} else if found || !errors.As(err, &failure) || failure.code != "execution_impact_unavailable" {
+				t.Fatalf("unknown target was treated as resolved: found=%t err=%v", found, err)
+			}
+			list := call("GET", "/execution/schedules", "", "", tenant)
+			var page struct{ Data []c.ScheduleSummary }
+			if list.Code != 200 || json.Unmarshal(list.Body.Bytes(), &page) != nil || len(page.Data) != 1 ||
+				page.Data[0].ID != rule.ID || !page.Data[0].Invalid || page.Data[0].DefinitionID != "" || strings.Contains(list.Body.String(), "private-input") {
+				t.Fatal("damaged schedule could not be located safely by its owner")
+			}
+			assertConflict := func() {
+				t.Helper()
+				response := call("POST", "/execution/schedules", key, body, tenant)
+				var failure c.Error
+				if response.Code != 409 || json.Unmarshal(response.Body.Bytes(), &failure) != nil || failure.Code != "schedule_record_invalid" {
+					t.Fatalf("duplicate registration of damaged schedule: HTTP %d %s", response.Code, failure.Code)
+				}
+			}
+			assertConflict()
+			newExecutionHandler(config).scheduleTick(ctx, store)
+			assertConflict()
+			var stopped bool
+			if err := store.DB.QueryRow("SELECT stopped FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, rule.ID).Scan(&stopped); err != nil || !stopped {
+				t.Fatalf("worker did not retain the stopped rule: %v", err)
+			}
+			var jobs int
+			if err := store.DB.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+rule.ID+":%").Scan(&jobs); err != nil || jobs != 0 {
+				t.Fatal("damaged schedule generated a job")
+			}
+		}
+	})
 	body := strings.Replace(validBody, `{"definitionId"`, `{"async":true,"definitionId"`, 1)
 	t.Run("LateDefinitionAdmission", func(t *testing.T) {
 		defer f.meta.set(f.fn)
@@ -481,7 +546,9 @@ func TestMySQLJobLifecycle(t *testing.T) {
 	if err := engine.DB().QueryRow("SELECT deadline_at>UTC_TIMESTAMP(6) FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, leased.Invocation.ID).Scan(&scheduled); err != nil || !scheduled {
 		t.Fatalf("retry was not delayed: %v", err)
 	}
-	if _, err := engine.DB().Exec("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND id=?", tenant, leased.Invocation.ID); err != nil {
+	// The quota test leaves 31 other ready jobs. Put this retry before
+	// those jobs regardless of how long the assertions above took.
+	if _, err := engine.DB().Exec("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 DAY WHERE tenant_id=? AND id=?", tenant, leased.Invocation.ID); err != nil {
 		t.Fatal(err)
 	}
 	recovered, err := store.leaseJob(ctx)
