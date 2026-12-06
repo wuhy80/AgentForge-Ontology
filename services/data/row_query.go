@@ -43,14 +43,15 @@ type rowQueryEdge struct {
 type rowQueryPlan struct {
 	nodes                                []rowQueryNode
 	edges                                []rowQueryEdge
+	physicalLinks                        map[[2]string]*linkPlan // request-local (Link ID, current ETag)
 	driver                               string
 	federated                            bool
 	definitions, authorization, physical string
 }
 
 func (p *rowQueryPlan) close() {
-	for _, edge := range p.edges {
-		edge.plan.close()
+	for _, link := range p.physicalLinks {
+		link.close()
 	}
 }
 
@@ -109,7 +110,7 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 	if root.Definition.ID != q.Rows.Nodes[0].SchemaID {
 		return nil, problem(422, "invalid_row_query", "关联行根节点与FROM模型不一致")
 	}
-	plan := &rowQueryPlan{driver: "mysql"}
+	plan := &rowQueryPlan{driver: "mysql", physicalLinks: make(map[[2]string]*linkPlan)}
 	fail := func(err error) (*rowQueryPlan, error) { plan.close(); return nil, err }
 	for i, node := range q.Rows.Nodes {
 		current := root
@@ -154,9 +155,14 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		if e != nil {
 			return fail(e)
 		}
-		physical, e := h.planLink(ctx, current.Definition)
-		if e != nil {
-			return fail(e)
+		key := [2]string{join.LinkID, current.ETag}
+		physical := plan.physicalLinks[key]
+		if physical == nil {
+			physical, e = h.planLink(ctx, current.Definition)
+			if e != nil {
+				return fail(e)
+			}
+			plan.physicalLinks[key] = physical
 		}
 		plan.edges = append(plan.edges, rowQueryEdge{join: join, current: current, definitionDecision: definitionDecision, decision: decision, plan: physical})
 		fromIndex := 0
