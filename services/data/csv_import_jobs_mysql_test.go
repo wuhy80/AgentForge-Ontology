@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,7 +50,7 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 		r.Header.Set("Idempotency-Key", key)
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, r)
-		if w.Code != want {
+		if want != 0 && w.Code != want {
 			t.Fatalf("%s %s: got %d want %d: %s", method, route, w.Code, want, w.Body.String())
 		}
 		return w
@@ -104,7 +105,7 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	repairPath := path + "/" + id + "/failed-chunk"
 	call(outside, "GET", repairPath, "", nil, 404)
 	var repair c.CSVImportRepair
-	if err := json.Unmarshal(request(f.p, "GET", repairPath, "", nil, 200).Body.Bytes(), &repair); err != nil || strings.Join(repair.ClientKeys, ",") != "2,3" || repair.Revision != failed.Revision {
+	if err := json.Unmarshal(request(f.p, "GET", repairPath, "", nil, 200).Body.Bytes(), &repair); err != nil || strings.Join(repair.ClientKeys, ",") != "2,3" || repair.Revision != failed.Revision || !repair.CanSkipRows {
 		t.Fatalf("incorrect repair metadata: %+v, %v", repair, err)
 	}
 	correction := map[string]any{"revision": failed.Revision, "chunk": []c.TransactionOperation{create("2", "TWO"), create("3", "THREE")}}
@@ -130,6 +131,7 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	if failed.Status != "failed" || failed.Error == nil || failed.Error.Code != "import_session_changed" || f.transactionCounts()[1] != 4 {
 		t.Fatalf("revocation did not stop later chunks: %+v", failed)
 	}
+	call(f.p, "PUT", path+"/"+id+"/failed-chunk", "", c.CSVImportCorrection{Revision: failed.Revision, SkipClientKeys: []string{"2"}}, 409)
 	call(f.p, "DELETE", path+"/"+id, "", nil, 200)
 
 	revoked.Store(false)
@@ -149,5 +151,92 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	canceled := call(f.p, "GET", path+"/"+id, "", nil, 200)
 	if canceled.Status != "canceled" || canceled.Completed != 0 || f.transactionCounts()[1] != 4 {
 		t.Fatalf("cancellation during write did not roll back current chunk: %+v", canceled)
+	}
+
+	cfg.SessionChecker = checker
+	id = c.NewID()
+	input.Chunks = [][]c.TransactionOperation{
+		{create("first", "ONE")},
+		{create("keep", "SIX"), create("skip", "TWO"), create("fix", "THREE")},
+		{create("last", "ONE")},
+	}
+	taskPath := path + "/" + id
+	repairPath = taskPath + "/failed-chunk"
+	call(f.p, "POST", path, id, input, 202)
+	process()
+	skip := func(revision int, keys ...string) c.CSVImportCorrection {
+		return c.CSVImportCorrection{Revision: revision, SkipClientKeys: keys}
+	}
+	first := skip(0, "first")
+	for _, body := range []any{
+		skip(0, "unknown"), skip(0, ""), map[string]any{"revision": 0, "skipClientKeys": []string{}},
+		map[string]any{"skipClientKeys": first.SkipClientKeys},
+		map[string]any{"revision": 0, "skipClientKeys": first.SkipClientKeys, "chunk": input.Chunks[0]},
+	} {
+		call(f.p, "PUT", repairPath, "", body, 422)
+	}
+	call(outside, "PUT", repairPath, "", first, 404)
+	foreignTenant := f.p
+	foreignTenant.TenantID = c.NewID()
+	call(foreignTenant, "PUT", repairPath, "", first, 404)
+	revoked.Store(true)
+	call(f.p, "PUT", repairPath, "", first, 403)
+	revoked.Store(false)
+	f.policy["instance.create"] = c.Decision{}
+	call(f.p, "PUT", repairPath, "", first, 403)
+	delete(f.policy, "instance.create")
+	changed := f.second
+	changed.ETag = "changed"
+	f.defs[input.SchemaID] = changed
+	call(f.p, "PUT", repairPath, "", first, 409)
+	f.defs[input.SchemaID] = f.second
+	failed = call(f.p, "GET", taskPath, "", nil, 200)
+	if failed.Status != "failed" || failed.Revision != 0 || failed.SkippedRows != 0 || failed.Completed != 0 {
+		t.Fatalf("rejected requests changed job: %+v", failed)
+	}
+	next := call(f.p, "PUT", repairPath, "", first, 200)
+	if next.Status != "queued" || next.Completed != 1 || next.SkippedRows != 1 || next.Revision != 1 {
+		t.Fatalf("skipping entire nonterminal chunk: %+v", next)
+	}
+	process()
+	call(f.p, "PUT", repairPath, "", skip(0, "skip"), 409)
+	call(f.p, "PUT", repairPath, "", skip(1, "skip", "skip"), 422)
+	start, responses := make(chan struct{}), make(chan int, 2)
+	for range 2 {
+		go func() {
+			<-start
+			responses <- request(f.p, "PUT", repairPath, "", skip(1, "skip"), 0).Code
+		}()
+	}
+	close(start)
+	codes := []int{<-responses, <-responses}
+	slices.Sort(codes)
+	if !slices.Equal(codes, []int{200, 409}) {
+		t.Fatalf("concurrent skip responses: %v", codes)
+	}
+	process()
+	repair = mutationDecode[c.CSVImportRepair](t, request(f.p, "GET", repairPath, "", nil, 200))
+	if !slices.Equal(repair.ClientKeys, []string{"keep", "fix"}) || repair.Revision != 2 {
+		t.Fatalf("unexpected remaining rows: %+v", repair)
+	}
+	call(f.p, "PUT", repairPath, "", c.CSVImportCorrection{Revision: 2, Chunk: []c.TransactionOperation{create("keep", "SIX"), create("fix", "SEVEN")}}, 200)
+	process()
+	process()
+	done = call(f.p, "PUT", repairPath, "", skip(3, "last"), 200)
+	expected := []c.CSVImportSkippedRow{{Chunk: 1, ClientKey: "first"}, {Chunk: 2, ClientKey: "skip"}, {Chunk: 3, ClientKey: "last"}}
+	if done.Status != "succeeded" || done.Completed != 3 || done.Revision != 4 || !slices.Equal(done.Skipped, expected) || f.transactionCounts()[1] != 6 {
+		t.Fatalf("unexpected terminal skip progress: %+v", done)
+	}
+	var cleared bool
+	if err := f.engine.DB().QueryRow("SELECT chunk_data IS NULL AND fingerprint='' FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, id).Scan(&cleared); err != nil || !cleared {
+		t.Fatal("final skip did not clear source rows and session fingerprint")
+	}
+	replayed := call(f.p, "POST", path, id, input, 202)
+	if replayed.SkippedRows != 3 || !slices.Equal(replayed.Skipped, expected) || replayed.Status != "succeeded" {
+		t.Fatalf("lost original job after replay: %+v", replayed)
+	}
+	jobs = mutationDecode[[]c.CSVImportSummary](t, request(f.p, "GET", listPath, "", nil, 200))
+	if !slices.ContainsFunc(jobs, func(job c.CSVImportSummary) bool { return job.ID == id && job.SkippedRows == 3 && job.Skipped == nil }) {
+		t.Fatal("job list must include the skipped count only")
 	}
 }

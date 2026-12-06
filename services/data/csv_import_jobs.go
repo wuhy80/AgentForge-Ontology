@@ -115,9 +115,19 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete:
 		job, err = h.changeCSVImport(ctx, p, id, nil, true)
 	case r.Method == http.MethodPut:
-		var correction c.CSVImportCorrection
-		if err = decode(w, r, &correction); err == nil {
-			job, err = h.changeCSVImport(ctx, p, id, &correction, false)
+		var input struct {
+			c.CSVImportCorrection
+			Revision *int `json:"revision"`
+		}
+		if err = decode(w, r, &input); err == nil {
+			if input.Revision == nil && input.SkipClientKeys != nil {
+				err = problem(422, "invalid_csv_import", "跳过记录须提供失败块修订号")
+				break
+			}
+			if input.Revision != nil {
+				input.CSVImportCorrection.Revision = *input.Revision
+			}
+			job, err = h.changeCSVImport(ctx, p, id, &input.CSVImportCorrection, false)
 		}
 	case strings.HasSuffix(r.URL.Path, "/failed-chunk"):
 		repair, repairErr := h.csvImportRepair(ctx, p, id)
@@ -140,7 +150,7 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema string) ([]c.CSVImportSummary, error) {
-	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,error_json
+	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,error_json,COALESCE(JSON_LENGTH(skipped_rows),0)
 		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND schema_id=?
 		ORDER BY status IN ('queued','failed') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema)
 	if err != nil {
@@ -151,7 +161,7 @@ func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema stri
 	for rows.Next() {
 		var item c.CSVImportSummary
 		var raw []byte
-		if err := rows.Scan(&item.ID, &item.SchemaID, &item.Status, &item.Completed, &item.Total, &item.Revision, &raw); err != nil {
+		if err := rows.Scan(&item.ID, &item.SchemaID, &item.Status, &item.Completed, &item.Total, &item.Revision, &raw, &item.SkippedRows); err != nil {
 			return nil, err
 		}
 		if len(raw) != 0 {
@@ -185,17 +195,22 @@ func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string)
 	for _, row := range chunks[index] {
 		repair.ClientKeys = append(repair.ClientKeys, row.ClientKey)
 	}
+	repair.CanSkipRows = true
 	return repair, nil
 }
 
-const csvImportStatusSQL = "SELECT id,status,next_chunk,total_chunks,revision,error_json FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"
+const csvImportStatusSQL = "SELECT id,status,next_chunk,total_chunks,revision,error_json,skipped_rows FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"
 
 func readCSVImport(row *sql.Row) (c.CSVImportStatus, error) {
 	var status c.CSVImportStatus
-	var raw []byte
-	err := row.Scan(&status.ID, &status.Status, &status.Completed, &status.Total, &status.Revision, &raw)
+	var raw, skipped []byte
+	err := row.Scan(&status.ID, &status.Status, &status.Completed, &status.Total, &status.Revision, &raw, &skipped)
 	if err == nil && len(raw) != 0 {
 		err = json.Unmarshal(raw, &status.Error)
+	}
+	if err == nil && skipped != nil {
+		err = json.Unmarshal(skipped, &status.Skipped)
+		status.SkippedRows = len(status.Skipped)
 	}
 	return status, err
 }
@@ -251,19 +266,7 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		if pending >= 4 {
 			return problem(429, "csv_import_limit", "请处理或取消已有导入任务")
 		}
-		if _, err = h.authorize(ctx, p, "instance.create", input.SchemaID); err != nil {
-			return err
-		}
-		current, err := h.current(ctx, p.TenantID, input.SchemaID)
-		if err != nil {
-			return err
-		}
-		schema := current.Definition.Schema
-		if current.ETag != input.ETag || current.Status != "active" || schema == nil || schema.Mode != "schema_2_db" ||
-			schema.StorageLayout != "single" || schema.StorageBinding != nil {
-			return problem(409, "invalid_import_schema", "导入需要相同的当前平台托管单表 Schema")
-		}
-		if err := h.gate(ctx, tx, p, current); err != nil {
+		if err := h.checkCSVImportTarget(ctx, tx, p, input.SchemaID, input.ETag); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO af_data_csv_imports
@@ -275,6 +278,22 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		return nil
 	})
 	return job, err
+}
+
+func (h *handler) checkCSVImportTarget(ctx context.Context, tx *sql.Tx, p c.Principal, id, etag string) error {
+	if _, err := h.authorize(ctx, p, "instance.create", id); err != nil {
+		return err
+	}
+	current, err := h.current(ctx, p.TenantID, id)
+	if err != nil {
+		return err
+	}
+	schema := current.Definition.Schema
+	if current.Definition.ID != id || current.ETag != etag || schema == nil || schema.Mode != "schema_2_db" ||
+		schema.StorageLayout != "single" || schema.StorageBinding != nil {
+		return problem(409, "invalid_import_schema", "导入需要相同的当前平台托管单表 Schema")
+	}
+	return h.gate(ctx, tx, p, current)
 }
 
 func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string, correction *c.CSVImportCorrection, cancel bool) (c.CSVImportStatus, error) {
@@ -298,29 +317,59 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			job.Revision != correction.Revision || job.Revision >= 100 {
 			return problem(409, "invalid_import_state", "只可修正当前已确认回滚的错误块")
 		}
-		var schema, etag string
+		var schema, etag, fingerprint string
 		var raw []byte
-		err = tx.QueryRowContext(ctx, `SELECT schema_id,schema_etag,chunk_data FROM af_data_csv_imports
- WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`, p.TenantID, p.Subject, id).Scan(&schema, &etag, &raw)
+		err = tx.QueryRowContext(ctx, `SELECT schema_id,schema_etag,fingerprint,chunk_data FROM af_data_csv_imports
+ WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`, p.TenantID, p.Subject, id).Scan(&schema, &etag, &fingerprint, &raw)
 		if err != nil {
-			return err
-		}
-		if err = validateCSVChunk(schema, etag, correction.Chunk); err != nil {
 			return err
 		}
 		var chunks [][]c.TransactionOperation
 		if err = json.Unmarshal(raw, &chunks); err != nil {
 			return err
 		}
-		if len(correction.Chunk) != len(chunks[job.Completed]) {
-			return problem(422, "invalid_csv_import", "修正时须保留本块记录与顺序")
+		index := job.Completed
+		if index < 0 || index >= len(chunks) || len(chunks) != job.Total {
+			return errors.New("invalid stored CSV repair index")
 		}
-		for i, item := range correction.Chunk {
-			if item.ClientKey != chunks[job.Completed][i].ClientKey {
-				return problem(422, "invalid_csv_import", "修正时须保留本块记录标识与顺序")
+		job.Status = "queued"
+		if correction.SkipClientKeys != nil {
+			if correction.Chunk != nil {
+				return problem(422, "invalid_csv_import", "跳过记录与替换失败块须分别提交")
 			}
+			var skipped []c.CSVImportSkippedRow
+			chunks[index], skipped, err = skipCSVRows(index, chunks[index], correction.SkipClientKeys)
+			if err != nil {
+				return err
+			}
+			if err := h.checkCSVImportSession(ctx, p, fingerprint); err != nil {
+				return err
+			}
+			if err := h.checkCSVImportTarget(ctx, tx, p, schema, etag); err != nil {
+				return err
+			}
+			job.Skipped = append(job.Skipped, skipped...)
+			job.SkippedRows = len(job.Skipped)
+			if len(chunks[index]) == 0 {
+				job.Completed++
+				if job.Completed == job.Total {
+					job.Status = "succeeded"
+				}
+			}
+		} else {
+			if err := validateCSVChunk(schema, etag, correction.Chunk); err != nil {
+				return err
+			}
+			if len(correction.Chunk) != len(chunks[index]) {
+				return problem(422, "invalid_csv_import", "修正时须保留本块记录与顺序")
+			}
+			for i, item := range correction.Chunk {
+				if item.ClientKey != chunks[index][i].ClientKey {
+					return problem(422, "invalid_csv_import", "修正时须保留本块记录标识与顺序")
+				}
+			}
+			chunks[index] = correction.Chunk
 		}
-		chunks[job.Completed] = correction.Chunk
 		raw, err = json.Marshal(chunks)
 		if err != nil {
 			return err
@@ -328,13 +377,66 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if len(raw) > c.MaxDataRequestBytes-1024 {
 			return problem(413, "request_too_large", "导入数据超过任务预算")
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status='queued',chunk_data=?,
+		var skippedJSON []byte
+		if job.SkippedRows > 0 {
+			skippedJSON, err = json.Marshal(job.Skipped)
+			if err != nil {
+				return err
+			}
+		}
+		if job.Status == "succeeded" {
+			raw, fingerprint = nil, ""
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,
  revision=revision+1,error_json=NULL,retry_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND subject_id=? AND id=?`,
-			raw, p.TenantID, p.Subject, id)
-		job.Status, job.Revision, job.Error = "queued", job.Revision+1, nil
+			job.Status, job.Completed, raw, fingerprint, skippedJSON, p.TenantID, p.Subject, id)
+		job.Revision++
+		job.Error = nil
 		return err
 	})
 	return job, err
+}
+
+func skipCSVRows(index int, chunk []c.TransactionOperation, keys []string) ([]c.TransactionOperation, []c.CSVImportSkippedRow, error) {
+	if len(keys) == 0 || len(keys) > len(chunk) {
+		return nil, nil, problem(422, "invalid_skip_rows", "请选择当前失败块中的记录")
+	}
+	selected := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if !validWriteKey(key) || selected[key] {
+			return nil, nil, problem(422, "invalid_skip_rows", "跳过记录的标识无效或重复")
+		}
+		selected[key] = true
+	}
+	var kept []c.TransactionOperation
+	var skipped []c.CSVImportSkippedRow
+	for _, row := range chunk {
+		if selected[row.ClientKey] {
+			skipped = append(skipped, c.CSVImportSkippedRow{Chunk: index + 1, ClientKey: row.ClientKey})
+			delete(selected, row.ClientKey)
+		} else {
+			kept = append(kept, row)
+		}
+	}
+	if len(selected) != 0 {
+		return nil, nil, problem(422, "invalid_skip_rows", "记录标识不属于当前失败块")
+	}
+	return kept, skipped, nil
+}
+
+func (h *handler) checkCSVImportSession(ctx context.Context, p c.Principal, fingerprint string) error {
+	session, err := h.cfg.SessionChecker.CheckSession(ctx, c.SessionCheck{Method: http.MethodGet, SessionFingerprint: fingerprint})
+	if err != nil {
+		var access *platform.AccessError
+		if !errors.As(err, &access) || access.Status >= 500 {
+			return problem(503, "identity_unavailable", "无法确认导入会话")
+		}
+	}
+	if err != nil || !session.User.Enabled || session.AccessTokenID != "" || session.User.ID != p.Subject ||
+		session.User.TenantID != p.TenantID || session.ExpiresAt <= time.Now().Unix() {
+		return problem(403, "import_session_changed", "导入会话已失效")
+	}
+	return nil
 }
 
 func (h *handler) processCSVImport(ctx context.Context) error {
@@ -364,18 +466,7 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	const match = " WHERE tenant_id=? AND subject_id=? AND id=? AND status='queued' AND next_chunk=? AND revision=? AND expires_at>UTC_TIMESTAMP(6)"
 	key := []any{p.TenantID, p.Subject, id, index, revision}
 	guard := func(ctx context.Context) error {
-		session, err := h.cfg.SessionChecker.CheckSession(ctx, c.SessionCheck{Method: http.MethodGet, SessionFingerprint: fingerprint})
-		if err != nil {
-			var access *platform.AccessError
-			if !errors.As(err, &access) || access.Status >= 500 {
-				return problem(503, "identity_unavailable", "无法确认导入会话")
-			}
-		}
-		if err != nil || !session.User.Enabled || session.AccessTokenID != "" || session.User.ID != p.Subject ||
-			session.User.TenantID != p.TenantID || session.ExpiresAt <= time.Now().Unix() {
-			return problem(403, "import_session_changed", "导入会话已失效")
-		}
-		return nil
+		return h.checkCSVImportSession(ctx, p, fingerprint)
 	}
 	progress := func(ctx context.Context, tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET

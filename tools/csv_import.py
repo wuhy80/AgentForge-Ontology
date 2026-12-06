@@ -158,15 +158,27 @@ def main():
     mode.add_argument("--status", type=uuid.UUID, metavar="任务UUID")
     mode.add_argument("--cancel", type=uuid.UUID, metavar="任务UUID")
     mode.add_argument("--correct", type=uuid.UUID, metavar="任务UUID")
+    mode.add_argument("--skip-rows", type=uuid.UUID, metavar="任务UUID")
+    parser.add_argument("--revision", type=int, help="待处理失败块的修订号")
+    parser.add_argument("--row-key", action="append", default=[], help="跳过的当前块记录键，可重复指定")
     args = parser.parse_args()
     client = None
     keep_session = False
     try:
-        if args.status or args.cancel:
+        if args.skip_rows:
+            if args.revision is None or args.revision < 0 or not args.row_key or len(set(args.row_key)) != len(args.row_key):
+                raise ImportFailure("跳过记录须指定 --revision 及至少一个互不重复的 --row-key")
+        elif args.revision is not None or args.row_key:
+            raise ImportFailure("--revision 和 --row-key 仅用于 --skip-rows")
+        if args.status or args.cancel or args.skip_rows:
             client = Client(args.url)
             client.login(args.tenant, args.username, getpass.getpass("密码："))
-            job = args.status or args.cancel
-            result = client.request("GET" if args.status else "DELETE", f"/api/data/csv-imports/{job}")
+            path = f"/api/data/csv-imports/{args.status or args.cancel or args.skip_rows}"
+            if args.skip_rows:
+                result = client.request("PUT", path + "/failed-chunk",
+                                        {"revision": args.revision, "skipClientKeys": args.row_key})
+            else:
+                result = client.request("GET" if args.status else "DELETE", path)
             print(json.dumps(result, ensure_ascii=False))
             return 0
         if not all((args.schema, args.csv, args.mapping)):
@@ -206,8 +218,10 @@ def main():
             if (job["status"] != "failed" or job["totalChunks"] != len(chunks)
                     or not 0 <= job["completedChunks"] < len(chunks)):
                 raise ImportFailure("任务当前状态或 CSV 分块与原导入不匹配")
-            result = client.request("PUT", path + "/failed-chunk",
-                                    {"revision": job["revision"], "chunk": chunks[job["completedChunks"]]})
+            index = job["completedChunks"]
+            skipped = {entry["clientKey"] for entry in job.get("skipped", []) if entry["chunk"] == index + 1}
+            chunk = [row for row in chunks[index] if row["clientKey"] not in skipped]
+            result = client.request("PUT", path + "/failed-chunk", {"revision": job["revision"], "chunk": chunk})
             print(json.dumps(result, ensure_ascii=False))
         if args.apply:
             identity = {"origin": client.base_url, "tenant": user["tenantId"], "subject": user["id"],

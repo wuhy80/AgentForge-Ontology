@@ -8,6 +8,22 @@ from tools.knowledge_base.client import ImportFailure
 
 
 class CSVImportTests(unittest.TestCase):
+    def test_skip_requires_the_reviewed_revision_and_explicit_keys(self):
+        task = "12345678-1234-1234-1234-123456789abc"
+        args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant",
+                "--username", "owner", "--skip-rows", task, "--row-key", "2"]
+        with patch("tools.csv_import.Client") as make_client, patch("builtins.print"), patch("tools.csv_import.getpass.getpass", return_value="password"):
+            with patch("sys.argv", args):
+                self.assertEqual(main(), 1)
+            make_client.assert_not_called()
+            client = make_client.return_value
+            client.request.return_value = {"status": "queued", "skippedRows": 2}
+            with patch("sys.argv", args + ["--revision", "0", "--row-key", "4"]):
+                self.assertEqual(main(), 0)
+            client.request.assert_called_once_with("PUT", f"/api/data/csv-imports/{task}/failed-chunk",
+                                                   {"revision": 0, "skipClientKeys": ["2", "4"]})
+            client.logout.assert_called_once()
+
     def setUp(self):
         self.record = {"status": "active", "etag": "schema-etag", "definition": {"id": "schema", "schema": {
             "mode": "schema_2_db", "storageLayout": "single", "properties": [
@@ -77,3 +93,27 @@ class CSVImportTests(unittest.TestCase):
             idempotency_key=task,
         )
         client.logout.assert_not_called()
+
+    def test_correction_preserves_original_chunk_and_omits_previously_skipped_rows(self):
+        task = "12345678-1234-1234-1234-123456789abc"
+        self.record["definition"]["tenantId"] = "tenant"
+        client = Mock()
+        client.login.return_value = {"user": {"id": "owner", "tenantId": "tenant"}}
+        client.request.side_effect = [self.record, {
+            "status": "failed", "totalChunks": 2, "completedChunks": 1, "revision": 2,
+            "skipped": [{"chunk": 1, "clientKey": "2"}, {"chunk": 2, "clientKey": "3"}],
+        }, {"status": "queued"}]
+        content = b"amount,count\n1.00,1\n2.00,2\n3.00,3\n4.00,4\n"
+        with tempfile.TemporaryDirectory() as directory:
+            csv_file = Path(directory) / "import.csv"
+            csv_file.write_bytes(content)
+            mapping = Path(directory) / "mapping.json"
+            mapping.write_text('{"amount":"amount","count":"count"}', encoding="utf-8")
+            args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant",
+                    "--username", "owner", "--schema", "schema", "--csv", str(csv_file),
+                    "--mapping", str(mapping), "--correct", task, "--chunk-size", "2"]
+            with patch("sys.argv", args), patch("tools.csv_import.Client", return_value=client), \
+                    patch("tools.csv_import.getpass.getpass", return_value="password"), patch("builtins.print"):
+                self.assertEqual(main(), 0)
+        client.request.assert_called_with("PUT", f"/api/data/csv-imports/{task}/failed-chunk",
+                                          {"revision": 2, "chunk": [prepare(content, self.mapping, self.record, 2)[1][1]]})

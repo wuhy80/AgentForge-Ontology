@@ -9,18 +9,26 @@ type CSVImportRequest struct {
 }
 
 type CSVImportCorrection struct {
-	Revision int                    `json:"revision"`
-	Chunk    []TransactionOperation `json:"chunk"`
+	Revision       int                    `json:"revision"`
+	Chunk          []TransactionOperation `json:"chunk,omitempty"`
+	SkipClientKeys []string               `json:"skipClientKeys,omitempty"`
+}
+
+type CSVImportSkippedRow struct {
+	Chunk     int    `json:"chunk"` // One-based original chunk number.
+	ClientKey string `json:"clientKey"`
 }
 
 // CSVImportStatus is scoped to the submitting tenant and user.
 type CSVImportStatus struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	Completed int    `json:"completedChunks"`
-	Total     int    `json:"totalChunks"`
-	Revision  int    `json:"revision"`
-	Error     *Error `json:"error,omitempty"`
+	ID          string                `json:"id"`
+	Status      string                `json:"status"`
+	Completed   int                   `json:"completedChunks"`
+	Total       int                   `json:"totalChunks"`
+	Revision    int                   `json:"revision"`
+	Error       *Error                `json:"error,omitempty"`
+	SkippedRows int                   `json:"skippedRows,omitempty"`
+	Skipped     []CSVImportSkippedRow `json:"skipped,omitempty"` // Omitted on list responses.
 }
 
 type CSVImportSummary struct {
@@ -29,8 +37,9 @@ type CSVImportSummary struct {
 }
 
 type CSVImportRepair struct {
-	SchemaID   string   `json:"schemaId"`
-	ETag       string   `json:"schemaEtag"`
-	Revision   int      `json:"revision"`
-	ClientKeys []string `json:"clientKeys"`
+	SchemaID    string   `json:"schemaId"`
+	ETag        string   `json:"schemaEtag"`
+	Revision    int      `json:"revision"`
+	ClientKeys  []string `json:"clientKeys"`
+	CanSkipRows bool     `json:"canSkipRows,omitempty"`
 }
