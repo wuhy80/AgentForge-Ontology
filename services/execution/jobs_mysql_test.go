@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,13 +127,13 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}()
 		scheduleBody := strings.TrimSuffix(validBody, "}") + `,"everySeconds":60}`
 		created := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant)
-		var rule scheduleStatus
+		var rule c.ScheduleSummary
 		if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &rule) != nil {
 			t.Fatalf("create schedule: %d %s", created.Code, created.Body)
 		}
 		replayed := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant)
-		var existing scheduleStatus
-		if replayed.Code != 200 || json.Unmarshal(replayed.Body.Bytes(), &existing) != nil || existing != rule {
+		var existing c.ScheduleSummary
+		if replayed.Code != 200 || json.Unmarshal(replayed.Body.Bytes(), &existing) != nil || !reflect.DeepEqual(existing, rule) {
 			t.Fatalf("replayed schedule: %d %s", replayed.Code, replayed.Body)
 		}
 		if changed := call("POST", "/execution/schedules", "schedule-request", strings.Replace(scheduleBody, ":60}", ":120}", 1), tenant); changed.Code != 409 {

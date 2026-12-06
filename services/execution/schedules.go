@@ -14,24 +14,10 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
-type scheduleInput struct {
-	DefinitionID string                     `json:"definitionId"`
-	Input        map[string]json.RawMessage `json:"input"`
-	EverySeconds int64                      `json:"everySeconds"`
-}
-
 type schedule struct {
-	scheduleInput
+	c.ScheduleRequest
 	ID          string `json:"id"`
 	Fingerprint string `json:"sessionFingerprint"`
-}
-
-type scheduleStatus struct {
-	ID           string `json:"id"`
-	DefinitionID string `json:"definitionId"`
-	EverySeconds int64  `json:"everySeconds"`
-	NextAt       int64  `json:"nextAt"`
-	ExpiresAt    int64  `json:"expiresAt"`
 }
 
 func (h *handler) scheduleStore(r *http.Request) (*SQLStore, error) {
@@ -45,7 +31,7 @@ func (h *handler) scheduleStore(r *http.Request) (*SQLStore, error) {
 	return store, nil
 }
 
-func (h *handler) schedulePlan(ctx context.Context, p c.Principal, input scheduleInput) (plan, map[string]json.RawMessage, error) {
+func (h *handler) schedulePlan(ctx context.Context, p c.Principal, input c.ScheduleRequest) (plan, map[string]json.RawMessage, error) {
 	current, err := h.plan(ctx, p, input.DefinitionID)
 	if err != nil {
 		return current, nil, err
@@ -62,7 +48,7 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if err != nil {
 		return err
 	}
-	var input scheduleInput
+	var input c.ScheduleRequest
 	if err := decodeRequest(w, r, &input); err != nil {
 		return err
 	}
@@ -71,9 +57,12 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		return problem(422, "invalid_idempotency_key", "周期规则的请求标识不合法")
 	}
 	now := time.Now().Unix()
-	if input.EverySeconds < 60 || input.EverySeconds > 86400 ||
-		!validID(input.DefinitionID) {
-		return problem(422, "invalid_schedule", "周期须为 60 至 86400 秒，且需要有效的定义标识")
+	if !validID(input.DefinitionID) {
+		return problem(422, "invalid_schedule", "周期规则需要有效的定义标识")
+	}
+	next, err := nextScheduleTime(input.ScheduleTiming, now, now)
+	if err != nil {
+		return err
 	}
 	check, err := platform.SessionRequest(r)
 	if err != nil {
@@ -85,13 +74,13 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if _, _, err := h.schedulePlan(r.Context(), p, input); err != nil {
 		return err
 	}
-	item := schedule{scheduleInput: input, ID: c.NewID(), Fingerprint: sourceDigest(check.Token)}
+	item := schedule{ScheduleRequest: input, ID: c.NewID(), Fingerprint: sourceDigest(check.Token)}
 	var identity []byte
 	if key != "" {
 		hash := sha256.Sum256([]byte(item.Fingerprint + ":" + key))
 		identity = hash[:]
 	}
-	out := scheduleStatus{item.ID, input.DefinitionID, input.EverySeconds, now + input.EverySeconds, p.ExpiresAt}
+	out := c.ScheduleSummary{ID: item.ID, DefinitionID: input.DefinitionID, ScheduleTiming: input.ScheduleTiming, NextAt: next, ExpiresAt: p.ExpiresAt}
 	raw, err := json.Marshal(item)
 	if err != nil {
 		return err
@@ -115,7 +104,7 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 			if err := json.Unmarshal([]byte(raw), &previous); err != nil {
 				return err
 			}
-			if digest(previous.scheduleInput) != digest(input) {
+			if digest(previous.ScheduleRequest) != digest(input) {
 				return problem(409, "idempotency_conflict", "请求标识已用于不同的周期规则")
 			}
 			if stopped {
@@ -129,7 +118,7 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 			return err
 		}
 	}
-	if p.ExpiresAt <= now+input.EverySeconds {
+	if p.ExpiresAt <= out.NextAt {
 		return problem(422, "invalid_schedule", "首次触发须在当前会话有效期内")
 	}
 	var count int
@@ -157,18 +146,24 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 		return err
 	}
 	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,
- JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId')),JSON_EXTRACT(schedule_json,'$.everySeconds')
+ JSON_UNQUOTE(JSON_EXTRACT(schedule_json,'$.definitionId')),JSON_EXTRACT(schedule_json,'$.everySeconds'),JSON_EXTRACT(schedule_json,'$.calendar')
  FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 32`,
 		p.TenantID, p.Subject, time.Now().Unix())
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	items := []scheduleStatus{}
+	items := []c.ScheduleSummary{}
 	for rows.Next() {
-		var item scheduleStatus
-		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &item.DefinitionID, &item.EverySeconds); err != nil {
+		var item c.ScheduleSummary
+		var calendar []byte
+		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &item.DefinitionID, &item.EverySeconds, &calendar); err != nil {
 			return err
+		}
+		if len(calendar) != 0 {
+			if err := json.Unmarshal(calendar, &item.Calendar); err != nil {
+				return err
+			}
 		}
 		items = append(items, item)
 	}
@@ -220,12 +215,18 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 		return
 	}
 	var item schedule
-	if json.Unmarshal([]byte(raw), &item) != nil || item.ID != id || item.EverySeconds < 60 || item.EverySeconds > 86400 {
+	if json.Unmarshal([]byte(raw), &item) != nil || item.ID != id {
 		_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND id=?", tenant, subject, id)
 		return
 	}
+	next, timingErr := nextScheduleTime(item.ScheduleTiming, due, now.Unix())
+	if timingErr != nil {
+		// Keep the idempotency identity for an unprocessable stored rule.
+		_, _ = store.DB.ExecContext(ctx, "UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=?", tenant, subject, id, due)
+		return
+	}
 	record := Record{TenantID: tenant, SubjectID: subject,
-		RequestKey: "schedule:" + id + ":" + strconv.FormatInt(due, 10), RequestHash: digest(item.scheduleInput),
+		RequestKey: "schedule:" + id + ":" + strconv.FormatInt(due, 10), RequestHash: digest(item.ScheduleRequest),
 		DeadlineAt: now, Job: &jobAdmission{SessionFingerprint: item.Fingerprint}}
 	record.Job.ExpiresAt = now.Add(15 * time.Minute)
 	if end := time.Unix(expires, 0); end.Before(record.Job.ExpiresAt) {
@@ -234,7 +235,7 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 	p, err := h.jobPrincipal(ctx, record)
 	if err == nil {
 		var current plan
-		current, record.Input, err = h.schedulePlan(ctx, p, item.scheduleInput)
+		current, record.Input, err = h.schedulePlan(ctx, p, item.ScheduleRequest)
 		if err == nil {
 			record.Root, record.Implementation = current.root, current.implementation
 			record.Invocation = c.Invocation{ID: c.NewID(), DefinitionID: current.root.ID, DefinitionName: current.root.Name,
@@ -242,7 +243,6 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 				CodeDigest: sourceDigest(definitionCallable(current.implementation).Runtime.Source)}
 		}
 	}
-	next := due + ((now.Unix()-due)/item.EverySeconds+1)*item.EverySeconds
 	_ = store.advanceSchedule(ctx, record, id, due, next)
 }
 

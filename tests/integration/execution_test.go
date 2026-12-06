@@ -429,6 +429,10 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	if len(jobs.Data) != 0 {
 		t.Fatalf("job history exposed a foreign tenant: %+v", jobs)
 	}
+	t.Run("CalendarSchedule", func(t *testing.T) {
+		submitter, _ := login(tenant, "admin")
+		verifyCalendarScheduleHTTP(t, ee.DB(), submitter, admin, other, tenant, execServer.URL, metaServer.URL, fn.Definition)
+	})
 	verifyActionRecordReadHTTP(t, admin, other, session.User, execServer.URL, dataServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
 	stopWorker()
 	t.Run("SplitExecutionProcesses", func(t *testing.T) {

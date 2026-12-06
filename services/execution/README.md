@@ -13,7 +13,7 @@
 - 已保存的Function/Action草稿可独立试运行；请求显式携带草稿`draftEtag`，不替换当前态，也不能运行任意客户端定义。未发布的纯计算草稿同样可用。草稿与当前态共用隔离容器、并发、参数校验和持久化协议，记录以`mode: draft/current`区分。
 - `Callable.testCases`随定义草稿保存，发布后随当前定义可见；最多10项，总JSON最多64KiB，名称最多80个Unicode字符且不重复。样例输入使用参数稳定ID，可部分填写，已填写值须满足标量传输声明；运行时仍检查必填与默认值，不将样例当作执行授权。
 
-记录流转事件可通过内部入口接纳纯计算任务，沿用公开任务列表与结果接口。持久 Worker 支持托管对象异步写入 Action，协议见[执行与调度](../../docs/执行与调度.md#job-01-首批持久计算任务)。周期调度、调用委托及外部副作用仍在规划。当前计算容器使用运营方准备的镜像，禁用网络、依赖安装、直接写库和模型 API 调用。阶段绑定与身份复核见[执行与调度](../../docs/执行与调度.md#job-02-记录流转触发纯计算)。
+记录流转事件可通过内部入口接纳纯计算任务，沿用公开任务列表与结果接口。持久 Worker 支持托管对象异步写入 Action，协议见[执行与调度](../../docs/执行与调度.md#job-01-首批持久计算任务)。当前浏览器会话可登记固定间隔及按时区的每日、每周纯计算规则。开放日历规则前需升级全部 Worker，迁移与兼容条件见[周期触发](../../docs/执行与调度.md#6-周期触发)。长期调用委托及外部副作用仍在规划。当前计算容器使用运营方准备的镜像，禁用网络、依赖安装、直接写库和模型 API 调用。阶段绑定与身份复核见[执行与调度](../../docs/执行与调度.md#job-02-记录流转触发纯计算)。
 
 ## HTTP 入口
 
@@ -26,6 +26,9 @@
 | `GET /execution/invocations` | 分页查看本人后台任务摘要 |
 | `GET /execution/invocations/{id}` | 当前发起用户按 ID 核对状态与读取结果 |
 | `DELETE /execution/invocations/{id}` | 当前发起用户取消排队或运行中的持久任务 |
+| `POST /execution/schedules` | 浏览器会话登记当前态纯计算规则，支持原会话内按请求标识重放。可用计时方式见能力响应 `scheduleModes`，参数与响应见[公开类型](../../contracts/schedules.go) |
+| `GET /execution/schedules` | 当前用户查看本人规则摘要 |
+| `DELETE /execution/schedules/{id}` | 停止本人的规则，已进入队列的任务单独管理 |
 | `POST /execution/source-tools` | 对已保存且可编辑的Function/Action临时Go源码解析或格式化，不执行、不保存 |
 
 能力响应中的`actionRequiresFunctionInvoke=true`是旧兼容字段，仅指绑定Function的Action；直接源码Action的支持由`actionInlineSource`表达。
