@@ -25,7 +25,7 @@ type sqlAuthorizedLink struct {
 // The graph stays on the server. Directory requests use the caller's identity,
 // and every returned edge independently requires current discovery/query grants.
 // Catalogs, publication gates and source state are rechecked at actual execution.
-func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAuthorizedLink, error) {
+func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal, includeCrossJunctions bool) ([]sqlAuthorizedLink, error) {
 	categories, err := h.sqlCategories(r, p)
 	if err != nil {
 		return nil, err
@@ -139,8 +139,8 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 			if target == nil {
 				continue
 			}
-			// Logical eligibility cannot pretend that a cross-source edge is a
-			// supported plan. Actual mapping/catalog validation remains at execution.
+			// Row joins and path suggestions require a single source. Existence
+			// filters can also execute a bounded cross-source junction.
 			sc, e := h.current(r.Context(), p.TenantID, source.SchemaID)
 			if e != nil {
 				return nil, e
@@ -154,8 +154,13 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 				if sb != nil || tb != nil {
 					continue
 				}
-			} else if sb == nil || tb == nil || sb.DataSourceID != tb.DataSourceID || sb.DataSourceID != lb.DataSourceID {
-				continue
+			} else {
+				if sb == nil || tb == nil || (lb.DataSourceID != sb.DataSourceID && lb.DataSourceID != tb.DataSourceID) {
+					continue
+				}
+				if sb.DataSourceID != tb.DataSourceID && !(includeCrossJunctions && lb.Mode == "junction") {
+					continue
+				}
 			}
 			result = append(result, sqlAuthorizedLink{Current: current, Category: categories[d.CategoryID], Source: *source, Target: *target})
 		}
@@ -300,7 +305,7 @@ func (h *handler) queryPaths(r *http.Request, p c.Principal, req c.QueryPathsReq
 		out.Diagnostics = append(out.Diagnostics, sqlDiagnostic("source_unavailable", "目标模型不存在或当前不可查询", statement.SourceRange))
 		return out, nil
 	}
-	links, err := h.sqlAuthorizedLinks(r, p)
+	links, err := h.sqlAuthorizedLinks(r, p, false)
 	if err != nil {
 		var public *apiError
 		if errors.As(err, &public) && public.code == "directory_budget" {

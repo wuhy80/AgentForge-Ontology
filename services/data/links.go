@@ -328,14 +328,8 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			return err
 		}
 		if plan.crossSource() {
-			for _, table := range []*mappedTable{plan.sourceTables[0], plan.targetTables[0]} {
-				source, _, err := h.loadSource(ctx, p.TenantID, table.source.ID)
-				if err != nil {
-					return err
-				}
-				if !source.Enabled || source.ETag != table.source.ETag {
-					return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
-				}
+			if err := h.recheckCrossSourceLink(ctx, p.TenantID, plan); err != nil {
+				return err
 			}
 		}
 		return h.recheckEnums(ctx, target)

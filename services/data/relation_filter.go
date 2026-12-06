@@ -49,9 +49,6 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if err != nil {
 		return nil, err
 	}
-	if plan.crossSource() {
-		return nil, problem(422, "cross_source_link_unsupported", "跨源关系仅支持固定实例导航")
-	}
 	start, neighbor, err := linkDirection(plan, f.Direction)
 	if err != nil {
 		return nil, err
@@ -147,18 +144,6 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 		direction = "out"
 	}
 	mapped := root.Definition.Schema.StorageBinding != nil
-	var predicate sqlPredicate
-	if mapped {
-		predicate, err = externalLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
-	} else {
-		predicate, err = managedLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
-	}
-	if err != nil {
-		return result, err
-	}
-	if q.Relation.Operator == "not_exists" {
-		predicate.SQL = "NOT " + predicate.SQL
-	}
 	bound := linkBoundDecision(decision, plan.neighborDecision, plan.linkDecision, plan.linkPlan, plan.link)
 	bound.State = digest(struct {
 		State     string
@@ -169,6 +154,23 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := h.linkGates(ctx, tx, p, plan.linkPlan, &plan.link); err != nil {
 			return err
+		}
+		var predicate sqlPredicate
+		var err error
+		switch {
+		case physical.crossSource():
+			predicate, err = crossSourceRelationPredicate(ctx, plan, q.Relation)
+			bound.State = digest([]any{bound.State, predicate.Args})
+		case mapped:
+			predicate, err = externalLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
+		default:
+			predicate, err = managedLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
+		}
+		if err != nil {
+			return err
+		}
+		if q.Relation.Operator == "not_exists" {
+			predicate.SQL = "NOT (" + predicate.SQL + ")"
 		}
 		if mapped {
 			tables := physical.sourceTables
@@ -201,7 +203,13 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 		if err := h.recheck(ctx, p, "instance.query", root.Definition.ID, decision); err != nil {
 			return err
 		}
-		return h.recheckRelationFilter(ctx, p, plan)
+		if err := h.recheckRelationFilter(ctx, p, plan); err != nil {
+			return err
+		}
+		if physical.crossSource() {
+			return h.recheckCrossSourceLink(ctx, p.TenantID, physical)
+		}
+		return nil
 	})
 	if err == nil && result.HasMore && len(result.Data) > 0 {
 		result.NextCursor, err = signCursor(h.cfg.CursorSecret, pageCursor{

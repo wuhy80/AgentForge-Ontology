@@ -80,6 +80,46 @@ AND "e"."所属部门" = :部门;`
 	}
 }
 
+func TestOntologySQLCrossSourceExistenceBinding(t *testing.T) {
+	definitions := rowSQLDefinitions()
+	for i, definition := range definitions[:2] {
+		sourceID := c.NewID()
+		definition.Schema.Mode = "db_2_schema"
+		definition.Schema.StorageBinding = &c.StorageBinding{DataSourceID: sourceID, Table: "records", IDColumn: "id"}
+		for j := range definition.Schema.Properties {
+			definition.Schema.Properties[j].Mapping = &c.PropertyMapping{DataSourceID: sourceID, Column: columnName(definition.Schema.Properties[j].ID)}
+		}
+		definitions[i] = definition
+	}
+	definitions[3].Link.StorageBinding = &c.LinkStorageBinding{Mode: "junction", DataSourceID: definitions[1].Schema.StorageBinding.DataSourceID,
+		Table: "edges", SourceColumn: "l", TargetColumn: "r"}
+	app := rowSQLTestHandler(t, definitions, "")
+	request := c.OntologySQLRequest{Text: `SELECT "e"."设备编码" FROM "设备" AS "e" WHERE EXISTS (SELECT 1 FROM LINK "e"."工单" WHERE "工单"."编号" = :编号);`,
+		DefaultCategoryID: "category-a", Parameters: map[string]json.RawMessage{"编号": raw("A")}}
+	w := callOntologySQL(t, app, "POST", "/data/query/ontology-sql/analyze", request)
+	var analysis c.OntologySQLAnalysis
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &analysis) != nil || !analysis.Ready || analysis.Query == nil ||
+		analysis.Query.Relation == nil || analysis.Query.Relation.LinkID != rowSQLLinkA || analysis.Query.Relation.Where == nil || analysis.Query.Relation.Where.Field != rowSQLWorkField {
+		t.Fatalf("cross-source SQL binding: %d %s", w.Code, w.Body)
+	}
+	bound := decodeQueryBinding(t, callOntologySQL(t, app, "POST", "/data/query/bind", *analysis.Query))
+	if bound.Query.Relation == nil || bound.Query.Relation.NeighborSchemaID != rowSQLWorkID {
+		t.Fatalf("missing cross-source binding: %+v", bound.Query)
+	}
+	session := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		app.ServeHTTP(w, r.WithContext(platform.WithSessionUser(r.Context(), c.User{TenantID: "tenant-a", ID: "reader", Enabled: true})))
+	})
+	w = callOntologySQL(t, session, "POST", "/data/saved-queries/compile", c.SavedQueryCompileRequest{Text: strings.Replace(request.Text, `FROM "设备"`, `FROM "生产管理"."设备"`, 1)})
+	var template c.SavedQueryTemplate
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &template) != nil || template.Query.Relation == nil || len(template.Parameters) != 1 || template.Parameters[0].Name != "编号" {
+		t.Fatalf("cross-source template: %d %s", w.Code, w.Body)
+	}
+	paths := callQueryPaths(t, app, `SELECT "设备编码" FROM "设备";`, rowSQLWorkID, nil)
+	if len(paths.Candidates) != 0 {
+		t.Fatalf("cross-source filter leaked into row join suggestions: %+v", paths.Candidates)
+	}
+}
+
 func rowSQLDefinitions() []c.Definition {
 	root := testDefinition()
 	root.CategoryID = "category-a"

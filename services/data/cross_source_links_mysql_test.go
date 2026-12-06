@@ -2,6 +2,7 @@ package data
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -129,5 +130,80 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 	}
 	if hidden := f.query(q, 200); len(hidden.Data) != 0 {
 		t.Fatalf("cross-source target row authorization leaked: %+v", hidden)
+	}
+	f.authorize = nil
+	field := models[0].Schema.Properties[0].ID
+	q = c.QuerySpec{From: c.Source{SchemaID: models[1].ID}, Select: []string{models[1].Schema.Properties[0].ID}, Page: c.Page{Limit: 1},
+		Relation: &c.RelationFilter{LinkID: link.ID, Direction: "in", Operator: "exists", Where: &c.Expression{Op: "eq", Field: field, Value: raw("root")}}}
+	first = f.query(q, 200)
+	if len(first.Data) != 1 || first.Data[0].ID != firstID || first.NextCursor == "" {
+		t.Fatalf("reverse existence filter: %+v", first)
+	}
+	q.Page.Cursor = first.NextCursor
+	if page := f.query(q, 200); len(page.Data) != 1 || page.Data[0].ID != secondID || page.HasMore {
+		t.Fatalf("existence continuation: %+v", page)
+	}
+	f.exec(edgeOwner, "DELETE FROM "+edgeTable+" WHERE tenant=? AND r=?", f.tenant, secondID)
+	f.query(q, 422)
+	// A lookalike tenant edge and a dangling neighbor must not hide the root
+	// from NOT EXISTS, even if the MySQL tenant column is case-insensitive.
+	f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES (?,?,?)", strings.ToUpper(f.tenant), root, secondID)
+	dangling := "-42"
+	if leftKind == "uuid" {
+		dangling = c.NewID()
+	}
+	f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES (?,?,?)", f.tenant, dangling, secondID)
+	q.Relation.Operator, q.Page.Cursor = "not_exists", ""
+	if absent := f.query(q, 200); len(absent.Data) != 1 || absent.Data[0].ID != secondID || absent.HasMore {
+		t.Fatalf("tenant-scoped NOT EXISTS: %+v", absent)
+	}
+	q.Relation.Operator, q.Relation.Direction, q.Relation.Where = "exists", "out", nil
+	q.From.SchemaID, q.Select = models[0].ID, []string{field}
+	if forward := f.query(q, 200); len(forward.Data) != 1 || forward.Data[0].ID != root {
+		t.Fatalf("forward existence filter: %+v", forward)
+	}
+	f.authorize = func(request c.AuthorizationRequest) c.Decision {
+		decision := f.decision
+		if request.Operation == "instance.query" && request.ResourceID == models[1].ID {
+			decision.RowFilter = &c.Expression{Op: "eq", Field: models[1].Schema.Properties[0].ID, Value: raw("second")}
+		}
+		return decision
+	}
+	if hidden := f.query(q, 200); len(hidden.Data) != 0 {
+		t.Fatalf("hidden neighbor matched: %+v", hidden)
+	}
+	q.Relation.Operator = "not_exists"
+	if hidden := f.query(q, 200); len(hidden.Data) != 1 || hidden.Data[0].ID != root {
+		t.Fatalf("hidden neighbor affected absence: %+v", hidden)
+	}
+	if leftKind == "uuid" && rightKind == "int64" {
+		checks := 0
+		f.authorize = func(request c.AuthorizationRequest) c.Decision {
+			if request.Operation == "instance.query" && request.ResourceID == models[1].ID {
+				checks++
+				if checks == 2 {
+					_, err := f.engine.DB().ExecContext(f.ctx, "UPDATE af_data_sources SET etag=? WHERE tenant_id=? AND id=?", c.NewID(), f.tenant, f.sources[1].ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			return f.decision
+		}
+		response := f.request("POST", "/data/query", q, false)
+		if response.Code != 409 || !strings.Contains(response.Body.String(), "source_changed") {
+			t.Fatalf("source changed during delivery: %d %s", response.Code, response.Body)
+		}
+	}
+	if leftKind == "int64" && rightKind == "int64" {
+		args := make([]any, 0, 3*crossSourceLinkKeyLimit)
+		for i := range crossSourceLinkKeyLimit {
+			args = append(args, f.tenant, root, strconv.Itoa(1000+i))
+		}
+		f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES "+strings.TrimSuffix(strings.Repeat("(?,?,?),", crossSourceLinkKeyLimit), ","), args...)
+		response := f.request("POST", "/data/query", q, false)
+		if response.Code != 422 || !strings.Contains(response.Body.String(), "cross_source_link_budget") {
+			t.Fatalf("partial NOT EXISTS across budget: %d %s", response.Code, response.Body)
+		}
 	}
 }

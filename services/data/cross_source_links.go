@@ -29,6 +29,45 @@ func canonicalLinkUUID(s string) bool {
 	return uuidPattern.MatchString(s) && strings.ToLower(s) == s
 }
 
+func crossSourceTenantPredicate(table *mappedTable, tenant string) sqlPredicate {
+	if table.tenantColumn == "" {
+		return sqlPredicate{SQL: "1=1"}
+	}
+	return sqlPredicate{SQL: sourceExactStringColumn(table, table.tenantColumn) + "=" + sourceExactStringParameter(table), Args: []any{tenant}}
+}
+
+func crossSourceKeyPredicate(table *mappedTable, keys []any) sqlPredicate {
+	if len(keys) == 0 {
+		return sqlPredicate{SQL: "1=0"}
+	}
+	column, mark := mappedKeySQL(table)
+	marks := strings.TrimSuffix(strings.Repeat(mark+",", len(keys)), ",")
+	return sqlPredicate{SQL: column + " IN (" + marks + ")", Args: keys}
+}
+
+func (h *handler) recheckCrossSourceLink(ctx context.Context, tenant string, plan *linkPlan) error {
+	current := map[string]string{}
+	for _, tables := range [][]*mappedTable{plan.sourceTables, plan.targetTables} {
+		for _, table := range tables {
+			etag, loaded := current[table.source.ID]
+			if !loaded {
+				latest, _, err := h.loadSource(ctx, tenant, table.source.ID)
+				if err != nil {
+					return err
+				}
+				if latest.Enabled {
+					etag = latest.ETag
+				}
+				current[table.source.ID] = etag
+			}
+			if etag == "" || etag != table.source.ETag {
+				return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
+			}
+		}
+	}
+	return nil
+}
+
 func crossSourceLinkPredicate(ctx context.Context, tenant string, plan *linkPlan, via *c.LinkTraversal, origin, target *mappedTable) (sqlPredicate, []any, error) {
 	anchor, err := mappedKeyArgument(origin, via.InstanceID)
 	if err != nil {
@@ -43,14 +82,9 @@ func crossSourceLinkPredicate(ctx context.Context, tenant string, plan *linkPlan
 	if mappedKeyProperty(origin).DataType == "uuid" && edge.source.Driver == "mysql" {
 		mark = "BINARY ?"
 	}
-	where := edge.quoted(from) + "=" + mark
-	args := []any{anchor}
-	if edge.tenantColumn != "" {
-		column := linkExactColumn(edge, edge.quoted(edge.tenantColumn), c.SourceColumn{DataType: "string"})
-		where += " AND " + column + "=" + sourceExactStringParameter(edge)
-		args = append(args, tenant)
-	}
-	statement := "SELECT " + edge.quoted(to) + " FROM " + edge.qualified() + " WHERE " + where +
+	scope := crossSourceTenantPredicate(edge, tenant)
+	args := append(scope.Args, anchor)
+	statement := "SELECT " + edge.quoted(to) + " FROM " + edge.qualified() + " WHERE " + scope.SQL + " AND " + edge.quoted(from) + "=" + mark +
 		" LIMIT " + strconv.Itoa(crossSourceLinkKeyLimit+1)
 	rows, err := edge.db.QueryContext(ctx, sourceBind(edge.source.Driver, statement), args...)
 	if err != nil {
@@ -66,12 +100,7 @@ func crossSourceLinkPredicate(ctx context.Context, tenant string, plan *linkPlan
 	if err != nil {
 		return sqlPredicate{}, nil, err
 	}
-	if len(keys) == 0 {
-		return sqlPredicate{SQL: "1=0"}, keys, nil
-	}
-	column, mark := mappedKeySQL(target)
-	marks := strings.TrimSuffix(strings.Repeat(mark+",", len(keys)), ",")
-	return sqlPredicate{SQL: column + " IN (" + marks + ")", Args: keys}, keys, nil
+	return crossSourceKeyPredicate(target, keys), keys, nil
 }
 
 func readCrossSourceKeys[T int64 | string](rows *sql.Rows) ([]any, error) {
