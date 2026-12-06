@@ -18,6 +18,8 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
+const invalidLifecycleEvent = "invalid_lifecycle_event"
+
 func computeFingerprint(r *http.Request) string {
 	check, err := platform.SessionRequest(r)
 	if err != nil || check.Token == "" {
@@ -73,7 +75,11 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal([]byte(payload), &delivery.Event); err != nil {
+	if err := json.Unmarshal([]byte(payload), &delivery.Event); err != nil || delivery.Event.RunID != id {
+		// The stored event is immutable. Re-reading it would starve the
+		// shared queue or send a different run under this delivery's identity.
+		_, err = db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations
+			SET status='failed',failure_code=?,revision=revision+1 WHERE id=? AND revision=?`, invalidLifecycleEvent, id, revision)
 		return err
 	}
 	result, err := h.sendLifecycleComputation(ctx, tenant, delivery)
@@ -156,13 +162,14 @@ func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) 
 	err = h.withLifecycleTarget(r.Context(), p, schema, record, true, func(tx *sql.Tx, _ c.Decision, _ c.Definition, _ *c.SchemaLifecycle) error {
 		result, err := tx.ExecContext(r.Context(), `UPDATE af_data_lifecycle_computations q
 			JOIN af_data_outbox o ON q.id=o.id
-			SET q.status='pending',q.failure_code='',q.fingerprint=IF(JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.actorId'))=?, ?, q.fingerprint),
+			JOIN af_data_record_lifecycle_runs r ON r.id=q.id AND r.tenant_id=o.tenant_id AND r.schema_id=o.schema_id AND r.entity_id=o.entity_id
+			SET q.status='pending',q.failure_code='',q.fingerprint=IF(r.actor=?, ?, q.fingerprint),
 			q.expires_at=UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,q.retry_at=UTC_TIMESTAMP(6),q.revision=q.revision+1,
 			q.retry_generation=q.retry_generation+IF(q.invocation_id='',0,1)
 			WHERE q.id=? AND o.tenant_id=? AND o.schema_id=? AND o.entity_id=? AND q.status IN ('failed','timed_out','canceled','interrupted')
 			AND o.created_at>UTC_TIMESTAMP(6)-INTERVAL 29 DAY
-			AND (JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.actorId'))=? OR (? AND q.fingerprint<>''))`,
-			p.Subject, fingerprint, run, p.TenantID, schema, record, p.Subject, administrator)
+			AND q.failure_code<>? AND (r.actor=? OR (? AND q.fingerprint<>''))`,
+			p.Subject, fingerprint, run, p.TenantID, schema, record, invalidLifecycleEvent, p.Subject, administrator)
 		if err != nil {
 			return err
 		}

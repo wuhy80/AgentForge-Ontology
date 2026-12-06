@@ -306,6 +306,22 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}})
 		var record c.Instance
 		path := dataServer.URL + "/data/schemas/" + schema.Definition.ID + "/instances"
+		// Corrupt an older event in the isolated store before starting either
+		// delivery worker. The next transition must still reach Execution.
+		var damaged c.Instance
+		admin.request("POST", path, c.WriteRequest{Values: map[string]json.RawMessage{title: raw("损坏事件夹具")},
+			IdempotencyKey: c.NewID()}, nil, 201, &damaged)
+		damagedPath := path + "/" + damaged.ID + "/lifecycle"
+		admin.request("POST", damagedPath+"/transitions", map[string]string{"transitionId": move}, nil, 204, nil)
+		var damagedView c.RecordLifecycle
+		admin.request("GET", damagedPath, nil, nil, 200, &damagedView)
+		if len(damagedView.History) != 1 {
+			t.Fatal("missing transition for damaged event fixture")
+		}
+		damagedID := damagedView.History[0].ID
+		if _, err := de.DB().ExecContext(ctx, "UPDATE af_data_outbox SET payload='{' WHERE tenant_id=? AND id=?", tenant, damagedID); err != nil {
+			t.Fatal(err)
+		}
 		admin.request("POST", path, c.WriteRequest{Values: map[string]json.RawMessage{schema.Definition.Schema.Properties[0].ID: raw("验收")},
 			IdempotencyKey: c.NewID()}, nil, 201, &record)
 		path += "/" + record.ID + "/lifecycle"
@@ -340,6 +356,20 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		data.NewHandler(dataConfig)
 		data.NewHandler(dataConfig)
 		failed := waitFor("failed")
+		damagedView = c.RecordLifecycle{}
+		admin.request("GET", damagedPath, nil, nil, 200, &damagedView)
+		if len(damagedView.History) != 1 || damagedView.History[0].Compute == nil {
+			t.Fatal("missing history for the damaged event")
+		}
+		damagedStatus := damagedView.History[0].Compute
+		if damagedStatus.Status != "failed" || damagedStatus.FailureCode != "invalid_lifecycle_event" || damagedStatus.InvocationID != "" || damagedStatus.RetryAllowed {
+			t.Fatalf("unexpected damaged event status: %+v", damagedStatus)
+		}
+		var retryError c.Error
+		admin.request("POST", damagedPath+"/runs/"+damagedID+"/retry-compute", nil, nil, 409, &retryError)
+		if retryError.Code != "compute_retry_unavailable" {
+			t.Fatalf("unexpected retry rejection: %s", retryError.Code)
+		}
 		if !failed.Compute.RetryAllowed || failed.Compute.InvocationID != failed.ID || failed.Compute.FailureCode == "" {
 			t.Fatalf("unexpected lifecycle failure: %+v", failed.Compute)
 		}

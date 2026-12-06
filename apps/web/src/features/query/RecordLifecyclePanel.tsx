@@ -15,6 +15,7 @@ const failureLabel: Record<string, string> = {
   browser_session_required: '需要原操作者通过工作台重试',
   lifecycle_binding_changed: '目标阶段的计算绑定已变更',
   delivery_expired: '投递服务长时间不可用',
+  invalid_lifecycle_event: '流转事件损坏，无法重试',
   job_expired: '本次任务的授权已过期',
   job_retry_exhausted: '已达到任务时限或尝试次数',
   job_history_expired: '任务记录已超过保留期限',

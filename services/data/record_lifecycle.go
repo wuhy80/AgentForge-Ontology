@@ -409,7 +409,7 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, admini
 		run.NotificationRetryAllowed = run.NotificationFailed && actor == p.Subject && view.Available != nil
 		if compute.Status != "" {
 			compute.RetryAllowed = (compute.Status == "failed" || compute.Status == "timed_out" || compute.Status == "canceled" ||
-				compute.Status == "interrupted") && time.Since(at) < 29*24*time.Hour &&
+				compute.Status == "interrupted") && compute.FailureCode != invalidLifecycleEvent && time.Since(at) < 29*24*time.Hour &&
 				(actor == p.Subject || administrator && compute.FailureCode != "browser_session_required") && view.Available != nil
 			if actor != p.Subject {
 				compute.InvocationID = ""

@@ -335,6 +335,8 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 
 当目标阶段绑定计算函数时，流转历史的可选 `compute` 返回 `status`、`failureCode` 和 `retryAllowed`。原操作者可得到已入队任务的 `invocationId`。实例读权限控制历史访问，结果由 Execution 独立授权。状态包括 `pending`、`queued`、`running`、`succeeded`、`failed`、`timed_out`、`canceled` 和 `interrupted`。
 
+失败码 `invalid_lifecycle_event` 表示持久流转事件损坏，此项无法手动重试，其他任务继续投递。
+
 标准工作台通过 `POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/runs/{runId}/retry-compute` 重试，使用浏览器会话、CSRF 和当前记录读写权限，成功接收请求返回 204。已成功、正在处理或超出重试范围时返回 409。身份、持久投递及迁移见[执行与调度](../../docs/执行与调度.md#job-02-记录流转触发纯计算)。
 
 ### 流程流转通知
