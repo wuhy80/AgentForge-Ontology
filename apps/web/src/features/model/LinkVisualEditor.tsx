@@ -1,4 +1,5 @@
 import { StorageRecoveryButton } from './StorageRecoveryButton'
+import { useDefinitionDeletion } from './useDefinitionDeletion'
 import { DefinitionDependencies } from './DefinitionDependencies'
 import { DiscardDraftButton } from './DiscardDraftButton'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
@@ -37,7 +38,6 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   const [selectedSchema, setSelectedSchema] = useState<string>()
   const [busy, setBusy] = useState<'save' | 'preview' | 'publish' | 'reload' | 'lifecycle' | 'delete' | ''>('')
   const [capabilities, setCapabilities] = useState<MetadataCapabilities>()
-  const [deleteETag, setDeleteETag] = useState<string>()
   const [confirmLifecycle, setConfirmLifecycle] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -59,6 +59,14 @@ export function LinkVisualEditor(props: ModelEditorProps) {
     (mapped && capabilities?.disabledMappedLinkDelete))
   const canDeleteDefinition = !!onDeleted && (canDeleteDisabled || (capabilities?.unpublishedDraftDelete && record?.status === 'draft' && !locked))
   const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status)
+  const deletion = useDefinitionDeletion({
+    api, record, available: !!canDeleteDefinition, disabled: !!busy || dirty || uncertain || conflict,
+    kindLabel: canDeleteDisabled ? '关系' : undefined, onError: report, onDeleted,
+    onBusy: (sending) => {
+      setBusy(sending ? 'delete' : '')
+      if (sending) { setError(''); setMessage(''); setConfirmLifecycle(false) }
+    },
+  })
   const disabled = !!busy || uncertain || suspended
   const lifecycleSupported = (unbound && capabilities?.definitionOnlyLinkLifecycle) ||
     (storageMode === 'managed' && capabilities?.managedLinkLifecycle) || (mapped && capabilities?.mappedLinkLifecycle)
@@ -91,24 +99,10 @@ export function LinkVisualEditor(props: ModelEditorProps) {
     return () => request.abort()
   }, [api, active])
 
-  async function deleteDefinition(confirm: boolean) {
-    if (!record || !canDeleteDefinition || dirty || busy || uncertain || (confirm && deleteETag !== record.etag)) return
-    setBusy('delete'); setError(''); setMessage(''); setDeleteETag(undefined); setConfirmLifecycle(false)
-    try {
-      if (confirm) {
-        await api.deleteUnpublishedDraft(record.definition.id, record.etag)
-        onDeleted?.()
-      } else {
-        await api.previewDraftDeletion(record.definition.id, record.etag)
-        setDeleteETag(record.etag)
-      }
-    } catch (cause) { report(cause) } finally { setBusy('') }
-  }
-
   async function changeLifecycle(confirm: boolean) {
     if (!record || !lifecycleAllowed || dirty || busy || uncertain) return
     const operation = suspended ? 'restore' : 'disable'
-    setBusy('lifecycle'); setError(''); setMessage(''); setDeleteETag(undefined)
+    setBusy('lifecycle'); setError(''); setMessage(''); deletion.clear()
     try {
       if (!confirm) {
         const result = await api.previewCallableLifecycle(record.definition.id, operation, record.etag)
@@ -230,18 +224,12 @@ export function LinkVisualEditor(props: ModelEditorProps) {
       <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{link.storageBinding ? link.storageBinding.mode === 'managed' ? '平台托管' : '外部只读' : '仅定义'}</span>{dirty && <span className="model-unsaved">有未保存修改</span>}
         {capabilities?.discardPublishedDraft && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
           disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
-        {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>{canDeleteDisabled ? '删除关系' : '删除草稿'}</button>}
+        {deletion.button}
         {capabilities?.storageRecovery && (mapped || storageMode === 'managed') && (record?.status === 'active' || record?.status === 'disabled') &&
           <StorageRecoveryButton key={JSON.stringify([record.definition.id, record.status, record.etag])} api={api} id={record.definition.id} etag={record.etag} status={record.status} disabled={!!busy || dirty || uncertain || conflict || confirmLifecycle} />}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={dirty || !!busy || uncertain} onClick={() => void changeLifecycle(false)}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
-      {canDeleteDefinition && deleteETag === record?.etag && <div className="notice notice-error" role="status">
-        <p>{canDeleteDisabled ? '确认删除此已停用的关系？删除后无法恢复。' : '确认删除这份未发布的草稿？删除后无法恢复。'}</p>
-        <div className="model-inline-actions">
-          <button type="button" className="button subtle" autoFocus onClick={() => setDeleteETag(undefined)}>取消</button>
-          <button type="button" className="button primary" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(true)}>确认删除</button>
-        </div>
-      </div>}
+      {deletion.notice}
       {confirmLifecycle && <div className="notice"><p>{suspended ? (unbound ? '恢复后可继续编辑关系定义和配置存储。' : '恢复后，可按权限查询并维护这条关系。') : (unbound ? '停用前会检查定义引用、保存查询和定向策略。' : '停用前会检查关系记录、保存查询和定向策略。')}</p><div className="model-inline-actions"><button type="button" className="button primary" disabled={dirty || !!busy} onClick={() => void changeLifecycle(true)}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" disabled={!!busy} onClick={() => setConfirmLifecycle(false)}>取消</button></div></div>}
       {locked && !suspended && <div className="notice model-lock-notice">{storageLocked ? '此关系已生效。两端、基数、删除策略与数据绑定保持锁定；可修改中文名称和描述。' : '此关系定义已生效。可补充关系存储映射；关系两端、基数及删除策略保持锁定。'}</div>}
       {uncertain && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。请使用同一份已保存内容继续恢复发布。</p><span className="muted">阶段：{publication?.status}</span></div>}

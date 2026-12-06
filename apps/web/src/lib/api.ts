@@ -26,7 +26,7 @@ export class ApiError extends Error {
 }
 
 export interface DefinitionFilters { categoryId?: string; kind?: Kind; view?: 'current' | 'draft' }
-type RequestOptions = { method?: string; body?: unknown; etag?: string; idempotencyKey?: string; signal?: AbortSignal }
+type RequestOptions = { method?: string; body?: unknown; etag?: string; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function strongETag(value: string): string {
@@ -91,6 +91,9 @@ export class ApiClient {
     // A concurrent 401 invalidates this client's already pending responses too.
     if (response.status === 401) this.expire()
     if (this.invalidated && response.status !== 401) throw new ApiError(401, 'unauthenticated', '身份已失效，请重新连接')
+    if (response.ok && options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
+      throw new ApiError(502, 'invalid_response', '服务未返回预期的确认状态，请核对操作结果')
+    }
     if (response.status === 204 || response.status === 205) return undefined as T
     let payload: unknown
     try {
@@ -330,10 +333,10 @@ export class ApiClient {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/publish`, { method: 'POST', etag })
   }
   previewDraftDeletion(id: string, etag: string): Promise<void> {
-    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/delete-preview`, { etag })
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/delete-preview`, { etag, expectedStatus: 204 })
   }
   deleteUnpublishedDraft(id: string, etag: string): Promise<void> {
-    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}`, { method: 'DELETE', etag })
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}`, { method: 'DELETE', etag, expectedStatus: 204 })
   }
   discardDraft(id: string, etag: string): Promise<void> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/draft`, { method: 'DELETE', etag })

@@ -1,4 +1,5 @@
 import { StorageRecoveryButton } from './StorageRecoveryButton'
+import { useDefinitionDeletion } from './useDefinitionDeletion'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertCircle, ArrowLeft, ArrowRight, Check, FileCode2, LoaderCircle, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
@@ -96,7 +97,6 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [disabledEnumDeleteAvailable, setDisabledEnumDeleteAvailable] = useState(false)
   const [disabledCallableDeleteAvailable, setDisabledCallableDeleteAvailable] = useState(false)
   const [disabledWriteCallableDeleteAvailable, setDisabledWriteCallableDeleteAvailable] = useState(false)
-  const [deleteETag, setDeleteETag] = useState<string>()
   const [confirmLifecycle, setConfirmLifecycle] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -134,6 +134,13 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const deleteKind = canDeleteManaged ? '模型' : canDeleteEnum ? '枚举' : canDeleteCallable ? kindLabels[definition.kind] : undefined
   const canDeleteDefinition = !!onDeleted && (!!deleteKind || (draftDeleteAvailable && record?.status === 'draft' && !locked))
   const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status)
+  const deletion = useDefinitionDeletion({
+    api, record, available: !!canDeleteDefinition, disabled: !!busy || dirty || uncertain || conflict, kindLabel: deleteKind, onError: report, onDeleted,
+    onBusy: (sending) => {
+      setBusy(sending ? 'delete' : '')
+      if (sending) { setError(''); setMessage(''); setConfirmLifecycle(false) }
+    },
+  })
   const disabled = !!busy || uncertain || suspended
   const callable = definition.action ?? definition.function
   const managedSchema = definition.schema?.mode === 'schema_2_db' && definition.schema.storageLayout === 'single' && !definition.schema.storageBinding
@@ -204,7 +211,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   }, [api, active, locked, definition.kind, definition.schema?.storageBinding, managedSchema, mappedSchema, writeCallable])
 
   useEffect(() => {
-    if (!active || !locked || currentRecord || !definition.id) return
+    if (!active || !locked || suspended || currentRecord || !definition.id) return
     const controller = new AbortController()
     setBaselineError('')
     api.getCurrent(definition.id, controller.signal).then((current) => {
@@ -213,7 +220,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       setCurrentRecord(current)
     }).catch((cause: unknown) => { if (!controller.signal.aborted) setBaselineError(cause instanceof Error ? cause.message : '当前生效结构读取失败。') })
     return () => controller.abort()
-  }, [api, active, locked, currentRecord, definition.id, definition.tenantId])
+  }, [api, active, locked, suspended, currentRecord, definition.id, definition.tenantId])
 
   useEffect(() => {
     diagnosticEpoch.current++
@@ -359,6 +366,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
 
   async function checkLifecycle() {
     if (!record || !lifecycleAllowed || dirty || busy || uncertain) return
+    deletion.clear()
     if (!lifecyclePreviewAvailable) {
       setConfirmLifecycle(true)
       return
@@ -385,20 +393,6 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     } catch (cause) { report(cause) } finally { setBusy('') }
   }
 
-  async function deleteDefinition(confirm: boolean) {
-    if (!record || !canDeleteDefinition || dirty || busy || uncertain || (confirm && deleteETag !== record.etag)) return
-    setBusy('delete'); setError(''); setMessage(''); setDeleteETag(undefined)
-    try {
-      if (confirm) {
-        await api.deleteUnpublishedDraft(record.definition.id, record.etag)
-        onDeleted?.()
-      } else {
-        await api.previewDraftDeletion(record.definition.id, record.etag)
-        setDeleteETag(record.etag)
-      }
-    } catch (cause) { report(cause) } finally { setBusy('') }
-  }
-
   function updateIndex(position: number, patch: Partial<Index>) {
     update({ schema: { ...definition.schema!, indexes: (definition.schema!.indexes ?? []).map((index, offset) => offset === position ? { ...index, ...patch } : index) } })
   }
@@ -408,18 +402,12 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       <div className="model-editor-meta"><button type="button" className="button subtle model-back-button" onClick={requestClose} disabled={!!busy}><ArrowLeft size={16} />返回模型列表</button>{definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className={`badge model-kind-${definition.kind}`}>{kindLabels[definition.kind]}</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : '草稿'}</span>{dirty && <span className="model-unsaved">有未保存修改</span>}
         {discardDraftAvailable && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
           disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
-        {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>删除{deleteKind ?? '草稿'}</button>}
+        {deletion.button}
         {storageRecoveryAvailable && (managedSchema || mappedSchema) && (record?.status === 'active' || record?.status === 'disabled') &&
           <StorageRecoveryButton key={JSON.stringify([record.definition.id, record.status, record.etag])} api={api} id={record.definition.id} etag={record.etag} status={record.status} disabled={!!busy || dirty || uncertain || conflict || confirmLifecycle} />}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void checkLifecycle()}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
-      {canDeleteDefinition && deleteETag === record?.etag && <div className="notice notice-error" role="status">
-        <p>{deleteKind ? `确认删除此已停用的${deleteKind}？删除后无法恢复。` : '确认删除这份未发布的草稿？删除后无法恢复。'}</p>
-        <div className="model-inline-actions">
-          <button type="button" className="button subtle" autoFocus onClick={() => setDeleteETag(undefined)}>取消</button>
-          <button type="button" className="button primary" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(true)}>确认删除</button>
-        </div>
-      </div>}
+      {deletion.notice}
       {confirmLifecycle && lifecycleAllowed && <div className="notice">
         {lifecyclePreviewAvailable && <p>预览检查通过，确认时将重新检查。</p>}
         <p>{definition.kind === 'enum'
@@ -430,7 +418,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         <div className="model-inline-actions"><button type="button" className="button primary" disabled={!!busy || dirty || uncertain} onClick={() => void changeLifecycle()}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" onClick={() => setConfirmLifecycle(false)}>取消</button></div>
       </div>}
       {locked && !suspended && <div className="notice model-lock-notice">{allowAppend ? definition.schema?.storageBinding ? '此定义已生效。现有结构与来源绑定保持锁定，可新增允许空值的属性和索引，预览并发布后生效。' : '此定义已生效。可追加允许空值或有合法默认值的属性、新增普通或唯一索引；现有字段、索引与来源绑定保持锁定。发布前请核对计划，唯一索引须检查既有数据。' : definition.enum ? '此枚举已生效。可增加业务值、修改标签或停用值；已有编码保留，停用值仍可解释旧数据，不用于新写入。' : definition.function ? '此函数已生效。可更新执行语言、源码、入口和超时，保存并发布后生效；参数类型、约束和副作用保持锁定。' : definition.action ? definition.action.runtime ? '此动作已生效。可更新独立源码的执行语言、代码、入口和超时，保存并发布后生效；参数类型、约束、副作用和实现方式保持锁定。' : '此动作已生效。可修改展示信息和关联对象；参数、绑定实现和副作用保持锁定。' : definition.link && !linkStorageLocked ? '此关系定义已生效。可补充关系存储映射，保存并发布后启用关联查询；关系两端、基数及删除策略保持锁定。' : '此定义已生效。可修改名称、描述和显示标签；数据结构与绑定保持锁定。'}</div>}
-      {baselineError && <div className="notice notice-error" role="alert">{baselineError} 读取当前结构后才能追加字段、索引或调整枚举值。</div>}
+      {!suspended && baselineError && <div className="notice notice-error" role="alert">{baselineError} 读取当前结构后才能追加字段、索引或调整枚举值。</div>}
       {capabilityError && <div className="notice notice-error" role="alert">{capabilityError} 读取迁移能力后才能追加平台字段或索引。</div>}
       {uncertain && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。使用同一份已保存内容继续恢复；返回列表后可从模型页的待恢复记录重新进入。</p><span className="muted">阶段：{publication?.status === 'activation_pending' ? '已提交，等待激活' : publication?.status === 'prepare_failed' ? '准备未完成' : '等待确认'}</span></div>}
       {error && <div className="notice notice-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}

@@ -739,9 +739,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				if discarded.Draft != nil || discarded.State != original.State || discarded.ETag == original.ETag {
 					t.Fatal("discarding the blocking policy draft changed effective authorization or reused its token")
 				}
+				verifyLinkDeletionRollback(t, ctx, admin, me.DB(), definitionURL, current, model, target)
+			} else {
+				admin.request("DELETE", path, nil, match, 204, nil)
+				admin.request("DELETE", path, nil, match, 204, nil)
 			}
-			admin.request("DELETE", path, nil, match, 204, nil)
-			admin.request("DELETE", path, nil, match, 204, nil)
 			admin.request("GET", path, nil, nil, 404, nil)
 		}
 	}
