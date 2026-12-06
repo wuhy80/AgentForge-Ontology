@@ -52,8 +52,10 @@ def convert(value, field):
 
 def prepare(content, mapping, record, chunk_size):
     schema = record["definition"].get("schema")
-    if record["status"] != "active" or not schema or schema["mode"] != "schema_2_db" or schema.get("storageBinding") or schema["storageLayout"] != "single":
-        raise ImportFailure("仅支持已生效的平台托管单表 Schema")
+    if record["status"] != "active" or not schema or schema["storageLayout"] != "single":
+        raise ImportFailure("需要已生效的单表 Schema")
+    if schema["mode"] != "schema_2_db" and not (schema["mode"] == "db_2_schema" and schema.get("storageBinding")):
+        raise ImportFailure("需要已生效的单表 Schema")
     if not isinstance(mapping, dict) or not mapping or any(not isinstance(v, str) for v in mapping.values()) or len(set(mapping.values())) != len(mapping):
         raise ImportFailure("映射须将 CSV 列名一对一映射到稳定字段 ID")
     fields = {field["id"]: field for field in schema["properties"]}
@@ -203,6 +205,8 @@ def main():
         if record["definition"]["id"] != args.schema or record["definition"]["tenantId"] != user["tenantId"]:
             raise ImportFailure("返回的 Schema 或租户与请求不一致")
         csv.field_size_limit(4 * 1024 * 1024)
+        if args.apply and (record["definition"].get("schema") or {}).get("storageBinding"):
+            raise ImportFailure("映射单表请使用 --submit 提交可恢复导入任务")
         chunks = prepare(content, mapping, record, args.chunk_size)
         print(f"预检通过，共 {sum(map(len, chunks))} 条记录，{len(chunks)} 块")
         if args.submit:

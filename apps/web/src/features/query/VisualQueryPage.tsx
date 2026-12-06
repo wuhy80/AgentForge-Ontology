@@ -108,6 +108,8 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
   const [notice, setNotice] = useState('');
   const [dialog, setDialog] = useState<{ id?: string }>();
   const [importOpen, setImportOpen] = useState(false);
+  const [mappedCSVImports, setMappedCSVImports] = useState(false);
+  const supportsCSV = binding ? mappedCSVImports : schema.definition.schema!.mode === 'schema_2_db';
   const importIntents = useRef(new Map<string, string>());
   const [relatedId, setRelatedId] = useState<string>();
   const request = useRef<{ controller: AbortController; sequence: number } | undefined>(undefined);
@@ -118,6 +120,7 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
     if (typeof api.dataCapabilities !== 'function') return;
     api.dataCapabilities(controller.signal).then((value) => {
       if (!controller.signal.aborted) {
+        setMappedCSVImports(value.mappedCSVImports === true);
         setAggregateAvailable(!!value.aggregates);
         setRowAggregateAvailable(value.rowAggregates === true);
         setLeftAvailable(value.leftRowQueries === true);
@@ -303,7 +306,7 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
     {notice && <div className="notice query-status" role="status">{notice}</div>}
     <section className="card query-results" aria-label="查询结果" aria-busy={busy}>
       <div className="query-section-heading"><div><Rows3 size={18} /><h2>查询结果</h2>{result && <span className="badge">本页 {rowCount} 条</span>}
-        {!binding && schema.definition.schema?.mode === 'schema_2_db' && <button type="button" className="button subtle" onClick={() => setImportOpen(true)}>CSV 导入任务</button>}</div>
+        {supportsCSV && <button type="button" className="button subtle" onClick={() => setImportOpen(true)}>CSV 导入任务</button>}</div>
         {editor.aggregate || result?.aggregateMode || association || !writes.allowed('create') ? <span className="muted">{editor.aggregate || result?.aggregateMode ? '分组汇总' : association ? '关联明细 · 只读结果' : '写入能力由当前权限与来源状态决定'}</span> : <button className="button" type="button" onClick={() => setDialog({})}><Plus size={16} />新建实例</button>}
       </div>
       {stale && result && <div className="query-stale" role="status"><span className="query-stale-dot" />结果已过期：配置或数据已改变，请重新运行查询。<span>续页已停用</span></div>}

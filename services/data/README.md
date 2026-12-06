@@ -143,7 +143,11 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 失败块修正写入时再次按数据库时间检查任务截止时间。请求处理期间到期会返回 409，原修订号、跳行记录和分块进度保持原值，后台按原期限清理任务。
 
-运行前显式应用 Data 迁移 `026_data_csv_import_owners`、`027_data_csv_imports` 和 `031_data_csv_import_skipped_rows`。旧任务的空跳行列按零条处理。Data 服务进程负责后台处理。单机网关通过工作台同源 API 提供这些路由。类型见[公共合约](../../contracts/csv_imports.go)，命令与会话行为见[数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。
+运行前显式应用 Data 迁移 `026_data_csv_import_owners`、`027_data_csv_imports`、`031_data_csv_import_skipped_rows` 和 `032_data_csv_import_mapped_target`。升级时先停旧 Data 工作器，显式迁移并更新全部工作器后再接纳映射任务。历史托管任务可由新工作器接续。单机网关通过工作台同源 API 提供这些路由。
+
+当 `GET /data/capabilities` 返回 `mappedCSVImports: true` 时，任务接口支持已显式初始化写入的专用 MySQL 单主表。模型级创建权限仍由 `write-capabilities` 和实际请求校验。每个映射块先持久化意图摘要，再由来源事务一并提交记录、outbox 与块回执，最后提交平台进度。工作器重启后按原租户、来源身份、模型、提交人、任务、块号及修订号核对回执。
+
+取消或到期时，若有待确认的块，任务返回 `canceling` 或 `expiring`，继续计入任务配额。上传数据与会话指纹已清除。原来源不可访问或身份不匹配时，工作器保留意图并退避重试；恢复原来源及控制表后可自动核对。查到回执就计入已处理块数，全部块已提交时状态为 `succeeded`，否则为 `canceled` 或 `expired`。仅确认回滚且可修正的块能进入修正流程。类型见[公共合约](../../contracts/csv_imports.go)，命令与会话行为见[数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。
 
 ## 显式来源映射
 

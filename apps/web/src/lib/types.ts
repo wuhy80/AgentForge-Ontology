@@ -489,6 +489,7 @@ export interface MetadataCapabilities {
   enumReferences?: boolean
 }
 export interface DataCapabilities {
+  mappedCSVImports?: boolean
   leftRowQueries?: boolean
   relationFilter?: 'managed-one-hop'
   mappedRelationFilter?: boolean

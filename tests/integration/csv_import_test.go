@@ -2,10 +2,16 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"net"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/services/data"
@@ -19,6 +25,67 @@ func verifyModelEvolutionCSVImport(t *testing.T, ctx context.Context, cfg data.C
 		Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: title, Name: "Title", DataType: "string", Required: true}},
 		Indexes: []c.Index{{ID: c.NewID(), Name: "标题唯一", Unique: true, FieldIDs: []string{title}}},
 	}})
+	verifyCSVImportSession(t, ctx, cfg, admin, revoked, metaURL, dataURL, schema)
+}
+
+func csvImportSource(t *testing.T, dsn string) *c.DataSourceInput {
+	t.Helper()
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil || cfg.Net != "tcp" || !strings.HasPrefix(cfg.DBName, "security_csv_") {
+		t.Fatal("CSV fixture requires an isolated security_csv_ MySQL database")
+	}
+	host, portText, err := net.SplitHostPort(cfg.Addr)
+	port, portErr := strconv.Atoi(portText)
+	if err != nil || portErr != nil || host != "127.0.0.1" {
+		t.Fatal("CSV fixture requires a loopback MySQL endpoint")
+	}
+	return &c.DataSourceInput{Name: "CSV 导入隔离来源", Driver: "mysql", Host: host, Port: port, Database: cfg.DBName,
+		Username: cfg.User, Password: &cfg.Passwd, TLSMode: "disable", TenantIsolation: "dedicated", Enabled: true}
+}
+
+func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Config, admin, revoked *publicSecurityHTTP,
+	metaURL, dataURL string, publish func(c.Definition) c.CurrentDefinition, tenant string, input c.DataSourceInput, dsn string) {
+	t.Helper()
+	var source c.DataSource
+	admin.request("POST", dataURL+"/data/sources", input, nil, 201, &source)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal("open isolated CSV source")
+	}
+	table := "csv_" + strings.ReplaceAll(c.NewID(), "-", "")
+	t.Cleanup(func() {
+		defer db.Close()
+		if _, err := db.Exec("DROP TABLE IF EXISTS " + table); err != nil {
+			t.Error(err)
+		}
+		for _, name := range []string{"af_data_mapped_steps", "af_data_mapped_targets", "af_data_sources"} {
+			if _, err := cfg.Engine.DB().Exec("DELETE FROM "+name+" WHERE tenant_id=?", tenant); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	title := c.NewID()
+	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import fixture", Schema: &c.Schema{
+		Mode: "schema_2_db", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: table, IDColumn: "id"},
+		Properties: []c.Property{{ID: title, Name: "Title", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "title"}}},
+		Indexes:    []c.Index{{ID: c.NewID(), Name: "标题唯一", Unique: true, FieldIDs: []string{title}}},
+	}})
+	if err := data.InitializeMappedWrites(ctx, cfg, tenant, schema.Definition.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, name := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates", "af_source_write_identity"} {
+			if _, err := db.Exec("DELETE FROM "+name+" WHERE tenant_id=?", tenant); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	verifyCSVImportSession(t, ctx, cfg, admin, revoked, metaURL, dataURL, schema)
+}
+
+func verifyCSVImportSession(t *testing.T, ctx context.Context, cfg data.Config, admin, revoked *publicSecurityHTTP, metaURL, dataURL string, schema c.CurrentDefinition) {
+	t.Helper()
+	title := schema.Definition.Schema.Properties[0].ID
 	t.Cleanup(func() {
 		for _, table := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
 			if _, err := cfg.Engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", schema.Definition.TenantID); err != nil {

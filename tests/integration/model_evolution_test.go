@@ -153,6 +153,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	dataConfig := data.Config{Engine: de, Authorizer: authorizer, SessionChecker: checker, MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client()}
 	var mappedSource *c.DataSourceInput
 	var postgresSource *c.DataSourceInput
+	csvDSN := os.Getenv("ONTOLOGY_TEST_CSV_SOURCE_DSN")
+	var csvSource *c.DataSourceInput
+	if csvDSN != "" {
+		csvSource = csvImportSource(t, csvDSN)
+	}
 	crossLinkDSN := os.Getenv("ONTOLOGY_TEST_CROSS_LINK_PG_DSN")
 	sourceDSN, err := mysql.ParseDSN(ddsn)
 	if err != nil {
@@ -165,6 +170,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatal("invalid isolated Data port")
 		}
 		ports := portText
+		if csvSource != nil && csvSource.Port != port {
+			ports += "," + strconv.Itoa(csvSource.Port)
+		}
 		if crossLinkDSN != "" {
 			postgresSource = crossLinkPostgresSource(t, crossLinkDSN)
 			ports += "," + strconv.Itoa(postgresSource.Port)
@@ -268,6 +276,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
+	})
+	t.Run("MappedCSVImport", func(t *testing.T) {
+		if csvSource == nil {
+			t.Skip("set isolated ONTOLOGY_TEST_CSV_SOURCE_DSN")
+		}
+		verifyMappedCSVImportSession(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish, tenant, *csvSource, csvDSN)
 	})
 	t.Run("SavedQueryEnumAdmission", func(t *testing.T) {
 		client := *admin

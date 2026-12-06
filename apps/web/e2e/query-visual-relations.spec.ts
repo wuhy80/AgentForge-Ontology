@@ -52,9 +52,14 @@ function resultFor(query: QuerySpec) {
   }
   return query.rows ? { data: [], fields, rowMode: true, rows: [1, 2].map((index) => ({ id: `row-${index}`, values: values(index), entities: query.rows!.nodes.map((node) => ({ nodeId: node.id, schemaId: node.schemaId, instanceId: node.id === 'n0' ? 'same-root' : `${node.id}-${index}` })) })), hasMore: !query.page.cursor, ...(!query.page.cursor ? { nextCursor: 'row-cursor' } : {}) } : { data: [{ id: 'root', schemaId: query.from.schemaId, values: values(1), etag: 'instance' }], fields, hasMore: false }
 }
-async function fixture(page: Page, relationFilter = false, recordLifecycle = false) {
+async function fixture(page: Page, relationFilter = false, recordLifecycle = false, mappedCSV = false) {
   const definitions: DefinitionRecord[] = models.map((model) => ({ etag: model.schemaId, status: 'active', definition: { id: model.schemaId, tenantId, categoryId, groupId: 'group', kind: 'schema', name: model.name, schema: { mode: 'schema_2_db', storageLayout: 'single', properties: model.fields } } }))
   const records = new Map<string, SavedQuery>()
+  if (mappedCSV) {
+    const schema = definitions[0].definition.schema!
+    schema.mode = 'db_2_schema'
+    schema.storageBinding = { dataSourceId: 'source', table: 'orders', idColumn: 'id' }
+  }
   if (recordLifecycle) definitions[0].definition.schema!.lifecycle = {
     initialStageId: 'ready', stages: [{ id: 'ready', name: '待办' }, { id: 'done', name: '完成' }],
     transitions: [{ id: 'move', name: '完成办理', from: 'ready', to: 'done' }],
@@ -67,7 +72,7 @@ async function fixture(page: Page, relationFilter = false, recordLifecycle = fal
     if (method === 'GET') {
       if (path === '/api/metadata/auth/session') return reply({ user: { id: 'reader', tenantId, username: 'reader', displayName: '查询用户', administrator: false, enabled: true, roleIds: [], etag: 'user' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture' })
       if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
-      if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, maxSortFields: 1, operations: ['query'], rowQueries: true, rowAggregates: true, leftRowQueries: true, maxRowJoins: 4, savedQueries: true, ...(relationFilter ? { relationFilter: 'managed-one-hop' } : {}) })
+      if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, maxSortFields: 1, operations: ['query'], rowQueries: true, rowAggregates: true, leftRowQueries: true, maxRowJoins: 4, savedQueries: true, ...(mappedCSV ? { mappedCSVImports: true } : {}), ...(relationFilter ? { relationFilter: 'managed-one-hop' } : {}) })
       if (relationFilter && path === '/api/metadata/schemas/orders/links') return reply({ data: [{ linkRef: { id: 'order-customer' }, direction: 'out', name: '客户', sourceSchemaId: 'orders', targetSchemaId: 'customers', storageMode: 'managed', hasStorageBinding: true }] })
       if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
       if (path === '/api/metadata/auth/connections') return reply({ data: [], hasMore: false })
@@ -218,6 +223,69 @@ async function addCustomer(page: Page, left = false) {
   await page.getByRole('button', { name: left ? '保留无匹配的主对象 · 路径 1' : '采用关联路径 1', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: '客户.名称', exact: true })).toBeVisible()
 }
+
+for (const width of [1440, 390]) test(`映射 CSV 在 ${width}px 上传并等待取消回执`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const state = await fixture(page, false, false, true)
+  let status = '', createAllowed = true
+  const base = '**/api/data/csv-imports'
+  await page.route('**/api/data/schemas/orders/write-capabilities', (route) => route.fulfill({ json: {
+    schemaId: 'orders', operations: [{ name: 'create', allowed: createAllowed, writeFields: ['*'] }],
+  } }))
+  const job = () => ({ id: 'import-job', schemaId: 'orders', status, completedChunks: 0, totalChunks: 1 })
+  await page.route(base + '?schemaId=orders', (route) => route.fulfill({ json: status ? [job()] : [] }))
+  await page.route(base, (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON().chunks).toEqual([[{
+      schemaId: 'orders', schemaEtag: 'orders', operation: 'create', clientKey: 'row-1', values: { amount: '123.456' },
+    }]])
+    status = 'queued'
+    return route.fulfill({ status: 202, json: job() })
+  })
+  await page.route(base + '/import-job', (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    status = 'canceling'
+    return route.fulfill({ json: job() })
+  })
+  await page.goto('/#query')
+  const visual = page.getByRole('tab', { name: '可视化查询', exact: true })
+  await visual.click()
+  await expect(page.getByText('映射数据源', { exact: true })).toBeAttached()
+  const open = page.getByRole('button', { name: 'CSV 导入任务' })
+  const dialog = page.getByRole('dialog', { name: 'CSV 导入任务' })
+  for (const theme of ['深空蓝', '精密白']) {
+    status = ''
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await open.click()
+    const start = dialog.getByRole('button', { name: '开始导入' })
+    await expect(start).toBeDisabled()
+    await dialog.getByLabel('CSV 文件').setInputFiles({ name: 'rows.csv', mimeType: 'text/csv', buffer: Buffer.from('金额\r\n123.456\r\n') })
+    await start.focus()
+    await expect(start).toBeFocused()
+    await page.keyboard.press('Enter')
+    await dialog.getByRole('button', { name: '取消任务' }).click()
+    await dialog.getByRole('button', { name: '确认取消未提交块' }).click()
+    await expect(dialog.getByText(/正在核对来源回执/)).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '取消任务' })).toHaveCount(0)
+    status = 'canceled'
+    await expect(dialog.getByText(/已取消.*0 \/ 1/)).toBeVisible()
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  }
+  createAllowed = false
+  await page.reload()
+  await visual.click()
+  await open.click()
+  await expect(dialog.getByText(/已取消/)).toBeVisible()
+  await expect(dialog.getByLabel('CSV 文件')).toHaveCount(0)
+  await page.route('**/api/data/capabilities', (route) => route.fulfill({ json: { backend: 'mysql', operations: ['query'] } }))
+  await page.reload()
+  await visual.click()
+  await expect(page.getByText('映射数据源', { exact: true })).toBeAttached()
+  await expect(open).toHaveCount(0)
+  isolated(state)
+})
 
 for (const width of [1440, 390]) test(`CSV 导入任务在 ${width}px 重开后可修正失败块`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })

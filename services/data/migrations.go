@@ -81,4 +81,7 @@ revision int NOT NULL DEFAULT 0, retry_generation int NOT NULL DEFAULT 0, KEY li
 FOREIGN KEY(id) REFERENCES af_data_outbox(id) ON DELETE CASCADE) ENGINE=InnoDB`},
 	{ID: "029_data_stage_approvals", SQL: `ALTER TABLE af_data_record_approvals ADD COLUMN lifecycle_binding JSON NULL`},
 	{ID: "031_data_csv_import_skipped_rows", SQL: `ALTER TABLE af_data_csv_imports ADD COLUMN skipped_rows JSON NULL`},
+	{ID: "032_data_csv_import_mapped_target", SQL: `ALTER TABLE af_data_csv_imports
+		ADD COLUMN mapped_target JSON NULL,
+		ADD COLUMN mapped_pending CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''`},
 }, SavedQueryMigrations...)

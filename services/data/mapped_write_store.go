@@ -28,6 +28,12 @@ func (s *mappedMutationStore) Stamp(item c.Instance) (c.Instance, error) {
 }
 
 func (h *handler) withMappedMutationStore(ctx context.Context, p c.Principal, current c.CurrentDefinition, fn func(mutationStore) error) error {
+	return h.withMappedMutationTx(ctx, nil, p, current, func(store *mappedMutationStore) error { return fn(store) })
+}
+
+// A CSV worker supplies its own platform transaction so that the job row and
+// mapping gate remain locked until after the source transaction commits.
+func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, p c.Principal, current c.CurrentDefinition, fn func(*mappedMutationStore) error) error {
 	tables, err := h.mappedTables(ctx, current.Definition, false)
 	if err != nil {
 		return err
@@ -36,15 +42,7 @@ func (h *handler) withMappedMutationStore(ctx context.Context, p c.Principal, cu
 	if err := validateMappedWriteTable(ctx, current.Definition, tables); err != nil {
 		return err
 	}
-	var status, actual string
-	err = h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", p.TenantID, current.Definition.ID).Scan(&status, &actual)
-	if err != nil {
-		return err
-	}
-	if status != "ready" || actual != current.ETag {
-		return problem(409, "mapping_unavailable", "Schema 正在生效或映射已改变，请重试")
-	}
-	return h.cfg.Engine.WithTx(ctx, func(platformTx *sql.Tx) error {
+	run := func(platformTx *sql.Tx) error {
 		if err := h.gate(ctx, platformTx, p, current); err != nil {
 			return err
 		}
@@ -70,7 +68,19 @@ func (h *handler) withMappedMutationStore(ctx context.Context, p c.Principal, cu
 			}
 		}
 		return tx.Commit()
-	})
+	}
+	if platformTx != nil {
+		return run(platformTx)
+	}
+	var status, actual string
+	err = h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", p.TenantID, current.Definition.ID).Scan(&status, &actual)
+	if err != nil {
+		return err
+	}
+	if status != "ready" || actual != current.ETag {
+		return problem(409, "mapping_unavailable", "Schema 正在生效或映射已改变，请重试")
+	}
+	return h.cfg.Engine.WithTx(ctx, run)
 }
 
 func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (c.Instance, bool, error) {

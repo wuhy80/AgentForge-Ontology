@@ -5,7 +5,7 @@ import type { CSVImportRepair, CSVImportRow, CSVImportSkippedRow, CSVImportSumma
 import { readImportRows } from './csv-import'
 import { errorMessage } from './query'
 
-const labels: Record<string, string> = { queued: '处理中', failed: '失败', canceled: '已取消', succeeded: '已完成', expired: '已过期' }
+const labels: Record<string, string> = { queued: '处理中', failed: '失败', canceling: '取消中，正在核对来源回执', expiring: '已到期，正在核对来源回执', canceled: '已取消', succeeded: '已完成', expired: '已过期' }
 
 export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: {
   api: ApiClient
@@ -35,7 +35,7 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
         if (controller.signal.aborted) return
         setJobs(current)
         setHistory((previous) => previous && current.some((job) => job.id === previous.id && job.skippedRows === previous.rows.length) ? previous : undefined)
-        if (current.some((job) => job.status === 'queued')) timer = setTimeout(() => void load(), 3000)
+        if (current.some((job) => ['queued', 'canceling', 'expiring'].includes(job.status))) timer = setTimeout(() => void load(), 3000)
       } catch (reason) {
         if (!controller.signal.aborted) { setJobs(undefined); setError(errorMessage(reason)) }
       }

@@ -94,6 +94,34 @@ class CSVImportTests(unittest.TestCase):
         )
         client.logout.assert_not_called()
 
+    def test_mapped_import_uses_server_job_for_both_schema_modes(self):
+        schema = self.record["definition"]["schema"]
+        self.record["definition"]["tenantId"] = "tenant"
+        schema["storageBinding"] = {"dataSourceId": "source", "table": "mapped", "idColumn": "id"}
+        content = b"amount,count\n9007199254740993.01,1\n"
+        for mode in ("schema_2_db", "db_2_schema"):
+            schema["mode"] = mode
+            chunks = prepare(content, self.mapping, self.record, 1)
+            self.assertEqual(chunks[0][0]["values"]["amount"], "9007199254740993.01")
+        client = Mock()
+        client.login.return_value = {"user": {"id": "owner", "tenantId": "tenant"}}
+        client.request.return_value = self.record
+        with tempfile.TemporaryDirectory() as directory:
+            csv_file = Path(directory) / "import.csv"
+            csv_file.write_bytes(content)
+            mapping = Path(directory) / "mapping.json"
+            mapping.write_text('{"amount":"amount","count":"count"}', encoding="utf-8")
+            args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant", "--username", "owner",
+                    "--schema", "schema", "--csv", str(csv_file), "--mapping", str(mapping),
+                    "--apply", "--state", str(Path(directory) / "checkpoint.json")]
+            with patch("sys.argv", args), patch("tools.csv_import.Client", return_value=client), \
+                    patch("tools.csv_import.getpass.getpass", return_value="password"), patch("builtins.print"):
+                self.assertEqual(main(), 1)
+        client.request.assert_called_once_with("GET", "/api/metadata/definitions/schema")
+        del schema["storageBinding"]
+        with self.assertRaises(ImportFailure):
+            prepare(content, self.mapping, self.record, 1)
+
     def test_correction_preserves_original_chunk_and_omits_previously_skipped_rows(self):
         task = "12345678-1234-1234-1234-123456789abc"
         self.record["definition"]["tenantId"] = "tenant"

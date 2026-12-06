@@ -1,0 +1,213 @@
+package data
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+)
+
+func TestMySQLMappedCSVImport(t *testing.T) {
+	f := newMappedWriteFixture(t)
+	p := c.Principal{TenantID: f.source.TenantID, Subject: "csv-writer"}
+	cfg := f.cfg
+	revoked := false
+	cfg.SessionChecker = csvTestSessionChecker(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
+		if revoked || len(check.SessionFingerprint) != 64 {
+			return c.Session{}, &platform.AccessError{Status: 401}
+		}
+		return c.Session{User: c.User{ID: p.Subject, TenantID: p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+	})
+	api := NewHandler(cfg)
+	table := quote(f.current.Definition.Schema.StorageBinding.Table)
+	t.Cleanup(func() {
+		for _, name := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
+			_, _ = cfg.Engine.DB().Exec("DELETE FROM "+name+" WHERE tenant_id=?", p.TenantID)
+		}
+	})
+	call := func(method, path, key string, body any, want int) c.CSVImportStatus {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		r := httptest.NewRequest(method, "/data/csv-imports"+path, bytes.NewReader(raw))
+		r.AddCookie(&http.Cookie{Name: platform.SessionCookieName, Value: strings.Repeat("a", 64)})
+		r.Header.Set("Idempotency-Key", key)
+		r = r.WithContext(platform.WithPrincipal(f.ctx, p))
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("CSV %s: %d want %d: %s", method, w.Code, want, w.Body)
+		}
+		var job c.CSVImportStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &job); err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	process := func() {
+		t.Helper()
+		worker := handler{cfg: cfg, client: cfg.HTTPClient}
+		if err := worker.processCSVImport(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	schema, etag := f.current.Definition.ID, f.current.ETag
+	row := func(code string) c.TransactionOperation {
+		return c.TransactionOperation{ClientKey: code, SchemaID: schema, SchemaETag: etag, Operation: "create", Values: f.values(code, "9007199254740993.1000")}
+	}
+	input := c.CSVImportRequest{SchemaID: schema, ETag: etag, Chunks: [][]c.TransactionOperation{{row("one")}, {row("two"), row("one")}}}
+	id := c.NewID()
+	call("POST", "", id, input, 422)
+	if err := InitializeMappedWrites(f.ctx, cfg, p.TenantID, schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("cancel while receipt source unavailable", func(t *testing.T) {
+		jobID := c.NewID()
+		call("POST", "", jobID, input, 202)
+		isolated := cfg
+		isolated.SourceNetworkPolicy = nil
+		worker := handler{cfg: isolated, client: cfg.HTTPClient}
+		if err := worker.processCSVImport(f.ctx); err == nil {
+			t.Fatal("receipt check unexpectedly succeeded")
+		}
+		if job := call("DELETE", "/"+jobID, "", nil, 200); job.Status != "canceling" || job.Completed != 0 {
+			t.Fatalf("unconfirmed cancel: %+v", job)
+		}
+		var discarded bool
+		if err := cfg.Engine.DB().QueryRow("SELECT chunk_data IS NULL AND fingerprint='' AND mapped_pending<>'' FROM af_data_csv_imports WHERE tenant_id=? AND id=?", p.TenantID, jobID).Scan(&discarded); err != nil || !discarded {
+			t.Fatal("cancel must discard the input and retain the pending receipt")
+		}
+		for _, preview := range []bool{true, false} {
+			w := f.request("POST", "/internal/definitions/"+schema+"/managed-storage-lifecycle", c.ManagedLinkLifecycle{Digest: etag, Preview: preview}, "")
+			if w.Code != 409 || !strings.Contains(w.Body.String(), "definition_csv_import_in_use") {
+				t.Fatalf("pending receipt did not block pause: %d %s", w.Code, w.Body)
+			}
+		}
+		process()
+		if job := call("GET", "/"+jobID, "", nil, 200); job.Status != "canceled" || job.Completed != 0 {
+			t.Fatalf("cancel after reconnect: %+v", job)
+		}
+	})
+	call("POST", "", id, input, 202)
+	process()
+	process()
+	failed := call("GET", "/"+id, "", nil, 200)
+	if failed.Completed != 1 || failed.Status != "failed" || failed.Error == nil || failed.Error.Code != "constraint_conflict" {
+		t.Fatalf("failed chunk: %+v", failed)
+	}
+	var rows int
+	if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("partial source chunk: %d %v", rows, err)
+	}
+	call("PUT", "/"+id+"/failed-chunk", "", c.CSVImportCorrection{Revision: 0, SkipClientKeys: []string{"one"}}, 200)
+	process()
+	done := call("POST", "", id, input, 202)
+	if done.Status != "succeeded" || done.Completed != 2 || done.SkippedRows != 1 {
+		t.Fatalf("replay after repair: %+v", done)
+	}
+	for _, finish := range []string{"resume", "cancel", "expire"} {
+		t.Run(finish, func(t *testing.T) {
+			id := c.NewID()
+			input.Chunks = [][]c.TransactionOperation{{row(finish)}, {row(finish + "-next")}}
+			call("POST", "", id, input, 202)
+			chunk := input.Chunks[0]
+			hash := digest(chunk)
+			var targetRaw []byte
+			if err := cfg.Engine.DB().QueryRow("SELECT mapped_target FROM af_data_csv_imports WHERE tenant_id=? AND id=?", p.TenantID, id).Scan(&targetRaw); err != nil {
+				t.Fatal(err)
+			}
+			var target mappedCSVTarget
+			if err := json.Unmarshal(targetRaw, &target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET mapped_pending=? WHERE tenant_id=? AND id=?", hash, p.TenantID, id); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := cfg.Engine.DB().BeginTx(f.ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			// Commit the real source transaction, then lose the platform
+			// checkpoint. The next worker must rely solely on the source receipt.
+			step := mappedCSVChunk{target: target, schema: schema, etag: etag, rows: chunk, key: "csv-job:" + id + ":0:0", hash: hash}
+			err = f.h.writeMappedCSVChunk(f.ctx, tx, p, step, func() error { return nil }, func() error {
+				_, e := tx.Exec("UPDATE af_data_csv_imports SET next_chunk=1,mapped_pending='' WHERE tenant_id=? AND id=?", p.TenantID, id)
+				return e
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			revoked = true
+			defer func() { revoked = false }()
+			want := "queued"
+			switch finish {
+			case "cancel":
+				if got := call("DELETE", "/"+id, "", nil, 200); got.Status != "canceling" {
+					t.Fatal(got.Status)
+				}
+				want = "canceled"
+			case "expire":
+				if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET expires_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?", p.TenantID, id); err != nil {
+					t.Fatal(err)
+				}
+				want = "expired"
+			}
+			process()
+			got := call("GET", "/"+id, "", nil, 200)
+			if got.Completed != 1 || got.Status != want {
+				t.Fatalf("uncertain commit: %+v", got)
+			}
+			if finish == "resume" {
+				process()
+				got = call("GET", "/"+id, "", nil, 200)
+				if got.Status != "failed" || got.Error == nil || got.Error.Code != "import_session_changed" {
+					t.Fatal("revocation did not stop the next chunk")
+				}
+				call("DELETE", "/"+id, "", nil, 200)
+			}
+		})
+	}
+	if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || rows != 5 {
+		t.Fatalf("incorrect source row count after recovery: %d %v", rows, err)
+	}
+	t.Run("concurrent workers", func(t *testing.T) {
+		id := c.NewID()
+		input.Chunks = [][]c.TransactionOperation{{row("parallel-1"), row("parallel-2")}, {row("parallel-3")}}
+		call("POST", "", id, input, 202)
+		worker := handler{cfg: cfg, client: cfg.HTTPClient}
+		for range input.Chunks {
+			results := make(chan error, 3)
+			for range cap(results) {
+				go func() { results <- worker.processCSVImport(f.ctx) }()
+			}
+			for range cap(results) {
+				if err := <-results; err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if job := call("GET", "/"+id, "", nil, 200); job.Status != "succeeded" || job.Completed != 2 {
+			t.Fatalf("concurrent import: %+v", job)
+		}
+		var receipts, events int
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_receipts WHERE tenant_id=? AND operation=? AND request_key LIKE ?", p.TenantID, csvReceiptOperation, "csv-job:"+id+":%").Scan(&receipts); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox WHERE tenant_id=? AND schema_id=?", p.TenantID, schema).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&rows); err != nil || receipts != 2 || events != 8 || rows != 8 {
+			t.Fatalf("unexpected concurrent effects: %d receipts, %d events, %d rows: %v", receipts, events, rows, err)
+		}
+	})
+}
