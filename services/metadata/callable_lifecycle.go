@@ -25,6 +25,10 @@ func supportsMappedSchemaLifecycle(d c.Definition) bool {
 		d.Schema.StorageLayout == "single" && d.Schema.StorageBinding != nil
 }
 
+func definitionOnlyLink(d c.Definition) bool {
+	return d.Kind == c.KindLink && d.Link != nil && d.Link.StorageBinding == nil
+}
+
 func supportsStorageLifecycle(d c.Definition) bool {
 	switch d.Kind {
 	case c.KindLink:
@@ -87,8 +91,8 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 			}
 			storedDefinition := supportsStorageLifecycle(d) || supportsMappedSchemaLifecycle(d)
 			writeLifecycle := supportsCallableWriteLifecycle(callable)
-			if !storedDefinition && !writeLifecycle && d.Kind != c.KindEnum && (callable == nil || callable.SideEffects != "" && callable.SideEffects != "none" || len(callable.DataWrite) != 0) {
-				return problem(422, "unsupported_lifecycle", "当前支持 Enum、托管和映射单表 Schema、已配置存储的关系及受支持的 Action 和 Function")
+			if !storedDefinition && !writeLifecycle && !definitionOnlyLink(d) && d.Kind != c.KindEnum && (callable == nil || callable.SideEffects != "" && callable.SideEffects != "none" || len(callable.DataWrite) != 0) {
+				return problem(422, "unsupported_lifecycle", "当前支持 Enum、托管和映射单表 Schema、仅定义或已绑定的关系及受支持的 Action 和 Function")
 			}
 			if row.draft.Valid {
 				return problem(409, "lifecycle_draft_exists", "请先处理已保存的草稿")
@@ -109,9 +113,17 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 					if err := validateReferences(ctx, tx, d); err != nil {
 						return err
 					}
-				} else if d.Kind == c.KindEnum {
-					if err := h.checkEnumDisable(ctx, tx, p.TenantID, id); err != nil {
+				} else if d.Kind == c.KindEnum || definitionOnlyLink(d) {
+					if err := checkDefinitionReferences(ctx, tx, p.TenantID, id); err != nil {
 						return err
+					}
+					if err := h.checkSavedQueryReferences(ctx, p.TenantID, id); err != nil {
+						return err
+					}
+					if definitionOnlyLink(d) {
+						if err := h.checkLifecyclePolicy(ctx, tx, d, !preview); err != nil {
+							return err
+						}
 					}
 				} else if !storedDefinition {
 					var referenced bool
@@ -128,16 +140,8 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 					if referenced {
 						return problem(409, "definition_in_use", "当前或草稿定义仍引用此定义")
 					}
-					policies := h.cfg.CallablePolicyReferences
-					if policies == nil {
-						return problem(503, "policy_impact_unavailable", "无法复核定义相关策略")
-					}
-					referenced, err = policies.HasCallablePolicyReference(ctx, tx, p.TenantID, id, d.Kind, !preview)
-					if err != nil {
+					if err := h.checkLifecyclePolicy(ctx, tx, d, !preview); err != nil {
 						return err
-					}
-					if referenced {
-						return problem(409, "definition_policy_in_use", "存在引用此定义的调用授权，请由权限管理员处理后重试")
 					}
 				}
 			}
@@ -199,32 +203,27 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 	}
 }
 
-func (h *handler) checkManagedLinkLifecycle(ctx context.Context, tx *sql.Tx, d c.Definition, digest string, restore, preview bool) error {
+func (h *handler) checkLifecyclePolicy(ctx context.Context, tx *sql.Tx, d c.Definition, lock bool) error {
 	policies := h.cfg.CallablePolicyReferences
-	checkPolicy := func(lock bool) error {
-		if policies == nil {
-			return problem(503, "policy_impact_unavailable", "无法复核定义相关策略")
-		}
-		referenced, err := policies.HasCallablePolicyReference(ctx, tx, d.TenantID, d.ID, d.Kind, lock)
-		if err != nil {
-			return err
-		}
-		if referenced {
-			return problem(409, "definition_policy_in_use", "仍有策略引用此定义")
-		}
-		return nil
+	if policies == nil {
+		return problem(503, "policy_impact_unavailable", "无法复核定义相关策略")
 	}
+	referenced, err := policies.HasCallablePolicyReference(ctx, tx, d.TenantID, d.ID, d.Kind, lock)
+	if err != nil {
+		return err
+	}
+	if referenced {
+		return problem(409, "definition_policy_in_use", "仍有策略引用此定义")
+	}
+	return nil
+}
+
+func (h *handler) checkManagedLinkLifecycle(ctx context.Context, tx *sql.Tx, d c.Definition, digest string, restore, preview bool) error {
 	if !restore {
-		definitions, err := readImpactSnapshot(ctx, tx, d.TenantID)
-		if err != nil {
+		if err := checkDefinitionReferences(ctx, tx, d.TenantID, d.ID); err != nil {
 			return err
 		}
-		for _, definition := range definitions {
-			if len(definition.refs[d.ID]) != 0 {
-				return problem(409, "definition_in_use", "当前或草稿定义仍引用此定义")
-			}
-		}
-		if err := checkPolicy(false); err != nil {
+		if err := h.checkLifecyclePolicy(ctx, tx, d, false); err != nil {
 			return err
 		}
 	}
@@ -234,7 +233,7 @@ func (h *handler) checkManagedLinkLifecycle(ctx context.Context, tx *sql.Tx, d c
 	if !restore && !preview {
 		// Take the policy lock after draining Data to avoid waiting on a
 		// transaction that still needs a live authorization check.
-		return checkPolicy(true)
+		return h.checkLifecyclePolicy(ctx, tx, d, true)
 	}
 	return nil
 }
@@ -286,16 +285,20 @@ func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route
 	return nil
 }
 
-func (h *handler) checkEnumDisable(ctx context.Context, tx *sql.Tx, tenant, id string) error {
+func checkDefinitionReferences(ctx context.Context, tx *sql.Tx, tenant, id string) error {
 	definitions, err := readImpactSnapshot(ctx, tx, tenant)
 	if err != nil {
 		return err
 	}
 	for _, definition := range definitions {
 		if len(definition.refs[id]) > 0 {
-			return problem(409, "definition_in_use", "当前或草稿定义仍引用此枚举")
+			return problem(409, "definition_in_use", "当前或草稿定义仍引用此定义")
 		}
 	}
+	return nil
+}
+
+func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id string) error {
 	if h.cfg.DataURL == "" || len(h.cfg.ServiceToken) < 32 {
 		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
 	}
@@ -325,7 +328,7 @@ func (h *handler) checkEnumDisable(ctx context.Context, tx *sql.Tx, tenant, id s
 		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
 	}
 	if *impact.Referenced {
-		return problem(409, "definition_saved_query_in_use", "仍有保存查询引用此枚举")
+		return problem(409, "definition_saved_query_in_use", "仍有保存查询引用此定义")
 	}
 	return nil
 }

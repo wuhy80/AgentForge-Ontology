@@ -41,7 +41,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}()
 	var blockDelete atomic.Bool
 	var executionImpact atomic.Int32
-	var savedEnumReference, impactOverBudget, loseStorageResponse, storagePaused, storageUnavailable atomic.Bool
+	var savedQueryReference, impactOverBudget, loseStorageResponse, storagePaused, storageUnavailable atomic.Bool
 	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/execution-impact") {
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("p", 32) || r.Header.Get("X-Tenant-ID") != tenant {
@@ -91,7 +91,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/saved-query-impact") {
-			writeJSON(w, 200, c.SavedQueryDefinitionImpact{Referenced: savedEnumReference.Load()})
+			writeJSON(w, 200, c.SavedQueryDefinitionImpact{Referenced: savedQueryReference.Load()})
 			return
 		}
 		if r.URL.Path == "/internal/publications/prepare" || r.URL.Path == "/internal/publications/preview" {
@@ -299,6 +299,35 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	if linkState.Status != "active" || storagePaused.Load() {
 		t.Fatal("mapped Link restore did not reopen storage")
 	}
+	unbound := create(c.Definition{Kind: c.KindLink, Name: "仅定义关系生命周期", Link: &c.Link{
+		SourceSchemaID: endpoint.Definition.ID, TargetSchemaID: endpoint.Definition.ID,
+		ForwardName: "关联", ReverseName: "被关联", Cardinality: "N:M", OnDelete: "restrict",
+	}})
+	publish(unbound, 200)
+	unboundPath := "/metadata/definitions/" + unbound.Definition.ID
+	request("GET", unboundPath+"/disable-preview", unbound.ETag, nil, 200, nil)
+	var unboundBlocker c.Error
+	impactOverBudget.Store(true)
+	request("POST", unboundPath+"/disable", unbound.ETag, nil, 422, &unboundBlocker)
+	if unboundBlocker.Code != "saved_query_impact_budget" {
+		t.Fatalf("incomplete Link impact check: %s", unboundBlocker.Code)
+	}
+	impactOverBudget.Store(false)
+	savedQueryReference.Store(true)
+	request("POST", unboundPath+"/disable", unbound.ETag, nil, 409, &unboundBlocker)
+	if unboundBlocker.Code != "definition_saved_query_in_use" {
+		t.Fatalf("saved reference failed to block disable: %s", unboundBlocker.Code)
+	}
+	savedQueryReference.Store(false)
+	request("POST", unboundPath+"/disable", unbound.ETag, nil, 200, nil)
+	request("GET", unboundPath+"/delete-preview", unbound.ETag, nil, 204, nil)
+	savedQueryReference.Store(true)
+	request("DELETE", unboundPath, unbound.ETag, nil, 409, &unboundBlocker)
+	if unboundBlocker.Code != "definition_saved_query_in_use" {
+		t.Fatalf("saved reference failed to block deletion: %s", unboundBlocker.Code)
+	}
+	savedQueryReference.Store(false)
+	request("DELETE", unboundPath, unbound.ETag, nil, 204, nil)
 	schemaPolicy, err := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{{Operation: "instance.read", ResourceID: lifecycleSchema.Definition.ID}}})
 	if err != nil {
 		t.Fatal(err)
@@ -416,13 +445,13 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		t.Fatalf("unexpected publication blocker: %+v", unfinishedPublication)
 	}
 	setEnumPublicationStatus("succeeded")
-	savedEnumReference.Store(true)
+	savedQueryReference.Store(true)
 	var enumDeleteError c.Error
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, &enumDeleteError)
 	if enumDeleteError.Code != "definition_saved_query_in_use" {
 		t.Fatalf("unexpected Enum deletion blocker: %+v", enumDeleteError)
 	}
-	savedEnumReference.Store(false)
+	savedQueryReference.Store(false)
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 204, nil)
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 204, nil)
 	request("GET", enumDeletePath, "", nil, 404, nil)
@@ -625,12 +654,12 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	if _, err := engine.DB().Exec("UPDATE af_identity_tenants SET draft_policy=NULL WHERE tenant_id=?", tenant); err != nil {
 		t.Fatal(err)
 	}
-	savedEnumReference.Store(true)
+	savedQueryReference.Store(true)
 	request("POST", enumPath+"/disable", enum.ETag, nil, 409, &blocked)
 	if blocked.Code != "definition_saved_query_in_use" {
 		t.Fatalf("saved query did not block enum disable: %+v", blocked)
 	}
-	savedEnumReference.Store(false)
+	savedQueryReference.Store(false)
 	var enumState c.CurrentDefinition
 	request("POST", enumPath+"/disable", enum.ETag, nil, 200, &enumState)
 	if enumState.Status != disabledDefinition || enumState.Definition.ID != enum.Definition.ID {

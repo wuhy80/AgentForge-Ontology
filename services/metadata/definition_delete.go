@@ -58,6 +58,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			draftOnly := row.status == "draft" && !row.current.Valid && row.draft.Valid
 			disabledEnum := row.status == disabledDefinition && row.d.Kind == c.KindEnum && row.current.Valid && !row.draft.Valid
 			var storedDefinition bool
+			var unboundLink bool
 			var disabledCallable bool
 			var writeCallable bool
 			if row.status == disabledDefinition && row.current.Valid && !row.draft.Valid {
@@ -66,11 +67,12 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 					return err
 				}
 				storedDefinition = supportsStorageLifecycle(d) || supportsMappedSchemaLifecycle(d)
+				unboundLink = definitionOnlyLink(d)
 				callable := callableBody(d)
 				writeCallable = supportsCallableWriteLifecycle(callable)
 				disabledCallable = writeCallable || callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") && len(callable.DataWrite) == 0
 			}
-			if !draftOnly && !disabledEnum && !storedDefinition && !disabledCallable {
+			if !draftOnly && !disabledEnum && !unboundLink && !storedDefinition && !disabledCallable {
 				return problem(409, "unsupported_delete_state", "当前只支持删除从未发布的草稿或受支持的已停用定义")
 			}
 			digest := row.draftDigest
@@ -89,19 +91,12 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			if publication {
 				return problem(409, "definition_publication_exists", "定义存在阻断删除的发布记录")
 			}
-			if disabledEnum {
-				if err := h.checkEnumDisable(ctx, tx, p.TenantID, id); err != nil {
+			if err := checkDefinitionReferences(ctx, tx, p.TenantID, id); err != nil {
+				return err
+			}
+			if disabledEnum || unboundLink {
+				if err := h.checkSavedQueryReferences(ctx, p.TenantID, id); err != nil {
 					return err
-				}
-			} else {
-				definitions, err := readImpactSnapshot(ctx, tx, p.TenantID)
-				if err != nil {
-					return err
-				}
-				for _, definition := range definitions {
-					if len(definition.refs[id]) != 0 {
-						return problem(409, "definition_in_use", "当前或草稿定义仍引用此定义")
-					}
 				}
 			}
 			if storedDefinition {

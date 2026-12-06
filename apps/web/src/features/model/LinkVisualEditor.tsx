@@ -2,7 +2,7 @@ import { DefinitionDependencies } from './DefinitionDependencies'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertCircle, ArrowLeft, ArrowRight, Check, FileCode2, GitBranch, LoaderCircle, RefreshCw, Save, Send } from 'lucide-react'
 import { ApiError } from '../../lib/api'
-import type { Definition, DefinitionRecord, Link, Organization, Preview, Publication } from '../../lib/types'
+import type { Definition, DefinitionRecord, Link, MetadataCapabilities, Organization, Preview, Publication } from '../../lib/types'
 import type { ModelEditorProps } from './ModelEditor'
 import { LinkStorageEditor, validateLinkStorage } from './LinkStorageEditor'
 import { LinkDataPreview } from './LinkDataPreview'
@@ -34,11 +34,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   const [reverseView, setReverseView] = useState(false)
   const [selectedSchema, setSelectedSchema] = useState<string>()
   const [busy, setBusy] = useState<'save' | 'preview' | 'publish' | 'reload' | 'lifecycle' | 'delete' | ''>('')
-  const [lifecycleAvailable, setLifecycleAvailable] = useState(false)
-  const [mappedLifecycleAvailable, setMappedLifecycleAvailable] = useState(false)
-  const [managedDeleteAvailable, setManagedDeleteAvailable] = useState(false)
-  const [mappedDeleteAvailable, setMappedDeleteAvailable] = useState(false)
-  const [draftDeleteAvailable, setDraftDeleteAvailable] = useState(false)
+  const [capabilities, setCapabilities] = useState<MetadataCapabilities>()
   const [deleteETag, setDeleteETag] = useState<string>()
   const [confirmLifecycle, setConfirmLifecycle] = useState(false)
   const [error, setError] = useState('')
@@ -54,12 +50,16 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   const locked = !!(record?.hasCurrent || record?.status === 'active' || suspended)
   const storageMode = record?.definition.link?.storageBinding?.mode
   const mapped = storageMode === 'junction' || storageMode === 'foreign_key'
-  const canDeleteStored = suspended && (storageMode === 'managed' ? managedDeleteAvailable : mapped && mappedDeleteAvailable)
-  const canDeleteDefinition = !!onDeleted && (canDeleteStored || (draftDeleteAvailable && record?.status === 'draft' && !locked))
+  const unbound = !record?.definition.link?.storageBinding
+  const canDeleteDisabled = suspended && (
+    (unbound && capabilities?.disabledDefinitionOnlyLinkDelete) ||
+    (storageMode === 'managed' && capabilities?.disabledManagedStorageDelete) ||
+    (mapped && capabilities?.disabledMappedLinkDelete))
+  const canDeleteDefinition = !!onDeleted && (canDeleteDisabled || (capabilities?.unpublishedDraftDelete && record?.status === 'draft' && !locked))
   const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status)
   const disabled = !!busy || uncertain || suspended
-  const lifecycleSupported = storageMode === 'managed' ? lifecycleAvailable
-    : mapped && mappedLifecycleAvailable
+  const lifecycleSupported = (unbound && capabilities?.definitionOnlyLinkLifecycle) ||
+    (storageMode === 'managed' && capabilities?.managedLinkLifecycle) || (mapped && capabilities?.mappedLinkLifecycle)
   const lifecycleAllowed = lifecycleSupported && (record?.status === 'active' || suspended)
   const directoryCategoryId = definition.categoryId
   const sourceCategory = categories.find((item) => item.id === categoryId)
@@ -79,18 +79,12 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   useEffect(() => { changeRef.current?.(definition, dirty) }, [definition, dirty])
 
   useEffect(() => {
-    setManagedDeleteAvailable(false)
-    setDraftDeleteAvailable(false)
-    setLifecycleAvailable(false)
+    setCapabilities(undefined)
     if (!active || typeof api.metadataCapabilities !== 'function') return
     const request = new AbortController()
     api.metadataCapabilities(request.signal).then((value) => {
       if (request.signal.aborted) return
-      setDraftDeleteAvailable(value.unpublishedDraftDelete === true)
-      setManagedDeleteAvailable(value.disabledManagedStorageDelete === true)
-      setMappedDeleteAvailable(value.disabledMappedLinkDelete === true)
-      setLifecycleAvailable(value.managedLinkLifecycle === true)
-      setMappedLifecycleAvailable(value.mappedLinkLifecycle === true)
+      setCapabilities(value)
     }).catch(() => {})
     return () => request.abort()
   }, [api, active])
@@ -232,17 +226,17 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   return <section className={`model-editor-page link-visual-editor ${embedded ? 'link-editor-embedded' : ''}`} aria-label="模型编辑">
     <div className="model-editor link-editor-body">
       <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{link.storageBinding ? link.storageBinding.mode === 'managed' ? '平台托管' : '外部只读' : '仅定义'}</span>{dirty && <span className="model-unsaved">有未保存修改</span>}
-        {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>{canDeleteStored ? '删除关系' : '删除草稿'}</button>}
+        {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>{canDeleteDisabled ? '删除关系' : '删除草稿'}</button>}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={dirty || !!busy || uncertain} onClick={() => void changeLifecycle(false)}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
       {canDeleteDefinition && deleteETag === record?.etag && <div className="notice notice-error" role="status">
-        <p>{canDeleteStored ? '确认删除此已停用的关系？删除后无法恢复。' : '确认删除这份未发布的草稿？删除后无法恢复。'}</p>
+        <p>{canDeleteDisabled ? '确认删除此已停用的关系？删除后无法恢复。' : '确认删除这份未发布的草稿？删除后无法恢复。'}</p>
         <div className="model-inline-actions">
           <button type="button" className="button subtle" autoFocus onClick={() => setDeleteETag(undefined)}>取消</button>
           <button type="button" className="button primary" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(true)}>确认删除</button>
         </div>
       </div>}
-      {confirmLifecycle && <div className="notice"><p>{suspended ? '恢复后，可按权限查询并维护这条关系。' : '停用前会检查关系记录、保存查询和定向策略。'}</p><div className="model-inline-actions"><button type="button" className="button primary" disabled={dirty || !!busy} onClick={() => void changeLifecycle(true)}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" disabled={!!busy} onClick={() => setConfirmLifecycle(false)}>取消</button></div></div>}
+      {confirmLifecycle && <div className="notice"><p>{suspended ? (unbound ? '恢复后可继续编辑关系定义和配置存储。' : '恢复后，可按权限查询并维护这条关系。') : (unbound ? '停用前会检查定义引用、保存查询和定向策略。' : '停用前会检查关系记录、保存查询和定向策略。')}</p><div className="model-inline-actions"><button type="button" className="button primary" disabled={dirty || !!busy} onClick={() => void changeLifecycle(true)}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" disabled={!!busy} onClick={() => setConfirmLifecycle(false)}>取消</button></div></div>}
       {locked && !suspended && <div className="notice model-lock-notice">{storageLocked ? '此关系已生效。两端、基数、删除策略与数据绑定保持锁定；可修改中文名称和描述。' : '此关系定义已生效。可补充关系存储映射；关系两端、基数及删除策略保持锁定。'}</div>}
       {uncertain && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。请使用同一份已保存内容继续恢复发布。</p><span className="muted">阶段：{publication?.status}</span></div>}
       {error && <div className="notice notice-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}

@@ -460,6 +460,8 @@ export interface MetadataCapabilities {
   disabledManagedStorageDelete?: boolean
   callableLifecyclePreview?: boolean
   enumLifecycle?: boolean
+  definitionOnlyLinkLifecycle?: boolean
+  disabledDefinitionOnlyLinkDelete?: boolean
   managedLinkLifecycle?: boolean
   mappedLinkLifecycle?: boolean
   disabledMappedLinkDelete?: boolean

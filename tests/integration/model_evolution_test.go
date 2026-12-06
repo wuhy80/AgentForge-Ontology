@@ -500,22 +500,26 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			admin.request("POST", path+"/restore", nil, match, 404, nil)
 		}
 	}
-	// Verify managed deletion through both services.
-	{
-		model := publish(c.Definition{Kind: c.KindSchema, Name: "DeletionSource", Schema: &c.Schema{
+	// Check deletion both with a managed edge table and for a definition-only Link.
+	for _, binding := range []*c.LinkStorageBinding{{Mode: "managed"}, nil} {
+		prefix := "Managed"
+		if binding == nil {
+			prefix = "Unbound"
+		}
+		model := publish(c.Definition{Kind: c.KindSchema, Name: prefix + "DeletionSource", Schema: &c.Schema{
 			Mode: "schema_2_db", StorageLayout: "single",
 			Properties: []c.Property{{ID: c.NewID(), Name: "Label", DataType: "string"}},
 		}})
-		target := publish(c.Definition{Kind: c.KindSchema, Name: "DeletionTarget", Schema: model.Definition.Schema})
+		target := publish(c.Definition{Kind: c.KindSchema, Name: prefix + "DeletionTarget", Schema: model.Definition.Schema})
 		var occupied c.Error
 		admin.request("DELETE", groupsPath+"/"+group.ID+"?previousName="+url.QueryEscape(group.Name), nil, nil, 409, &occupied)
 		if occupied.Code != "organization_not_empty" {
 			t.Fatalf("expected retained definition to block group removal, got %s", occupied.Code)
 		}
-		link := publish(c.Definition{Kind: c.KindLink, Name: "DeletionLink", Link: &c.Link{
+		link := publish(c.Definition{Kind: c.KindLink, Name: prefix + "DeletionLink", Link: &c.Link{
 			SourceSchemaID: model.Definition.ID, TargetSchemaID: target.Definition.ID,
 			ForwardName: "Next", ReverseName: "Previous", Cardinality: "1:N", OnDelete: "restrict",
-			StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+			StorageBinding: binding,
 		}})
 		modelPath := definitionURL(model.Definition.ID)
 		modelMatch := map[string]string{"If-Match": `"` + model.ETag + `"`}
@@ -525,7 +529,41 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatalf("want Link dependency to block Schema disable, got %s", blocker.Code)
 		}
 		var reviewer c.Role
-		admin.request("POST", metaServer.URL+"/metadata/admin/roles", c.RoleInput{Name: "Deletion reviewer"}, nil, 201, &reviewer)
+		admin.request("POST", metaServer.URL+"/metadata/admin/roles", c.RoleInput{Name: prefix + " reviewer"}, nil, 201, &reviewer)
+		if binding == nil {
+			var caps struct{ DefinitionOnlyLinkLifecycle, DisabledDefinitionOnlyLinkDelete bool }
+			admin.request("GET", metaServer.URL+"/metadata/capabilities", nil, nil, 200, &caps)
+			if !caps.DefinitionOnlyLinkLifecycle || !caps.DisabledDefinitionOnlyLinkDelete {
+				t.Fatal("definition-only Link lifecycle capabilities missing")
+			}
+			path := definitionURL(link.Definition.ID)
+			match := map[string]string{"If-Match": `"` + link.ETag + `"`}
+			outsider.request("GET", path+"/disable-preview", nil, match, 404, nil)
+			admin.request("GET", path+"/disable-preview", nil, match, 200, nil)
+			policyPath := metaServer.URL + "/metadata/admin/policy"
+			var original c.PolicyRecord
+			admin.request("GET", policyPath, nil, nil, 200, &original)
+			draft := original.Current
+			draft.Rules = append(append([]c.PermissionRule(nil), draft.Rules...), c.PermissionRule{
+				ID: c.NewID(), RoleID: reviewer.ID, Effect: "allow", Operation: "link.query", ResourceID: link.Definition.ID,
+			})
+			headers := admin.request("PUT", policyPath, draft, map[string]string{"If-Match": `"` + original.ETag + `"`}, 200, nil)
+			for _, op := range []struct{ method, suffix string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
+				var blocked c.Error
+				admin.request(op.method, path+op.suffix, nil, match, 409, &blocked)
+				if blocked.Code != "definition_policy_in_use" {
+					t.Fatalf("definition-only Link ignored policy change: %s", blocked.Code)
+				}
+			}
+			admin.request("PUT", policyPath, original.Current, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
+			admin.request("POST", path+"/disable", nil, match, 200, nil)
+			admin.request("GET", path+"/restore-preview", nil, match, 200, nil)
+			var restored c.CurrentDefinition
+			admin.request("POST", path+"/restore", nil, match, 200, &restored)
+			if restored.Status != "active" || restored.Definition.ID != link.Definition.ID || restored.Definition.Link.StorageBinding != nil {
+				t.Fatal("restoring a definition-only Link changed its identity or binding")
+			}
+		}
 		for _, current := range []c.CurrentDefinition{link, model, target} {
 			path := definitionURL(current.Definition.ID)
 			match := map[string]string{"If-Match": `"` + current.ETag + `"`}
