@@ -94,10 +94,14 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			writeJSON(w, 200, c.SavedQueryDefinitionImpact{Referenced: savedEnumReference.Load()})
 			return
 		}
-		if r.URL.Path == "/internal/publications/prepare" {
+		if r.URL.Path == "/internal/publications/prepare" || r.URL.Path == "/internal/publications/preview" {
 			var input c.PrepareRequest
 			_ = json.NewDecoder(r.Body).Decode(&input)
-			writeJSON(w, 200, c.PrepareResult{OperationID: input.OperationID, Status: "prepared"})
+			status := "prepared"
+			if strings.HasSuffix(r.URL.Path, "/preview") {
+				status = "preview"
+			}
+			writeJSON(w, 200, c.PrepareResult{OperationID: input.OperationID, Status: status})
 		} else {
 			writeJSON(w, 200, map[string]string{"status": "ready"})
 		}
@@ -561,16 +565,39 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	reader.Action.RecordRead.FieldIDs = []string{lifecycleSchema.Definition.Schema.Properties[0].ID}
 	readDraft := create(reader)
+	request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 409, &readError)
+	if readError.Code != "definition_in_use" {
+		t.Fatalf("saved read draft did not block disable: %+v", readError)
+	}
+	retirement := lifecycleSchema.Definition
+	retiringSchema := *retirement.Schema
+	retiringSchema.Properties = append([]c.Property(nil), retiringSchema.Properties...)
+	retiringSchema.Properties[0].Deprecated = true
+	retirement.Schema = &retiringSchema
+	var retireDraft c.CurrentDefinition
+	request("PUT", schemaPath+"/draft", lifecycleSchema.ETag, retirement, 200, &retireDraft)
+	var retirementPreview c.PrepareResult
+	assertRetirementBlocked := func() {
+		t.Helper()
+		request("POST", schemaPath+"/publish", retireDraft.ETag, nil, 422, &readError)
+		if readError.Code != "field_retirement_blocked" {
+			t.Fatalf("unexpected retirement error: %+v", readError)
+		}
+		request("POST", schemaPath+"/preview", "", nil, 200, &retirementPreview)
+		impact := retirementPreview.FieldRetirement
+		if len(impact) != 1 || impact[0].FieldID != retiringSchema.Properties[0].ID || !impact[0].ActionRecordRead {
+			t.Fatalf("unexpected Action retirement impact: %+v", impact)
+		}
+	}
+	assertRetirementBlocked()
 	reader = readDraft.Definition
 	reader.Action.RecordRead.FieldIDs = []string{"missing"}
 	request("PUT", "/metadata/definitions/"+reader.ID+"/draft", readDraft.ETag, reader, 422, &readError)
 	if readError.Code != "invalid_record_read" {
 		t.Fatalf("unexpected draft update read error: %+v", readError)
 	}
-	request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 409, &readError)
-	if readError.Code != "definition_in_use" {
-		t.Fatalf("saved read draft did not block disable: %+v", readError)
-	}
+	publish(readDraft, 200)
+	assertRetirementBlocked()
 	savedEnumReference.Store(true)
 	request("POST", enumPath+"/disable", enum.ETag, nil, 409, &blocked)
 	if blocked.Code != "definition_saved_query_in_use" {

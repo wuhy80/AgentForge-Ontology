@@ -9,7 +9,7 @@ for (const width of [1440, 390]) test(`字段退役影响在 ${width}px 下可�
   record.definition.schema!.properties.push({ id: 'old-price', name: '旧价格', dataType: 'int64', deprecated: true })
   await page.route('**/api/metadata/definitions/tags/preview', route => route.fulfill({ json: {
     status: 'preview', operationId: 'preview', fieldRetirement: [
-      { fieldId: 'old-price', savedQuery: false, calculation: false, stageCalculation: true, scanIncomplete: false },
+      { fieldId: 'old-price', savedQuery: false, calculation: false, stageCalculation: true, actionRecordRead: true, scanIncomplete: false },
     ],
   } }))
   await page.goto('/#models/tags')
@@ -23,6 +23,7 @@ for (const width of [1440, 390]) test(`字段退役影响在 ${width}px 下可�
     await impact.scrollIntoViewIfNeeded()
     await expect(impact.getByText('旧价格')).toBeVisible()
     await expect(impact.getByText('候选模型中的阶段计算仍读取此字段。')).toBeVisible()
+    await expect(impact.getByText('仍有 Action 声明读取此字段。')).toBeVisible()
     await expect(impact.getByText('本次检查未发现阻断。')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }

@@ -205,6 +205,13 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		if err := h.authorizeSchemaCopy(ctx, p, row.current, candidate); err != nil {
 			return err
 		}
+		blocked, err := actionFieldRetirement(ctx, h.db, tx, row.current, candidate)
+		if err != nil {
+			return err
+		}
+		if len(blocked) > 0 {
+			return problem(422, "field_retirement_blocked", "仍有 Action 读取待退役字段，请重新预览存储计划")
+		}
 		_, nameKey, _ := normalizeName(candidate.Name)
 		var duplicate int
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_meta_definitions WHERE tenant_id=? AND category_id=? AND name_key=? AND id<>?", tenant, candidate.CategoryID, []byte(nameKey), id).Scan(&duplicate); err != nil {
@@ -601,6 +608,10 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	if err := h.authorizeSchemaCopy(r.Context(), p, row.current, d); err != nil {
 		return err
 	}
+	blocked, err := actionFieldRetirement(r.Context(), h.db, nil, row.current, d)
+	if err != nil {
+		return err
+	}
 	// Link preview must not describe a plan that publication will reject. In
 	// particular, clearing a bound Link cannot masquerade as a metadata-only
 	// no-op merely because Data has no DDL for definitions without a binding.
@@ -622,6 +633,14 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 		return problem(503, "preview_unavailable", "无法完成Data计划预览；候选未执行或生效")
 	}
 	w.Header().Set("ETag", etagHeader(digest))
+	for _, id := range blocked {
+		index := slices.IndexFunc(result.FieldRetirement, func(field contracts.FieldRetirementImpact) bool { return field.FieldID == id })
+		if index < 0 {
+			result.FieldRetirement = append(result.FieldRetirement, contracts.FieldRetirementImpact{FieldID: id, ActionRecordRead: true})
+		} else {
+			result.FieldRetirement[index].ActionRecordRead = true
+		}
+	}
 	writeJSON(w, 200, result)
 	return nil
 }

@@ -509,14 +509,15 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       <DefinitionDependencies api={api} record={record} dirty={dirty} active={active && !uncertain} />
       {preview && <section className="model-preview"><div className="model-section-heading"><div><h3><FileCode2 size={17} />存储计划预览</h3><p className="muted">预览不会执行 SQL，也不会占用发布状态。</p></div></div>{preview.statements?.length ? <pre>{preview.statements.join('\n\n')}</pre> : <p className="model-inline-empty">此变更没有需要执行的存储语句。</p>}</section>}
       {!!preview?.fieldRetirement?.length && <section className="model-preview" aria-label="字段退役影响">
-        <div className="model-section-heading"><div><h3>字段退役影响</h3><p className="muted">发布时将重新检查保存查询、计算属性和阶段计算。</p></div></div>
+        <div className="model-section-heading"><div><h3>字段退役影响</h3><p className="muted">发布时将重新检查保存查询、计算属性、阶段计算和 Action 记录读取。</p></div></div>
         <ul>{preview.fieldRetirement.map((field) => <li key={field.fieldId}>
           <strong>{record?.definition.schema?.properties.find((property) => property.id === field.fieldId)?.name ?? field.fieldId}</strong>
           {field.savedQuery && <div>仍有保存查询引用此字段。</div>}
           {field.calculation && <div>候选模型中的计算属性仍使用此字段。</div>}
           {field.stageCalculation && <div>候选模型中的阶段计算仍读取此字段。</div>}
+          {field.actionRecordRead && <div>仍有 Action 声明读取此字段。</div>}
           {field.scanIncomplete && <div>保存查询超出检查预算，无法确认是否仍有引用。</div>}
-          {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
+          {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.actionRecordRead && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
         </li>)}</ul>
       </section>}
       <div className="model-editor-footer"><span className="muted">{suspended ? '恢复定义后可继续编辑。' : dirty ? '先保存草稿，再预览或发布。' : record?.status === 'active' ? '当前内容已生效，可再次确认或恢复发布。' : '草稿已保存，发布后对业务生效。'}</span><div className="model-inline-actions"><button type="button" className="button" disabled={disabled || !record || dirty} onClick={() => void showPreview()}>{busy === 'preview' ? <LoaderCircle className="model-spin" size={16} /> : <FileCode2 size={16} />}预览计划</button>{!uncertain && <button type="button" className="button" disabled={disabled || !dirty || conflict || !bindingReady} onClick={() => void save()}>{busy === 'save' ? <LoaderCircle className="model-spin" size={16} /> : <Save size={16} />}保存草稿</button>}<button type="button" className="button primary" disabled={!!busy || suspended || !record || dirty || conflict} onClick={() => void publish()}>{busy === 'publish' ? <LoaderCircle className="model-spin" size={16} /> : uncertain ? <RefreshCw size={16} /> : <Send size={16} />}{uncertain ? '继续恢复发布' : record?.status === 'active' ? '确认生效状态' : '发布定义'}<ArrowRight size={15} /></button></div></div>
