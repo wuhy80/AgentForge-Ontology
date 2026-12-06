@@ -482,9 +482,22 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 	if err := decode(r, &d); err != nil {
 		return err
 	}
-	id := r.PathValue("id")
-	if d.ID != "" && d.ID != id || d.TenantID != "" && d.TenantID != p.TenantID {
+	requested := r.PathValue("id")
+	id, err := h.definitionWriteID(r.Context(), p.TenantID, requested)
+	if err != nil {
+		return err
+	}
+	if d.TenantID != "" && d.TenantID != p.TenantID {
 		return problem(400, "invalid_identity", "请求身份与路由不一致")
+	}
+	if d.ID != "" && d.ID != requested && d.ID != id {
+		bodyID, err := h.definitionWriteID(r.Context(), p.TenantID, d.ID)
+		if err != nil {
+			return err
+		}
+		if bodyID != id {
+			return problem(400, "invalid_identity", "请求身份与路由不一致")
+		}
 	}
 	d.ID = id
 	d.TenantID = p.TenantID
@@ -496,7 +509,7 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 	}
 	digest := digestDefinition(d)
 	raw, _ := json.Marshal(d)
-	err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
 		row, err := scanDefinition(tx.QueryRowContext(r.Context(), "SELECT "+definitionColumns+" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, id))
 		if err != nil {
 			return err
@@ -552,6 +565,18 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 	w.Header().Set("ETag", etagHeader(digest))
 	writeJSON(w, 200, contracts.CurrentDefinition{Definition: d, ETag: digest, Status: "draft"})
 	return nil
+}
+
+// Draft saving and publication authorize before obtaining the tenant write
+// lock. Resolve the stored spelling first, preserving that authorization order
+// for unknown IDs. Definition IDs cannot change after creation.
+func (h *handler) definitionWriteID(ctx context.Context, tenant, requested string) (string, error) {
+	var id string
+	err := h.db.QueryRowContext(ctx, "SELECT id FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, requested).Scan(&id)
+	if err == sql.ErrNoRows {
+		return requested, nil
+	}
+	return id, err
 }
 
 func (h *handler) listDefinitions(w http.ResponseWriter, r *http.Request, p contracts.Principal) error {
@@ -677,12 +702,15 @@ func (h *handler) resolve(w http.ResponseWriter, r *http.Request, p contracts.Pr
 
 func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Principal) error {
 	id := r.PathValue("id")
+	lookupErr := h.db.QueryRowContext(r.Context(), "SELECT id FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND current_json IS NOT NULL", p.TenantID, id).Scan(&id)
+	if lookupErr != nil && lookupErr != sql.ErrNoRows {
+		return lookupErr
+	}
 	if err := h.authorize(r.Context(), p, "definition.read", id, contracts.KindSchema); err != nil {
 		return err
 	}
-	var exists string
-	if err := h.db.QueryRowContext(r.Context(), "SELECT id FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND current_json IS NOT NULL", p.TenantID, id).Scan(&exists); err != nil {
-		return err
+	if lookupErr != nil {
+		return lookupErr
 	}
 	rows, err := h.db.QueryContext(r.Context(), `SELECT d.current_json FROM af_meta_definitions d
  WHERE d.tenant_id=? AND d.kind='link' AND d.current_json IS NOT NULL

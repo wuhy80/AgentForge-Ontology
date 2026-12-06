@@ -18,14 +18,15 @@ type deletionPolicyReferences interface {
 }
 
 func (h *handler) discardDraft(w http.ResponseWriter, r *http.Request, p c.Principal) error {
-	ctx, id := r.Context(), r.PathValue("id")
+	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
 	err := h.withTenantTx(ctx, p.TenantID, "", func(tx *sql.Tx) error {
 		row, err := scanDefinition(tx.QueryRowContext(ctx, "SELECT "+definitionColumns+
-			" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, id))
+			" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, r.PathValue("id")))
 		if err != nil {
 			return err
 		}
+		id := row.d.ID
 		if err := h.authorize(ctx, p, "definition.edit", id, row.d.Kind); err != nil {
 			return err
 		}
@@ -59,17 +60,18 @@ func (h *handler) supportsDraftDeletion() bool {
 
 func (h *handler) deleteDefinition(preview bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, p c.Principal) error {
-		ctx, id := r.Context(), r.PathValue("id")
+		ctx := r.Context()
 		w.Header().Set("Cache-Control", "no-store")
 		check := func(tx *sql.Tx) error {
 			statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
 			if !preview {
 				statement += " FOR UPDATE"
 			}
-			row, err := scanDefinition(tx.QueryRowContext(ctx, statement, p.TenantID, id))
+			row, err := scanDefinition(tx.QueryRowContext(ctx, statement, p.TenantID, r.PathValue("id")))
 			if err != nil {
 				return err
 			}
+			id := row.d.ID
 			for _, op := range []string{"definition.edit", "definition.publish"} {
 				if err := h.authorize(ctx, p, op, id, row.d.Kind); err != nil {
 					return err

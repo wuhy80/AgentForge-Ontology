@@ -274,6 +274,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t = t
 		verifySavedQueryEnumAdmission(t, ctx, &client, me.DB(), de.DB(), metaServer.URL, dataServer.URL, tenant, publish)
 	})
+	t.Run("DefinitionStableID", func(t *testing.T) {
+		client := *admin
+		client.t = t
+		verifyDefinitionStableID(t, ctx, &client, me.DB(), metaServer.URL, tenant, publish)
+	})
 	t.Run("VirtualCalculation", func(t *testing.T) {
 		base, quantity, total := c.NewID(), c.NewID(), c.NewID()
 		model := publish(c.Definition{Kind: c.KindSchema, Name: "Virtual calculation fixture", Schema: &c.Schema{

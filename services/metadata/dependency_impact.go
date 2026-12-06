@@ -236,10 +236,10 @@ func (h *handler) dependencyImpact(w http.ResponseWriter, r *http.Request, p con
 			return problem(400, "invalid_query", "依赖查看只接受单个view参数")
 		}
 	}
-	id := r.PathValue("id")
+	var id string
 	var kind contracts.Kind
 	var present bool
-	if err := h.db.QueryRowContext(r.Context(), `SELECT kind,CASE WHEN ?='draft' THEN draft_json IS NOT NULL ELSE current_json IS NOT NULL END FROM af_meta_definitions WHERE tenant_id=? AND id=?`, view, p.TenantID, id).Scan(&kind, &present); err != nil {
+	if err := h.db.QueryRowContext(r.Context(), `SELECT id,kind,CASE WHEN ?='draft' THEN draft_json IS NOT NULL ELSE current_json IS NOT NULL END FROM af_meta_definitions WHERE tenant_id=? AND id=?`, view, p.TenantID, r.PathValue("id")).Scan(&id, &kind, &present); err != nil {
 		return err
 	}
 	root := impactDefinition{d: contracts.Definition{ID: id, Kind: kind}, summary: contracts.DefinitionDependencySummary{View: view}}

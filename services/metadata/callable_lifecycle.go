@@ -48,17 +48,17 @@ func supportsStorageLifecycle(d c.Definition) bool {
 func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, p c.Principal) error {
 		ctx := r.Context()
-		id := r.PathValue("id")
 		var result c.CurrentDefinition
 		check := func(tx *sql.Tx) error {
 			statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
 			if !preview {
 				statement += " FOR UPDATE"
 			}
-			row, err := scanDefinition(tx.QueryRowContext(ctx, statement, p.TenantID, id))
+			row, err := scanDefinition(tx.QueryRowContext(ctx, statement, p.TenantID, r.PathValue("id")))
 			if err != nil {
 				return err
 			}
+			id := row.d.ID
 			if err = h.authorize(ctx, p, "definition.publish", id, row.d.Kind); err != nil {
 				return err
 			}
@@ -195,7 +195,7 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 		}
 		w.Header().Set("ETag", etagHeader(result.ETag))
 		if preview {
-			writeJSON(w, http.StatusOK, c.CallableLifecyclePreview{DefinitionID: id, TargetStatus: result.Status})
+			writeJSON(w, http.StatusOK, c.CallableLifecyclePreview{DefinitionID: result.Definition.ID, TargetStatus: result.Status})
 		} else {
 			writeJSON(w, http.StatusOK, result)
 		}

@@ -36,7 +36,10 @@ func scanPublication(row rowScanner) (publicationRow, error) {
 const publicationColumns = "id,tenant_id,definition_id,candidate_json,candidate_digest,previous_digest,status,error_text"
 
 func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Principal) error {
-	id := r.PathValue("id")
+	id, err := h.definitionWriteID(r.Context(), p.TenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
 	if err := h.authorize(r.Context(), p, "definition.publish", id, ""); err != nil {
 		return err
 	}
@@ -178,6 +181,9 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		}
 		if err := matchHeader(r, row.draftDigest); err != nil {
 			return err
+		}
+		if candidate.ID != row.d.ID {
+			return problem(409, "draft_identity_mismatch", "草稿标识与定义记录不一致，请按定义标识重新保存草稿")
 		}
 		if row.d.CategoryID != candidate.CategoryID {
 			if err := h.authorize(ctx, p, "organization.edit", "", ""); err != nil {
@@ -601,6 +607,9 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	d, err := parseDefinition(raw)
 	if err != nil {
 		return err
+	}
+	if row.draft.Valid && d.ID != row.d.ID {
+		return problem(409, "draft_identity_mismatch", "草稿标识与定义记录不一致，请按定义标识重新保存草稿")
 	}
 	if err := canonicalDefinition(&d, false); err != nil {
 		return err
