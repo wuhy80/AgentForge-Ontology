@@ -4,6 +4,7 @@ import { Dialog } from '../../components/Dialog'
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { Invocation, InvocationSummary } from '../../lib/types'
 import { errorMessage } from '../query/query'
+import { SchedulesSection } from './SchedulesSection'
 import '../connections/connections.css'
 
 const labels: Record<Invocation['status'], string> = {
@@ -133,6 +134,7 @@ export function JobsPage({ api }: { api: ApiClient }) {
       </li>)}</ul>
       {cursor && <button type="button" className="button" disabled={busy} onClick={() => void perform((signal) => list(signal, cursor))}>加载更多</button>}
     </section>
+    <SchedulesSection api={api} />
     {selected && <Dialog title={selected.definitionName} description={labels[selected.status]} onClose={() => setSelected(undefined)}>
       <p>尝试 {selected.attempt ?? 0} 次</p>
       {selected.error && <p role="status">{selected.status === 'queued' ? '等待重试。' : ''}{selected.error.message}</p>}

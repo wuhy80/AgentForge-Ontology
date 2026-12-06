@@ -1,5 +1,107 @@
 import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
+import type { ScheduleRequest, ScheduleSummary } from '../src/lib/types'
+
+for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、核对重试和停止`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const record = fixture.current.find(({ definition }) => definition.id === 'normalize')!
+  record.definition.function!.input = [{ id: 'title-input', name: '标题', dataType: 'string' }]
+  await page.route('**/api/execution/capabilities', (route) => route.fulfill({ json: {
+    invocation: true, async: true, synchronous: true, runtimes: ['javascript'], scheduleModes: ['interval', 'daily', 'weekly'],
+  } }))
+  const rules: ScheduleSummary[] = []
+  const created = new Map<string, { body: ScheduleRequest; id: string }>()
+  const requests: { body: ScheduleRequest; key: string }[] = []
+  await page.route('**/api/execution/invocations', (route) => route.fulfill({ json: { data: [] } }))
+  await page.route('**/api/execution/schedules', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: rules } })
+    const body: ScheduleRequest = route.request().postDataJSON()
+    const key = route.request().headers()['idempotency-key']
+    expect(key).toBeTruthy()
+    requests.push({ body, key })
+    const previous = created.get(key)
+    if (previous) {
+      expect(body).toEqual(previous.body)
+      return route.fulfill({ json: rules.find((rule) => rule.id === previous.id) })
+    }
+    const id = crypto.randomUUID()
+    const timing = body.calendar ? { calendar: body.calendar } : { everySeconds: body.everySeconds! }
+    const rule = { ...timing, definitionId: body.definitionId, id, nextAt: 1900000000, expiresAt: 1900003600 }
+    rules.push(rule)
+    created.set(key, { body, id })
+    if (body.calendar?.weekday) return route.fulfill({ status: 503, json: { code: 'unavailable', message: '请用原请求重试' } })
+    return route.fulfill({ status: 201, json: rule })
+  })
+  await page.route('**/api/execution/schedules/*', (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    const index = rules.findIndex((rule) => route.request().url().endsWith('/' + rule.id))
+    expect(index).toBeGreaterThanOrEqual(0)
+    rules.splice(index, 1)
+    return route.fulfill({ status: 204 })
+  })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.goto('/#models/normalize')
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '打开运行面板' }).click()
+    const runner = page.getByRole('region', { name: '运行当前定义', exact: true })
+    await runner.getByLabel('标题的传入方式').selectOption('value')
+    await runner.getByRole('textbox').fill('周期样例')
+    const create = page.getByRole('button', { name: '创建周期规则', exact: true })
+    await create.focus()
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: '创建周期规则' })
+    const frequency = dialog.getByLabel('重复方式')
+    await expect(frequency).toBeFocused()
+    expect(await frequency.evaluate((el) => el.clientWidth > 175 && el.clientHeight >= 36)).toBe(true)
+    await expect(dialog.getByLabel('间隔秒数')).toHaveValue('300')
+    await frequency.selectOption('daily')
+    await expect(dialog.getByLabel('触发星期')).toHaveCount(0)
+    await frequency.selectOption('weekly')
+    await dialog.getByLabel('触发星期').selectOption('7')
+    await dialog.getByLabel('当地时间').fill('17:45')
+    await dialog.getByLabel('时区').fill('Asia/Shanghai')
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await dialog.getByRole('button', { name: '保存周期规则' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('请用原请求重试')
+    await dialog.getByRole('button', { name: '保存周期规则' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByRole('status').filter({ hasText: '周期规则已创建' })).toBeVisible()
+    expect(requests.at(-1)).toEqual(requests.at(-2))
+    const input = { 'title-input': '周期样例' }
+    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, calendar: { at: '17:45', weekday: 7, timeZone: 'Asia/Shanghai' } })
+    await create.click()
+    const daily = theme === '精密白'
+    if (daily) {
+      await frequency.selectOption('daily')
+      await dialog.getByLabel('时区').fill('UTC')
+    }
+    await dialog.getByRole('button', { name: '保存周期规则' }).click()
+    await expect(dialog).toBeHidden()
+    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, ...(daily ? { calendar: { at: '09:00', timeZone: 'UTC' } } : { everySeconds: 300 }) })
+    await page.goto('/#jobs')
+    const section = page.getByRole('region', { name: '周期规则' })
+    const row = section.getByRole('listitem').filter({ hasText: '每周日 17:45（Asia/Shanghai）' })
+    await expect(row).toContainText('normalize')
+    expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await row.getByRole('button', { name: '停止规则' }).click()
+    const stop = page.getByRole('dialog', { name: '停止周期规则' })
+    await stop.getByRole('button', { name: '返回' }).click()
+    await expect(row).toBeVisible()
+    await row.getByRole('button', { name: '停止规则' }).click()
+    await stop.getByRole('button', { name: '确认停止规则' }).click()
+    await expect(row).toHaveCount(0)
+    const second = section.getByRole('listitem').filter({ hasText: daily ? '每天 09:00（UTC）' : '每 300 秒' })
+    await second.getByRole('button', { name: '停止规则' }).click()
+    await stop.getByRole('button', { name: '确认停止规则' }).click()
+    await expect(second).toHaveCount(0)
+    await page.reload()
+    await expect(section).toContainText('暂无周期规则')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+  }
+  expect(fixture.errors).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
 
 test('从函数运行面板提交后台任务', async ({ page }) => {
   await ontologyFixture(page)
@@ -13,6 +115,7 @@ test('从函数运行面板提交后台任务', async ({ page }) => {
   })
   await page.goto('/#models/normalize')
   await page.getByRole('button', { name: '打开运行面板' }).click()
+  await expect(page.getByRole('button', { name: '创建周期规则' })).toHaveCount(0)
   await page.getByRole('button', { name: '后台运行', exact: true }).click()
   await expect(page.getByText('已排队，可在我的任务查看')).toBeVisible()
   expect(submitted).toEqual({ definitionId: 'normalize', input: {}, async: true })
@@ -25,7 +128,7 @@ for (const width of [1440, 390]) test(`写入动作后台提交在 ${width}px �
   record.definition.action!.sideEffects = 'dataWrite'
   record.definition.action!.dataWrite = [{ schemaId: 'notes', operations: ['create'] }]
   await page.route('**/api/execution/capabilities', route => route.fulfill({ json: {
-    invocation: true, async: true, asyncWriteActions: true, dataWriteTransactions: true,
+    invocation: true, async: true, asyncWriteActions: true, dataWriteTransactions: true, scheduleModes: ['interval', 'daily', 'weekly'],
     synchronous: true, runtimes: ['python'],
   } }))
   const requests: { body: unknown; key: string | undefined }[] = []
@@ -42,6 +145,7 @@ for (const width of [1440, 390]) test(`写入动作后台提交在 ${width}px �
   await page.goto('/#models/summarize')
   const runner = page.getByRole('region', { name: '运行当前定义', exact: true })
   await runner.getByRole('button', { name: '打开运行面板' }).click()
+  await expect(runner.getByRole('button', { name: '创建周期规则' })).toHaveCount(0)
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
     const button = runner.getByRole('button', { name: '后台运行' })

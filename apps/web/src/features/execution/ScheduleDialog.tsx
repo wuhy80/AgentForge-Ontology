@@ -1,0 +1,72 @@
+import { useEffect, useRef, useState } from 'react'
+import { Dialog } from '../../components/Dialog'
+import type { ApiClient } from '../../lib/api'
+import type { ScheduleMode, ScheduleRequest, ScheduleSummary, Values } from '../../lib/types'
+import { errorMessage } from '../query/query'
+
+const labels: Record<ScheduleMode, string> = { interval: '固定间隔', daily: '每天', weekly: '每周' }
+const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
+
+export function scheduleTimingText(rule: ScheduleSummary) {
+  if (!rule.calendar) return `每 ${rule.everySeconds} 秒`
+  const { at, timeZone, weekday } = rule.calendar
+  return `${weekday ? '每周' + weekdays[weekday - 1].slice(2) : '每天'} ${at}（${timeZone}）`
+}
+
+export function ScheduleDialog({ api, definitionId, name, input, modes, onClose, onCreated }: {
+  api: ApiClient; definitionId: string; name: string; input: Values; modes: ScheduleMode[]
+  onClose: () => void; onCreated: (rule: ScheduleSummary) => void
+}) {
+  const [mode, setMode] = useState(modes[0])
+  const [interval, setIntervalValue] = useState('300')
+  const [at, setAt] = useState('09:00')
+  const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+  const [weekday, setWeekday] = useState(1)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const intent = useRef<{ signature: string; key: string } | undefined>(undefined)
+  const active = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => active.current?.abort(), [])
+  async function create() {
+    if (active.current) return
+    const timing = mode === 'interval' ? { everySeconds: Number(interval) }
+      : { calendar: { at, timeZone: timeZone.trim(), ...(mode === 'weekly' ? { weekday } : {}) } }
+    const body: ScheduleRequest = { definitionId, input, ...timing }
+    const signature = JSON.stringify(body)
+    if (intent.current?.signature !== signature) intent.current = { signature, key: crypto.randomUUID() }
+    const controller = new AbortController()
+    active.current = controller
+    setBusy(true); setError('')
+    try {
+      const rule = await api.createSchedule(body, intent.current.key, controller.signal)
+      if (!controller.signal.aborted) onCreated(rule)
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(errorMessage(reason))
+    } finally {
+      active.current = undefined
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+  return <Dialog title="创建周期规则" description={name} onClose={onClose} closeDisabled={busy}>
+    <form onSubmit={(event) => { event.preventDefault(); void create() }}>
+      <p className="muted">每次使用本次填写的运行参数。首次触发须早于当前会话到期时间，注销或会话到期后停止触发。</p>
+      <fieldset className="model-fieldset" disabled={busy}>
+        <label className="field">重复方式<select value={mode} onChange={(event) => setMode(event.target.value as ScheduleMode)}>
+          {modes.map((value) => <option key={value} value={value}>{labels[value]}</option>)}
+        </select></label>
+        {mode === 'interval' ? <label className="field">间隔秒数<input type="number" min={60} max={86400} step={1} required value={interval} onChange={(e) => setIntervalValue(e.target.value)} /></label> : <>
+          {mode === 'weekly' && <label className="field">触发星期<select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+            {weekdays.map((label, index) => <option key={label} value={index + 1}>{label}</option>)}
+          </select></label>}
+          <label className="field">当地时间<input type="time" required value={at} onChange={(e) => setAt(e.target.value)} /></label>
+          <label className="field">时区<input required maxLength={128} value={timeZone} placeholder="Asia/Shanghai" onChange={(e) => setTimeZone(e.target.value)} /></label>
+        </>}
+      </fieldset>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      <div className="dialog-actions">
+        <button className="button" type="button" disabled={busy} onClick={onClose}>返回</button>
+        <button className="button primary" type="submit" disabled={busy}>保存周期规则</button>
+      </div>
+    </form>
+  </Dialog>
+}

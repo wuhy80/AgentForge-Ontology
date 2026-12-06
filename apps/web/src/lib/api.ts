@@ -1,5 +1,5 @@
 import type {
-  DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
+  DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, ScheduleRequest, ScheduleSummary, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
   WriteCapabilities, UpsertRequest, WriteResult, BulkWriteRequest, BulkWriteResult, WriteOperation,
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
@@ -131,6 +131,15 @@ export class ApiClient {
   }
   cancelInvocation(id: string, signal?: AbortSignal): Promise<Invocation> {
     return this.request(`/api/execution/invocations/${encodeURIComponent(id)}`, { method: 'DELETE', signal })
+  }
+  createSchedule(body: ScheduleRequest, idempotencyKey: string, signal?: AbortSignal): Promise<ScheduleSummary> {
+    return this.request('/api/execution/schedules', { method: 'POST', body, idempotencyKey, signal })
+  }
+  listSchedules(signal?: AbortSignal): Promise<{ data: ScheduleSummary[] }> {
+    return this.request('/api/execution/schedules', { signal })
+  }
+  stopSchedule(id: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`/api/execution/schedules/${encodeURIComponent(id)}`, { method: 'DELETE', signal })
   }
   sourceTools(definitionId: string, runtime: ScriptRuntime, operation: 'check' | 'format', signal?: AbortSignal): Promise<SourceToolResult> {
     return this.request('/api/execution/source-tools', { method: 'POST', body: { definitionId, runtime, operation }, signal })

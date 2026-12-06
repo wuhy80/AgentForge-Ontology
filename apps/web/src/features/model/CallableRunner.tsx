@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Play, RefreshCw, X } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
-import type { DefinitionRecord, Invocation, SourceDiagnostic, Values } from '../../lib/types'
+import type { DefinitionRecord, Invocation, ScheduleMode, SourceDiagnostic, Values } from '../../lib/types'
 import { buildWriteValues, errorMessage, initialDrafts, propertyValueText, writeIntentSignature, type FieldDrafts } from '../query/query'
 import { CallableInputs, testCaseDrafts } from './CallableInputs'
 import { languageLabels } from '../../lib/runtime-language'
+import { ScheduleDialog } from '../execution/ScheduleDialog'
 
 const statuses: Record<Invocation['status'], string> = { queued: '已排队，可在我的任务查看', running: '正在运行', committing: '正在确认事务提交', succeeded: '运行成功', failed: '运行失败', timed_out: '执行超时', canceled: '执行已取消', interrupted: '执行中断' }
 
@@ -21,6 +22,9 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(false)
   const [asyncAvailable, setAsyncAvailable] = useState(false)
+  const [scheduleModes, setScheduleModes] = useState<ScheduleMode[]>([])
+  const [scheduleInput, setScheduleInput] = useState<Values>()
+  const [scheduleNotice, setScheduleNotice] = useState('')
   const pending = useRef<{ signature: string; key: string; input: Values; async: boolean; dispatched?: boolean } | undefined>(undefined)
   const request = useRef<AbortController | undefined>(undefined)
   const callable = current?.definition.action ?? current?.definition.function
@@ -32,6 +36,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
 
   useEffect(() => {
     request.current?.abort(); request.current = undefined; pending.current = undefined
+    setScheduleInput(undefined); setScheduleNotice('')
     setOpened(false); setCurrent(undefined); setDrafts({}); setInvocation(undefined); setBusy(false); setError(''); setRetry(false)
     diagnosticsHandler.current?.()
     return () => request.current?.abort()
@@ -48,6 +53,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
     const controller = new AbortController()
     request.current?.abort(); request.current = controller
     setOpened(true); setBusy(true); setError(''); setCurrent(undefined); setInvocation(undefined); pending.current = undefined
+    setScheduleNotice(''); setScheduleInput(undefined)
     try {
       const [record, capabilities] = await Promise.all([isDraft ? api.getDraft(definitionId, controller.signal) : api.getCurrent(definitionId, controller.signal), api.executionCapabilities(controller.signal)])
       if (controller.signal.aborted) return
@@ -65,6 +71,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       if (record.definition.action && target.runtime && !capabilities.actionInlineSource) throw new Error('执行服务尚未开放动作独立源码，请更新本地执行服务。')
       setCurrent(record); setDrafts(initialDrafts(target.input ?? []))
       const pure = target.sideEffects === 'none' && !target.dataWrite?.length
+      setScheduleModes(!isDraft && pure && !target.recordRead ? capabilities.scheduleModes ?? [] : [])
       const writeAction = record.definition.action && target.sideEffects === 'dataWrite' &&
         target.dataWrite?.length && (target.dataWrite.every((grant) => !grant.linkId) || capabilities.asyncLinkWriteActions)
       setAsyncAvailable(!!capabilities.async && !isDraft &&
@@ -160,7 +167,18 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
           <CallableInputs properties={callable.input ?? []} drafts={drafts} onChange={change} />
           <button type="button" className="button primary" disabled={busy} onClick={() => void run()}><Play size={16} />{retry ? '重试并核对本次运行' : isDraft ? '试运行草稿' : '运行'}</button>
           {asyncAvailable && !retry && <button type="button" className="button" disabled={busy || invocation?.status === 'queued'} onClick={() => void run(false, true)}>后台运行</button>}
+          {!!scheduleModes.length && !retry && <button type="button" className="button" onClick={() => {
+            setError(''); setScheduleNotice('')
+            try { setScheduleInput(buildWriteValues(callable.input ?? [], drafts)) }
+            catch (cause) { setError(errorMessage(cause)) }
+          }}>创建周期规则</button>}
         </fieldset>
+        {scheduleNotice && <p role="status">{scheduleNotice}</p>}
+        {scheduleInput && <ScheduleDialog api={api} definitionId={definitionId} name={current.definition.name} input={scheduleInput} modes={scheduleModes}
+          onClose={() => setScheduleInput(undefined)} onCreated={(rule) => {
+            setScheduleInput(undefined)
+            setScheduleNotice(`周期规则已创建，下次触发于 ${new Date(rule.nextAt * 1000).toLocaleString()}。可在「我的任务」查看或停止。`)
+          }} />}
         {awaitingCommit && <div className="notice"><p>提交结果尚未确认，请保持此面板。可以核对运行结果，或用原参数和幂等键恢复本次提交；服务端不会重新运行脚本。</p>{(invocation?.status === 'committing' || retry) && <button type="button" className="button" disabled={busy} onClick={() => void run(true)}>恢复本次提交</button>}</div>}
         {invocation && <div className="model-invocation-result" role="region" aria-label={isDraft ? '草稿试运行结果' : '运行结果'}><div className="model-section-heading"><h4>{statuses[invocation.status]}</h4><button type="button" className="button subtle" disabled={busy} onClick={() => void refresh()}><RefreshCw size={15} />核对运行结果</button></div><p className="muted">{isDraft && <span className="badge">草稿试运行</span>}调用标识：{invocation.id}</p>{invocation.error && <p role="alert">{invocation.error.message}</p>}{invocation.diagnostics?.map((item, index) => <p key={index}>{onDiagnosticFocus ? <button type="button" className="button subtle" data-diagnostic onClick={() => onDiagnosticFocus(item)}>第 {item.line} 行{item.column ? `，第 ${item.column} 列` : ''}：{item.message}</button> : `第 ${item.line} 行${item.column ? `，第 ${item.column} 列` : ''}：${item.message}`}</p>)}{invocation.status === 'succeeded' && <dl>{(callable.output ?? []).map((property) => <div key={property.id}><dt>{property.name}</dt><dd>{Object.hasOwn(invocation.output ?? {}, property.id) ? propertyValueText(property, invocation.output![property.id]) : '未返回'}</dd></div>)}</dl>}{invocation.status === 'succeeded' && !(callable.output?.length) && <p>运行完成，无输出参数。</p>}</div>}
         {invocation?.transaction && <p className="muted">{invocation.transaction.committed ? `已提交 ${invocation.transaction.operationCount} 条业务写入。` : invocation.status === 'committing' ? '业务事务仍在核对，尚未确认提交。' : '本次业务事务未提交。'}</p>}

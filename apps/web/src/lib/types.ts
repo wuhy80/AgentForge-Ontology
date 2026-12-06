@@ -306,7 +306,7 @@ export interface SourceDiagnostic { code: string; message: string; line: number;
 export type ScriptLanguage = 'python' | 'javascript' | 'go'
 export interface ScriptRuntime { language: ScriptLanguage; source: string; entrypoint: string; timeoutSeconds: number }
 export interface SourceToolResult { source: string; diagnostics: SourceDiagnostic[] }
-export interface ExecutionCapabilities { invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; boundActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; asyncLinkWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
+export interface ExecutionCapabilities { scheduleModes?: ScheduleMode[]; invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; boundActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; asyncLinkWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
 export interface Invocation {
   id: string
   definitionId: string
@@ -326,6 +326,10 @@ export interface Invocation {
 }
 export type InvocationSummary = Pick<Invocation, 'id' | 'definitionName' | 'kind' | 'status' | 'createdAt' | 'finishedAt'> & { attempt: number }
 export interface InvocationPage { data: InvocationSummary[]; nextCursor?: string }
+export type ScheduleMode = 'interval' | 'daily' | 'weekly'
+export type ScheduleTiming = { everySeconds: number; calendar?: never } | { calendar: { at: string; timeZone: string; weekday?: number }; everySeconds?: never }
+export type ScheduleRequest = ScheduleTiming & { definitionId: string; input: Values }
+export type ScheduleSummary = ScheduleTiming & { id: string; definitionId: string; nextAt: number; expiresAt: number }
 export interface Definition {
   id: string
   tenantId: string
