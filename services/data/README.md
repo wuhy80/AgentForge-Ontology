@@ -141,6 +141,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 任务列表用 `skippedRows` 返回累计跳行数。任务详情和变更结果另有 `skipped`，其中 `chunk` 为从 1 起的原块号，`clientKey` 为该块内的记录键。没有跳行时省略这两个字段。修正成功会递增修订号，旧修订返回 409。
 
+失败块修正写入时再次按数据库时间检查任务截止时间。请求处理期间到期会返回 409，原修订号、跳行记录和分块进度保持原值，后台按原期限清理任务。
+
 运行前显式应用 Data 迁移 `026_data_csv_import_owners`、`027_data_csv_imports` 和 `031_data_csv_import_skipped_rows`。旧任务的空跳行列按零条处理。Data 服务进程负责后台处理。单机网关通过工作台同源 API 提供这些路由。类型见[公共合约](../../contracts/csv_imports.go)，命令与会话行为见[数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。
 
 ## 显式来源映射

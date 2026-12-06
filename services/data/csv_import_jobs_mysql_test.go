@@ -239,4 +239,29 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	if !slices.ContainsFunc(jobs, func(job c.CSVImportSummary) bool { return job.ID == id && job.SkippedRows == 3 && job.Skipped == nil }) {
 		t.Fatal("job list must include the skipped count only")
 	}
+
+	// The deadline can pass while Metadata or the session checker responds.
+	id = c.NewID()
+	input.Chunks = [][]c.TransactionOperation{{create("expired", "ONE")}}
+	call(f.p, "POST", path, id, input, 202)
+	process()
+	cfg.SessionChecker = csvTestSessionChecker(func(ctx context.Context, check c.SessionCheck) (c.Session, error) {
+		var micros int64
+		err := f.engine.DB().QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,UTC_TIMESTAMP(6),expires_at) FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, id).Scan(&micros)
+		if err != nil {
+			return c.Session{}, err
+		}
+		time.Sleep(time.Duration(micros)*time.Microsecond + 20*time.Millisecond)
+		return checker.CheckSession(ctx, check)
+	})
+	api = NewHandler(cfg)
+	if _, err := f.engine.DB().Exec("UPDATE af_data_csv_imports SET expires_at=UTC_TIMESTAMP(6)+INTERVAL 2 SECOND WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, id); err != nil {
+		t.Fatal(err)
+	}
+	call(f.p, "PUT", path+"/"+id+"/failed-chunk", "", skip(0, "expired"), 409)
+	process()
+	expired := call(f.p, "GET", path+"/"+id, "", nil, 200)
+	if expired.Status != "expired" || expired.Revision != 0 || expired.SkippedRows != 0 || expired.Completed != 0 || f.transactionCounts()[1] != 6 {
+		t.Fatalf("expired correction changed task: %+v", expired)
+	}
 }

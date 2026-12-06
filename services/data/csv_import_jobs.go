@@ -387,12 +387,22 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if job.Status == "succeeded" {
 			raw, fingerprint = nil, ""
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,
- revision=revision+1,error_json=NULL,retry_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND subject_id=? AND id=?`,
+		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,
+ revision=revision+1,error_json=NULL,retry_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`,
 			job.Status, job.Completed, raw, fingerprint, skippedJSON, p.TenantID, p.Subject, id)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return problem(409, "invalid_import_state", "导入任务已过期")
+		}
 		job.Revision++
 		job.Error = nil
-		return err
+		return nil
 	})
 	return job, err
 }
