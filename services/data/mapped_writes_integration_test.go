@@ -164,6 +164,92 @@ func (f *mappedWriteFixture) requireStatus(response *httptest.ResponseRecorder, 
 	}
 }
 
+func TestMySQLMappedSchemaDisableDrainsSourceWrite(t *testing.T) {
+	for _, scenario := range []string{"commit", "rollback"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newMappedWriteFixture(t)
+			schema := f.current.Definition.ID
+			if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, schema); err != nil {
+				t.Fatal(err)
+			}
+			// Pause the public create at its final authorization check, after
+			// the source INSERT but before the transaction can commit.
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			baseAuth := f.cfg.Authorizer
+			createChecks := 0
+			f.cfg.Authorizer = authorizerFunc(func(ctx context.Context, p c.Principal, r c.AuthorizationRequest) (c.Decision, error) {
+				d, err := baseAuth.Authorize(ctx, p, r)
+				if r.Operation == "instance.create" {
+					createChecks++
+					if createChecks == 2 {
+						close(entered)
+						<-release
+						if scenario == "rollback" {
+							d.State = "changed-before-commit"
+						}
+					}
+				}
+				return d, err
+			})
+			// Model a second Data replica receiving the internal lifecycle
+			// request while the writer owns the first replica's admission slot.
+			replicas := http.NewServeMux()
+			replicas.HandleFunc("POST /internal/definitions/{id}/managed-storage-lifecycle", f.h.managedLinkLifecycleHTTP)
+			replicas.Handle("/", NewHandler(f.cfg))
+			f.app = replicas
+			write := c.WriteRequest{IdempotencyKey: "inflight-create", Values: f.values("inflight", "1")}
+			written := make(chan *httptest.ResponseRecorder, 1)
+			go func() { written <- f.request("POST", f.base(), write, "") }()
+			select {
+			case <-entered:
+			case response := <-written:
+				t.Fatalf("write returned before final authorization: HTTP %d", response.Code)
+			case <-time.After(10 * time.Second):
+				t.Fatal("write did not reach final authorization")
+			}
+			route := "/internal/definitions/" + schema + "/managed-storage-lifecycle"
+			command := c.ManagedLinkLifecycle{Digest: f.current.ETag}
+			preview := command
+			preview.Preview = true
+			f.requireStatus(f.request("POST", route, preview, ""), 204)
+			paused := make(chan *httptest.ResponseRecorder, 1)
+			go func() { paused <- f.request("POST", route, command, "") }()
+			select {
+			case response := <-paused:
+				t.Fatalf("disable returned before source transaction finished: HTTP %d", response.Code)
+			case <-time.After(150 * time.Millisecond):
+			}
+			resume()
+			createResult, pauseResult := <-written, <-paused
+			if scenario == "commit" {
+				f.requireStatus(createResult, 201)
+				f.requireStatus(pauseResult, 409)
+				if !bytes.Contains(pauseResult.Body.Bytes(), []byte("definition_data_in_use")) {
+					t.Fatal("disable missed the committed source row")
+				}
+				var row c.Instance
+				if err := json.Unmarshal(createResult.Body.Bytes(), &row); err != nil {
+					t.Fatal(err)
+				}
+				f.requireStatus(f.request("DELETE", f.base()+"/"+row.ID, nil, row.ETag), 204)
+				f.requireStatus(f.request("POST", route, command, ""), 204)
+			} else {
+				f.requireStatus(createResult, 409)
+				if !bytes.Contains(createResult.Body.Bytes(), []byte("authorization_changed")) {
+					t.Fatal("source write did not roll back on permission change")
+				}
+				f.requireStatus(pauseResult, 204)
+			}
+			f.requireStatus(f.request("POST", f.base(), write, ""), 409)
+			command.Restore = true
+			f.requireStatus(f.request("POST", route, command, ""), 204)
+			f.requireStatus(f.request("POST", f.base(), c.WriteRequest{IdempotencyKey: "after-restore", Values: f.values("restored", "2")}, ""), 201)
+		})
+	}
+}
+
 func TestMySQLMappedWritesAndSourcePublication(t *testing.T) {
 	f := newMappedWriteFixture(t)
 	response := f.request("POST", f.base(), c.WriteRequest{Values: f.values("one", "9007199254740993.1"), IdempotencyKey: "create-one"}, "")
