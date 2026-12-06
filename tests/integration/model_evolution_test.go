@@ -658,10 +658,43 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				ID: c.NewID(), RoleID: moverRole.ID, Effect: "allow", Operation: operation, ResourceID: model.Definition.ID,
 			})
 		}
+		moverPolicy.Current.Rules = append(moverPolicy.Current.Rules, c.PermissionRule{
+			ID: c.NewID(), RoleID: moverRole.ID, Effect: "allow", Operation: "definition.edit", ResourceID: link.Definition.ID,
+		})
 		headers := admin.request("PUT", policyPath, moverPolicy.Current, map[string]string{"If-Match": `"` + moverPolicy.ETag + `"`}, 200, nil)
 		admin.request("POST", policyPath+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
 		admin = login(tenant, "admin")
 		editor := login(tenant, "model-editor")
+		for _, item := range []c.CurrentDefinition{model, link, enum, action, function} {
+			itemPath := definitionURL(item.Definition.ID)
+			modified := definitionInput(item.Definition)
+			modified.Name += " draft"
+			var pending, retained c.CurrentDefinition
+			saved := admin.request("PUT", itemPath+"/draft", modified, map[string]string{"If-Match": `"` + item.ETag + `"`}, 200, &pending)
+			pendingMatch := map[string]string{"If-Match": saved.Get("ETag")}
+			admin.request("DELETE", itemPath+"/draft", nil, nil, 428, nil)
+			admin.request("DELETE", itemPath+"/draft", nil, map[string]string{"If-Match": `"` + item.ETag + `"`}, 412, nil)
+			outsider.request("DELETE", itemPath+"/draft", nil, pendingMatch, 404, nil)
+			if item.Definition.Kind == c.KindEnum {
+				editor.request("DELETE", itemPath+"/draft", nil, pendingMatch, 403, nil)
+			}
+			author := admin
+			if item.Definition.Kind == c.KindLink {
+				author = editor // This role has edit alone on the Link.
+				author.request("GET", itemPath, nil, nil, 404, nil)
+			}
+			author.request("DELETE", itemPath+"/draft", nil, pendingMatch, 204, nil)
+			author.request("DELETE", itemPath+"/draft", nil, pendingMatch, 404, nil)
+			admin.request("GET", itemPath+"/draft", nil, nil, 404, nil)
+			admin.request("GET", itemPath, nil, nil, 200, &retained)
+			if retained.Status != "active" || retained.ETag != item.ETag || retained.Definition.ID != item.Definition.ID || retained.Definition.Name != item.Definition.Name {
+				t.Fatalf("discard changed the current %s", item.Definition.Kind)
+			}
+			var count int
+			if err := me.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=? AND event_type='definition.draft_discarded' AND payload->>'$.digest'=?", tenant, item.Definition.ID, pending.ETag).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("discard %s: got %d matching audit events, error %v", item.Definition.Kind, count, err)
+			}
+		}
 		editor.request("PUT", path+"/draft", candidate, match, 403, nil)
 		collision := candidate
 		collision.ID = ""
@@ -727,6 +760,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		admin.request("GET", path+"/draft", nil, nil, 200, &draft)
 		admin.request("POST", path+"/publish", nil, draftMatch, 412, nil)
+		admin.request("DELETE", path+"/draft", nil, draftMatch, 412, nil)
 		admin.request("POST", path+"/publish", nil, map[string]string{"If-Match": `"` + draft.ETag + `"`}, 200, nil)
 		admin.request("GET", path, nil, nil, 200, &current)
 		if current.Definition.ID != model.Definition.ID || current.Definition.CategoryID != destination.ID || current.Definition.GroupID != destinationGroup.ID {

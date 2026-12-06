@@ -202,6 +202,7 @@ func main() {
             for method, path in [
                 ('PATCH', '/api/data/schemas/model/instances/record'),
                 ('PUT', '/api/metadata/definitions/model/draft'),
+                ('DELETE', '/api/metadata/definitions/model/draft'),
                 ('POST', '/api/metadata/definitions/model/publish'),
                 ('GET', '/api/metadata/definitions/model/delete-preview'),
                 ('DELETE', '/api/metadata/definitions/model'),
@@ -242,7 +243,7 @@ func main() {
                                  ('POST','/api/ontoapp-ontology/data/internal/execution/lifecycle-record'),
                                  ('POST','/api/ontoapp-ontology/data/schemas/model/instances/record/lifecycle/runs/run'),
                                  ('POST','/api/metadata/definitions/model/delete-preview'),
-                                 ('DELETE','/api/metadata/definitions/model/draft'),
+                                 ('DELETE','/api/ontoapp-ontology/metadata/definitions/model/draft'),
                                  ('DELETE','/api/ontoapp-ontology/metadata/definitions/model'),
                                  ('DELETE','/api/ontoapp-ontology/metadata/categories/category'),
                                  ('DELETE','/api/ontoapp-ontology/metadata/groups/group'),

@@ -151,6 +151,11 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	discardBody.Name = "discardable-draft"
 	discard := create(discardBody)
 	discardPath := "/metadata/definitions/" + discard.Definition.ID
+	var draftOnlyError c.Error
+	request("DELETE", discardPath+"/draft", discard.ETag, nil, 409, &draftOnlyError)
+	if draftOnlyError.Code != "draft_requires_current" {
+		t.Fatalf("unexpected unpublished draft blocker: %s", draftOnlyError.Code)
+	}
 	request("GET", discardPath+"/delete-preview", discard.ETag, nil, 204, nil)
 	request("GET", discardPath+"/draft", "", nil, 200, nil)
 	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
@@ -230,6 +235,38 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	function := create(executableFunction())
 	publish(function, 200)
 	functionPath := "/metadata/definitions/" + function.Definition.ID
+	modifiedFunction := function.Definition
+	modifiedFunction.Name += "草稿"
+	var modifiedDraft c.CurrentDefinition
+	request("PUT", functionPath+"/draft", function.ETag, modifiedFunction, 200, &modifiedDraft)
+	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	var discardError c.Error
+	request("DELETE", functionPath+"/draft", modifiedDraft.ETag, nil, 409, &discardError)
+	if discardError.Code != "publication_in_progress" {
+		t.Fatalf("unexpected discard blocker: %s", discardError.Code)
+	}
+	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
+		t.Fatal(err)
+	}
+	discardTrigger := "discard_audit_" + strings.ReplaceAll(c.NewID(), "-", "")
+	if _, err := engine.DB().Exec("CREATE TRIGGER " + discardTrigger + " BEFORE INSERT ON af_meta_outbox FOR EACH ROW " +
+		"BEGIN IF NEW.event_type='definition.draft_discarded' AND NEW.object_id='" + function.Definition.ID +
+		"' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture discard audit failure'; END IF; END"); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.DB().Exec("DROP TRIGGER IF EXISTS " + discardTrigger)
+	request("DELETE", functionPath+"/draft", modifiedDraft.ETag, nil, 500, nil)
+	var survivingDraft c.CurrentDefinition
+	request("GET", functionPath+"/draft", "", nil, 200, &survivingDraft)
+	if survivingDraft.ETag != modifiedDraft.ETag || survivingDraft.Definition.Name != modifiedFunction.Name {
+		t.Fatal("failed audit insert did not roll back the draft removal")
+	}
+	if _, err := engine.DB().Exec("DROP TRIGGER " + discardTrigger); err != nil {
+		t.Fatal(err)
+	}
+	request("DELETE", functionPath+"/draft", modifiedDraft.ETag, nil, 204, nil)
 	computeDefinition := executableFunction()
 	computeDefinition.Name = "阶段计算函数"
 	computeDefinition.Function.Input = nil

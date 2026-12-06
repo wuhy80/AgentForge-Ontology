@@ -332,6 +332,9 @@ export class ApiClient {
   deleteUnpublishedDraft(id: string, etag: string): Promise<void> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}`, { method: 'DELETE', etag })
   }
+  discardDraft(id: string, etag: string): Promise<void> {
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/draft`, { method: 'DELETE', etag })
+  }
   previewCallableLifecycle(id: string, action: 'disable' | 'restore', etag: string): Promise<{ definitionId: string; targetStatus: 'active' | 'disabled' }> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/${action}-preview`, { etag })
   }

@@ -72,6 +72,7 @@ go run ./cmd/server
 | `GET /metadata/definitions/{id}` | 读取当前定义；只有草稿的对象返回404 |
 | `GET /metadata/definitions/{id}/dependencies?view=current\|draft` | 查看所选视图的直接引用与当前/草稿引用方；逐项授权的逻辑摘要，不读取实例或开放生命周期写操作 |
 | `GET/PUT /metadata/definitions/{id}/draft` | 读取/保存草稿；PUT 必须带强 If-Match |
+| `DELETE /metadata/definitions/{id}/draft` | 按草稿强 If-Match 放弃已生效定义的修改，成功返回 204。详见[草稿撤销协议](../../docs/发布与迁移.md#放弃已生效定义的修改草稿) |
 | `POST /metadata/definitions/{id}/preview` | 预览草稿，缺少草稿时预览当前；显式来源会读取实时目录、验证映射并编译对应计划，不创建发布操作、修改源库或占用发布状态 |
 | `POST /metadata/definitions/{id}/publish` | 按草稿强 If-Match 生效，或恢复同一持久操作 |
 | `GET /metadata/publications/{id}` | 核对操作状态及恢复进度 |

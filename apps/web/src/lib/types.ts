@@ -455,6 +455,7 @@ export interface MetadataCapabilities {
   writeCallableLifecycle?: boolean
   disabledWriteCallableDelete?: boolean
   unpublishedDraftDelete?: boolean
+  discardPublishedDraft?: boolean
   disabledEnumDelete?: boolean
   disabledCallableDelete?: boolean
   disabledManagedStorageDelete?: boolean

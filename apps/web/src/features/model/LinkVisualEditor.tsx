@@ -1,4 +1,5 @@
 import { DefinitionDependencies } from './DefinitionDependencies'
+import { DiscardDraftButton } from './DiscardDraftButton'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertCircle, ArrowLeft, ArrowRight, Check, FileCode2, GitBranch, LoaderCircle, RefreshCw, Save, Send } from 'lucide-react'
 import { ApiError } from '../../lib/api'
@@ -226,6 +227,8 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   return <section className={`model-editor-page link-visual-editor ${embedded ? 'link-editor-embedded' : ''}`} aria-label="模型编辑">
     <div className="model-editor link-editor-body">
       <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{link.storageBinding ? link.storageBinding.mode === 'managed' ? '平台托管' : '外部只读' : '仅定义'}</span>{dirty && <span className="model-unsaved">有未保存修改</span>}
+        {capabilities?.discardPublishedDraft && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
+          disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
         {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>{canDeleteDisabled ? '删除关系' : '删除草稿'}</button>}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={dirty || !!busy || uncertain} onClick={() => void changeLifecycle(false)}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>

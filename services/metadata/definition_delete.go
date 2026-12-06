@@ -16,6 +16,41 @@ type deletionPolicyReferences interface {
 	HasDeletionPolicyReference(context.Context, *sql.Tx, string, string, c.Kind, bool) (bool, error)
 }
 
+func (h *handler) discardDraft(w http.ResponseWriter, r *http.Request, p c.Principal) error {
+	ctx, id := r.Context(), r.PathValue("id")
+	w.Header().Set("Cache-Control", "no-store")
+	err := h.withTenantTx(ctx, p.TenantID, "", func(tx *sql.Tx) error {
+		row, err := scanDefinition(tx.QueryRowContext(ctx, "SELECT "+definitionColumns+
+			" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, id))
+		if err != nil {
+			return err
+		}
+		if err := h.authorize(ctx, p, "definition.edit", id, row.d.Kind); err != nil {
+			return err
+		}
+		if !row.draft.Valid {
+			return sql.ErrNoRows
+		}
+		if err := matchHeader(r, row.draftDigest); err != nil {
+			return err
+		}
+		if row.status != "active" || !row.current.Valid {
+			return problem(409, "draft_requires_current", "仅已生效定义可以放弃修改草稿")
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='' WHERE tenant_id=? AND id=?", p.TenantID, id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO af_meta_outbox (id,tenant_id,event_type,object_id,payload)
+ VALUES (?,?,'definition.draft_discarded',?,JSON_OBJECT('actor',?,'kind',?,'digest',?))`, c.NewID(), p.TenantID, id, p.Subject, row.d.Kind, row.draftDigest)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (h *handler) supportsDraftDeletion() bool {
 	_, ok := h.cfg.CallablePolicyReferences.(deletionPolicyReferences)
 	return ok

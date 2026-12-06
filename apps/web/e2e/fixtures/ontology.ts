@@ -40,7 +40,7 @@ export async function ontologyFixture(page: Page) {
   ]
   const draft: DefinitionRecord = { ...schema('draft-only', '未发布的秘密模型'), status: 'draft', etag: 'draft-only' }
   const state = {
-    current, categories, groups,
+    current, drafts: [draft], categories, groups,
     denyKnowledge: false,
     delayKnowledge: undefined as Promise<void> | undefined,
     heldKnowledge: 0,
@@ -70,7 +70,7 @@ export async function ontologyFixture(page: Page) {
       const categoryId = url.searchParams.get('categoryId'), view = url.searchParams.get('view'), after = url.searchParams.get('after')
       state.directoryRequests.push({ categoryId, view, after })
       if (categoryId === 'knowledge' && state.denyKnowledge) return reply({ error: { code: 'forbidden', message: '本体目录权限已撤销' } }, 403)
-      const records = (view === 'draft' ? [draft] : current).filter((record) => !categoryId || record.definition.categoryId === categoryId)
+      const records = (view === 'draft' ? state.drafts : current).filter((record) => !categoryId || record.definition.categoryId === categoryId)
       const start = after ? Number(after.replace('page-', '')) : 0
       const data = structuredClone(records.slice(start, start + 3)), hasMore = start + 3 < records.length
       if (categoryId === 'knowledge' && state.delayKnowledge) { state.heldKnowledge++; await state.delayKnowledge }
@@ -80,7 +80,7 @@ export async function ontologyFixture(page: Page) {
     if (definition) {
       const id = decodeURIComponent(definition[1])
       state.definitionReads.push(id)
-      const record = definition[2] ? id === draft.definition.id ? draft : undefined : current.find((item) => item.definition.id === id)
+      const record = (definition[2] ? state.drafts : current).find((item) => item.definition.id === id)
       return record ? reply(structuredClone(record)) : reply({ error: { code: 'not_found', message: '当前定义不存在' } }, 404)
     }
     state.unexpected.push(`${method} ${path}`)

@@ -3,6 +3,7 @@ import { AlertCircle, ArrowLeft, ArrowRight, Check, FileCode2, LoaderCircle, Plu
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { Definition, DefinitionRecord, Index, Invocation, Kind, Link, MetadataCapabilities, Organization, Preview, Publication, SourceDiagnostic } from '../../lib/types'
 import { PropertyEditor } from './PropertyEditor'
+import { DiscardDraftButton } from './DiscardDraftButton'
 import { SchemaStorageEditor } from './SchemaStorageEditor'
 import { SchemaClassificationEditor } from './SchemaClassificationEditor'
 import { SchemaPropertiesEditor } from './SchemaPropertiesEditor'
@@ -89,6 +90,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [managedDeleteAvailable, setManagedDeleteAvailable] = useState(false)
   const [mappedDeleteAvailable, setMappedDeleteAvailable] = useState(false)
   const [draftDeleteAvailable, setDraftDeleteAvailable] = useState(false)
+  const [discardDraftAvailable, setDiscardDraftAvailable] = useState(false)
   const [disabledEnumDeleteAvailable, setDisabledEnumDeleteAvailable] = useState(false)
   const [disabledCallableDeleteAvailable, setDisabledCallableDeleteAvailable] = useState(false)
   const [disabledWriteCallableDeleteAvailable, setDisabledWriteCallableDeleteAvailable] = useState(false)
@@ -168,6 +170,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     setSchemaMigrations(undefined); setCapabilityError('')
     setManagedDeleteAvailable(false); setMappedDeleteAvailable(false)
     setDraftDeleteAvailable(false)
+    setDiscardDraftAvailable(false)
     setDisabledEnumDeleteAvailable(false)
     setDisabledCallableDeleteAvailable(false)
     setDisabledWriteCallableDeleteAvailable(false)
@@ -180,6 +183,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     api.metadataCapabilities(controller.signal).then((capabilities) => {
       if (controller.signal.aborted) return
       setDraftDeleteAvailable(capabilities.unpublishedDraftDelete === true)
+      setDiscardDraftAvailable(capabilities.discardPublishedDraft === true)
       setManagedDeleteAvailable(capabilities.disabledManagedStorageDelete === true)
       setMappedDeleteAvailable(capabilities.disabledMappedSchemaDelete === true)
       setDisabledEnumDeleteAvailable(capabilities.disabledEnumDelete === true)
@@ -398,6 +402,8 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   return <section className="model-editor-page" aria-label="模型编辑">
     <div className="model-editor">
       <div className="model-editor-meta"><button type="button" className="button subtle model-back-button" onClick={requestClose} disabled={!!busy}><ArrowLeft size={16} />返回模型列表</button>{definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className={`badge model-kind-${definition.kind}`}>{kindLabels[definition.kind]}</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : '草稿'}</span>{dirty && <span className="model-unsaved">有未保存修改</span>}
+        {discardDraftAvailable && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
+          disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
         {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>删除{deleteKind ?? '草稿'}</button>}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void checkLifecycle()}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
