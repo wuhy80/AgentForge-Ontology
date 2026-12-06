@@ -183,7 +183,15 @@ func validateRowBinding(plan *rowQueryPlan, q c.QuerySpec) ([]c.Property, error)
 		return nil, err
 	}
 	if q.Aggregate != nil {
-		measures, err := rowCountFields(q)
+		measures, err := rowCountFields(q, func(id string) (c.Property, error) {
+			property, err := field(id)
+			if err != nil {
+				return c.Property{}, err
+			}
+			node := rowNodeByID(plan, strings.SplitN(id, ".", 2)[0])
+			property.Name = node.node.Alias + "." + property.Name
+			return property, nil
+		})
 		if err != nil {
 			return nil, err
 		}

@@ -147,6 +147,10 @@ export function validateAggregate(aggregate: QueryAggregate, properties: Propert
     if (!Object.hasOwn(aggregateLabels, measure.op)) throw new Error('汇总方式尚不支持');
     if (nodes) {
       if (new TextEncoder().encode(measure.name ?? '').length > 128) throw new Error('关联计数的显示名称最多 128 字节');
+      if (measure.op === 'sum') {
+        if (!properties.some((field) => field.id === measure.field && ['int64', 'decimal'].includes(field.dataType))) throw new Error('请选择可求和的关联数值属性');
+        continue;
+      }
       if (measure.op === 'count' && !measure.field) continue;
       if (!['count', 'countDistinct'].includes(measure.op) || !nodes.some((node) => node.id === measure.field)) throw new Error('关联汇总仅支持关联行和对象角色计数');
       continue;

@@ -527,7 +527,16 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 	}
 	args = append(joinArgs, args...)
 	if q.Aggregate != nil {
-		fields, err := rowCountFields(q)
+		fields, err := rowCountFields(q, func(id string) (c.Property, error) {
+			property, ok := properties[id]
+			if !ok {
+				return c.Property{}, problem(422, "unknown_field", "关联汇总字段不存在")
+			}
+			if !fieldAllowed(allowed, id) {
+				return c.Property{}, problem(403, "forbidden_field", "无权使用关联汇总属性")
+			}
+			return property, nil
+		})
 		if err != nil {
 			return compiled, err
 		}
@@ -553,6 +562,14 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		}
 		columns = append(columns, groupColumns...)
 		for _, measure := range q.Aggregate.Measures {
+			if measure.Op == "sum" {
+				column, err := columnFor(properties[measure.Field], false)
+				if err != nil {
+					return compiled, err
+				}
+				columns = append(columns, "SUM("+column+")")
+				continue
+			}
 			expression := "COUNT(*)"
 			if measure.Field != "" {
 				key, _ := rowKey(*rowNodeByID(plan, measure.Field))

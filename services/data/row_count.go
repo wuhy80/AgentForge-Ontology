@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func rowCountFields(q c.QuerySpec) ([]c.Property, error) {
+func rowCountFields(q c.QuerySpec, resolve ...func(string) (c.Property, error)) ([]c.Property, error) {
 	a := q.Aggregate
 	if len(a.GroupBy) > c.MaxAggregateGroupFields || len(q.Select) != 0 || len(q.OrderBy) != 0 ||
 		len(a.Measures) == 0 || len(a.Measures) > c.MaxAggregateMeasures {
@@ -19,15 +20,34 @@ func rowCountFields(q c.QuerySpec) ([]c.Property, error) {
 	seen := map[string]bool{}
 	for _, m := range a.Measures {
 		if !aggregateMeasureID.MatchString(m.ID) || seen[m.ID] || len(m.Name) > 128 ||
-			(m.Op != "count" && m.Op != "countDistinct") || (m.Op == "countDistinct" && m.Field == "") {
-			return nil, problem(422, "invalid_row_aggregate", "关联计数需要唯一指标 ID 和有效计数操作")
+			(m.Op != "count" && m.Op != "countDistinct" && m.Op != "sum") || (m.Op != "count" && m.Field == "") {
+			return nil, problem(422, "invalid_row_aggregate", "关联汇总需要唯一指标 ID 和有效汇总操作")
+		}
+		seen[m.ID] = true
+		if m.Op == "sum" {
+			role, field, scoped := strings.Cut(m.Field, ".")
+			if !scoped || field == "" || !rowAggregateRole(q.Rows.Nodes, role) {
+				return nil, problem(422, "invalid_row_aggregate", "关联求和需要对象角色及稳定属性 ID")
+			}
+			if len(resolve) == 0 {
+				continue
+			}
+			source, err := resolve[0](m.Field)
+			if err != nil {
+				return nil, err
+			}
+			if source.Calculation != nil || (source.DataType != "int64" && source.DataType != "decimal") || source.Scale > 30 {
+				return nil, problem(422, "aggregate_type_unsupported", "关联求和仅支持已存储的 int64 或 decimal 属性")
+			}
+			name := m.Name
+			if name == "" {
+				name = "SUM(" + source.Name + ")"
+			}
+			fields = append(fields, c.Property{ID: m.ID, Name: name, DataType: "decimal", Precision: 65, Scale: source.Scale, Nullable: true, ReadOnly: true})
+			continue
 		}
 		if m.Field != "" {
-			found := false
-			for _, node := range q.Rows.Nodes {
-				found = found || node.ID == m.Field
-			}
-			if !found {
+			if !rowAggregateRole(q.Rows.Nodes, m.Field) {
 				return nil, problem(422, "invalid_row_aggregate", "关联计数的字段必须是对象节点 ID")
 			}
 		}
@@ -45,9 +65,17 @@ func rowCountFields(q c.QuerySpec) ([]c.Property, error) {
 			}
 		}
 		fields = append(fields, c.Property{ID: m.ID, Name: name, DataType: "int64", ReadOnly: true})
-		seen[m.ID] = true
 	}
 	return fields, nil
+}
+
+func rowAggregateRole(nodes []c.RowQueryNode, id string) bool {
+	for _, node := range nodes {
+		if node.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func readRowCounts(ctx context.Context, runner rowQueryRunner, compiled rowCompiledQuery) (c.QueryResult, error) {

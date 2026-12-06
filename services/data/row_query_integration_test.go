@@ -213,7 +213,8 @@ func TestRowQueryMappedMultiLinkIntegration(t *testing.T) {
 func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 	f := newMappedIntegrationFixture(t, "mysql", os.Getenv("MYSQL_TEST_DSN"))
 	property := c.Property{ID: c.NewID(), Name: "名称", DataType: "string", Required: true}
-	definition := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: "自关联对象", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{property}}}
+	amount := c.Property{ID: c.NewID(), Name: "数值", DataType: "decimal", Precision: 22, Scale: 3, Nullable: true}
+	definition := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: "自关联对象", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{property, amount}}}
 	publishRowDefinition(t, f, definition)
 	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TABLE IF EXISTS " + quote(tableName(definition.ID))) })
 	t.Cleanup(func() {
@@ -227,7 +228,7 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 		if i == 2 {
 			name = "隐藏"
 		}
-		response := f.request("POST", "/data/schemas/"+definition.ID+"/instances", c.WriteRequest{Values: map[string]json.RawMessage{property.ID: raw(name)}, IdempotencyKey: c.NewID()}, false)
+		response := f.request("POST", "/data/schemas/"+definition.ID+"/instances", c.WriteRequest{Values: map[string]json.RawMessage{property.ID: raw(name), amount.ID: raw("9007199254740993.001")}, IdempotencyKey: c.NewID()}, false)
 		var instance c.Instance
 		if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &instance) != nil {
 			t.Fatalf("create managed row: %d %s", response.Code, response.Body)
@@ -300,6 +301,38 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 				t.Fatalf("hidden or absent downstream object leaked: %+v", row)
 			}
 		}
+	})
+	t.Run("left sum", func(t *testing.T) {
+		left := q
+		left.Rows = &c.RowQuery{Nodes: q.Rows.Nodes[:2], Joins: []c.RowQueryJoin{q.Rows.Joins[0]}}
+		left.Rows.Joins[0].Type = "left"
+		left.Select = nil
+		left.Aggregate = &c.AggregateQuery{Measures: []c.AggregateMeasure{{ID: "mSum", Op: "sum", Field: "n1." + amount.ID}}}
+		binding := f.request("POST", "/data/query/bind", left, false)
+		var bound c.QueryBinding
+		if binding.Code != 200 || json.Unmarshal(binding.Body.Bytes(), &bound) != nil || len(bound.Fields) != 1 ||
+			bound.Fields[0].DataType != "decimal" || !bound.Fields[0].Nullable {
+			t.Fatalf("bind relationship sum: %d %s", binding.Code, binding.Body)
+		}
+		result := f.query(bound.Query, 200)
+		if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mSum"]) != `"18014398509481986.002"` {
+			t.Fatalf("incorrect exact sum: %+v", result)
+		}
+		left.Where = &c.Expression{Op: "isNull", Field: "n1." + amount.ID}
+		result = f.query(left, 200)
+		if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mSum"]) != "null" {
+			t.Fatalf("empty sum must be null: %+v", result)
+		}
+		left.Where = nil
+		f.authorize = func(request c.AuthorizationRequest) c.Decision {
+			decision := f.decision
+			if request.Operation == "instance.query" {
+				decision.ReadFields = []string{property.ID}
+			}
+			return decision
+		}
+		defer func() { f.authorize = nil }()
+		f.query(left, 403)
 	})
 	t.Run("Action current record", func(t *testing.T) {
 		action := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindAction, Action: &c.Callable{

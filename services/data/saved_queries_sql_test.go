@@ -36,9 +36,16 @@ func TestSavedQuerySQLCompileInnerRowsKeepsScopedASTParameters(t *testing.T) {
 		len(out.Query.Select) != 0 || len(out.Parameters) != 1 || out.Parameters[0].Name != "编码" {
 		t.Fatalf("invalid relation count binding: %d %s", w.Code, w.Body)
 	}
+	sum := strings.Replace(count, `COUNT("w")`, `SUM("w"."金额")`, 1)
+	w = callOntologySQL(t, app, "POST", "/data/saved-queries/compile", c.SavedQueryCompileRequest{Text: sum})
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Query.Aggregate == nil ||
+		len(out.Query.Aggregate.Measures) != 2 || out.Query.Aggregate.Measures[1].Op != "sum" ||
+		out.Query.Aggregate.Measures[1].Field != "n1."+testFieldPrice {
+		t.Fatalf("invalid relationship sum binding: %d %s", w.Code, w.Body)
+	}
 	for _, invalid := range []string{
 		strings.Replace(count, `COUNT("w")`, `COUNT("w"."编号")`, 1),
-		strings.Replace(count, `COUNT("w")`, `SUM("w"."金额")`, 1),
+		strings.Replace(count, `COUNT("w")`, `SUM("w"."编号")`, 1),
 		strings.Replace(count, `LIMIT 1`, `ORDER BY "e"."设备编码" LIMIT 1`, 1),
 		strings.Replace(text, `"工单" AS "w"`, `"不存在" AS "w"`, 1),
 		strings.Replace(text, `"w"."编号" = '固定文本'`, `"l"."计数" = :下限`, 1),

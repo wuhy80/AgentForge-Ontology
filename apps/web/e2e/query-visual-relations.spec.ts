@@ -318,6 +318,26 @@ test('可视化配置左关联去重计数并续页与切换 SQL', async ({ page
   isolated(state)
 })
 
+for (const width of [1440, 390]) test(`关联行求和在 ${width}px 下可配置与运行`, async ({ page }) => {
+  const state = await fixture(page)
+  await page.setViewportSize({ width, height: 844 })
+  await page.goto('/#query')
+  await addCustomer(page, true)
+  await page.getByLabel('查询结果类型').selectOption('aggregate')
+  const operation = page.getByLabel('指标1汇总方式')
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await operation.focus()
+    await expect(operation).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await operation.selectOption('sum')
+  await page.getByLabel('指标1计算属性').selectOption('n0.amount')
+  await page.getByRole('button', { name: '运行查询', exact: true }).click()
+  await expect.poll(() => state.queries[0]?.aggregate?.measures[0]).toMatchObject({ op: 'sum', field: 'n0.amount' })
+  isolated(state)
+})
+
 for (const width of [1440, 390]) test(`关联端条件在 ${width}px 下可配置、运行与保存`, async ({ page }) => {
   const state = await fixture(page, true)
   await page.setViewportSize({ width, height: 844 })

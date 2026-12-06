@@ -55,7 +55,10 @@ test('rows reject unsupported graphs, aggregates, names, shapes and injected bin
     (s) => { s.nodes[1].schemaId = '中文名'; }, (s) => { s.joins[0].linkId = '名称'; },
     (s) => { s.joins[0].on = 'condition'; },
   ]) { const s = structuredClone(scope); edit(s); assert.throws(() => dataset().rows(s), DataSetError); }
-  assert.throws(() => dataset().aggregate({ measures: [{ id: 'm0', op: 'sum', field: property.id }] }), DataSetError);
+  assert.throws(() => dataset().aggregate({ measures: [{ id: 'm0', op: 'avg', field: property.id }] }), DataSetError);
+  assert.throws(() => dataset().aggregate({ measures: [{ id: 'm0', op: 'sum', field: 'n0' }] }), DataSetError);
+  assert.deepEqual(dataset().aggregate({ measures: [{ id: 'm0', op: 'sum', field: property.id }] }).toQuery().aggregate.measures,
+    [{ id: 'm0', op: 'sum', field: property.id }]);
   for (const name of ['子.金额', field, `n4.${field}`]) assert.throws(() => dataset().select(name), DataSetError);
   transport.bind = async (query) => { query.rows.nodes[1].alias = 'replacement'; return { query, fields: [property] }; };
   await assert.rejects(dataset().bind(), (error) => error.code === 'invalid_binding');
