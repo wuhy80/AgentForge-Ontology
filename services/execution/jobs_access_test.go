@@ -49,6 +49,42 @@ func TestJobReadsAuthorizedSnapshotWithoutPersistingIt(t *testing.T) {
 	}
 }
 
+func TestJobReadWritePlanUsesOriginalSnapshotGuard(t *testing.T) {
+	f, _, runner := dataFixture()
+	action := f.fn
+	action.Kind, action.ID, action.Action, action.Function = c.KindAction, "read-write-action", action.Function, nil
+	action.Action.Input = []c.Property{{ID: "anchor", Name: "对象", DataType: "uuid", Required: true}}
+	action.Action.TargetSchemaIDs = []string{"schema"}
+	action.Action.DataWrite[0].Operations = []string{"update"}
+	action.Action.RecordRead = &c.ActionRecordRead{SchemaID: "schema", InstanceInputID: "anchor", FieldIDs: []string{"field"}}
+	f.meta.set(action)
+	const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	snapshot := c.ActionRecordSnapshot{ETag: "original", Authorization: "authority", Values: map[string]json.RawMessage{"field": json.RawMessage(`"before"`)}}
+	client := recordReadFixture{read: func(c.ActionRecordReadRequest) (c.ActionRecordSnapshot, error) { return snapshot, nil }}
+	worker := handler{cfg: Config{Authorizer: f.auth, SessionChecker: f.auth, Metadata: f.meta, Runner: runner, DataTransactions: client},
+		jobs: &SQLStore{}}
+	record := Record{TenantID: "tenant", SubjectID: "user", Root: action, Implementation: action,
+		Input:            map[string]json.RawMessage{"对象": json.RawMessage(`"` + id + `"`)},
+		RecordReadDigest: actionRecordDigest(snapshot), Job: &jobAdmission{ExpiresAt: time.Now().Add(time.Minute)},
+		Invocation: c.Invocation{ID: c.NewID(), Status: "running", Attempt: 1},
+	}
+	runner.result.Operations[0].Operation = "update"
+	runner.result.Operations[0].ID = c.NewID()
+	rejected := record
+	worker.computeJob(context.Background(), &rejected)
+	if rejected.Invocation.Status != "failed" || rejected.Transaction != nil {
+		t.Fatal("worker accepted an update of another record")
+	}
+	runner.result.Operations[0].ID = id
+	runner.result.Operations[0].IfMatch = `"runner-supplied"`
+	worker.computeJob(context.Background(), &record)
+	if record.Invocation.Status != "committing" || record.Transaction == nil ||
+		record.Transaction.Operations[0].IfMatch != `"original"` || record.RecordReadAuthorization != "authority" ||
+		record.Input[c.ActionRecordInputName] != nil {
+		t.Fatalf("unexpected status or guard: %s", record.Invocation.Status)
+	}
+}
+
 type jobReadinessRunner struct {
 	*fakeRunner
 	onReady func()

@@ -48,7 +48,7 @@ func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		Invocation: c.Invocation{ID: c.NewID(), DefinitionID: initial.root.ID, DefinitionName: initial.root.Name,
 			Kind: initial.root.Kind, Status: "queued", CreatedAt: now.Format(jobTimeLayout),
 			CodeDigest: sourceDigest(definitionCallable(initial.implementation).Runtime.Source), Mode: c.InvocationModeCurrent}}
-	if recordReadJobCallable(record.Root) {
+	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		snapshot, err := h.actionRecordSnapshot(r.Context(), r, record)
 		if err != nil {
 			return err
@@ -132,6 +132,11 @@ func (h *handler) deliverJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		return problem(403, "connection_scope_denied", "持久任务仅允许浏览器会话读取")
 	}
 	if record.Invocation.Status == "committing" {
+		if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
+			if _, err := h.jobPrincipal(r.Context(), record); err != nil {
+				return err
+			}
+		}
 		return h.resolveDataTransaction(w, r, p, record, r.Method != http.MethodPost, 200)
 	}
 	status := http.StatusOK
@@ -145,8 +150,13 @@ func (h *handler) deliverJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		if err := h.jobPlan(r.Context(), p, record); err != nil {
 			return err
 		}
-		if recordReadJobCallable(record.Root) {
-			if _, err := h.jobActionRecord(r.Context(), record); err != nil {
+		if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
+			if record.Transaction != nil {
+				check := c.SessionCheck{Method: http.MethodGet, SessionFingerprint: record.Job.SessionFingerprint}
+				if _, err := h.readActionRecordSnapshot(r.Context(), check, record); err != nil {
+					return err
+				}
+			} else if _, err := h.jobActionRecord(r.Context(), record); err != nil {
 				return err
 			}
 		}
@@ -339,7 +349,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 		return
 	}
 	input := record.Input
-	if recordReadJobCallable(record.Root) {
+	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		snapshot, err := h.jobActionRecord(ctx, *record)
 		if err != nil {
 			failJobAccess(record, err)
@@ -350,6 +360,9 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 			input[key] = value
 		}
 		input[c.ActionRecordInputName], err = json.Marshal(snapshot.Values)
+		if asyncWriteAction(record.Root, record.Implementation) {
+			record.RecordReadETag, record.RecordReadAuthorization = snapshot.ETag, snapshot.Authorization
+		}
 		if err != nil {
 			closeJob(record, "failed", "record_read_unavailable", "当前记录无法传入运行器")
 			return
@@ -391,7 +404,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 		failJobAccess(record, err)
 		return
 	}
-	if recordReadJobCallable(record.Root) {
+	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		if _, err := h.jobActionRecord(ctx, *record); err != nil {
 			failJobAccess(record, err)
 			return

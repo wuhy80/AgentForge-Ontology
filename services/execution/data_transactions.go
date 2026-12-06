@@ -121,18 +121,28 @@ func sameDataWrite(a, b []c.DataWriteCapability) bool {
 	return digest(normalize(a)) == digest(normalize(b))
 }
 
+func constrainRecordWrite(record Record, result c.ScriptExecutionResult) error {
+	if record.Root.Action == nil || record.Root.Action.RecordRead == nil {
+		return nil
+	}
+	read := record.Root.Action.RecordRead
+	ops := result.Operations
+	if len(result.Links)+len(result.LinkDeletes) != 0 || len(ops) != 1 || ops[0].Operation != "update" ||
+		ops[0].SchemaID != read.SchemaID || ops[0].ID != actionRecordInstanceID(record) ||
+		record.RecordReadETag == "" || record.RecordReadAuthorization == "" {
+		return problem(403, "data_scope_denied", "读取后写入仅允许更新本次读取的记录")
+	}
+	ops[0].IfMatch = `"` + record.RecordReadETag + `"`
+	return nil
+}
+
 func (h *handler) prepareDataTransaction(w http.ResponseWriter, r *http.Request, p c.Principal, record Record, result c.ScriptExecutionResult) error {
 	operations := result.Operations
 	operationCount := len(operations) + len(result.Links) + len(result.LinkDeletes)
-	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
-		read := record.Root.Action.RecordRead
-		if operationCount != 1 || len(operations) != 1 || operations[0].Operation != "update" || operations[0].SchemaID != read.SchemaID ||
-			operations[0].ID != actionRecordInstanceID(record) || record.RecordReadETag == "" || record.RecordReadAuthorization == "" {
-			record.Invocation.Status, record.Invocation.Output = "failed", nil
-			record.Invocation.Error = &c.Error{Code: "data_scope_denied", Message: "读取后写入仅允许更新本次读取的记录"}
-			return h.finish(w, r, p, record, 201)
-		}
-		operations[0].IfMatch = `"` + record.RecordReadETag + `"`
+	if err := constrainRecordWrite(record, result); err != nil {
+		record.Invocation.Status, record.Invocation.Output = "failed", nil
+		record.Invocation.Error = &c.Error{Code: "data_scope_denied", Message: "读取后写入仅允许更新本次读取的记录"}
+		return h.finish(w, r, p, record, 201)
 	}
 	if operationCount > c.MaxBulkWriteItems {
 		record.Invocation.Status, record.Invocation.Output = "failed", nil

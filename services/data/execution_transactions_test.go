@@ -131,4 +131,32 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 			denied = ""
 		})
 	}
+	const instance = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	action.Action.Runtime = fn.Function.Runtime
+	action.Action.FunctionID = ""
+	action.Action.Input = []c.Property{{ID: "anchor", Name: "对象", DataType: "uuid", Required: true}}
+	action.Action.TargetSchemaIDs = []string{"schema"}
+	action.Action.RecordRead = &c.ActionRecordRead{SchemaID: "schema", InstanceInputID: "anchor", FieldIDs: []string{"field"}}
+	action.Action.DataWrite = []c.DataWriteCapability{{SchemaID: "schema", Operations: []string{"update"}}}
+	definitions[action.ID] = action
+	h.cfg.Authorizer = transactionAuthorityFunc(func(_ context.Context, _ c.Principal, r c.AuthorizationRequest) (c.Decision, error) {
+		decision := c.Decision{Allow: true, State: "state"}
+		if r.Operation == "instance.read" {
+			decision.ReadFields = []string{"field"}
+		}
+		return decision, nil
+	})
+	body := c.ExecutionTransactionRequest{DefinitionID: action.ID, ImplementationID: action.ID,
+		DefinitionDigest: digest(action), ImplementationDigest: digest(action), Session: c.SessionCheck{SessionFingerprint: strings.Repeat("a", 64)},
+		RecordRead: &c.ExecutionRecordWriteGuard{InstanceID: instance, ETag: "original",
+			Authorization: digest(c.Decision{Allow: true, State: "state", ReadFields: []string{"field"}})},
+		Transaction: c.WriteTransactionRequest{Operations: []c.TransactionOperation{{SchemaID: "schema", Operation: "update", ID: instance, IfMatch: `"original"`}}},
+	}
+	if err := h.checkExecutionTransaction(context.Background(), p, body); err != nil {
+		t.Fatalf("async guarded update rejected: %v", err)
+	}
+	body.Transaction.Operations[0].IfMatch = `"replacement"`
+	if err := h.checkExecutionTransaction(context.Background(), p, body); err == nil {
+		t.Fatal("async guarded update accepted a substituted ETag")
+	}
 }

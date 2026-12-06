@@ -304,7 +304,7 @@ export interface SourceDiagnostic { code: string; message: string; line: number;
 export type ScriptLanguage = 'python' | 'javascript' | 'go'
 export interface ScriptRuntime { language: ScriptLanguage; source: string; entrypoint: string; timeoutSeconds: number }
 export interface SourceToolResult { source: string; diagnostics: SourceDiagnostic[] }
-export interface ExecutionCapabilities { invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; asyncWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
+export interface ExecutionCapabilities { invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
 export interface Invocation {
   id: string
   definitionId: string

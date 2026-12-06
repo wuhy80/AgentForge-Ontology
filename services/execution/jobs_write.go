@@ -26,7 +26,7 @@ func asyncWriteAction(root, implementation c.Definition) bool {
 	}
 	for _, definition := range []c.Definition{root, implementation} {
 		call := definitionCallable(definition)
-		if call == nil || call.SideEffects != "dataWrite" || call.RecordRead != nil || !supportedSideEffects(call) {
+		if call == nil || call.SideEffects != "dataWrite" || !supportedSideEffects(call) {
 			return false
 		}
 		for _, grant := range call.DataWrite {
@@ -39,6 +39,9 @@ func asyncWriteAction(root, implementation c.Definition) bool {
 }
 
 func prepareJobPlan(record *Record, result c.ScriptExecutionResult) error {
+	if err := constrainRecordWrite(*record, result); err != nil {
+		return err
+	}
 	if len(result.Operations) > c.MaxBulkWriteItems || len(result.Links)+len(result.LinkDeletes) != 0 {
 		return problem(422, "invalid_write_plan", "异步动作写计划超限或包含关系写入")
 	}
@@ -88,6 +91,9 @@ func (h *handler) resolveJobTransaction(ctx context.Context, record Record) {
 		ImplementationID: record.Implementation.ID, ImplementationDigest: digest(record.Implementation),
 		Transaction: *record.Transaction,
 		Lookup:      !time.Now().Before(record.Job.ExpiresAt),
+	}
+	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
+		request.RecordRead = &c.ExecutionRecordWriteGuard{InstanceID: actionRecordInstanceID(record), ETag: record.RecordReadETag, Authorization: record.RecordReadAuthorization}
 	}
 	result, err := h.cfg.DataTransactions.Execute(callCtx, request)
 	if err != nil || (result.Status != "committed" && result.Status != "failed") {

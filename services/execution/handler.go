@@ -380,6 +380,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p c.Princ
 	if _, ok := h.cfg.DataTransactions.(actionRecordClient); ok && available && dataTransactionsConfigured(h.cfg.DataTransactions) {
 		out["actionRecordRead"] = true
 		out["asyncActionRecordRead"] = h.jobs != nil
+		out["asyncActionRecordWrite"] = h.asyncWritesReady()
 	}
 	if !available {
 		out["reason"] = "运行器或执行存储尚未就绪"
