@@ -80,10 +80,23 @@ function noBusinessRequests(state: Awaited<ReturnType<typeof fixture>>) {
   expect(state.errors).toEqual([])
 }
 
+async function checkJoinGuide(page: Page) {
+  const guide = page.getByRole('region', { name: '查询指导', exact: true })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await expect(guide.getByText(/MySQL 和 PostgreSQL 跨源关联表/)).toBeVisible()
+    const reference = guide.locator('summary')
+    await reference.focus()
+    await expect(reference).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+}
+
 test('指导位于顶部、字段位于右侧，双击模型生成查询并按实际别名插入去重字段', async ({ page }) => {
   const state = await fixture(page)
   await page.goto('/#query')
   await expect(modelButton(page, '订单')).toBeVisible()
+  await checkJoinGuide(page)
   const guide = await page.getByRole('region', { name: '查询指导', exact: true }).boundingBox()
   const directory = await page.getByRole('complementary', { name: '模型目录', exact: true }).boundingBox()
   const center = await page.getByRole('region', { name: 'OntologySQL 查询', exact: true }).boundingBox()
@@ -148,6 +161,7 @@ test('390px可展开指导、模型和字段面板，插入后保持页面无横
   await expect(page.getByRole('button', { name: '查询指导', exact: true })).toHaveAttribute('aria-expanded', 'false')
   await page.getByRole('button', { name: '查询指导', exact: true }).click()
   await expect(page.getByRole('region', { name: '查询指导', exact: true })).toBeVisible()
+  await checkJoinGuide(page)
   await page.getByText('语法速查', { exact: true }).click()
   await page.getByRole('button', { name: '模型目录', exact: true }).click()
   await modelButton(page, '订单').dblclick()

@@ -80,8 +80,10 @@ func verifyCrossSourceLinkSessions(t *testing.T, de *storage.Engine, mysqlSource
 	policyURL := metaURL + "/metadata/admin/policy"
 	var policy c.PolicyRecord
 	admin.request("GET", policyURL, nil, nil, 200, &policy)
-	for _, id := range []string{root.ID, neighbor.ID, link.ID} {
-		policy.Current.Rules = append(policy.Current.Rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "definition.read", ResourceID: id})
+	// Text compilation resolves aliases through the public category and definition
+	// directories. Instance and Link query grants below stay resource-specific.
+	for _, operation := range []string{"organization.read", "definition.read"} {
+		policy.Current.Rules = append(policy.Current.Rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: operation, ResourceID: "*"})
 	}
 	for _, d := range []c.Definition{root, neighbor} {
 		for _, op := range []string{"instance.read", "instance.query"} {
@@ -136,12 +138,47 @@ func verifyCrossSourceLinkSessions(t *testing.T, de *storage.Engine, mysqlSource
 		t.Fatal("hidden neighbor affected absence")
 	}
 	outsider.request("POST", queryURL, q, nil, 404, nil)
+	joinSQL := `SELECT "r"."名称", "n"."名称" FROM "跨源根对象" AS "r" LEFT JOIN LINK "r"."关联到" AS "n" LIMIT 1`
+	statement := c.OntologySQLRequest{Text: joinSQL, DefaultCategoryID: root.CategoryID}
+	var analysis c.OntologySQLAnalysis
+	reader.request("POST", queryURL+"/ontology-sql/analyze", statement, nil, 200, &analysis)
+	if len(analysis.Diagnostics) != 0 {
+		t.Fatalf("cross-source join analysis: %s (%s)", analysis.Diagnostics[0].Code, analysis.Diagnostics[0].Message)
+	}
+	var joinPage c.OntologySQLResult
+	reader.request("POST", queryURL+"/ontology-sql", statement, nil, 200, &joinPage)
+	if !joinPage.RowMode || len(joinPage.Rows) != 1 || !joinPage.HasMore || len(joinPage.Rows[0].Entities) != 2 || joinPage.Rows[0].Entities[1].InstanceID != visible {
+		t.Fatal("cross-source SQL join missed the authorized first tuple")
+	}
+	var bound c.QueryBinding
+	reader.request("POST", queryURL+"/bind", joinPage.Query, nil, 200, &bound)
+	if bound.Query.Rows == nil || len(bound.Query.Rows.Joins) != 1 || bound.Query.Rows.Joins[0].LinkID != link.ID {
+		t.Fatal("cross-source row binding lost the stable edge")
+	}
+	outsider.request("POST", queryURL, bound.Query, nil, 404, nil)
+	sdk := startDataSetSDKScenario(t, reader, reader.client, dataURL, "cross-source-rows", map[string]any{"query": bound.Query})
+	var saved c.SavedQuery
+	reader.request("POST", dataURL+"/data/saved-queries", c.SavedQueryInput{Name: "跨源关系验收", Source: c.SavedQuerySource{Kind: "ontology-sql", Text: joinSQL, DefaultCategoryID: root.CategoryID}, Query: bound.Query}, nil, 201, &saved)
+	runSaved := dataURL + "/data/saved-queries/" + saved.ID + "/execute"
+	var firstRow, secondRow c.QueryResult
+	reader.request("POST", runSaved, c.SavedQueryExecuteRequest{}, nil, 200, &firstRow)
+	if firstRow.NextCursor == "" || len(firstRow.Rows) != 1 || firstRow.Rows[0].ID != joinPage.Rows[0].ID {
+		t.Fatal("saved join returned a different first tuple")
+	}
+	reader.request("POST", runSaved, c.SavedQueryExecuteRequest{Cursor: firstRow.NextCursor}, nil, 200, &secondRow)
+	if len(secondRow.Rows) != 1 || len(secondRow.Rows[0].Entities) != 1 || secondRow.Rows[0].Entities[0].InstanceID != "2" || string(secondRow.Rows[0].Values["n1."+neighbor.Schema.Properties[0].ID]) != "null" {
+		t.Fatal("hidden neighbor should leave exactly one null-extended row")
+	}
 	q.Page.Cursor, q.Relation.Operator = cursor, "exists"
 	apply(withoutLink)
+	sdk.stage("revoked", nil)
 	reader.request("POST", queryURL, q, nil, 403, nil)
 	renewed := login(tenant, "link-reader")
 	renewed.t = t
 	renewed.request("POST", queryURL, q, nil, 403, nil)
+	renewed.request("POST", queryURL+"/bind", bound.Query, nil, 403, nil)
+	renewed.request("POST", queryURL, bound.Query, nil, 403, nil)
+	renewed.request("POST", runSaved, c.SavedQueryExecuteRequest{Cursor: firstRow.NextCursor}, nil, 403, nil)
 	renewed.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
 	renewed.request("POST", queryURL, q, nil, 401, nil)
 }

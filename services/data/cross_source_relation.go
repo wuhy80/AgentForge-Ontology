@@ -35,7 +35,7 @@ func crossSourceRelationPredicate(ctx context.Context, plan *relationFilterPlan,
 	if err != nil {
 		return sqlPredicate{}, err
 	}
-	keys := crossSourceKeyPredicate(neighbor, edges.neighborKeys)
+	keys := crossSourceKeyPredicate(neighbor, slices.Collect(maps.Values(edges.neighborArgs)))
 	scope := crossSourceTenantPredicate(neighbor, tenant)
 	statement := "SELECT " + neighbor.quoted(neighbor.keyColumn) + " FROM " + neighbor.qualified() + " WHERE (" + condition + ") AND " + scope.SQL + " AND " + keys.SQL
 	args = append(args, scope.Args...)
@@ -67,12 +67,18 @@ func crossSourceRelationPredicate(ctx context.Context, plan *relationFilterPlan,
 
 type crossSourceEdges struct {
 	byNeighbor   map[string][]string
-	neighborKeys []any
+	neighborArgs map[string]any
 	rootArgs     map[string]any
 }
 
 func readCrossSourceEdges(ctx context.Context, tenant string, edge, root, neighbor *mappedTable, rootColumn, neighborColumn string) (*crossSourceEdges, error) {
 	scope := crossSourceTenantPredicate(edge, tenant)
+	// A nullable foreign key represents absence, and consumes no edge budget.
+	for _, name := range []string{rootColumn, neighborColumn} {
+		if col, _ := edge.column(name); col.Nullable {
+			scope.SQL += " AND " + edge.quoted(name) + " IS NOT NULL"
+		}
+	}
 	statement := "SELECT " + edge.quoted(rootColumn) + "," + edge.quoted(neighborColumn) + " FROM " + edge.qualified() +
 		" WHERE " + scope.SQL + " LIMIT " + strconv.Itoa(crossSourceLinkKeyLimit+1)
 	rows, err := edge.db.QueryContext(ctx, sourceBind(edge.source.Driver, statement), scope.Args...)
@@ -80,7 +86,7 @@ func readCrossSourceEdges(ctx context.Context, tenant string, edge, root, neighb
 		return nil, problem(503, "source_query_failed", "跨源关系读取失败")
 	}
 	defer rows.Close()
-	out := &crossSourceEdges{byNeighbor: map[string][]string{}, rootArgs: map[string]any{}}
+	out := &crossSourceEdges{byNeighbor: map[string][]string{}, neighborArgs: map[string]any{}, rootArgs: map[string]any{}}
 	for count := 0; rows.Next(); count++ {
 		if count == crossSourceLinkKeyLimit {
 			return nil, problem(422, "cross_source_link_budget", "租户关系数超过跨源查询预算")
@@ -97,9 +103,7 @@ func readCrossSourceEdges(ctx context.Context, tenant string, edge, root, neighb
 		if err != nil {
 			return nil, err
 		}
-		if _, seen := out.byNeighbor[neighborID]; !seen {
-			out.neighborKeys = append(out.neighborKeys, neighborArg)
-		}
+		out.neighborArgs[neighborID] = neighborArg
 		out.byNeighbor[neighborID] = append(out.byNeighbor[neighborID], rootID)
 		out.rootArgs[rootID] = rootArg
 	}

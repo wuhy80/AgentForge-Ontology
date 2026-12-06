@@ -91,19 +91,24 @@ func (h *handler) logicalLinkPlan(ctx context.Context, definition c.Definition) 
 	if p.source.Definition.ID != definition.Link.SourceSchemaID || p.target.Definition.ID != definition.Link.TargetSchemaID {
 		return nil, problem(503, "metadata_unavailable", "关系端点权威响应标识不匹配")
 	}
-	b := definition.Link.StorageBinding
-	if b.Mode == "managed" {
-		if p.source.Definition.Schema.StorageBinding != nil || p.target.Definition.Schema.StorageBinding != nil {
-			return nil, problem(422, "unsupported_link_mapping", "平台关联表仅支持两个使用平台默认存储的对象模型")
-		}
-		return p, nil
-	}
-	sb, tb := p.source.Definition.Schema.StorageBinding, p.target.Definition.Schema.StorageBinding
-	crossJunction := b.Mode == "junction" && sb != nil && tb != nil && (b.DataSourceID == sb.DataSourceID || b.DataSourceID == tb.DataSourceID)
-	if !crossJunction && (sb == nil || tb == nil || sb.DataSourceID != tb.DataSourceID || sb.DataSourceID != b.DataSourceID) {
-		return nil, problem(422, "cross_source_link_unsupported", "外部 Link 当前仅支持两端主表和关系表位于同一数据源，跨数据源关系明确拒绝")
+	if err := validateLinkSources(definition.Link.StorageBinding, p.source.Definition.Schema.StorageBinding, p.target.Definition.Schema.StorageBinding); err != nil {
+		return nil, err
 	}
 	return p, nil
+}
+
+func validateLinkSources(link *c.LinkStorageBinding, from, to *c.StorageBinding) error {
+	if link.Mode == "managed" {
+		if from != nil || to != nil {
+			return problem(422, "unsupported_link_mapping", "平台关联表仅支持两个使用平台默认存储的对象模型")
+		}
+		return nil
+	}
+	if from == nil || to == nil || (link.DataSourceID != from.DataSourceID && link.DataSourceID != to.DataSourceID) ||
+		(from.DataSourceID != to.DataSourceID && link.Mode != "junction") {
+		return problem(422, "cross_source_link_unsupported", "外部关系须绑定到其中一端的数据源，跨源关系须使用关联表")
+	}
+	return nil
 }
 
 func (h *handler) planLink(ctx context.Context, definition c.Definition) (*linkPlan, error) {

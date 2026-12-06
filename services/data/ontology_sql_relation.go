@@ -11,7 +11,7 @@ func (h *handler) bindOntologySQLRelation(r *http.Request, p c.Principal, root c
 	if nameKey(relation.Alias) != nameKey(stmt.Alias) {
 		return nil, problem(422, "unknown_qualifier", "关联存在性筛选必须使用根对象别名")
 	}
-	links, err := h.sqlAuthorizedLinks(r, p, true)
+	links, err := h.sqlAuthorizedLinks(r, p)
 	if err != nil {
 		return nil, err
 	}

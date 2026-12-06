@@ -155,7 +155,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 能力响应中 `operations` 表示默认存储；`mappedOperations` 为 `read/query`，`sourceDrivers` 为 `mysql/postgresql`，`mappedUpdates` 为 `nullable-fields-and-indexes`。`crossSourceProjection` 为真，`crossSourceConditions` 与 `crossSourceTransactions` 为假；它表示所有映射共有的读取能力；具体八项写能力必须读取每Schema的write-capabilities，不能仅按有无storageBinding判断。全局另返回batch=true、writeOperations八项、perSchemaWriteCapabilities=true及maxBulkWriteItems=100。
 
-固定实例跨源导航保留已有能力标记 `crossSourceLinkNavigation: "mysql-junction-int64"`。客户端可用新增的 `crossSourceLinkDrivers`、`crossSourceLinkKeyTypes` 与 `maxCrossSourceLinkKeys` 判断支持的来源、端点键及预算。跨源存在性筛选另声明 `crossSourceRelationFilter: "bounded-junction"`，`maxCrossSourceRelationEdges` 表示每次筛选允许的租户边数。查询规则见 [DataSet](../../docs/数据查询/DataSet.md#跨源单跳执行候选)，配置见 [Link](../../docs/模块/Link.md#跨源只读-link-首批候选)。
+固定实例跨源导航保留已有能力标记 `crossSourceLinkNavigation: "mysql-junction-int64"`。客户端可用新增的 `crossSourceLinkDrivers`、`crossSourceLinkKeyTypes` 与 `maxCrossSourceLinkKeys` 判断支持的来源、端点键及预算。跨源存在性筛选另声明 `crossSourceRelationFilter: "bounded-junction"`，`maxCrossSourceRelationEdges` 表示每次筛选允许的租户边数。`crossSourceRowQueries` 声明支持的 joinTypes、maxJoins、aggregates，以及 maxEdgesPerJoin、maxIntermediateRows 和 maxInputBytes。查询规则见 [DataSet](../../docs/数据查询/DataSet.md#有界跨源关联行)，配置见 [Link](../../docs/模块/Link.md#跨源只读-link-首批候选)。
 
 默认存储迁入专用来源使用[独立离线工具](../../tools/storage_relocation/README.md)，没有公开重绑接口，也不在启动或普通请求中执行。Data 负责校验来源与目标归属、整批关闭 gate 并排空已准入事务、复用映射 DDL 编译器复制及逐字段核验，最后由协调器在 Metadata 提交并核验后整批激活。源表保留，目标已有不同内容时拒绝覆盖；完整范围、预算与恢复要求统一见[默认存储迁入专用源](../../docs/发布与迁移.md#默认存储迁入专用源2026-11-07)。离线迁移本身不启用来源实例写入；当前[个人知识库](../../docs/应用场景/个人知识库.md#配置复核与专用来源迁移当前)已沿此路径迁入专属数据库，导入器以保存清单做只读核对。
 
@@ -177,7 +177,7 @@ go run ./cmd/server -initialize-mapped-writes -tenant <租户ID> -schema <Schema
 
 ## 关联行查询
 
-`QuerySpec.rows` 与 OntologySQL `JOIN LINK` 共用同一执行器，最多4条INNER Link、5个对象节点；支持managed/junction/foreign_key、反向、分支、自关联别名。必须同数据源及同数据库，只允许各节点主表属性；不支持LEFT、任意ON、跨源、次表投影、关系属性或聚合。每节点租户/行列授权与每条Link的发现和查询授权进入完整SQL，之后排序及LIMIT；游标绑定全部定义/授权/来源与目录摘要。`rowMode=true` 返回独立 `rows/fields`，保留每次节点绑定，不能将row ID用于实例接口。实际协议和共同语义见[DataSet](../../docs/数据查询/DataSet.md#关联行查询增量2026-11-07)。
+`QuerySpec.rows` 与 OntologySQL `JOIN LINK` 共用同一执行器，最多 4 条 INNER／LEFT Link、5 个对象节点，支持反向、分支、自关联及按角色汇总。跨源使用已发布的端点关联表，字段限各节点主表。租户、节点行列授权及 Link 授权在分页前生效，游标绑定定义、授权及物理输入。`rowMode=true` 返回独立 `rows/fields`，保留每次节点绑定，不能将row ID用于实例接口。实际协议和共同语义见[DataSet](../../docs/数据查询/DataSet.md#关联行查询增量2026-11-07)。
 
 `GET /data/capabilities` 新增 `rowQueries=true/maxRowJoins=4/queryPathPlanning=true`；`maxLinkHops=1` 表示既有固定实例via接口，并非INNER关联行上限。路径规划仅查授权元数据，使用候选不跳过运行时物理和权限校验。`rowAggregates=true` 表示同库关联支持按对象角色计数与分组，协议见[同库关联计数](../../docs/数据查询/DataSet.md#同库关联计数)。
 
@@ -195,7 +195,7 @@ QuerySpec 目前每页为 1 至 100 条、最多一个业务排序字段并以�
 
 首批 [OntologySQL 实际协议](../../docs/数据查询/OntologySQL.md#首批实际协议2026-11-07) 支持单Schema只读SELECT、显式投影、类型化参数、布尔/比较/空值/集合/前缀条件、一个排序字段及LIMIT；通过有界lexer/parser和类型绑定进入上述共用执行路径。目录及补全使用调用者的当前定义发现权限，叠加instance.query和字段义务；响应不返回物理映射。文本/参数/游标限制、诊断与错误语义以该主要说明和contracts为准。能力响应的ontologySQL为true不表示任意SQL可用。
 
-分表、计算属性、跨源Link、跨来源事务、LEFT/EXISTS、关系/映射聚合及任意联邦条件尚未开放；当前有界INNER Link关联行、单模型聚合、个人模板与Enum字段按各自主说明执行。权限当前支持受控行条件、静态字段集合及可安全合并的角色规则，不能安全合并的组合明确拒绝；不代表完整ABAC或逐行掩码已实现。Action/Function实际执行边界见[执行服务](../execution/README.md)。前端已接入CRUD、单Schema查询、OntologySQL、可视化INNER Link、统计和个人模板；无法表达的请求明确拒绝，不将元数据可维护等同运行能力。outbox和幂等记录目前不自动清理；保留期限、事件投递、全量恢复和生产容量仍待后续实现及验证。
+分表、跨来源事务及任意联邦条件仍待实现。受支持的虚拟计算属性、单模型聚合、INNER／LEFT 关联与分组汇总、单跳存在性筛选及保存模板见 [DataSet](../../docs/数据查询/DataSet.md)。权限当前支持受控行条件、静态字段集合及可安全合并的角色规则，不能安全合并的组合明确拒绝；不代表完整ABAC或逐行掩码已实现。Action/Function实际执行边界见[执行服务](../execution/README.md)。前端已接入CRUD、单Schema查询、OntologySQL、可视化INNER Link、统计和个人模板；无法表达的请求明确拒绝，不将元数据可维护等同运行能力。outbox和幂等记录目前不自动清理；保留期限、事件投递、全量恢复和生产容量仍待后续实现及验证。
 
 ## Link 运行接口
 

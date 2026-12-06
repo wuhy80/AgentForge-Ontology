@@ -68,7 +68,7 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 		}
 		return scope, nil
 	}
-	links, err := h.sqlAuthorizedLinks(r, p, false)
+	links, err := h.sqlAuthorizedLinks(r, p)
 	if err != nil {
 		return nil, err
 	}

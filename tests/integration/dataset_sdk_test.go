@@ -47,6 +47,13 @@ func dataSetSDKCredentials(browser *publicSecurityHTTP) map[string]string {
 
 func startDataSetSDKHTTP(t *testing.T, admin *publicSecurityHTTP, client *http.Client, dataURL, schemaID, code, state, priority string) *dataSetSDKProcess {
 	t.Helper()
+	return startDataSetSDKScenario(t, admin, client, dataURL, "initial", map[string]any{
+		"schemaId": schemaID, "code": code, "state": state, "priority": priority,
+	})
+}
+
+func startDataSetSDKScenario(t *testing.T, user *publicSecurityHTTP, client *http.Client, dataURL, stage string, inputFields map[string]any) *dataSetSDKProcess {
+	t.Helper()
 	if os.Getenv("ONTOLOGY_TEST_DATASET_SDK") != "1" {
 		t.Run("DataSetSDK", func(t *testing.T) {
 			t.Skip("set ONTOLOGY_TEST_DATASET_SDK=1 and build packages/dataset to run the real Node SDK/public HTTP chain")
@@ -139,10 +146,10 @@ func startDataSetSDKHTTP(t *testing.T, admin *publicSecurityHTTP, client *http.C
 			<-process.done
 		}
 	})
-	process.stage("initial", map[string]any{
-		"dataURL": dataURL, "ca": ca.String(), "host": "security.test:30011", "origin": publicSecurityOrigin,
-		"auth": dataSetSDKCredentials(admin), "schemaId": schemaID, "code": code, "state": state, "priority": priority,
-	})
+	inputFields["dataURL"], inputFields["ca"] = dataURL, ca.String()
+	inputFields["host"], inputFields["origin"] = "security.test:30011", publicSecurityOrigin
+	inputFields["auth"] = dataSetSDKCredentials(user)
+	process.stage(stage, inputFields)
 	return process
 }
 

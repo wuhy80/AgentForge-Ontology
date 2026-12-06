@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ type rowQueryNode struct {
 	current                      c.CurrentDefinition
 	definitionDecision, decision c.Decision
 	table                        *mappedTable
+	federated                    bool
 }
 
 // mappedTable.managed describes forward DDL ownership, which also applies to
@@ -41,6 +44,7 @@ type rowQueryPlan struct {
 	nodes                                []rowQueryNode
 	edges                                []rowQueryEdge
 	driver                               string
+	federated                            bool
 	definitions, authorization, physical string
 }
 
@@ -192,11 +196,19 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 	primary := plan.nodes[0].table
 	plan.driver = primary.source.Driver
 	for _, node := range plan.nodes {
-		if node.table == nil || node.platformStorage() != plan.nodes[0].platformStorage() || node.table.source.ID != primary.source.ID || node.table.source.Database != primary.source.Database || node.table.source.Driver != primary.source.Driver {
-			return fail(problem(422, "cross_source_link_unsupported", "关联行查询仅支持同一数据源和数据库，不能混用平台表或跨数据源"))
+		if node.table == nil || node.platformStorage() != plan.nodes[0].platformStorage() {
+			return fail(problem(422, "cross_source_link_unsupported", "关联路径不能混用平台存储与外部映射"))
 		}
-		if node.table.source.ETag != primary.source.ETag {
+		if node.table.source.ID != primary.source.ID {
+			plan.federated = true
+		} else if node.table.source.ETag != primary.source.ETag || node.table.source.Database != primary.source.Database || node.table.source.Driver != primary.source.Driver {
 			return fail(problem(409, "source_changed", "关联数据源配置已改变，请重新查询"))
+		}
+	}
+	if plan.federated {
+		plan.driver = "mysql" // The platform evaluates the final query over authorized, bounded tuples.
+		for i := range plan.nodes {
+			plan.nodes[i].federated = true
 		}
 	}
 	definitions, authorization, physical := []any{}, []any{}, []string{}
@@ -244,8 +256,20 @@ func rowQuerySelect(driver string) string {
 func rowColumn(node rowQueryNode, column string) string {
 	return node.table.quoted(node.node.ID) + "." + node.table.quoted(column)
 }
+func rowIDColumn(node rowQueryNode) string {
+	if node.federated {
+		return quote(node.node.ID + "_id")
+	}
+	return rowColumn(node, node.table.keyColumn)
+}
 func rowKey(node rowQueryNode) (string, string) {
-	column := rowColumn(node, node.table.keyColumn)
+	column := rowIDColumn(node)
+	if node.federated {
+		if mappedKeyProperty(node.table).DataType == "uuid" {
+			return "BINARY " + column, "BINARY ?"
+		}
+		return column, "?"
+	}
 	if node.platformStorage() {
 		return column, "?"
 	}
@@ -270,8 +294,11 @@ func rowFieldColumn(node rowQueryNode, property c.Property, comparison bool) (st
 		column = property.Mapping.Column
 	}
 	result := rowColumn(node, column)
+	if node.federated {
+		result = quote(node.node.ID + "_" + columnName(property.ID))
+	}
 	if comparison && (property.DataType == "string" || property.DataType == "text" || property.DataType == "longtext" || property.DataType == "uuid") {
-		if node.table.source.Driver == "mysql" {
+		if node.federated || node.table.source.Driver == "mysql" {
 			result = "BINARY " + result
 		} else {
 			result = "CAST(" + result + " AS text) COLLATE \"C\""
@@ -281,6 +308,7 @@ func rowFieldColumn(node rowQueryNode, property c.Property, comparison bool) (st
 }
 
 type rowCompiledQuery struct {
+	needed             map[string]bool
 	SQL                string
 	Args               []any
 	Fields, ScanFields []c.Property
@@ -344,68 +372,10 @@ func rowKeysAfter(plan *rowQueryPlan, keyArgs []any) (string, []any) {
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
-func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret string) (rowCompiledQuery, error) {
-	compiled := rowCompiledQuery{Limit: q.Page.Limit}
-	allProperties, allowed := []c.Property{}, []string{}
-	properties := map[string]c.Property{}
-	owners := map[string]rowQueryNode{}
-	for _, node := range plan.nodes {
-		for _, property := range node.current.Definition.Schema.Properties {
-			id := node.node.ID + "." + property.ID
-			copy := property
-			copy.ID = id
-			copy.Name = node.node.Alias + "." + property.Name
-			if leftRowTarget(plan, node.node.ID) {
-				copy.Required, copy.Nullable = false, true
-			}
-			allProperties = append(allProperties, copy)
-			properties[id] = copy
-			owners[id] = node
-			if fieldAllowed(node.decision.ReadFields, property.ID) {
-				allowed = append(allowed, id)
-			}
-		}
+func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, conditions []string, args []any) (string, []string, []any, error) {
+	if plan.federated {
+		return "af_rows", conditions, args, nil
 	}
-	columnFor := func(property c.Property, comparison bool) (string, error) {
-		node, ok := owners[property.ID]
-		if !ok {
-			return "", problem(422, "unknown_field", "关联字段引用未知对象")
-		}
-		original := property
-		original.ID = strings.TrimPrefix(property.ID, node.node.ID+".")
-		return rowFieldColumn(node, original, comparison)
-	}
-	columns := []string{}
-	for _, node := range plan.nodes {
-		columns = append(columns, rowColumn(node, node.table.keyColumn))
-	}
-	seen := map[string]bool{}
-	for _, id := range q.Select {
-		property, ok := properties[id]
-		if !ok {
-			return compiled, problem(422, "unknown_field", "关联投影字段不存在")
-		}
-		if seen[id] {
-			return compiled, problem(422, "duplicate_field", "关联投影字段重复")
-		}
-		if !fieldAllowed(allowed, id) {
-			return compiled, problem(403, "forbidden_field", "无权读取关联属性")
-		}
-		column, err := columnFor(property, false)
-		if err != nil {
-			return compiled, err
-		}
-		seen[id] = true
-		compiled.Fields = append(compiled.Fields, property)
-		compiled.ScanFields = append(compiled.ScanFields, property)
-		columns = append(columns, column)
-	}
-	compiler := expressionCompiler{schema: &c.Schema{Properties: allProperties}, allowed: allowed, column: func(property c.Property) (string, error) { return columnFor(property, true) }, parameter: mappedParameter(plan.driver)}
-	user, userArgs, err := compiler.compile(q.Where, 0)
-	if err != nil {
-		return compiled, err
-	}
-	conditions, args := []string{"(" + user + ")"}, userArgs
 	type joinPredicate struct {
 		conditions []string
 		args       []any
@@ -432,7 +402,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		authCompiler := expressionCompiler{schema: node.current.Definition.Schema, allowed: []string{"*"}, column: func(property c.Property) (string, error) { return rowFieldColumn(node, property, true) }, parameter: mappedParameter(plan.driver)}
 		condition, authArgs, e := authCompiler.compile(node.decision.RowFilter, 0)
 		if e != nil {
-			return compiled, e
+			return "", nil, nil, e
 		}
 		*nodeConditions = append(*nodeConditions, "("+condition+")")
 		*nodeArgs = append(*nodeArgs, authArgs...)
@@ -490,7 +460,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 				continue
 			}
 			edgeIndex, targetIndex := "", ""
-			if binding.Mode == "managed" && (len(plan.edges) > 1 || q.Aggregate != nil) {
+			if binding.Mode == "managed" && (len(plan.edges) > 1 || aggregate) {
 				// Follow the bound endpoint through the tenant-prefixed indexes.
 				// A covering edge scan can otherwise be chosen for every root.
 				index := "edge_pair"
@@ -526,6 +496,81 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		}
 	}
 	args = append(joinArgs, args...)
+	return from, conditions, args, nil
+}
+
+func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret string) (rowCompiledQuery, error) {
+	compiled := rowCompiledQuery{Limit: q.Page.Limit}
+	if plan.federated {
+		compiled.needed = map[string]bool{}
+	}
+	allProperties, allowed := []c.Property{}, []string{}
+	properties := map[string]c.Property{}
+	owners := map[string]rowQueryNode{}
+	for _, node := range plan.nodes {
+		for _, property := range node.current.Definition.Schema.Properties {
+			id := node.node.ID + "." + property.ID
+			copy := property
+			copy.ID = id
+			copy.Name = node.node.Alias + "." + property.Name
+			if leftRowTarget(plan, node.node.ID) {
+				copy.Required, copy.Nullable = false, true
+			}
+			allProperties = append(allProperties, copy)
+			properties[id] = copy
+			owners[id] = node
+			if fieldAllowed(node.decision.ReadFields, property.ID) {
+				allowed = append(allowed, id)
+			}
+		}
+	}
+	columnFor := func(property c.Property, comparison bool) (string, error) {
+		node, ok := owners[property.ID]
+		if !ok {
+			return "", problem(422, "unknown_field", "关联字段引用未知对象")
+		}
+		original := property
+		if plan.federated {
+			compiled.needed[property.ID] = true
+		}
+		original.ID = strings.TrimPrefix(property.ID, node.node.ID+".")
+		return rowFieldColumn(node, original, comparison)
+	}
+	columns := []string{}
+	for _, node := range plan.nodes {
+		columns = append(columns, rowIDColumn(node))
+	}
+	seen := map[string]bool{}
+	for _, id := range q.Select {
+		property, ok := properties[id]
+		if !ok {
+			return compiled, problem(422, "unknown_field", "关联投影字段不存在")
+		}
+		if seen[id] {
+			return compiled, problem(422, "duplicate_field", "关联投影字段重复")
+		}
+		if !fieldAllowed(allowed, id) {
+			return compiled, problem(403, "forbidden_field", "无权读取关联属性")
+		}
+		column, err := columnFor(property, false)
+		if err != nil {
+			return compiled, err
+		}
+		seen[id] = true
+		compiled.Fields = append(compiled.Fields, property)
+		compiled.ScanFields = append(compiled.ScanFields, property)
+		columns = append(columns, column)
+	}
+	compiler := expressionCompiler{schema: &c.Schema{Properties: allProperties}, allowed: allowed, column: func(property c.Property) (string, error) { return columnFor(property, true) }, parameter: mappedParameter(plan.driver)}
+	user, userArgs, err := compiler.compile(q.Where, 0)
+	if err != nil {
+		return compiled, err
+	}
+	conditions, args := []string{"(" + user + ")"}, userArgs
+	from, conditions, args, err := rowQueryFrom(plan, p, q.Aggregate != nil, conditions, args)
+	if err != nil {
+		return compiled, err
+	}
 	if q.Aggregate != nil {
 		fields, err := rowCountFields(q, func(id string) (c.Property, error) {
 			property, ok := properties[id]
@@ -737,14 +782,26 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 }
 
 func (h *handler) rowQueryGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *rowQueryPlan) error {
-	primary := plan.nodes[0].table
 	if !plan.nodes[0].platformStorage() {
-		var etag string
-		if err := tx.QueryRowContext(ctx, "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, primary.source.ID).Scan(&etag); err != nil {
-			return err
+		sources := map[string]string{}
+		for _, edge := range plan.edges {
+			for _, tables := range [][]*mappedTable{edge.plan.sourceTables, edge.plan.targetTables} {
+				for _, table := range tables {
+					if prior, ok := sources[table.source.ID]; ok && prior != table.source.ETag {
+						return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
+					}
+					sources[table.source.ID] = table.source.ETag
+				}
+			}
 		}
-		if etag != primary.source.ETag {
-			return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
+		for _, id := range slices.Sorted(maps.Keys(sources)) {
+			var etag string
+			if err := tx.QueryRowContext(ctx, "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR SHARE", p.TenantID, id).Scan(&etag); err != nil {
+				return err
+			}
+			if etag != sources[id] {
+				return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
+			}
 		}
 	}
 	for _, currents := range [][]c.CurrentDefinition{func() []c.CurrentDefinition {
@@ -907,9 +964,12 @@ func (h *handler) executeRowQuery(ctx context.Context, p c.Principal, q c.QueryS
 		return c.QueryResult{}, err
 	}
 	defer plan.close()
-	compiled, err := compileRowQuery(plan, p, q, h.cfg.CursorSecret)
-	if err != nil {
-		return c.QueryResult{}, err
+	var compiled rowCompiledQuery
+	if !plan.federated {
+		compiled, err = compileRowQuery(plan, p, q, h.cfg.CursorSecret)
+		if err != nil {
+			return c.QueryResult{}, err
+		}
 	}
 	var result c.QueryResult
 	var last rowCursorValues
@@ -918,10 +978,15 @@ func (h *handler) executeRowQuery(ctx context.Context, p c.Principal, q c.QueryS
 			return err
 		}
 		var runner rowQueryRunner = tx
-		if !plan.nodes[0].platformStorage() {
+		var err error
+		if plan.federated {
+			compiled, err = compileCrossSourceRows(ctx, plan, p, q, h.cfg.CursorSecret)
+			if err != nil {
+				return err
+			}
+		} else if !plan.nodes[0].platformStorage() {
 			runner = plan.nodes[0].table.db
 		}
-		var err error
 		if q.Aggregate != nil {
 			result, err = readRowCounts(ctx, runner, compiled)
 		} else {

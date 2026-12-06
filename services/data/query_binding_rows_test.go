@@ -68,7 +68,7 @@ func TestRowQueryBindingIsLogicalDetachedAndSafe(t *testing.T) {
 }
 
 func TestRowQueryBindingValidatesMappedScopeWithoutOpeningSources(t *testing.T) {
-	for _, mode := range []string{"same source", "cross source", "secondary property"} {
+	for _, mode := range []string{"same source", "cross source", "third source", "secondary property"} {
 		t.Run(mode, func(t *testing.T) {
 			sourceID, otherSource := c.NewID(), c.NewID()
 			cfg := rowBindingConfig(t, func(id string, _ int, current *c.CurrentDefinition) {
@@ -88,11 +88,14 @@ func TestRowQueryBindingValidatesMappedScopeWithoutOpeningSources(t *testing.T) 
 					}
 				} else if definition.Link != nil {
 					definition.Link.StorageBinding = &c.LinkStorageBinding{Mode: "junction", DataSourceID: sourceID, Table: "private_edges", SourceColumn: "from_id", TargetColumn: "to_id", TenantColumn: "tenant"}
+					if mode == "third source" {
+						definition.Link.StorageBinding.DataSourceID = otherSource
+					}
 				}
 			}, nil)
 			w := callOntologySQL(t, NewHandler(cfg), "POST", "/data/query/bind", rowBindingQuery())
 			want := 422
-			if mode == "same source" {
+			if mode == "same source" || mode == "cross source" {
 				want = 200
 			}
 			if w.Code != want || strings.Contains(w.Body.String(), "private_") {

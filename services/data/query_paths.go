@@ -25,13 +25,13 @@ type sqlAuthorizedLink struct {
 // The graph stays on the server. Directory requests use the caller's identity,
 // and every returned edge independently requires current discovery/query grants.
 // Catalogs, publication gates and source state are rechecked at actual execution.
-func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal, includeCrossJunctions bool) ([]sqlAuthorizedLink, error) {
+func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAuthorizedLink, error) {
 	categories, err := h.sqlCategories(r, p)
 	if err != nil {
 		return nil, err
 	}
 	models := map[string]*c.QueryContextModel{}
-	enumDefinitions := map[string]c.CurrentDefinition{}
+	modelDefinitions := map[string]c.CurrentDefinition{}
 	model := func(id string) (*c.QueryContextModel, error) {
 		if cached, known := models[id]; known {
 			return cached, nil
@@ -76,7 +76,7 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal, includeCros
 			return nil, nil
 		}
 		models[id] = &out
-		enumDefinitions[id] = current
+		modelDefinitions[id] = current
 		return &out, nil
 	}
 	result, after, scanned := []sqlAuthorizedLink{}, "", 0
@@ -139,33 +139,17 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal, includeCros
 			if target == nil {
 				continue
 			}
-			// Row joins and path suggestions require a single source. Existence
-			// filters can also execute a bounded cross-source junction.
-			sc, e := h.current(r.Context(), p.TenantID, source.SchemaID)
-			if e != nil {
-				return nil, e
-			}
-			tc, e := h.current(r.Context(), p.TenantID, target.SchemaID)
-			if e != nil {
-				return nil, e
-			}
-			sb, tb, lb := sc.Definition.Schema.StorageBinding, tc.Definition.Schema.StorageBinding, d.Link.StorageBinding
-			if lb.Mode == "managed" {
-				if sb != nil || tb != nil {
-					continue
-				}
-			} else {
-				if sb == nil || tb == nil || (lb.DataSourceID != sb.DataSourceID && lb.DataSourceID != tb.DataSourceID) {
-					continue
-				}
-				if sb.DataSourceID != tb.DataSourceID && !(includeCrossJunctions && lb.Mode == "junction") {
-					continue
-				}
+			// Reuse the authorized model snapshots; execution checks physical
+			// key types, indexes and current definitions again.
+			from := modelDefinitions[source.SchemaID].Definition.Schema.StorageBinding
+			to := modelDefinitions[target.SchemaID].Definition.Schema.StorageBinding
+			if validateLinkSources(d.Link.StorageBinding, from, to) != nil {
+				continue
 			}
 			result = append(result, sqlAuthorizedLink{Current: current, Category: categories[d.CategoryID], Source: *source, Target: *target})
 		}
 		if !list.HasMore {
-			for _, current := range enumDefinitions {
+			for _, current := range modelDefinitions {
 				if err := h.recheckEnums(r.Context(), current); err != nil {
 					return nil, err
 				}
@@ -305,7 +289,7 @@ func (h *handler) queryPaths(r *http.Request, p c.Principal, req c.QueryPathsReq
 		out.Diagnostics = append(out.Diagnostics, sqlDiagnostic("source_unavailable", "目标模型不存在或当前不可查询", statement.SourceRange))
 		return out, nil
 	}
-	links, err := h.sqlAuthorizedLinks(r, p, false)
+	links, err := h.sqlAuthorizedLinks(r, p)
 	if err != nil {
 		var public *apiError
 		if errors.As(err, &public) && public.code == "directory_budget" {

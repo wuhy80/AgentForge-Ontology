@@ -80,13 +80,8 @@ func (h *handler) resolveRowBinding(ctx context.Context, p c.Principal, q c.Quer
 		if origin.node.SchemaID != from || target.node.SchemaID != to {
 			return nil, problem(422, "invalid_link_endpoint", "关联方向或关系端点与对象节点不一致")
 		}
-		sb, tb, lb := origin.current.Definition.Schema.StorageBinding, target.current.Definition.Schema.StorageBinding, link.StorageBinding
-		if lb.Mode == "managed" {
-			if sb != nil || tb != nil {
-				return nil, problem(422, "unsupported_link_mapping", "平台关联表仅支持平台默认存储对象")
-			}
-		} else if sb == nil || tb == nil || sb.DataSourceID != tb.DataSourceID || sb.DataSourceID != lb.DataSourceID {
-			return nil, problem(422, "cross_source_link_unsupported", "关联查询仅支持同一数据源中的主表和关系")
+		if err := validateLinkSources(link.StorageBinding, origin.current.Definition.Schema.StorageBinding, target.current.Definition.Schema.StorageBinding); err != nil {
+			return nil, err
 		}
 		plan.edges = append(plan.edges, rowQueryEdge{join: join, current: current, definitionDecision: discovery, decision: decision})
 	}

@@ -51,7 +51,11 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 	left, right, edges := "cross_left_"+suffix, "cross_right_"+suffix, "cross_edges_"+suffix
 	kinds := []string{leftKind, rightKind}
 	for i, table := range []string{left, right} {
-		f.createTable(i, table, "tenant VARCHAR(128) NOT NULL,id "+crossTestKeyColumn(kinds[i], f.sources[i].Driver)+" NOT NULL,label VARCHAR(30) NOT NULL,PRIMARY KEY(tenant,id)")
+		extra := ""
+		if i == 1 {
+			extra = ",amount DECIMAL(22,4),observed TIMESTAMP(6),flag BOOLEAN,parent_id " + crossTestKeyColumn(rightKind, f.sources[i].Driver)
+		}
+		f.createTable(i, table, "tenant VARCHAR(128) NOT NULL,id "+crossTestKeyColumn(kinds[i], f.sources[i].Driver)+" NOT NULL,label VARCHAR(30) NOT NULL"+extra+",PRIMARY KEY(tenant,id)")
 	}
 	edgeDriver := f.sources[edgeOwner].Driver
 	edgeTable := f.qualified(edgeOwner, edges)
@@ -64,11 +68,11 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 		firstID, secondID, missing = "abcdef12-0000-4000-8000-000000000002", "abcdef12-0000-4000-8000-000000000003", "abcdef12-0000-4000-8000-000000000099"
 	}
 	f.exec(0, "INSERT INTO "+f.qualified(0, left)+" VALUES (?,?,'root')", f.tenant, root)
-	f.exec(1, "INSERT INTO "+f.qualified(1, right)+" VALUES (?,?,'first'),(?,?,'second')", f.tenant, firstID, f.tenant, secondID)
+	f.exec(1, "INSERT INTO "+f.qualified(1, right)+" (tenant,id,label,amount,observed,flag,parent_id) VALUES (?,?,'first',9007199254740993.0010,'2026-11-15 12:00:00.123456',TRUE,NULL),(?,?,'second',0.0002,NULL,FALSE,?)", f.tenant, firstID, f.tenant, secondID, firstID)
 	if rightKind == "uuid" && f.sources[1].Driver == "mysql" {
 		// Default case-insensitive collation must not turn this dangling edge
 		// into a match for a different byte representation of the identity.
-		f.exec(1, "INSERT INTO "+f.qualified(1, right)+" VALUES (?,?,'other case')", f.tenant, strings.ToUpper(missing))
+		f.exec(1, "INSERT INTO "+f.qualified(1, right)+" (tenant,id,label) VALUES (?,?,'other case')", f.tenant, strings.ToUpper(missing))
 	}
 	f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES (?,?,?),(?,?,?),(?,?,?)", f.tenant, root, firstID, f.tenant, root, secondID, f.tenant, root, missing)
 	models := make([]c.Definition, 2)
@@ -79,6 +83,12 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 				DataSourceID: f.sources[i].ID, Namespace: namespace, Table: table, IDColumn: "id", TenantColumn: "tenant"},
 				Properties: []c.Property{{ID: c.NewID(), Name: "名称", DataType: "string", Required: true,
 					Mapping: &c.PropertyMapping{DataSourceID: f.sources[i].ID, Column: "label"}}}}}
+		if i == 1 {
+			models[i].Schema.Properties = append(models[i].Schema.Properties,
+				c.Property{ID: c.NewID(), Name: "金额", DataType: "decimal", Precision: 22, Scale: 4, Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: f.sources[i].ID, Column: "amount"}},
+				c.Property{ID: c.NewID(), Name: "时间", DataType: "timestamp", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: f.sources[i].ID, Column: "observed"}},
+				c.Property{ID: c.NewID(), Name: "标志", DataType: "boolean", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: f.sources[i].ID, Column: "flag"}})
+		}
 		if kinds[i] == "uuid" && f.sources[i].Driver == "mysql" {
 			models[i].Schema.Properties = append(models[i].Schema.Properties, c.Property{ID: c.NewID(), Name: "标识", DataType: "uuid", Required: true,
 				Mapping: &c.PropertyMapping{DataSourceID: f.sources[i].ID, Column: "id"}})
@@ -161,6 +171,7 @@ func testCrossSourceNavigation(t *testing.T, f *mappedIntegrationFixture, edgeOw
 		f.exec(1, "DELETE FROM "+f.qualified(1, right)+" WHERE tenant=? AND id=?", f.tenant, strings.ToUpper(missing))
 	}
 	f.query(q, 422)
+	verifyCrossSourceRows(t, f, models, link, edgeOwner, edgeTable, root, firstID, secondID)
 	q.Page.Cursor = ""
 	if edgeDriver == "mysql" && rightKind == "uuid" {
 		f.exec(edgeOwner, "INSERT INTO "+edgeTable+" VALUES (?,?,?)", f.tenant, root, strings.ToUpper(missing))

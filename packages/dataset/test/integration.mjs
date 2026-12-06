@@ -209,6 +209,21 @@ async function reader(message) {
   await assert.rejects(() => DataSet.from(readerTransport, { schemaId: fixture.schemaId }).select(fixture.priority).limit(1).bind(), error => error instanceof DataSetError && error.status === 403);
 }
 
+async function crossSourceRows(message) {
+  fixture = message;
+  readerTransport = transport(message.auth);
+  checkpoint = 'rows-bind';
+  readerBound = await DataSet.fromSpec(readerTransport, message.query).bind();
+  checkpoint = 'rows-pages';
+  await comparePages(readerBound, readerTransport, false, 3);
+  readerPage = await readerBound.execute();
+  const grouped = await readerBound.aggregate({
+    groupBy: [message.query.select[1]],
+    measures: [{ id: 'mCount', op: 'count' }],
+  }).bind();
+  await comparePages(grouped, readerTransport, true, 2);
+}
+
 async function revoked() {
   checkpoint = 'revoked-page';
   const before = counts.query;
@@ -227,6 +242,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     if (stage === 'stop') break;
     if (stage === 'initial') await initial(message);
     else if (stage === 'rows') await rows(message);
+    else if (stage === 'cross-source-rows') await crossSourceRows(message);
     else if (stage === 'renamed') await renamed();
     else if (stage === 'reader') await reader(message);
     else if (stage === 'revoked') await revoked();

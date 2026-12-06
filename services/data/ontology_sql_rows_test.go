@@ -115,8 +115,13 @@ func TestOntologySQLCrossSourceExistenceBinding(t *testing.T) {
 		t.Fatalf("cross-source template: %d %s", w.Code, w.Body)
 	}
 	paths := callQueryPaths(t, app, `SELECT "设备编码" FROM "设备";`, rowSQLWorkID, nil)
-	if len(paths.Candidates) != 0 {
-		t.Fatalf("cross-source filter leaked into row join suggestions: %+v", paths.Candidates)
+	if len(paths.Candidates) != 1 {
+		t.Fatalf("cross-source row path missing: %+v", paths.Candidates)
+	}
+	joined := assertPathBinds(t, app, paths.Candidates[0], nil, true)
+	rows := decodeQueryBinding(t, callOntologySQL(t, app, "POST", "/data/query/bind", *joined.Query))
+	if len(rows.Query.Rows.Joins) != 1 || rows.Query.Rows.Joins[0].LinkID != rowSQLLinkA {
+		t.Fatal("wrong cross-source JOIN LINK binding")
 	}
 }
 
