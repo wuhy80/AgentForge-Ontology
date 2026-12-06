@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
 type publicationRow struct {
@@ -126,7 +127,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 	tenant := p.TenantID
 	var pub publicationRow
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_meta_tenant_guards (tenant_id) VALUES (?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenant); err != nil {
+		if err := tenantguard.Lock(ctx, tx, tenant); err != nil {
 			return err
 		}
 		var active string

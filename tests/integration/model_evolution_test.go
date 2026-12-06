@@ -274,6 +274,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("GET", definitionURL(draft.Definition.ID), nil, nil, 200, &current)
 		return current
 	}
+	t.Run("ConcurrentPolicyLifecycle", func(t *testing.T) {
+		client := *admin
+		client.t = t
+		verifyConcurrentPolicyLifecycle(t, ctx, &client, de.DB(), metaServer.URL, dataServer.URL, tenant, publish)
+	})
 	t.Run("StorageRecovery", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

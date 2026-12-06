@@ -222,11 +222,20 @@ func (s *Store) sessionForRequest(r *http.Request) (contracts.Session, error) {
 // mutation rechecks the session and administrator inside the tenant write lock
 // so a concurrent disable or role change cannot slip between check and commit.
 func (s *Store) mutation(r *http.Request, administrator bool, fn func(*sql.Tx, contracts.User) error) error {
+	return s.mutationAfter(r, administrator, nil, fn)
+}
+
+func (s *Store) mutationAfter(r *http.Request, administrator bool, beforeTenantLock func(context.Context, *sql.Tx, string) error, fn func(*sql.Tx, contracts.User) error) error {
 	session, err := s.sessionForRequest(r)
 	if err != nil {
 		return err
 	}
 	return s.transaction(r.Context(), func(tx *sql.Tx) error {
+		if beforeTenantLock != nil {
+			if err := beforeTenantLock(r.Context(), tx, session.User.TenantID); err != nil {
+				return err
+			}
+		}
 		if err := lockTenant(r.Context(), tx, session.User.TenantID); err != nil {
 			return err
 		}

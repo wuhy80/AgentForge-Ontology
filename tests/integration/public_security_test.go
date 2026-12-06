@@ -49,7 +49,7 @@ func (h *publicSecurityHTTP) request(method, endpoint string, body any, headers 
 	return h.rawRequest(method, endpoint, reader, headers, want, out)
 }
 
-func (h *publicSecurityHTTP) rawRequest(method, endpoint string, reader io.Reader, headers map[string]string, want int, out any) http.Header {
+func (h *publicSecurityHTTP) newRequest(method, endpoint string, reader io.Reader, headers map[string]string) *http.Request {
 	h.t.Helper()
 	r, err := http.NewRequest(method, endpoint, reader)
 	if err != nil {
@@ -65,6 +65,12 @@ func (h *publicSecurityHTTP) rawRequest(method, endpoint string, reader io.Reade
 	for key, value := range headers {
 		r.Header.Set(key, value)
 	}
+	return r
+}
+
+func (h *publicSecurityHTTP) rawRequest(method, endpoint string, reader io.Reader, headers map[string]string, want int, out any) http.Header {
+	h.t.Helper()
+	r := h.newRequest(method, endpoint, reader, headers)
 	response, err := h.client.Do(r)
 	if err != nil {
 		h.t.Fatal("public security transport failed")

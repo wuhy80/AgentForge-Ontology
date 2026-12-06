@@ -13,6 +13,7 @@ import (
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
 func policyRecord(ctx context.Context, tx *sql.Tx, tenant string) (contracts.PolicyRecord, error) {
@@ -104,7 +105,7 @@ func (s *Store) savePolicy(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	var result contracts.PolicyRecord
-	err := s.mutation(r, true, func(tx *sql.Tx, actor contracts.User) error {
+	err := s.policyMutation(r, func(tx *sql.Tx, actor contracts.User) error {
 		old, err := policyRecord(r.Context(), tx, actor.TenantID)
 		if err != nil {
 			return err
@@ -176,7 +177,7 @@ func (s *Store) discardPolicyDraft(w http.ResponseWriter, r *http.Request) error
 
 func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 	var result contracts.PolicyRecord
-	err := s.mutation(r, true, func(tx *sql.Tx, actor contracts.User) error {
+	err := s.policyMutation(r, func(tx *sql.Tx, actor contracts.User) error {
 		old, err := policyRecord(r.Context(), tx, actor.TenantID)
 		if err != nil {
 			return err
@@ -213,6 +214,13 @@ func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("ETag", `"`+result.ETag+`"`)
 	writeJSON(w, 200, result)
 	return nil
+}
+
+// A lifecycle request can be draining Data writes that still need a session
+// or permission check. Wait for its definition guard before locking identity
+// or opening the read snapshot used to validate the policy's resources.
+func (s *Store) policyMutation(r *http.Request, fn func(*sql.Tx, contracts.User) error) error {
+	return s.mutationAfter(r, true, tenantguard.Lock, fn)
 }
 
 func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
