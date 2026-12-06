@@ -67,6 +67,7 @@ func verifyMappedLinkLifecycle(t *testing.T, de *storage.Engine, admin, outsider
 		}
 		admin.request("GET", path+"/delete-preview", nil, match, 409, nil)
 		exec(fixture.add, tenant)
+		checkStoragePreview(t, admin, path, link, "active", "ready")
 		admin.request("POST", dataURL+"/data/query", query, nil, 200, nil)
 		var blocked c.Error
 		admin.request("GET", path+"/disable-preview", nil, match, 409, &blocked)
@@ -76,6 +77,8 @@ func verifyMappedLinkLifecycle(t *testing.T, de *storage.Engine, admin, outsider
 		exec(fixture.remove, tenant)
 		admin.request("GET", path+"/disable-preview", nil, match, 200, nil)
 		admin.request("POST", path+"/disable", nil, match, 200, nil)
+		checkStoragePreview(t, admin, path, link, "disabled", "lifecycle_paused")
+		admin.request("POST", path+"/storage-recovery?status=disabled", nil, match, 200, nil)
 		admin.request("POST", dataURL+"/data/query", query, nil, 409, nil)
 		admin.request("GET", path+"/restore-preview", nil, match, 200, nil)
 		admin.request("POST", path+"/restore", nil, match, 200, nil)
@@ -106,6 +109,7 @@ func verifyMappedLinkLifecycle(t *testing.T, de *storage.Engine, admin, outsider
 		Select: []string{endpoint.Definition.Schema.Properties[0].ID}, Page: c.Page{Limit: 10},
 	}
 	var blocked c.Error
+	checkStoragePreview(t, admin, path, endpoint, "active", "ready")
 	admin.request("GET", path+"/disable-preview", nil, match, 409, &blocked)
 	if blocked.Code != "definition_data_in_use" {
 		t.Fatalf("mapped Schema disable preview returned %q for existing data", blocked.Code)
@@ -162,6 +166,7 @@ func verifyMappedLinkLifecycle(t *testing.T, de *storage.Engine, admin, outsider
 	match = map[string]string{"If-Match": `"` + forward.ETag + `"`}
 	query.From.SchemaID = forward.Definition.ID
 	query.Select = []string{forward.Definition.Schema.Properties[0].ID}
+	checkStoragePreview(t, admin, path, forward, "active", "ready")
 	admin.request("GET", path+"/disable-preview", nil, match, 200, nil)
 	admin.request("POST", path+"/disable", nil, match, 200, nil)
 	admin.request("POST", dataURL+"/data/query", query, nil, 409, nil)

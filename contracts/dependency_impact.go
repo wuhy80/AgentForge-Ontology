@@ -30,8 +30,9 @@ type DefinitionDependencyImpact struct {
 
 // CallableLifecyclePreview describes a validated target status at read time.
 type CallableLifecyclePreview struct {
-	DefinitionID string `json:"definitionId"`
-	TargetStatus string `json:"targetStatus"`
+	DefinitionID  string `json:"definitionId"`
+	TargetStatus  string `json:"targetStatus"`
+	StorageStatus string `json:"storageStatus,omitempty"`
 }
 
 // StorageDefinitionImpact reports committed facts in a managed definition snapshot.

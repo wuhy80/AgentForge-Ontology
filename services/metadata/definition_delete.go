@@ -138,7 +138,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 				}
 			}
 			if storedDefinition {
-				if err := h.checkManagedStorage(ctx, row.d, "managed-storage-delete-check", c.ManagedLinkLifecycle{Digest: digest, Preview: preview}); err != nil {
+				if _, err := h.checkManagedStorage(ctx, row.d, "managed-storage-delete-check", c.ManagedLinkLifecycle{Digest: digest, Preview: preview}); err != nil {
 					return err
 				}
 			}

@@ -45,9 +45,23 @@ func supportsStorageLifecycle(d c.Definition) bool {
 	return false
 }
 
-func (h *handler) callableLifecycle(restore, preview bool) endpoint {
+func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, p c.Principal) error {
 		ctx := r.Context()
+		recoverStorage := operation == "storage-recovery"
+		next := disabledDefinition
+		if operation == "restore" {
+			next = "active"
+		}
+		if recoverStorage {
+			status := r.URL.Query()["status"]
+			if len(status) != 1 || (status[0] != "active" && status[0] != disabledDefinition) {
+				return problem(422, "invalid_lifecycle_state", "请选择要核对的当前定义状态")
+			}
+			next = status[0]
+		}
+		restore := next == "active"
+		var storageStatus string
 		var result c.CurrentDefinition
 		check := func(tx *sql.Tx) error {
 			statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
@@ -81,6 +95,9 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 			if err = matchHeader(r, row.currentDigest); err != nil {
 				return err
 			}
+			if recoverStorage && row.status != next {
+				return problem(409, "lifecycle_state_changed", "定义状态已改变，请重新读取后核对")
+			}
 			d, err := parseDefinition(row.current)
 			if err != nil {
 				return err
@@ -90,6 +107,9 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 				callable = d.Function
 			}
 			storedDefinition := supportsStorageLifecycle(d) || supportsMappedSchemaLifecycle(d)
+			if recoverStorage && !storedDefinition {
+				return problem(422, "unsupported_lifecycle", "只有已绑定存储的单表模型和关系可以核对存储状态")
+			}
 			writeLifecycle := supportsCallableWriteLifecycle(callable)
 			if !storedDefinition && !writeLifecycle && !definitionOnlyLink(d) && d.Kind != c.KindEnum && (callable == nil || callable.SideEffects != "" && callable.SideEffects != "none" || len(callable.DataWrite) != 0) {
 				return problem(422, "unsupported_lifecycle", "当前支持 Enum、托管和映射单表 Schema、仅定义或已绑定的关系及受支持的 Action 和 Function")
@@ -101,11 +121,7 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 			if err != nil {
 				return err
 			}
-			next := disabledDefinition
-			if restore {
-				next = "active"
-			}
-			if row.status != next {
+			if row.status != next || recoverStorage {
 				if row.status != "active" && row.status != disabledDefinition {
 					return problem(409, "invalid_lifecycle_state", "定义当前状态不可转换")
 				}
@@ -146,7 +162,12 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 				}
 			}
 			if storedDefinition {
-				if err := h.checkManagedLinkLifecycle(ctx, tx, d, row.currentDigest, restore, preview); err != nil {
+				route := "managed-storage-lifecycle"
+				if recoverStorage {
+					route = "managed-storage-recovery"
+				}
+				storageStatus, err = h.checkManagedStorageLifecycle(ctx, tx, d, row.currentDigest, route, restore, preview)
+				if err != nil {
 					return err
 				}
 			}
@@ -196,7 +217,11 @@ func (h *handler) callableLifecycle(restore, preview bool) endpoint {
 		}
 		w.Header().Set("ETag", etagHeader(result.ETag))
 		if preview {
-			writeJSON(w, http.StatusOK, c.CallableLifecyclePreview{DefinitionID: result.Definition.ID, TargetStatus: result.Status})
+			reply := c.CallableLifecyclePreview{DefinitionID: result.Definition.ID, TargetStatus: result.Status}
+			if recoverStorage {
+				reply.StorageStatus = storageStatus
+			}
+			writeJSON(w, http.StatusOK, reply)
 		} else {
 			writeJSON(w, http.StatusOK, result)
 		}
@@ -219,29 +244,30 @@ func (h *handler) checkLifecyclePolicy(ctx context.Context, tx *sql.Tx, d c.Defi
 	return nil
 }
 
-func (h *handler) checkManagedLinkLifecycle(ctx context.Context, tx *sql.Tx, d c.Definition, digest string, restore, preview bool) error {
+func (h *handler) checkManagedStorageLifecycle(ctx context.Context, tx *sql.Tx, d c.Definition, digest, route string, restore, preview bool) (string, error) {
 	if !restore {
 		if err := checkDefinitionReferences(ctx, tx, d.TenantID, d.ID); err != nil {
-			return err
+			return "", err
 		}
 		if err := h.checkLifecyclePolicy(ctx, tx, d, false); err != nil {
-			return err
+			return "", err
 		}
 	}
-	if err := h.checkManagedStorage(ctx, d, "managed-storage-lifecycle", c.ManagedLinkLifecycle{Digest: digest, Restore: restore, Preview: preview}); err != nil {
-		return err
+	status, err := h.checkManagedStorage(ctx, d, route, c.ManagedLinkLifecycle{Digest: digest, Restore: restore, Preview: preview})
+	if err != nil {
+		return "", err
 	}
 	if !restore && !preview {
 		// Take the policy lock after draining Data to avoid waiting on a
 		// transaction that still needs a live authorization check.
-		return h.checkLifecyclePolicy(ctx, tx, d, true)
+		return status, h.checkLifecyclePolicy(ctx, tx, d, true)
 	}
-	return nil
+	return status, nil
 }
 
-func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route string, command c.ManagedLinkLifecycle) error {
+func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route string, command c.ManagedLinkLifecycle) (string, error) {
 	if h.cfg.DataURL == "" || len(h.cfg.ServiceToken) < 32 {
-		return problem(503, "link_lifecycle_unavailable", "无法复核定义存储")
+		return "", problem(503, "link_lifecycle_unavailable", "无法复核定义存储")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -249,7 +275,7 @@ func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost,
 		strings.TrimRight(h.cfg.DataURL, "/")+"/internal/definitions/"+url.PathEscape(d.ID)+"/"+route, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+h.cfg.ServiceToken)
@@ -258,34 +284,42 @@ func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
 	if err != nil {
-		return problem(503, "link_lifecycle_unavailable", "定义存储未确认，请重试原操作核对状态")
+		return "", problem(503, "link_lifecycle_unavailable", "定义存储未确认，请重试原操作核对状态")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 204 {
 		failure := lifecycleImpactFailure(response)
 		if failure != nil {
-			return failure
+			return "", failure
 		}
 		var conflict c.Error
 		if response.StatusCode == 409 && json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&conflict) == nil {
 			switch conflict.Code {
 			case "definition_data_in_use":
-				return problem(409, conflict.Code, "定义仍有业务数据")
+				return "", problem(409, conflict.Code, "定义仍有业务数据")
 			case "definition_retained_records":
-				return problem(409, conflict.Code, "定义仍有保留的业务记录")
+				return "", problem(409, conflict.Code, "定义仍有保留的业务记录")
 			case "definition_saved_query_in_use":
-				return problem(409, conflict.Code, "仍有保存查询引用此定义")
+				return "", problem(409, conflict.Code, "仍有保存查询引用此定义")
 			case "definition_csv_import_in_use":
-				return problem(409, conflict.Code, "模型仍有未处理的 CSV 导入任务")
+				return "", problem(409, conflict.Code, "模型仍有未处理的 CSV 导入任务")
 			case "definition_stage_compute_in_use":
-				return problem(409, conflict.Code, "模型仍有未结束的记录阶段计算")
+				return "", problem(409, conflict.Code, "模型仍有未结束的记录阶段计算")
 			case "mapping_unavailable":
-				return problem(409, conflict.Code, "定义存储未就绪或已改变")
+				return "", problem(409, conflict.Code, "定义存储未就绪或已改变")
 			}
 		}
-		return problem(503, "link_lifecycle_unavailable", "无法复核定义存储")
+		return "", problem(503, "link_lifecycle_unavailable", "无法复核定义存储")
 	}
-	return nil
+	if route != "managed-storage-recovery" {
+		return "", nil
+	}
+	status := response.Header.Values("X-Ontology-Storage-Status")
+	if len(status) != 1 || (status[0] != "ready" && status[0] != "lifecycle_paused") ||
+		(!command.Preview && (status[0] == "ready") != command.Restore) {
+		return "", problem(503, "storage_status_unavailable", "Data 未确认存储状态，请重新核对")
+	}
+	return status[0], nil
 }
 
 func checkDefinitionReferences(ctx context.Context, tx *sql.Tx, tenant, id string) error {

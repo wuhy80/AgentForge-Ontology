@@ -1,3 +1,4 @@
+import { StorageRecoveryButton } from './StorageRecoveryButton'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertCircle, ArrowLeft, ArrowRight, Check, FileCode2, LoaderCircle, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
@@ -83,6 +84,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [groupsLoading, setGroupsLoading] = useState(false)
   const [groupError, setGroupError] = useState('')
   const [busy, setBusy] = useState<'save' | 'preview' | 'publish' | 'reload' | 'lifecycle' | 'delete' | ''>('')
+  const [storageRecoveryAvailable, setStorageRecoveryAvailable] = useState(false)
   const [lifecyclePreviewAvailable, setLifecyclePreviewAvailable] = useState(false)
   const [lifecycleAvailable, setLifecycleAvailable] = useState(false)
   const [recordReadAvailable, setRecordReadAvailable] = useState(false)
@@ -176,6 +178,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     setDisabledWriteCallableDeleteAvailable(false)
     setLifecycleAvailable(false)
     setLifecyclePreviewAvailable(false)
+    setStorageRecoveryAvailable(false)
     setRecordReadAvailable(false)
     setBoundReadAvailable(false)
     if (!active || typeof api.metadataCapabilities !== 'function') return
@@ -193,6 +196,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       setLifecycleAvailable(definition.kind === 'enum' ? capabilities.enumLifecycle === true
         : managedSchema ? capabilities.managedSchemaLifecycle === true : mappedSchema ? capabilities.mappedSchemaLifecycle === true : writeCallable ? capabilities.writeCallableLifecycle === true : capabilities.callableLifecycle === 'pure-only')
       setLifecyclePreviewAvailable(capabilities.callableLifecyclePreview === true)
+      setStorageRecoveryAvailable(capabilities.storageRecovery === true)
       setRecordReadAvailable(capabilities.actionRecordRead === true)
       setBoundReadAvailable(capabilities.boundActionRecordRead === true)
     }).catch((cause: unknown) => { if (!controller.signal.aborted && definition.schema) setCapabilityError(cause instanceof Error ? cause.message : '迁移能力读取失败。') })
@@ -405,6 +409,8 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         {discardDraftAvailable && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
           disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
         {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>删除{deleteKind ?? '草稿'}</button>}
+        {storageRecoveryAvailable && (managedSchema || mappedSchema) && (record?.status === 'active' || record?.status === 'disabled') &&
+          <StorageRecoveryButton key={JSON.stringify([record.definition.id, record.status, record.etag])} api={api} id={record.definition.id} etag={record.etag} status={record.status} disabled={!!busy || dirty || uncertain || conflict || confirmLifecycle} />}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void checkLifecycle()}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
       {canDeleteDefinition && deleteETag === record?.etag && <div className="notice notice-error" role="status">

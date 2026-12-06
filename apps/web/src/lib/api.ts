@@ -344,6 +344,12 @@ export class ApiClient {
   setCallableLifecycle(id: string, action: 'disable' | 'restore', etag: string): Promise<DefinitionRecord> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/${action}`, { method: 'POST', etag })
   }
+  checkStorageState(id: string, status: 'active' | 'disabled', etag: string, signal: AbortSignal): Promise<{ definitionId: string; targetStatus: string; storageStatus: 'ready' | 'lifecycle_paused' }> {
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/storage-recovery?status=${status}`, { etag, signal })
+  }
+  recoverStorageState(id: string, status: 'active' | 'disabled', etag: string, signal: AbortSignal): Promise<DefinitionRecord> {
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/storage-recovery?status=${status}`, { method: 'POST', etag, signal })
+  }
   getPublication(id: string, signal?: AbortSignal): Promise<Publication> {
     return this.request(`/api/metadata/publications/${encodeURIComponent(id)}`, { signal })
   }

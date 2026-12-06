@@ -274,6 +274,37 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("GET", definitionURL(draft.Definition.ID), nil, nil, 200, &current)
 		return current
 	}
+	t.Run("StorageRecovery", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		model := publish(c.Definition{Kind: c.KindSchema, Name: "存储状态核对模型", Schema: &c.Schema{
+			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "名称", DataType: "string"}},
+		}})
+		query := c.QuerySpec{From: c.Source{SchemaID: model.Definition.ID}, Select: []string{model.Definition.Schema.Properties[0].ID}, Page: c.Page{Limit: 1}}
+		client.request("POST", metaServer.URL+"/metadata/admin/users", c.UserInput{
+			Username: "gate-reader", Password: password, DisplayName: "无模型管理授权", Enabled: true,
+		}, nil, 201, nil)
+		restricted := login(tenant, "gate-reader")
+		restricted.t = t
+		path := definitionURL(model.Definition.ID) + "/storage-recovery?status=active"
+		for _, method := range []string{"GET", "POST"} {
+			restricted.request(method, path, nil, map[string]string{"If-Match": `"` + model.ETag + `"`}, 403, nil)
+		}
+		verifyStorageRecovery(t, ctx, me.DB(), &client, &foreignClient, definitionURL(model.Definition.ID), tenant, model, func(status int) {
+			client.request("POST", dataServer.URL+"/data/query", query, nil, status, nil)
+		})
+		var row c.Instance
+		client.request("POST", dataServer.URL+"/data/schemas/"+model.Definition.ID+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(),
+			Values: map[string]json.RawMessage{query.Select[0]: json.RawMessage(`"node"`)}}, nil, 201, &row)
+		link := publish(c.Definition{Kind: c.KindLink, Name: "存储核对关系", Link: &c.Link{
+			SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, ForwardName: "关联", ReverseName: "被关联",
+			Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+		}})
+		query.Via = &c.LinkTraversal{LinkID: link.Definition.ID, Direction: "out", InstanceID: row.ID}
+		verifyStorageRecovery(t, ctx, me.DB(), &client, &foreignClient, definitionURL(link.Definition.ID), tenant, link, func(status int) {
+			client.request("POST", dataServer.URL+"/data/query", query, nil, status, nil)
+		})
+	})
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})

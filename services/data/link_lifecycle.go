@@ -34,6 +34,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := r.Context()
+	var storageStatus string
 	check := func(tx *sql.Tx) error {
 		statement := "SELECT definition,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
 		if !command.Preview {
@@ -167,6 +168,10 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 		if !deletionCheck && !command.Preview && status != next {
 			_, err = tx.ExecContext(ctx, "UPDATE af_data_gates SET status=? WHERE tenant_id=? AND definition_id=?", next, tenant, id)
 		}
+		storageStatus = status
+		if !command.Preview && !deletionCheck {
+			storageStatus = next
+		}
 		return err
 	}
 	if command.Preview {
@@ -187,6 +192,9 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if r.Pattern == "POST /internal/definitions/{id}/managed-storage-recovery" {
+		w.Header().Set("X-Ontology-Storage-Status", storageStatus)
 	}
 	w.WriteHeader(204)
 }

@@ -473,6 +473,7 @@ export interface MetadataCapabilities {
   disabledMappedLinkDelete?: boolean
   managedSchemaLifecycle?: boolean
   mappedSchemaLifecycle?: boolean
+  storageRecovery?: boolean
   disabledMappedSchemaDelete?: boolean
   actionRecordRead?: boolean
   boundActionRecordRead?: boolean

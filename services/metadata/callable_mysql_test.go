@@ -44,8 +44,22 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	var legacySavedQueryImpact atomic.Bool
 	var savedQueryReply atomic.Value
 	savedQueryReply.Store("")
+	var recoveryStatus atomic.Value
+	recoveryStatus.Store([]string(nil))
 	var savedQueryReference, impactOverBudget, loseStorageResponse, storagePaused, storageUnavailable atomic.Bool
 	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/managed-storage-recovery") {
+			status := recoveryStatus.Load().([]string)
+			if status == nil {
+				w.WriteHeader(404)
+				return
+			}
+			for _, value := range status {
+				w.Header().Add("X-Ontology-Storage-Status", value)
+			}
+			w.WriteHeader(204)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/execution-impact") {
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("p", 32) || r.Header.Get("X-Tenant-ID") != tenant {
 				w.WriteHeader(401)
@@ -308,6 +322,21 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	schemaPath := "/metadata/definitions/" + lifecycleSchema.Definition.ID
 	request("GET", schemaPath+"/disable-preview", lifecycleSchema.ETag, nil, 200, nil)
 	var schemaState c.CurrentDefinition
+	recoveryPath := schemaPath + "/storage-recovery?status=active"
+	for _, headers := range [][]string{nil, {}, {"unknown"}, {"ready", "lifecycle_paused"}} {
+		recoveryStatus.Store(headers)
+		for _, method := range []string{"GET", "POST"} {
+			request(method, recoveryPath, lifecycleSchema.ETag, nil, 503, nil)
+		}
+	}
+	recoveryStatus.Store([]string{"lifecycle_paused"})
+	request("GET", recoveryPath, lifecycleSchema.ETag, nil, 200, nil)
+	request("POST", recoveryPath, lifecycleSchema.ETag, nil, 503, nil)
+	recoveryStatus.Store([]string{"ready"})
+	request("POST", recoveryPath, lifecycleSchema.ETag, nil, 200, &schemaState)
+	if schemaState.Status != "active" || schemaState.ETag != lifecycleSchema.ETag {
+		t.Fatal("storage recovery changed the current definition")
+	}
 	storageUnavailable.Store(true)
 	var mappingFailure c.Error
 	request("GET", schemaPath+"/disable-preview", lifecycleSchema.ETag, nil, 409, &mappingFailure)

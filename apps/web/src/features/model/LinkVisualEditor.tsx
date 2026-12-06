@@ -1,3 +1,4 @@
+import { StorageRecoveryButton } from './StorageRecoveryButton'
 import { DefinitionDependencies } from './DefinitionDependencies'
 import { DiscardDraftButton } from './DiscardDraftButton'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
@@ -230,6 +231,8 @@ export function LinkVisualEditor(props: ModelEditorProps) {
         {capabilities?.discardPublishedDraft && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
           disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
         {canDeleteDefinition && deleteETag !== record?.etag && <button type="button" className="button subtle" disabled={!!busy || dirty || uncertain} onClick={() => void deleteDefinition(false)}>{canDeleteDisabled ? '删除关系' : '删除草稿'}</button>}
+        {capabilities?.storageRecovery && (mapped || storageMode === 'managed') && (record?.status === 'active' || record?.status === 'disabled') &&
+          <StorageRecoveryButton key={JSON.stringify([record.definition.id, record.status, record.etag])} api={api} id={record.definition.id} etag={record.etag} status={record.status} disabled={!!busy || dirty || uncertain || conflict || confirmLifecycle} />}
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={dirty || !!busy || uncertain} onClick={() => void changeLifecycle(false)}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
       {canDeleteDefinition && deleteETag === record?.etag && <div className="notice notice-error" role="status">

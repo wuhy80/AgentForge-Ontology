@@ -14,6 +14,8 @@
 
 内部 `POST /internal/metadata/saved-query-enums` 使用服务凭据、`X-Tenant-ID` 和 `{"enumIds":[...]}`。提供的枚举全部生效且可加锁读取时返回 204。Data 在保存查询的写事务内调用，详见[Enum 停用与恢复](../../docs/发布与迁移.md#enum-停用与恢复)。
 
+能力 `storageRecovery` 允许拥有定义读取和发布权限的用户[核对与修复存储状态](../../docs/发布与迁移.md#核对与修复存储状态)。模型和关系编辑页可在停用或恢复中断后对齐当前定义与 Data 的访问状态。
+
 本模块使用独立 `go.mod`，可以在 `GOWORK=off` 下构建。
 
 ```powershell
