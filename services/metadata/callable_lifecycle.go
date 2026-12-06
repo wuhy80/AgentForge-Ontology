@@ -336,7 +336,11 @@ func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id stri
 		Referenced           *bool `json:"referenced"`
 		EnumAdmissionChecked bool  `json:"enumAdmissionChecked"`
 	}
-	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&impact) != nil || impact.Referenced == nil {
+	if response.StatusCode != http.StatusOK {
+		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(nil, response.Body, 1024))
+	if err != nil || json.Unmarshal(body, &impact) != nil || impact.Referenced == nil {
 		return problem(503, "saved_query_impact_unavailable", "无法复核保存查询引用")
 	}
 	if *impact.Referenced {

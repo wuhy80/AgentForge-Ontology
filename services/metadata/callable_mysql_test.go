@@ -42,6 +42,8 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	var blockDelete atomic.Bool
 	var executionImpact atomic.Int32
 	var legacySavedQueryImpact atomic.Bool
+	var savedQueryReply atomic.Value
+	savedQueryReply.Store("")
 	var savedQueryReference, impactOverBudget, loseStorageResponse, storagePaused, storageUnavailable atomic.Bool
 	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/execution-impact") {
@@ -98,6 +100,10 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/saved-query-impact") {
+			if body := savedQueryReply.Load().(string); body != "" {
+				_, _ = w.Write([]byte(body))
+				return
+			}
 			writeJSON(w, 200, c.SavedQueryDefinitionImpact{Referenced: savedQueryReference.Load(), EnumAdmissionChecked: !legacySavedQueryImpact.Load() && r.Header.Get("X-Ontology-Enum-Admission") == "final"})
 			return
 		}
@@ -477,12 +483,27 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	checkEnum(tenant, 204)
 	checkEnum(tenant+"-other", 409)
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, nil)
+	const clearImpact = `{"referenced":false,"enumAdmissionChecked":true}`
+	invalidImpact := []string{clearImpact + " {}", clearImpact + strings.Repeat(" ", 1025-len(clearImpact))}
+	for _, body := range invalidImpact {
+		savedQueryReply.Store(body)
+		request("GET", enumDeletePath+"/disable-preview", deletableEnum.ETag, nil, 503, nil)
+		request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 503, nil)
+		checkEnum(tenant, 204)
+	}
+	savedQueryReply.Store("")
 	legacySavedQueryImpact.Store(true)
 	request("GET", enumDeletePath+"/disable-preview", deletableEnum.ETag, nil, 200, nil)
 	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 503, nil)
 	legacySavedQueryImpact.Store(false)
 	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 200, nil)
 	checkEnum(tenant, 409)
+	for _, body := range invalidImpact {
+		savedQueryReply.Store(body)
+		request("GET", enumDeletePath+"/delete-preview", deletableEnum.ETag, nil, 503, nil)
+		request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 503, nil)
+	}
+	savedQueryReply.Store("")
 	legacySavedQueryImpact.Store(true)
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 503, nil)
 	legacySavedQueryImpact.Store(false)
