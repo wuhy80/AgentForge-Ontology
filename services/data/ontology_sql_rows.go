@@ -246,7 +246,7 @@ func (b *ontologySQLBinder) bindRowCount(q *c.QuerySpec) {
 		return
 	}
 	aggregate := &c.AggregateQuery{}
-	sumFields := make(map[string]c.Property)
+	numericFields := make(map[string]c.Property)
 	for i, field := range stmt.GroupBy {
 		property, ok := b.field(field)
 		if !ok {
@@ -260,13 +260,13 @@ func (b *ontologySQLBinder) bindRowCount(q *c.QuerySpec) {
 	}
 	for i, measure := range stmt.Measures {
 		m := c.AggregateMeasure{ID: fmt.Sprintf("m%d", i), Op: measure.Op, Name: measure.Name}
-		if measure.Op == "sum" && measure.Field != nil {
+		if rowNumericMeasure(measure.Op) && measure.Field != nil {
 			property, ok := b.field(*measure.Field)
 			if !ok {
 				return
 			}
 			m.Field = property.ID
-			sumFields[property.ID] = property
+			numericFields[property.ID] = property
 		} else if measure.Field != nil && measure.Field.Qualifier == "" {
 			for _, node := range b.rowScope.Nodes {
 				if nameKey(node.Alias) == nameKey(measure.Field.Name) {
@@ -282,9 +282,9 @@ func (b *ontologySQLBinder) bindRowCount(q *c.QuerySpec) {
 		aggregate.Measures = append(aggregate.Measures, m)
 	}
 	q.Select, q.Aggregate = []string{}, aggregate
-	fields, err := rowCountFields(*q, func(id string) (c.Property, error) { return sumFields[id], nil })
+	fields, err := rowCountFields(*q, func(id string) (c.Property, error) { return numericFields[id], nil })
 	if err != nil {
-		b.fail("invalid_row_aggregate", "关联统计支持路径计数、对象计数和数值属性求和", stmt.SourceRange)
+		b.fail("invalid_row_aggregate", "关联统计支持路径计数、对象计数和数值属性汇总", stmt.SourceRange)
 		return
 	}
 	b.analysis.Fields = append(b.analysis.Fields, fields...)

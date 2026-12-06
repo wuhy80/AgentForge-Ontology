@@ -331,10 +331,12 @@ for (const width of [1440, 390]) test(`关联行求和在 ${width}px 下可配�
     await expect(operation).toBeFocused()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
-  await operation.selectOption('sum')
-  await page.getByLabel('指标1计算属性').selectOption('n0.amount')
-  await page.getByRole('button', { name: '运行查询', exact: true }).click()
-  await expect.poll(() => state.queries[0]?.aggregate?.measures[0]).toMatchObject({ op: 'sum', field: 'n0.amount' })
+  for (const op of ['sum', 'avg', 'min', 'max']) {
+    await operation.selectOption(op)
+    await page.getByLabel('指标1计算属性').selectOption('n0.amount')
+    await page.getByRole('button', { name: '运行查询', exact: true }).click()
+    await expect.poll(() => state.queries.at(-1)?.aggregate?.measures[0]).toMatchObject({ op, field: 'n0.amount' })
+  }
   isolated(state)
 })
 

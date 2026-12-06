@@ -308,20 +308,33 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 		left.Rows.Joins[0].Type = "left"
 		left.Select = nil
 		left.Aggregate = &c.AggregateQuery{Measures: []c.AggregateMeasure{{ID: "mSum", Op: "sum", Field: "n1." + amount.ID}}}
+		for _, op := range []string{"avg", "min", "max"} {
+			left.Aggregate.Measures = append(left.Aggregate.Measures, c.AggregateMeasure{ID: "m_" + op, Op: op, Field: "n1." + amount.ID})
+		}
 		binding := f.request("POST", "/data/query/bind", left, false)
 		var bound c.QueryBinding
-		if binding.Code != 200 || json.Unmarshal(binding.Body.Bytes(), &bound) != nil || len(bound.Fields) != 1 ||
-			bound.Fields[0].DataType != "decimal" || !bound.Fields[0].Nullable {
+		if binding.Code != 200 || json.Unmarshal(binding.Body.Bytes(), &bound) != nil || len(bound.Fields) != 4 ||
+			bound.Fields[0].DataType != "decimal" || !bound.Fields[0].Nullable || bound.Fields[1].Scale != 7 {
 			t.Fatalf("bind relationship sum: %d %s", binding.Code, binding.Body)
 		}
 		result := f.query(bound.Query, 200)
 		if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mSum"]) != `"18014398509481986.002"` {
 			t.Fatalf("incorrect exact sum: %+v", result)
 		}
+		for field, want := range map[string]string{"m_avg": `"9007199254740993.0010000"`, "m_min": `"9007199254740993.001"`, "m_max": `"9007199254740993.001"`} {
+			if string(result.AggregateRows[0].Values[field]) != want {
+				t.Fatalf("%s: %+v", field, result)
+			}
+		}
 		left.Where = &c.Expression{Op: "isNull", Field: "n1." + amount.ID}
 		result = f.query(left, 200)
 		if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mSum"]) != "null" {
 			t.Fatalf("empty sum must be null: %+v", result)
+		}
+		for _, value := range result.AggregateRows[0].Values {
+			if string(value) != "null" {
+				t.Fatalf("empty numeric aggregation: %+v", result)
+			}
 		}
 		left.Where = nil
 		f.authorize = func(request c.AuthorizationRequest) c.Decision {

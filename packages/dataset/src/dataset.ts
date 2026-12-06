@@ -156,9 +156,9 @@ function plan(input: unknown, allowCursor = false): QuerySpec {
       if (orderBy?.length) fail('关联计数按分组字段排序', 'unsupported_query');
       grouped.groupBy?.forEach(field);
       for (const measure of grouped.measures) {
-        const role = measure.op === 'sum' && measure.field?.includes('.') ? measure.field.slice(0, measure.field.indexOf('.')) : measure.field;
-        if (!['count', 'countDistinct', 'sum'].includes(measure.op) ||
-          (measure.op === 'sum' && (!measure.field?.includes('.') || measure.field.endsWith('.'))) ||
+        const numeric = ['sum', 'avg', 'min', 'max'].includes(measure.op);
+        const role = numeric ? measure.field?.split('.')[0] : measure.field;
+        if ((numeric && (!measure.field?.includes('.') || measure.field.endsWith('.'))) ||
           (role && !rows.nodes.some((node) => node.id === role))) {
           fail('关联计数须使用对象节点 ID', 'unsupported_query');
         }

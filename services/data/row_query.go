@@ -561,13 +561,19 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			groupFields = append(groupFields, property)
 		}
 		columns = append(columns, groupColumns...)
-		for _, measure := range q.Aggregate.Measures {
-			if measure.Op == "sum" {
+		for index, measure := range q.Aggregate.Measures {
+			if rowNumericMeasure(measure.Op) {
 				column, err := columnFor(properties[measure.Field], false)
 				if err != nil {
 					return compiled, err
 				}
-				columns = append(columns, "SUM("+column+")")
+				expression := strings.ToUpper(measure.Op) + "(" + column + ")"
+				if measure.Op == "avg" {
+					scale := fields[index].Scale
+					decimal := fmt.Sprintf("DECIMAL(65,%d)", scale)
+					expression = fmt.Sprintf("CAST(ROUND(AVG(CAST(%s AS %s)),%d) AS %s)", column, decimal, scale, decimal)
+				}
+				columns = append(columns, expression)
 				continue
 			}
 			expression := "COUNT(*)"

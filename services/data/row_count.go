@@ -20,14 +20,14 @@ func rowCountFields(q c.QuerySpec, resolve ...func(string) (c.Property, error)) 
 	seen := map[string]bool{}
 	for _, m := range a.Measures {
 		if !aggregateMeasureID.MatchString(m.ID) || seen[m.ID] || len(m.Name) > 128 ||
-			(m.Op != "count" && m.Op != "countDistinct" && m.Op != "sum") || (m.Op != "count" && m.Field == "") {
+			(!rowNumericMeasure(m.Op) && m.Op != "count" && m.Op != "countDistinct") || (m.Op != "count" && m.Field == "") {
 			return nil, problem(422, "invalid_row_aggregate", "关联汇总需要唯一指标 ID 和有效汇总操作")
 		}
 		seen[m.ID] = true
-		if m.Op == "sum" {
-			role, field, scoped := strings.Cut(m.Field, ".")
-			if !scoped || field == "" || !rowAggregateRole(q.Rows.Nodes, role) {
-				return nil, problem(422, "invalid_row_aggregate", "关联求和需要对象角色及稳定属性 ID")
+		if rowNumericMeasure(m.Op) {
+			role, fieldID, scoped := strings.Cut(m.Field, ".")
+			if !scoped || fieldID == "" || !rowAggregateRole(q.Rows.Nodes, role) {
+				return nil, problem(422, "invalid_row_aggregate", "关联数值汇总需要对象角色及稳定属性 ID")
 			}
 			if len(resolve) == 0 {
 				continue
@@ -37,13 +37,20 @@ func rowCountFields(q c.QuerySpec, resolve ...func(string) (c.Property, error)) 
 				return nil, err
 			}
 			if source.Calculation != nil || (source.DataType != "int64" && source.DataType != "decimal") || source.Scale > 30 {
-				return nil, problem(422, "aggregate_type_unsupported", "关联求和仅支持已存储的 int64 或 decimal 属性")
+				return nil, problem(422, "aggregate_type_unsupported", "关联数值汇总仅支持已存储的 int64 或 decimal 属性")
 			}
 			name := m.Name
 			if name == "" {
-				name = "SUM(" + source.Name + ")"
+				name = strings.ToUpper(m.Op) + "(" + source.Name + ")"
 			}
-			fields = append(fields, c.Property{ID: m.ID, Name: name, DataType: "decimal", Precision: 65, Scale: source.Scale, Nullable: true, ReadOnly: true})
+			field := c.Property{ID: m.ID, Name: name, DataType: source.DataType, Precision: source.Precision, Scale: source.Scale, Nullable: true, ReadOnly: true}
+			if m.Op == "sum" || m.Op == "avg" {
+				field.DataType, field.Precision = "decimal", 65
+			}
+			if m.Op == "avg" {
+				field.Scale = min(source.Scale+4, 30)
+			}
+			fields = append(fields, field)
 			continue
 		}
 		if m.Field != "" {
@@ -67,6 +74,10 @@ func rowCountFields(q c.QuerySpec, resolve ...func(string) (c.Property, error)) 
 		fields = append(fields, c.Property{ID: m.ID, Name: name, DataType: "int64", ReadOnly: true})
 	}
 	return fields, nil
+}
+
+func rowNumericMeasure(op string) bool {
+	return op == "sum" || op == "avg" || op == "min" || op == "max"
 }
 
 func rowAggregateRole(nodes []c.RowQueryNode, id string) bool {

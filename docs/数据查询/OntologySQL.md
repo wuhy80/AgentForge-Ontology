@@ -250,7 +250,7 @@ LIMIT 25;
 
 ### 关联计数
 
-同源关联行支持 `SUM("对象别名"."数值属性") AS "合计"`。分组、路径粒度、权限和结果精度统一见 [DataSet](DataSet.md#同库关联计数)。
+同源关联行支持 AVG、MIN、MAX 和 `SUM("对象别名"."数值属性") AS "合计"`。分组、路径粒度、权限和结果精度统一见 [DataSet](DataSet.md#同库关联计数)。
 
 ```sql
 SELECT "e"."部门", COUNT(DISTINCT "e") AS "设备数", COUNT("w") AS "工单数"
