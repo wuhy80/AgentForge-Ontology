@@ -36,7 +36,7 @@ async function fixture(page: Page, crossSource = false) {
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', links: true, maxPageSize: 100, maxSortFields: 1, operations: ['query'] })
     if (path === '/api/data/sources') return reply({ data: crossSource ? [
       { id: 'left', name: '来源数据库', driver: 'mysql', enabled: true },
-      { id: 'right', name: '目标数据库', driver: 'mysql', enabled: true },
+      { id: 'right', name: '目标数据库', driver: 'postgresql', enabled: true },
     ] : [], hasMore: false })
     if (crossSource && /^\/api\/data\/sources\/(left|right)\/tables$/.test(path)) {
       return reply({ data: [{ namespace: '', name: path.includes('/left/') ? 'left_edges' : 'right_edges', type: 'table' }], hasMore: false })

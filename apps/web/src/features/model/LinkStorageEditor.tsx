@@ -118,7 +118,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
           <option value="">选择关联表所在的数据源</option>
           {[{ storage: sourceStorage, role: '来源端' }, { storage: targetStorage, role: '目标端' }].map(({ storage, role }) => {
             const item = sources.find((entry) => entry.id === storage.dataSourceId)
-            return <option key={storage.dataSourceId} value={storage.dataSourceId} disabled={!!item && (item.driver !== 'mysql' || !item.enabled)}>{role} · {item?.name ?? storage.dataSourceId}</option>
+            return <option key={storage.dataSourceId} value={storage.dataSourceId} disabled={!!item && (!item.enabled || !['mysql', 'postgresql'].includes(item.driver))}>{role} · {item?.name ?? storage.dataSourceId}</option>
           })}
         </select></label>
         : binding && binding.mode !== 'managed' && <label>关系数据源<input className="field" readOnly value={dataSource?.name ?? (binding.dataSourceId ? '继承两端对象的主数据源' : '请先配置端点数据源')} /></label>}
@@ -139,7 +139,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
       </>}
     </div>
     <div className="model-link-diagram" aria-label="关系映射示意"><span><strong>{source?.name || '来源对象'}</strong><small>{sourceStorage ? `${sourceStorage.table}.${sourceStorage.idColumn || 'id'}` : '平台对象主键'}</small></span><ArrowRight size={18} /><span><strong>{!binding ? '尚未连接关系数据' : binding.mode === 'managed' ? '平台关系表' : binding.mode === 'junction' ? binding.table || '选择关联表' : `${binding.foreignKeySide === 'target' ? target?.name || '目标' : source?.name || '来源'}.${binding.foreignKeyColumn || '选择外键列'}`}</strong><small>{binding?.mode === 'junction' ? `${binding.sourceColumn || '来源列'} → ${binding.targetColumn || '目标列'}` : link.forwardName || '正向关系'}</small></span><ArrowRight size={18} /><span><strong>{target?.name || '目标对象'}</strong><small>{targetStorage ? `${targetStorage.table}.${targetStorage.idColumn || 'id'}` : '平台对象主键'}</small></span></div>
-    <p className="muted model-storage-explanation">{!binding ? '当前只有关系定义，发布不会创建关系数据，不能查询关联实例。选择存储方式后才能连接实际数据。' : binding.mode === 'managed' ? '发布时由平台创建关系表；在数据探索中添加或移除对象之间的关系。正反向查询共用同一份关系事实，并执行两端对象权限。' : crossSource && binding.mode === 'junction' ? '跨源关联表支持两个 MySQL 来源和 int64 端点键。发布会检查租户列、唯一约束和双向索引。发布后可从指定实例正反向导航。' : '读取已有数据库关系。发布会校验表列、租户隔离及基数所需的唯一约束。'}</p>
+    <p className="muted model-storage-explanation">{!binding ? '当前只有关系定义，发布不会创建关系数据，不能查询关联实例。选择存储方式后才能连接实际数据。' : binding.mode === 'managed' ? '发布时由平台创建关系表；在数据探索中添加或移除对象之间的关系。正反向查询共用同一份关系事实，并执行两端对象权限。' : crossSource && binding.mode === 'junction' ? '跨源关联表可放在任一端的 MySQL 或 PostgreSQL 来源。两端可分别使用 int64 或 UUID 主键。发布时会检查对应列和双向索引。' : '读取已有数据库关系。发布会校验表列、租户隔离及基数所需的唯一约束。'}</p>
     {binding?.mode === 'foreign_key' && <p className="muted">来源持有外键适用于多对一或一对一；目标持有外键适用于一对多或一对一；多对多请选择关联表。</p>}
     {validation && <div className="notice notice-error" role="alert">{validation}</div>}
     {error && <div className="notice notice-error" role="alert">{error}</div>}

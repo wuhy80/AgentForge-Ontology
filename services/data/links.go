@@ -277,6 +277,9 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			if via.Direction == "in" {
 				originTables, returnedTables = returnedTables, originTables
 			}
+			if plan.crossSource() && mappedKeyProperty(originTables[0]).DataType == "uuid" && !canonicalLinkUUID(via.InstanceID) {
+				return problem(422, "invalid_source_key", "UUID 起点须使用规范小写表示")
+			}
 			anchorQuery := c.QuerySpec{Page: c.Page{Limit: 1}}
 			anchor, err := compileMappedQuery(origin.Definition, originTables, origin.ETag, p, originDecision, anchorQuery, h.cfg.CursorSecret, via.InstanceID)
 			if err != nil {
@@ -290,7 +293,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			}
 			var predicate sqlPredicate
 			if plan.crossSource() {
-				var keys []int64
+				var keys []any
 				predicate, keys, err = crossSourceLinkPredicate(ctx, p.TenantID, plan, via, originTables[0], returnedTables[0])
 				bound.State = digest([]any{bound.State, keys})
 			} else {

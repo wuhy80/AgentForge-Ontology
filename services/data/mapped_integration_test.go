@@ -69,8 +69,13 @@ func mappedTestSourceInput(t *testing.T, driver, dsn, name string) c.DataSourceI
 
 func newMappedIntegrationFixture(t *testing.T, secondaryDriver, secondaryDSN string) *mappedIntegrationFixture {
 	t.Helper()
+	return newMappedSourcePair(t, "mysql", os.Getenv("MYSQL_TEST_DSN"), secondaryDriver, secondaryDSN)
+}
+
+func newMappedSourcePair(t *testing.T, primaryDriver, primaryDSN, secondaryDriver, secondaryDSN string) *mappedIntegrationFixture {
+	t.Helper()
 	platformDSN := os.Getenv("MYSQL_TEST_DSN")
-	if platformDSN == "" || secondaryDSN == "" {
+	if platformDSN == "" || primaryDSN == "" || secondaryDSN == "" {
 		t.Skip("isolated source DSNs are not configured; real mapped-source verification not run")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -117,7 +122,7 @@ func newMappedIntegrationFixture(t *testing.T, secondaryDriver, secondaryDSN str
 		}
 		_ = engine.Close()
 	})
-	for index, backend := range []struct{ driver, sqlDriver, dsn string }{{"mysql", "mysql", platformDSN}, {secondaryDriver, map[string]string{"mysql": "mysql", "postgresql": "pgx"}[secondaryDriver], secondaryDSN}} {
+	for index, backend := range []struct{ driver, dsn string }{{primaryDriver, primaryDSN}, {secondaryDriver, secondaryDSN}} {
 		input := mappedTestSourceInput(t, backend.driver, backend.dsn, "映射源"+strconv.Itoa(index))
 		response := f.request("POST", "/data/sources", input, false)
 		if response.Code != 201 {
@@ -128,7 +133,7 @@ func newMappedIntegrationFixture(t *testing.T, secondaryDriver, secondaryDSN str
 			t.Fatal("invalid safe source response")
 		}
 		f.sources = append(f.sources, source)
-		db, err := sql.Open(backend.sqlDriver, backend.dsn)
+		db, err := sql.Open(map[string]string{"mysql": "mysql", "postgresql": "pgx"}[backend.driver], backend.dsn)
 		if err != nil {
 			t.Fatal("cannot open isolated source")
 		}

@@ -157,9 +157,6 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 		}
 	}
 	source, target := p.sourceTables[0], p.targetTables[0]
-	if p.crossSource() && (source.source.Driver != "mysql" || target.source.Driver != "mysql") {
-		return fail(problem(422, "cross_source_link_unsupported", "跨源关联首批仅支持两个 MySQL 来源"))
-	}
 	if b.Mode == "junction" {
 		owner := source
 		if b.DataSourceID == target.source.ID {
@@ -189,8 +186,11 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 			if !ok || column.Nullable || column.Generated || sourceKeyType(column) == "" || sourceKeyType(column) != sourceKeyType(key) {
 				return fail(problem(422, "incompatible_link_key", "关系表端点列必须非空且类型与对应对象主键匹配"))
 			}
-			if p.crossSource() && (column.DataType != "int64" || key.DataType != "int64") {
-				return fail(problem(422, "incompatible_link_key", "跨源关联首批仅支持 int64 端点键"))
+			if p.crossSource() {
+				kind := mappedKeyProperty(pair.table).DataType
+				if !crossSourceKeyCompatible(kind, pair.table.source.Driver, key) || !crossSourceKeyCompatible(kind, owner.source.Driver, column) {
+					return fail(problem(422, "incompatible_link_key", "跨源端点须使用 int64 或 UUID 主键，关联列须使用对应的物理类型"))
+				}
 			}
 		}
 		if p.junction.tenantColumn != "" {

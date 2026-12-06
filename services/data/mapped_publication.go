@@ -24,8 +24,7 @@ func mappedTableOwner(ctx context.Context, table *mappedTable) (string, error) {
 	return owner.String, err
 }
 
-func mappedKeyProperty(tables []*mappedTable) c.Property {
-	primary := tables[0]
+func mappedKeyProperty(primary *mappedTable) c.Property {
 	for _, property := range primary.properties {
 		if property.Mapping.Column == primary.keyColumn {
 			property.Nullable = false
@@ -108,7 +107,7 @@ func mappedTablePlan(ctx context.Context, d c.Definition, tables []*mappedTable,
 			return nil, problem(422, "unmanaged_table", "目标存在未纳管表，正向建模不能接管或覆盖；已有表请使用数据库反向建模")
 		}
 	}
-	keyProperty := mappedKeyProperty(tables)
+	keyProperty := mappedKeyProperty(tables[0])
 	keyProperty.Nullable = false
 	if sourceKeyType(c.SourceColumn{DataType: keyProperty.DataType}) == "" {
 		return nil, problem(422, "invalid_source_key", "主表稳定主键只支持整数、短文本或UUID")
