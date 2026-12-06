@@ -32,7 +32,7 @@ const errorCode = (code) => (error) => error instanceof DataSetError && error.co
 
 test('relation filters retain direction and operator through binding and pagination', async () => {
   const { transport, calls } = fixture((query, count) => entityResult(query, count === 1 ? { hasMore: true, nextCursor: 'next' } : {}));
-  const relation = { linkId: '00000000-0000-4000-8000-000000000001', direction: 'in', operator: 'not_exists' };
+  const relation = { linkId: '00000000-0000-4000-8000-000000000001', direction: 'in', operator: 'not_exists', where: { op: 'eq', field: 'neighbor-field', value: 'A' } };
   const dataset = DataSet.fromSpec(transport, { from: source, select: [fields[0].id], page: { limit: 1 }, relation });
   const bound = await dataset.bind();
   const first = await bound.execute();

@@ -29,6 +29,9 @@ func cloneSavedInput(input c.SavedQueryInput) (c.SavedQueryInput, error) {
 }
 
 func savedInputFields(input c.SavedQueryInput) error {
+	if input.Query.Relation != nil && input.Query.Relation.Where != nil {
+		return problem(422, "saved_query_relation_condition_unsupported", "关联端字段条件暂不支持保存为查询模板")
+	}
 	if !utf8.ValidString(input.Name) || utf8.RuneCountInString(input.Name) == 0 || utf8.RuneCountInString(input.Name) > 128 || len(nameKey(input.Name)) > 512 || strings.IndexFunc(input.Name, unicode.IsControl) >= 0 {
 		return problem(422, "invalid_saved_query_name", "保存查询名称须为1..128个字符且不能包含控制字符")
 	}

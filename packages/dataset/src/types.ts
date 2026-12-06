@@ -34,6 +34,7 @@ export interface RelationFilter {
   readonly linkId: string;
   readonly direction: 'out' | 'in';
   readonly operator: 'exists' | 'not_exists';
+  readonly where?: Expression;
 }
 export interface QuerySpec {
   readonly from: Source;

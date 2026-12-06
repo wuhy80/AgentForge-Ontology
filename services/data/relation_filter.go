@@ -74,6 +74,13 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if err := validateOntologySQLDecision(neighbor.Definition, neighborDecision); err != nil {
 		return nil, err
 	}
+	compiler := expressionCompiler{schema: neighbor.Definition.Schema, allowed: neighborDecision.ReadFields}
+	if _, _, err := compiler.compile(f.Where, 0); err != nil {
+		return nil, err
+	}
+	if err := validateOntologySQLCapabilities(neighbor.Definition, neighborDecision, c.QuerySpec{Where: f.Where}); err != nil {
+		return nil, err
+	}
 	return &relationFilterPlan{link: link, neighbor: neighbor, root: root, linkPlan: plan,
 		neighborDecision: neighborDecision, linkDecision: linkDecision, discovery: discovery}, nil
 }
@@ -124,9 +131,9 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 	mapped := root.Definition.Schema.StorageBinding != nil
 	var predicate sqlPredicate
 	if mapped {
-		predicate, err = externalLinkPredicate(physical, direction, "", plan.neighborDecision)
+		predicate, err = externalLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
 	} else {
-		predicate, err = managedLinkPredicate(physical, direction, "", plan.neighborDecision)
+		predicate, err = managedLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
 	}
 	if err != nil {
 		return result, err

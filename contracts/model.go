@@ -248,9 +248,10 @@ type QuerySpec struct {
 // RelationFilter keeps root instances with or without a visible neighbor.
 // Direction is relative to the root instance.
 type RelationFilter struct {
-	LinkID    string `json:"linkId"`
-	Direction string `json:"direction"`
-	Operator  string `json:"operator"`
+	LinkID    string      `json:"linkId"`
+	Direction string      `json:"direction"`
+	Operator  string      `json:"operator"`
+	Where     *Expression `json:"where,omitempty"`
 }
 
 // LinkTraversal restricts the result Schema to one-hop neighbors of InstanceID.

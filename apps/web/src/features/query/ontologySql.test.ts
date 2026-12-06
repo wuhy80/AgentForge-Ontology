@@ -22,6 +22,7 @@ describe('OntologySQL editor conversions and parameters', () => {
     expect(compileQuery(model.schemaId, model.fields, editor)).toEqual(query);
     expect(queryToSQLDraft(query, model, undefined, '明细').text).toMatch(/WHERE NOT EXISTS \(SELECT 1 FROM LINK [^\n]+"明细"\) AND \(.+ OR .+\)/);
     expect(() => queryToSQLDraft(query, model)).toThrow('方向入口');
+    expect(() => queryToSQLDraft({ ...query, relation: { ...relation, where: { op: 'isNull', field: 'neighbor-field' } } }, model, undefined, '明细')).toThrow('关联端字段条件');
   });
   it('templates escape business names, omit long text and generate syntactically safe parameter names', () => {
     const template = modelTemplate(model, 'parameter');

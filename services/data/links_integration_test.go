@@ -138,6 +138,20 @@ func TestMappedLinksExecuteDatabaseJoinsAndPermissions(t *testing.T) {
 				t.Fatalf("mapped relation filter continuation: %+v", second)
 			}
 			filter.Page.Cursor = ""
+			filter.Relation.Where = &c.Expression{Op: "eq", Field: source.Schema.Properties[0].ID, Value: raw("源B")}
+			first = f.query(filter, 200)
+			if len(first.Data) != 1 || first.Data[0].ID != "10" || first.NextCursor == "" {
+				t.Fatalf("mapped neighbor condition first page: %+v", first)
+			}
+			filter.Page.Cursor = first.NextCursor
+			second = f.query(filter, 200)
+			if len(second.Data) != 1 || second.Data[0].ID != "11" || second.HasMore {
+				t.Fatalf("mapped neighbor condition continuation: %+v", second)
+			}
+			filter.Page.Cursor = ""
+			filter.Relation.Where.Field = source.Schema.Properties[1].ID
+			f.query(filter, 403)
+			filter.Relation.Where = nil
 			filter.Relation.Operator = "not_exists"
 			negative := f.query(filter, 200)
 			if len(negative.Data) != 1 || negative.Data[0].ID != "13" || negative.HasMore {

@@ -109,7 +109,7 @@ func linkAliasFilter(tables []*mappedTable, alias string) func(c.Property) (stri
 	}
 }
 
-func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecision c.Decision) (sqlPredicate, error) {
+func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecision c.Decision, filter *c.Expression) (sqlPredicate, error) {
 	origin, target, err := linkDirection(plan, direction)
 	if err != nil {
 		return sqlPredicate{}, err
@@ -125,6 +125,10 @@ func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecisi
 	if err != nil {
 		return sqlPredicate{}, err
 	}
+	condition, args, err = appendLinkFilter(compiler, originDecision, filter, condition, args)
+	if err != nil {
+		return sqlPredicate{}, err
+	}
 	where := "`af_link_edge`.`tenant_id`=?"
 	params := []any{plan.definition.TenantID}
 	if anchor != "" {
@@ -135,7 +139,7 @@ func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecisi
 	return sqlPredicate{SQL: sql, Args: append(params, args...)}, nil
 }
 
-func externalLinkPredicate(plan *linkPlan, direction, anchor string, originDecision c.Decision) (sqlPredicate, error) {
+func externalLinkPredicate(plan *linkPlan, direction, anchor string, originDecision c.Decision, filter *c.Expression) (sqlPredicate, error) {
 	originTables, targetTables := plan.sourceTables, plan.targetTables
 	if direction == "in" {
 		originTables, targetTables = targetTables, originTables
@@ -148,6 +152,10 @@ func externalLinkPredicate(plan *linkPlan, direction, anchor string, originDecis
 		compiler.schema = plan.target.Definition.Schema
 	}
 	condition, authArgs, err := compiler.compile(originDecision.RowFilter, 0)
+	if err != nil {
+		return sqlPredicate{}, err
+	}
+	condition, authArgs, err = appendLinkFilter(compiler, originDecision, filter, condition, authArgs)
 	if err != nil {
 		return sqlPredicate{}, err
 	}
@@ -195,6 +203,18 @@ func externalLinkPredicate(plan *linkPlan, direction, anchor string, originDecis
 	return sqlPredicate{SQL: "EXISTS (SELECT 1 FROM " + from + " WHERE " + strings.Join(conditions, " AND ") + ")", Args: args}, nil
 }
 
+func appendLinkFilter(compiler expressionCompiler, decision c.Decision, filter *c.Expression, condition string, args []any) (string, []any, error) {
+	if filter == nil {
+		return condition, args, nil
+	}
+	compiler.allowed, compiler.nodes = decision.ReadFields, 0
+	sql, values, err := compiler.compile(filter, 0)
+	if err != nil {
+		return "", nil, err
+	}
+	return "(" + condition + ") AND (" + sql + ")", append(args, values...), nil
+}
+
 func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.CurrentDefinition, targetDecision c.Decision, query c.QuerySpec) (c.QueryResult, error) {
 	var result c.QueryResult
 	via := query.Via
@@ -239,7 +259,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			if _, err := selectInstance(ctx, tx, origin.Definition, p.TenantID, via.InstanceID, originDecision.RowFilter, false); err != nil {
 				return err
 			}
-			predicate, err := managedLinkPredicate(plan, via.Direction, via.InstanceID, originDecision)
+			predicate, err := managedLinkPredicate(plan, via.Direction, via.InstanceID, originDecision, nil)
 			if err != nil {
 				return err
 			}
@@ -268,7 +288,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			} else if err != nil {
 				return err
 			}
-			predicate, err := externalLinkPredicate(plan, via.Direction, via.InstanceID, originDecision)
+			predicate, err := externalLinkPredicate(plan, via.Direction, via.InstanceID, originDecision, nil)
 			if err != nil {
 				return err
 			}

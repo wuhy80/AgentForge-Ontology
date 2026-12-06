@@ -96,7 +96,9 @@ SDK通过 `rows(scope)` 或fromSpec接受稳定节点/Link计划，关联字段�
 
 服务端逐项校验两端定义的 `definition.read`、`instance.query`，以及 Link 的 `definition.read`、`link.query`。`exists` 表示至少有一个通过关联端行权限的邻居；`not_exists` 表示没有可见邻居。租户限制和关联端行条件都在存在性子查询内执行，分页前应用。权限不足返回错误；仅在行策略隐藏邻居时将其排除。绑定与个人保存查询仅验证元数据和当前授权，执行时重新授权，分页游标绑定筛选条件及执行上下文。
 
-公开能力值 `relationFilter=managed-one-hop` 与 `mappedRelationFilter=true` 分别标识托管和外部映射支持。可经查询、绑定和个人保存查询 API 使用，TypeScript SDK 通过 `DataSet.fromSpec` 接入。文本和可视化入口分别见 [OntologySQL](OntologySQL.md#单跳关系存在性)及[工作台](可视化查询编辑器.md#单跳关联存在性筛选)。邻居业务条件仍待扩展。
+公开能力值 `relationFilter=managed-one-hop` 与 `mappedRelationFilter=true` 分别标识托管和外部映射支持。可经查询、绑定和个人保存查询 API 使用，TypeScript SDK 通过 `DataSet.fromSpec` 接入。文本和可视化入口分别见 [OntologySQL](OntologySQL.md#单跳关系存在性)及[工作台](可视化查询编辑器.md#单跳关联存在性筛选)。
+
+公共查询和绑定支持可选的 `relation.where`。条件作用于关联端属性，公共绑定将属性名称解析成稳定字段 ID。`exists` 要求至少存在一条对当前用户可见且满足条件的关联记录，`not_exists` 要求没有这样的记录。根对象分页在关系筛选之后执行。条件沿用表达式预算、关联端读列授权和行条件，支持托管关系及已认证的同源映射，限存储属性及映射主表属性。TypeScript SDK 可通过 `DataSet.fromSpec` 提交。OntologySQL、可视化编辑和保存模板中的关联端条件继续后续。
 
 ### 托管单跳左关联
 

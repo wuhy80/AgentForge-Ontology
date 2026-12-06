@@ -365,6 +365,41 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 		filter.Relation.Operator = "not_exists"
 		f.query(filter, 422)
 		filter.Page.Cursor = ""
+		filter.Relation.Operator = "exists"
+		filter.Relation.Where = &c.Expression{Op: "eq", Field: property.Name, Value: raw("可见")}
+		binding = f.request("POST", "/data/query/bind", filter, false)
+		if binding.Code != 200 || json.Unmarshal(binding.Body.Bytes(), &bound) != nil || bound.Query.Relation.Where.Field != property.ID {
+			t.Fatalf("bind neighbor field: %d %s", binding.Code, binding.Body)
+		}
+		filter.Relation.Where = bound.Query.Relation.Where
+		first = f.query(filter, 200)
+		if len(first.Data) != 1 || first.Data[0].ID != ids[0] || first.HasMore {
+			t.Fatalf("unexpected roots for neighbor condition: %+v", first)
+		}
+		filter.Relation.Where = &c.Expression{Op: "isNotNull", Field: property.ID}
+		first = f.query(filter, 200)
+		if first.NextCursor == "" {
+			t.Fatal("expected cursor for filtered relation")
+		}
+		filter.Page.Cursor = first.NextCursor
+		second = f.query(filter, 200)
+		if len(second.Data) != 1 || second.Data[0].ID == first.Data[0].ID || second.HasMore {
+			t.Fatalf("unexpected second page: %+v", second)
+		}
+		filter.Relation.Where = &c.Expression{Op: "eq", Field: property.ID, Value: raw("可见")}
+		f.query(filter, 422)
+		filter.Page.Cursor = ""
+		f.authorize = func(req c.AuthorizationRequest) c.Decision {
+			decision := f.decision
+			if req.Operation == "instance.query" {
+				decision.ReadFields = nil
+			}
+			return decision
+		}
+		f.query(filter, 403)
+		f.authorize = nil
+		filter.Relation.Where = nil
+		filter.Relation.Operator = "not_exists"
 		for _, direction := range []struct{ name, expected string }{{"out", ids[2]}, {"in", ids[0]}} {
 			filter.Relation.Direction = direction.name
 			result := f.query(filter, 200)

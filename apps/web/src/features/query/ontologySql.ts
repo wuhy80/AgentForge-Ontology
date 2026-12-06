@@ -97,6 +97,7 @@ function literal(value: JsonValue, field: Property): string {
 }
 
 export function queryToSQL(query: QuerySpec, model: QueryContextModel, bindValue: (value: JsonValue, field: Property, op: string) => string = literal, context?: RowQueryContext, relationEntry?: string): string {
+  if (query.relation?.where) throw new Error('当前 OntologySQL 转换暂不支持关联端字段条件');
   if (query.relation && (!relationEntry || query.rows || query.aggregate)) throw new Error('关联筛选缺少可用的方向入口');
   if (query.via || query.from.schemaId !== model.schemaId || query.page.cursor || (query.orderBy?.length ?? 0) > 1) throw new Error('此查询不属于可转换的查询');
   let properties = model.fields;

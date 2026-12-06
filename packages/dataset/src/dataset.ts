@@ -112,13 +112,13 @@ function rowScope(input: unknown): RowQuery {
 }
 function relationFilter(input: unknown): RelationFilter {
   const value = record(input);
-  keys(value, ['linkId', 'direction', 'operator']);
+  keys(value, ['linkId', 'direction', 'operator', 'where']);
   const linkId = text(value.linkId, 'Link ID');
   const { direction, operator } = value;
   if (!uuid.test(linkId) || (direction !== 'out' && direction !== 'in') || (operator !== 'exists' && operator !== 'not_exists')) {
     fail('关联筛选需要稳定 Link ID、out/in 方向及 exists/not_exists 操作');
   }
-  return { linkId, direction, operator };
+  return { linkId, direction, operator, ...(value.where === undefined ? {} : { where: expression(value.where) }) };
 }
 function plan(input: unknown, allowCursor = false): QuerySpec {
   const value = record(input);
@@ -279,7 +279,11 @@ export class DataSet {
     const binding: unknown = await invoke(() => this.#transport.bind(request, signal), signal);
     const response = record(binding, 'invalid_binding');
     const query = plan(response.query);
-    if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || JSON.stringify(query.rows) !== JSON.stringify(this.#plan.rows) || JSON.stringify(query.relation) !== JSON.stringify(this.#plan.relation) || query.page.limit !== this.#plan.page.limit) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
+    const relation = query.relation;
+    const expectedRelation = this.#plan.relation;
+    if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || JSON.stringify(query.rows) !== JSON.stringify(this.#plan.rows) ||
+      relation?.linkId !== expectedRelation?.linkId || relation?.direction !== expectedRelation?.direction || relation?.operator !== expectedRelation?.operator || !!relation?.where !== !!expectedRelation?.where ||
+      query.page.limit !== this.#plan.page.limit) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
     if (query.rows && query.aggregate && JSON.stringify(query.aggregate) !== JSON.stringify(this.#plan.aggregate)) fail('绑定响应改变了关联统计定义', 'invalid_binding');
     const fields = properties(response.fields);
     sameFields(fields, query);

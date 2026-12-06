@@ -153,21 +153,24 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 			q.OrderBy[i].Direction = strings.ToLower(order.Direction)
 		}
 	}
-	var bind func(*c.Expression)
-	bind = func(e *c.Expression) {
-		if e == nil {
-			return
-		}
-		if e.Field != "" {
-			property, _ := findProjectionProperty(current.Definition.Schema, e.Field)
-			e.Field = property.ID
-		}
-		for i := range e.Args {
-			bind(&e.Args[i])
-		}
+	bindExpressionFields(q.Where, current.Definition.Schema)
+	if out.relation != nil {
+		bindExpressionFields(q.Relation.Where, out.relation.neighbor.Definition.Schema)
 	}
-	bind(q.Where)
 	out.QueryBinding = c.QueryBinding{Query: q, Fields: safeQueryProperties(fields)}
 	out.current, out.decision = current, dec
 	return out, nil
+}
+
+func bindExpressionFields(e *c.Expression, schema *c.Schema) {
+	if e == nil {
+		return
+	}
+	if e.Field != "" {
+		property, _ := findProjectionProperty(schema, e.Field)
+		e.Field = property.ID
+	}
+	for i := range e.Args {
+		bindExpressionFields(&e.Args[i], schema)
+	}
 }

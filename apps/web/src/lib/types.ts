@@ -395,7 +395,7 @@ export interface QueryAggregate { groupBy?: string[]; measures: AggregateMeasure
 export interface QuerySpec {
   from: Source
   via?: LinkTraversal
-  relation?: { linkId: string; direction: 'out' | 'in'; operator: 'exists' | 'not_exists' }
+  relation?: { linkId: string; direction: 'out' | 'in'; operator: 'exists' | 'not_exists'; where?: Expression }
   rows?: RowQuery
   aggregate?: QueryAggregate
   where?: Expression
