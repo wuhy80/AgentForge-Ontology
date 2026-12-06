@@ -304,7 +304,7 @@ export interface SourceDiagnostic { code: string; message: string; line: number;
 export type ScriptLanguage = 'python' | 'javascript' | 'go'
 export interface ScriptRuntime { language: ScriptLanguage; source: string; entrypoint: string; timeoutSeconds: number }
 export interface SourceToolResult { source: string; diagnostics: SourceDiagnostic[] }
-export interface ExecutionCapabilities { invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; asyncLinkWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
+export interface ExecutionCapabilities { invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; boundActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; asyncLinkWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
 export interface Invocation {
   id: string
   definitionId: string
@@ -374,7 +374,7 @@ export interface Preview {
   operationId: string
   status: string
   statements?: string[]
-  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; actionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
+  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; actionRecordRead?: boolean; functionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
 }
 export interface PermissionValueRef {
   source: 'user' | 'object'
@@ -461,6 +461,7 @@ export interface MetadataCapabilities {
   mappedSchemaLifecycle?: boolean
   disabledMappedSchemaDelete?: boolean
   actionRecordRead?: boolean
+  boundActionRecordRead?: boolean
   dependencyImpact?: 'direct-definitions'
   definitions: Kind[]
   lifecycle: string[]

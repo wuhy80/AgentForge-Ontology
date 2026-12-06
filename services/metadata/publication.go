@@ -210,7 +210,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 			return err
 		}
 		if len(blocked) > 0 {
-			return problem(422, "field_retirement_blocked", "仍有 Action 或权限策略引用待退役字段，请重新预览存储计划")
+			return problem(422, "field_retirement_blocked", "仍有动作、函数或权限策略引用待退役字段，请重新预览存储计划")
 		}
 		_, nameKey, _ := normalizeName(candidate.Name)
 		var duplicate int
@@ -322,12 +322,12 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 			}
 		}
 	}
-	if d.Action != nil {
-		if read := d.Action.RecordRead; read != nil {
-			if err := validateActionRecordFields(refs[read.SchemaID].Schema, read); err != nil {
-				return err
-			}
+	if call := callableBody(d); call != nil && call.RecordRead != nil {
+		if err := validateActionRecordFields(refs[call.RecordRead.SchemaID].Schema, call.RecordRead); err != nil {
+			return err
 		}
+	}
+	if d.Action != nil {
 		for _, id := range d.Action.TargetSchemaIDs {
 			if refs[id].ID != id || refs[id].TenantID != d.TenantID || refs[id].Kind != contracts.KindSchema {
 				return problem(422, "invalid_action_target", "动作关联对象必须引用同租户已生效的Schema稳定标识")
@@ -639,6 +639,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 			result.FieldRetirement = append(result.FieldRetirement, impact)
 		} else {
 			result.FieldRetirement[index].ActionRecordRead = impact.ActionRecordRead
+			result.FieldRetirement[index].FunctionRecordRead = impact.FunctionRecordRead
 			result.FieldRetirement[index].PermissionPolicy = impact.PermissionPolicy
 		}
 	}

@@ -565,6 +565,14 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	reader.Action.RecordRead.FieldIDs = []string{lifecycleSchema.Definition.Schema.Properties[0].ID}
 	readDraft := create(reader)
+	fnReader := *reader.Action
+	fnReader.TargetSchemaIDs = nil
+	fnReader.Input = append([]c.Property(nil), reader.Action.Input...)
+	fnReader.Input[0].ID = "function-input"
+	fnRead := *reader.Action.RecordRead
+	fnRead.InstanceInputID = fnReader.Input[0].ID
+	fnReader.RecordRead = &fnRead
+	fnDraft := create(c.Definition{Kind: c.KindFunction, CategoryID: category.ID, GroupID: group.ID, Name: "读取生命周期函数", Function: &fnReader})
 	request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 409, &readError)
 	if readError.Code != "definition_in_use" {
 		t.Fatalf("saved read draft did not block disable: %+v", readError)
@@ -585,8 +593,8 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		}
 		request("POST", schemaPath+"/preview", "", nil, 200, &retirementPreview)
 		impact := retirementPreview.FieldRetirement
-		if len(impact) != 1 || impact[0].FieldID != retiringSchema.Properties[0].ID || !impact[0].ActionRecordRead {
-			t.Fatalf("unexpected Action retirement impact: %+v", impact)
+		if len(impact) != 1 || impact[0].FieldID != retiringSchema.Properties[0].ID || !impact[0].ActionRecordRead || !impact[0].FunctionRecordRead {
+			t.Fatalf("unexpected callable retirement impact: %+v", impact)
 		}
 	}
 	assertRetirementBlocked()
@@ -597,6 +605,11 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		t.Fatalf("unexpected draft update read error: %+v", readError)
 	}
 	publish(readDraft, 200)
+	publish(fnDraft, 200)
+	bound := *readDraft.Definition.Action
+	bound.FunctionID, bound.Runtime, bound.RecordRead = fnDraft.Definition.ID, nil, nil
+	boundDraft := create(c.Definition{Kind: c.KindAction, Name: "缺少读取声明的绑定", CategoryID: category.ID, GroupID: group.ID, Action: &bound})
+	publish(boundDraft, 422)
 	assertRetirementBlocked()
 	policyField := c.PermissionRule{Operation: "instance.read", ResourceID: retirement.ID, ReadFields: []string{retiringSchema.Properties[0].ID}}
 	policyJSON, _ := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{policyField}})

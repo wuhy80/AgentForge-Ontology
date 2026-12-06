@@ -16,12 +16,13 @@ type ActionRecordRead struct {
 }
 
 type ActionRecordReadRequest struct {
-	Session          SessionCheck `json:"session"`
-	ActionID         string       `json:"actionId"`
-	DefinitionDigest string       `json:"definitionDigest"`
-	InstanceID       string       `json:"instanceId"`
-	TenantID         string       `json:"tenantId"`
-	SubjectID        string       `json:"subjectId"`
+	Session              SessionCheck `json:"session"`
+	ActionID             string       `json:"actionId"`
+	DefinitionDigest     string       `json:"definitionDigest"`
+	ImplementationDigest string       `json:"implementationDigest,omitempty"`
+	InstanceID           string       `json:"instanceId"`
+	TenantID             string       `json:"tenantId"`
+	SubjectID            string       `json:"subjectId"`
 }
 
 type ActionRecordSnapshot struct {
@@ -31,18 +32,30 @@ type ActionRecordSnapshot struct {
 }
 
 func ValidateActionRecordRead(d Definition) error {
-	if d.Function != nil && d.Function.RecordRead != nil {
-		return errors.New("当前记录读取仅支持独立源码 Action")
-	}
 	a := d.Action
+	if d.Kind == KindFunction {
+		a = d.Function
+	}
 	if a == nil || a.RecordRead == nil {
 		return nil
 	}
 	read := a.RecordRead
-	if d.Kind != KindAction || a.Runtime == nil || a.FunctionID != "" || a.ArtifactRef != "" ||
-		(a.SideEffects != "none" && a.SideEffects != "dataWrite") || read.SchemaID == "" ||
-		!slices.Contains(a.TargetSchemaIDs, read.SchemaID) || len(read.FieldIDs) == 0 || len(read.FieldIDs) > 16 {
-		return errors.New("读取声明需要独立源码 Action、已关联模型及 1 至 16 个字段")
+	switch d.Kind {
+	case KindAction:
+		if !slices.Contains(a.TargetSchemaIDs, read.SchemaID) {
+			return errors.New("读取模型须是 Action 已关联的模型")
+		}
+	case KindFunction:
+		if a.FunctionID != "" {
+			return errors.New("声明读取的 Function 须使用独立源码")
+		}
+	default:
+		return errors.New("仅 Action 和 Function 支持记录读取")
+	}
+	if (a.Runtime == nil && a.FunctionID == "") || (a.Runtime != nil && a.FunctionID != "") || a.ArtifactRef != "" ||
+		(a.SideEffects != "none" && a.SideEffects != "dataWrite") || read.SchemaID == "" || len(read.SchemaID) > 128 ||
+		len(read.FieldIDs) == 0 || len(read.FieldIDs) > 16 {
+		return errors.New("读取声明需要源码或绑定实现、托管模型及 1 至 16 个字段")
 	}
 	if a.SideEffects == "dataWrite" && (len(a.DataWrite) != 1 || a.DataWrite[0].SchemaID != read.SchemaID ||
 		len(a.DataWrite[0].Operations) != 1 || a.DataWrite[0].Operations[0] != "update") {
@@ -68,4 +81,31 @@ func ValidateActionRecordRead(d Definition) error {
 		return errors.New("记录 ID 须来自显式提供的必填 UUID 参数")
 	}
 	return nil
+}
+
+// BoundRecordReadsEqual compares validated declarations. Parameter IDs belong
+// to their own definition; the runner receives inputs by name.
+func BoundRecordReadsEqual(action, function *Callable) bool {
+	left, right := action.RecordRead, function.RecordRead
+	if left == nil || right == nil {
+		return left == right
+	}
+	if left.SchemaID != right.SchemaID || len(left.FieldIDs) != len(right.FieldIDs) {
+		return false
+	}
+	for _, id := range left.FieldIDs {
+		if !slices.Contains(right.FieldIDs, id) {
+			return false
+		}
+	}
+	anchorName := func(call *Callable) string {
+		for _, p := range call.Input {
+			if p.ID == call.RecordRead.InstanceInputID {
+				return p.Name
+			}
+		}
+		return ""
+	}
+	name := anchorName(action)
+	return name != "" && name == anchorName(function)
 }

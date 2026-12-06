@@ -34,6 +34,8 @@
 
 `async` 表示首批持久计算任务可用。请求格式、状态、租约恢复、取消及迁移见[执行与调度](../../docs/执行与调度.md#job-01-首批持久计算任务)。
 
+`boundActionRecordRead` 表示运行器与 Data 读取服务已配置，可调用带记录读取声明的绑定动作。声明读取的 Function 经匹配的生效 Action 运行。同步和异步沿用相同的临时输入和大小预算。[Function 记录读取协议](../../docs/模块/Function.md#action-读取当前记录)
+
 `supportedRuntimes`固定列出`python/javascript/go`；`runtimes`仅列实际镜像及存储可用的语言，缺少单语言镜像不阻止其他语言调用，所选语言不可用时返回503而不会降级。`sourceTools`仅在Go运行器可用时列出`go`。
 
 Go工具请求为`{"definitionId":"已保存定义ID","operation":"check或format","runtime":{"language":"go","source":"完整源码","entrypoint":"Main","timeoutSeconds":30}}`，响应含`source`与`diagnostics`。服务读取真实当前定义或草稿确认同租户Function/Action及`definition.edit`权限，无需invoke；交付前复查会话及编辑权限。未保存定义先保存草稿。工具通过容器内`go/parser`和`go/format`处理，不编译、不检查类型、不调用入口、不写草稿；固定10秒，与计算共用并发名额。JS静态工具由工作台本地实现，不调用此接口。

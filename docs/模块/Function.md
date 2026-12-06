@@ -61,20 +61,21 @@ ctx.data.create(明细SchemaID, {数量字段ID: "1"}, "detail",
 
 ### Action 读取当前记录
 
-无副作用的独立源码 Action 可声明 `recordRead: {schemaId, instanceInputId, fieldIds}`。模型须是已关联的平台托管 Schema；先保存一个无默认值的必填 UUID 输入，再按稳定 ID 选择最多 16 个字段。只支持浏览器会话调用当前态。输入名「当前记录」是保留名，Python、JavaScript 和 Go 沿现有输入协议以该名称取得按字段 ID 索引的 JSON 对象。长正文和超过 32 KiB 的记录快照拒绝读取。
+无副作用的独立源码 Action 和绑定 Function 的 Action 均可声明 `recordRead: {schemaId, instanceInputId, fieldIds}`。模型须是已关联的平台托管 Schema；先保存一个无默认值的必填 UUID 输入，再按稳定 ID 选择最多 16 个字段。只支持浏览器会话调用当前态。输入名「当前记录」是保留名，Python、JavaScript 和 Go 沿现有输入协议以该名称取得按字段 ID 索引的 JSON 对象。长正文和超过 32 KiB 的记录快照拒绝读取。
 
-Execution 在启动前通过 Data 预取授权字段。容器仅收到字段值，Execution 持久化快照摘要供复核。只读调用重放和读取历史结果会重新校验权限、记录 ETag 和字段值的摘要，记录变更后须重新调用。Function 绑定、草稿试运行、外部连接、任意动态查询及跨来源读取仍待扩展。
+Execution 在启动前通过 Data 预取授权字段。容器仅收到字段值，Execution 持久化快照摘要供复核。只读调用重放和读取历史结果会重新校验权限、记录 ETag 和字段值的摘要，记录变更后须重新调用。草稿试运行、外部连接、任意动态查询及跨来源读取均不提供记录上下文。
+
+绑定实现时，Action 和源码 Function 各自声明 `recordRead`。两者须指向同一托管模型、同一字段集合，以及签名中同名的必填 UUID 参数。`instanceInputId` 引用各自的输入 ID。Function 直接填写读取模型，Action 须将它列入关联对象。单边声明或声明不匹配会阻断发布和执行。声明读取的 Function 只可由匹配的已生效 Action 调用。
 
 #### 读取后更新同一记录
 
-独立源码 Action 可同时声明 `recordRead`、`sideEffects=dataWrite` 及同一 Schema 的单项 `update` 写入能力。每次调用可暂存一次更新，记录 ID 必须与读取参数一致。三语言沿用现有 update SDK 签名，If-Match 参数可传完整带引号的占位字符串 `"current-record"`，Execution 持久化计划前以实际读取的强 ETag 替换该参数。Data 在事务内验证并发凭证与当前写入权限，提交前复核读取授权。状态查询与原请求重试复用持久化计划和原事务回执，避免脚本重跑。
+独立源码或绑定 Function 的 Action 可同时声明 `recordRead`、`sideEffects=dataWrite` 及同一 Schema 的单项 `update` 写入能力。每次调用可暂存一次更新，记录 ID 必须与读取参数一致。三语言沿用现有 update SDK 签名，If-Match 参数可传完整带引号的占位字符串 `"current-record"`，Execution 持久化计划前以实际读取的强 ETag 替换该参数。Data 在事务内验证并发凭证与当前写入权限，提交前复核读取授权。状态查询与原请求重试复用持久化计划和原事务回执，避免脚本重跑。
 
 ### 托管关系写入
 
 Python 和 JavaScript 使用 `ctx.data.create_link(linkId, source, target, clientKey)` 与 `ctx.data.delete_link(linkId, id, ifMatch, clientKey)`。Go 使用 `ctx.Data.CreateLink(linkId, source, target, clientKey)` 与 `ctx.Data.DeleteLink(linkId, id, ifMatch, clientKey)`，端点类型为 `OntologyLinkEndpoint{ID, ClientKey}`。Python 和 JavaScript 端点为 `{id}` 或 `{clientKey}`，后者指向已暂存的 create 或 upsert 结果。删除使用已知关系实例 ID 和带双引号的强 ETag。
 
 对象操作与关系增删共用 100 项预算和唯一 clientKey；删除旧边、写对象、创建新边复用同一 Data 事务。根定义与实际实现须分别声明每项关系写入，运行者仍须拥有当前关系操作及两端记录权限。已声明关系参与停用与删除依赖检查。当前记录读取后的单项更新仍限原记录。运行器不返回边 ID 或业务记录，状态恢复使用原计划。Go 部署须同步更新可信运行器镜像。普通边约束见 [Link](Link.md#当前关系数据库实现2026-11-07)。
-绑定 Function 的记录读取声明匹配仍待评估。
 
 读取涉及的当前会话、行列授权、声明范围、结果交付和撤权由[权限设计](../权限/权限设计.md)统一确定，不能仅在SDK方法中检查。预取数据是读取时的值，不保证提交时仍有效；读取后写入须沿Data并发凭证及明确的前置条件检查，不把预取、脚本和写计划提交描述为一笔数据库快照事务。对应跨服务身份及隔离协议由[执行与调度](../执行与调度.md)维护。验收需分别覆盖三语言真实容器、真实Data事务、越权/撤权、并发变化和未知提交恢复，不能只以生成JSON计划通过视为完成。
 

@@ -56,12 +56,26 @@ func (h *handler) readActionRecord(ctx context.Context, p c.Principal, request c
 		if d.Kind != c.KindAction || current.Status != "active" || d.ID != request.ActionID || digest(d) != request.DefinitionDigest || d.Action == nil || d.Action.RecordRead == nil || c.ValidateActionRecordRead(d) != nil {
 			return nil, problem(409, "definition_changed", "当前动作或读取声明已改变")
 		}
-		invoke, err := h.authorizeKind(ctx, p, "action.invoke", d.ID, c.KindAction)
-		if err != nil {
+		if err := h.authorizeExecutionCallable(ctx, p, d); err != nil {
 			return nil, err
 		}
-		if invoke.RowFilter != nil || invoke.NewRowFilter != nil {
-			return nil, problem(422, "unsupported_authorization", "调用授权不支持行条件")
+		if id := d.Action.FunctionID; id != "" {
+			current, err := h.current(ctx, p.TenantID, id)
+			if err != nil {
+				return nil, err
+			}
+			fn := current.Definition
+			if fn.ID != id || fn.Kind != c.KindFunction || fn.Function == nil || digest(fn) != request.ImplementationDigest {
+				return nil, problem(409, "definition_changed", "当前实现函数已改变")
+			}
+			if c.ValidateActionRecordRead(fn) != nil || !c.BoundRecordReadsEqual(d.Action, fn.Function) || !c.CallableSignaturesEqual(d.Action, fn.Function) || d.Action.SideEffects != fn.Function.SideEffects {
+				return nil, problem(422, "invalid_record_read", "动作与实现函数的当前记录绑定不一致")
+			}
+			if err := h.authorizeExecutionCallable(ctx, p, fn); err != nil {
+				return nil, err
+			}
+		} else if request.ImplementationDigest != "" {
+			return nil, problem(409, "definition_changed", "当前动作未绑定实现函数")
 		}
 		return d.Action.RecordRead, nil
 	}
@@ -86,7 +100,7 @@ func (h *handler) readActionRecord(ctx context.Context, p c.Principal, request c
 	fields := make([]c.Property, 0, len(read.FieldIDs))
 	for _, id := range read.FieldIDs {
 		p, ok := findProperty(schema.Definition.Schema, id)
-		if !ok || p.ID != id || p.DataType == "longtext" || !fieldAllowed(decision.ReadFields, id) {
+		if !ok || p.ID != id || p.DataType == "longtext" || p.Calculation != nil || !fieldAllowed(decision.ReadFields, id) {
 			return snapshot, problem(403, "record_fields_unavailable", "声明字段不可读取")
 		}
 		fields = append(fields, p)

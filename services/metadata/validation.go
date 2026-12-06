@@ -373,6 +373,9 @@ func dependencyIDs(d contracts.Definition) []string {
 		if c != nil {
 			addProps(c.Input)
 			addProps(c.Output)
+			if c.RecordRead != nil {
+				seen[c.RecordRead.SchemaID] = true
+			}
 			for _, id := range c.TargetSchemaIDs {
 				seen[id] = true
 			}

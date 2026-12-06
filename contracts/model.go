@@ -200,13 +200,14 @@ type PrepareResult struct {
 }
 
 type FieldRetirementImpact struct {
-	FieldID          string `json:"fieldId"`
-	SavedQuery       bool   `json:"savedQuery"`
-	Calculation      bool   `json:"calculation"`
-	StageCalculation bool   `json:"stageCalculation,omitempty"`
-	ActionRecordRead bool   `json:"actionRecordRead,omitempty"`
-	PermissionPolicy bool   `json:"permissionPolicy,omitempty"`
-	ScanIncomplete   bool   `json:"scanIncomplete"`
+	FieldID            string `json:"fieldId"`
+	SavedQuery         bool   `json:"savedQuery"`
+	Calculation        bool   `json:"calculation"`
+	StageCalculation   bool   `json:"stageCalculation,omitempty"`
+	ActionRecordRead   bool   `json:"actionRecordRead,omitempty"`
+	FunctionRecordRead bool   `json:"functionRecordRead,omitempty"`
+	PermissionPolicy   bool   `json:"permissionPolicy,omitempty"`
+	ScanIncomplete     bool   `json:"scanIncomplete"`
 }
 
 type ActivateRequest struct {

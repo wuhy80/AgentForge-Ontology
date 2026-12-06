@@ -53,12 +53,16 @@ func (s *preparingMemoryStore) Finish(_ context.Context, r Record) (bool, error)
 
 type dataPlanRunner struct {
 	*fakeRunner
-	result c.ScriptExecutionResult
-	err    error
+	result     c.ScriptExecutionResult
+	err        error
+	checkInput func(map[string]json.RawMessage)
 }
 
-func (r *dataPlanRunner) RunWithData(context.Context, *c.ScriptRuntime, map[string]json.RawMessage, string) (c.ScriptExecutionResult, error) {
+func (r *dataPlanRunner) RunWithData(_ context.Context, _ *c.ScriptRuntime, input map[string]json.RawMessage, _ string) (c.ScriptExecutionResult, error) {
 	r.calls.Add(1)
+	if r.checkInput != nil {
+		r.checkInput(input)
+	}
 	return r.result, r.err
 }
 

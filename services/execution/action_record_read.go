@@ -92,10 +92,14 @@ func (h *handler) readActionRecordSnapshot(ctx context.Context, check c.SessionC
 	if instanceID == "" {
 		return out, problem(422, "invalid_record_read", "缺少当前记录实例参数")
 	}
-	out, err := client.ReadActionRecord(ctx, c.ActionRecordReadRequest{
+	request := c.ActionRecordReadRequest{
 		Session: check, ActionID: record.Root.ID, DefinitionDigest: digest(record.Root), InstanceID: instanceID,
 		TenantID: record.TenantID, SubjectID: record.SubjectID,
-	})
+	}
+	if record.Root.Action.FunctionID != "" {
+		request.ImplementationDigest = digest(record.Implementation)
+	}
+	out, err := client.ReadActionRecord(ctx, request)
 	if err != nil {
 		return out, err
 	}
@@ -127,4 +131,24 @@ func actionRecordDigest(snapshot c.ActionRecordSnapshot) string {
 	// invocation digests compatible with snapshots from before write guards.
 	snapshot.Authorization = ""
 	return digest(snapshot)
+}
+
+func withActionRecord(input map[string]json.RawMessage, snapshot c.ActionRecordSnapshot) (map[string]json.RawMessage, error) {
+	values, err := json.Marshal(snapshot.Values)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]json.RawMessage, len(input)+1)
+	for name, value := range input {
+		result[name] = value
+	}
+	result[c.ActionRecordInputName] = values
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxPayloadBytes {
+		return nil, problem(422, "input_budget", "参数和当前记录超过执行输入预算")
+	}
+	return result, nil
 }

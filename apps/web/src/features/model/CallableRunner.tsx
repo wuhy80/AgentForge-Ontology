@@ -53,6 +53,8 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       if (controller.signal.aborted) return
       if (record.definition.id !== definitionId || record.definition.tenantId !== tenantId || record.status !== (isDraft ? 'draft' : 'active') || isDraft && record.etag !== draftEtag || !['action', 'function'].includes(record.definition.kind)) throw new Error(isDraft ? '已保存草稿已改变，请载入服务器最新内容。' : '当前生效定义已改变，请刷新模型目录。')
       const target = record.definition.action ?? record.definition.function!
+      if (target.recordRead && (isDraft || record.definition.function)) throw new Error('读取当前记录需要调用已生效的动作。')
+      if (target.recordRead && target.functionId && !capabilities.boundActionRecordRead) throw new Error('执行服务尚未开放绑定函数的记录读取。')
       if (isDraft && target.sideEffects === 'dataWrite') throw new Error('数据写入草稿不允许试运行；请发布后通过当前用户会话正式调用。')
       if (!['none', 'dataWrite'].includes(target.sideEffects) || record.definition.function && !target.runtime || record.definition.action && !target.runtime && !target.functionId || target.runtime && (!['python', 'javascript', 'go'].includes(target.runtime.language) || !!target.functionId || !!target.artifactRef)) throw new Error('此定义尚未配置可运行的源码实现；外部系统写入暂不执行。')
       if (target.sideEffects === 'dataWrite' && !capabilities.dataWriteTransactions) throw new Error('执行服务尚未开放事务写入，请检查执行与数据服务配置。')

@@ -21,6 +21,9 @@ func validateCallableBinding(action contracts.Definition, function contracts.Def
 	if !contracts.CallableSignaturesEqual(action.Action, function.Function) {
 		return problem(422, "invalid_callable_binding", "Action与实现Function的输入输出中文名称、类型及约束必须一致")
 	}
+	if !contracts.BoundRecordReadsEqual(action.Action, function.Function) {
+		return problem(422, "invalid_callable_binding", "Action 与实现 Function 的读取模型、字段集合和实例参数必须一致")
+	}
 	return nil
 }
 

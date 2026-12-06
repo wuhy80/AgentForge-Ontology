@@ -35,7 +35,7 @@ export function CallableImplementationEditor({ callable, kind, locked, disabled,
           {functions.map(({ definition: fn }) => <option key={fn.id} value={fn.id}>{fn.name}</option>)}
         </select></label>}
       </div>
-      {kind === 'action' && callable.functionId && <p className="muted">绑定动作的输入、输出中文名称、类型、副作用及业务写入范围须与函数完全一致。</p>}
+      {kind === 'action' && callable.functionId && <p className="muted">绑定动作的输入、输出中文名称、类型、副作用、记录读取声明及业务写入范围须与函数完全一致。</p>}
     </section>
     <DataWriteCapabilitiesEditor callable={callable} schemas={schemas} links={links} disabled={locked || disabled} onChange={onChange} />
     <PythonRuntimeEditor callable={callable} kind={kind} locked={locked} disabled={disabled} onChange={onChange} diagnostics={diagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definitionId} />

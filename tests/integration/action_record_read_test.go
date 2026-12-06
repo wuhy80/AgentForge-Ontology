@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
@@ -40,6 +41,19 @@ func verifyActionRecordReadHTTP(t *testing.T, admin, other *executionHTTP, princ
 	setRead := func(rule c.PermissionRule) { savePolicy(append(append([]c.PermissionRule{}, rules...), rule)) }
 	setRead(read)
 	path := executionURL + "/execution/invocations"
+	bind := func(inline c.Definition) (c.CurrentDefinition, c.CurrentDefinition) {
+		implementation := *inline.Action
+		implementation.TargetSchemaIDs = nil
+		implementation.Input = append([]c.Property(nil), inline.Action.Input...)
+		implementation.Input[0].ID = "function-anchor"
+		decl := *inline.Action.RecordRead
+		decl.InstanceInputID = implementation.Input[0].ID
+		implementation.RecordRead = &decl
+		fn := publish(c.Definition{Kind: c.KindFunction, Name: inline.Name + "实现", Function: &implementation})
+		action := *inline.Action
+		action.FunctionID, action.Runtime = fn.Definition.ID, nil
+		return fn, publish(c.Definition{Kind: c.KindAction, Name: inline.Name + "绑定动作", Action: &action})
+	}
 	for _, runtime := range []struct{ language, entry, source string }{
 		{"python", "main", fmt.Sprintf("def main(inputs):\n    return {'结果': inputs['当前记录'][%q]}\n", value)},
 		{"javascript", "main", fmt.Sprintf("function main(inputs) { return {结果: inputs['当前记录'][%q]}; }", value)},
@@ -83,6 +97,35 @@ func verifyActionRecordReadHTTP(t *testing.T, admin, other *executionHTTP, princ
 		admin.request("PATCH", instances+"/"+row.ID, c.WriteRequest{Values: map[string]json.RawMessage{value: raw("9007199254740993")}},
 			map[string]string{"If-Match": `"` + changed.ETag + `"`}, 200, &reverted)
 		row = reverted
+		fn, bound := bind(action.Definition)
+		direct := c.InvocationRequest{DefinitionID: fn.Definition.ID, Input: map[string]json.RawMessage{"function-anchor": raw(row.ID)}}
+		admin.request("POST", path, direct, map[string]string{"Idempotency-Key": c.NewID()}, 422, nil)
+		direct.Async = true
+		admin.request("POST", path, direct, map[string]string{"Idempotency-Key": c.NewID()}, 422, nil)
+		boundIntent := intent(row.ID)
+		boundIntent.DefinitionID = bound.Definition.ID
+		headers = map[string]string{"Idempotency-Key": c.NewID()}
+		var boundResult c.Invocation
+		admin.request("POST", path, boundIntent, headers, 201, &boundResult)
+		if boundResult.Status != "succeeded" || string(boundResult.Output[bound.Definition.Action.Output[0].ID]) != `"9007199254740993"` {
+			t.Fatalf("%s bound Function did not receive the current record", runtime.language)
+		}
+		if runtime.language == "python" {
+			jobIntent := boundIntent
+			jobIntent.Async = true
+			var job c.Invocation
+			admin.request("POST", path, jobIntent, map[string]string{"Idempotency-Key": c.NewID()}, 202, &job)
+			job = waitForJobHTTP(t, admin, path+"/"+job.ID)
+			if job.Status != "succeeded" || string(job.Output[bound.Definition.Action.Output[0].ID]) != `"9007199254740993"` {
+				t.Fatal("bound Function worker did not deliver the current record")
+			}
+			revoked := append([]c.PermissionRule{read}, rules...)
+			savePolicy(append(revoked, c.PermissionRule{ID: c.NewID(), RoleID: role, Effect: "deny", ResourceID: fn.Definition.ID, Operation: "function.invoke"}))
+			admin.request("GET", path+"/"+job.ID, nil, nil, 403, nil)
+			admin.request("GET", path+"/"+boundResult.ID, nil, nil, 403, nil)
+			admin.request("POST", path, boundIntent, headers, 403, nil)
+			setRead(read)
+		}
 		t.Logf("%s current-record invocation, authorization, replay and stale-result checks passed", runtime.language)
 	}
 	writer := publish(c.Definition{Kind: c.KindAction, Name: "读取后更新记录", Action: &c.Callable{
@@ -143,5 +186,38 @@ func verifyActionRecordReadHTTP(t *testing.T, admin, other *executionHTTP, princ
 	if unaffected.ETag != stored.ETag || string(unaffected.Values[value]) != string(stored.Values[value]) {
 		t.Fatal("stale transaction modified the record")
 	}
+	fn, bound := bind(writer.Definition)
+	readRequest := c.ActionRecordReadRequest{Session: session, ActionID: bound.Definition.ID, DefinitionDigest: bound.ETag,
+		InstanceID: row.ID, TenantID: principal.TenantID, SubjectID: principal.ID}
+	admin.request("POST", dataURL+"/internal/execution/current-record", readRequest, internalHeaders, 409, nil)
+	readRequest.ImplementationDigest = fn.ETag
+	admin.request("POST", dataURL+"/internal/execution/current-record", readRequest, internalHeaders, 200, nil)
+	intent.DefinitionID, intent.Async = bound.Definition.ID, true
+	headers = map[string]string{"Idempotency-Key": c.NewID()}
+	var job c.Invocation
+	admin.request("POST", path, intent, headers, 202, &job)
+	job = waitForJobHTTP(t, admin, path+"/"+job.ID)
+	if job.Status != "succeeded" || job.Transaction == nil || !job.Transaction.Committed {
+		t.Fatalf("bound guarded update failed: %+v", job.Transaction)
+	}
+	admin.request("POST", path, intent, headers, 200, &replay)
+	admin.request("GET", instances+"/"+row.ID, nil, nil, 200, &unaffected)
+	if replay.ID != job.ID || string(unaffected.Values[value]) != `"9007199254740995"` {
+		t.Fatal("bound worker update or idempotent replay returned the wrong record")
+	}
 	savePolicy(base)
+}
+
+func waitForJobHTTP(t *testing.T, client *executionHTTP, path string) c.Invocation {
+	t.Helper()
+	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline); {
+		var job c.Invocation
+		_, code := client.requestStatus("GET", path, nil, nil, &job, 200, 202)
+		if code == 200 && job.Status != "committing" {
+			return job
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatal("job did not reach a terminal state")
+	return c.Invocation{}
 }

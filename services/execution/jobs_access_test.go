@@ -69,6 +69,11 @@ func TestJobReadWritePlanUsesOriginalSnapshotGuard(t *testing.T) {
 		Invocation: c.Invocation{ID: c.NewID(), Status: "running", Attempt: 1},
 	}
 	runner.result.Operations[0].Operation = "update"
+	runner.checkInput = func(input map[string]json.RawMessage) {
+		if string(input[c.ActionRecordInputName]) != `{"field":"before"}` {
+			t.Fatal("guarded update runner did not receive the authorized snapshot")
+		}
+	}
 	runner.result.Operations[0].ID = c.NewID()
 	rejected := record
 	worker.computeJob(context.Background(), &rejected)

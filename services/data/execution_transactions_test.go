@@ -159,6 +159,26 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 	if err := h.checkExecutionTransaction(context.Background(), p, body); err != nil {
 		t.Fatalf("async guarded update rejected: %v", err)
 	}
+	action.Action.FunctionID, action.Action.Runtime = fn.ID, nil
+	definitions[action.ID] = action
+	body.ImplementationID, body.DefinitionDigest, body.ImplementationDigest = fn.ID, digest(action), digest(fn)
+	if err := h.checkExecutionTransaction(context.Background(), p, body); err == nil {
+		t.Fatal("guarded update accepted an implementation without a read declaration")
+	}
+	fn.Function.Input = []c.Property{{ID: "fn-input", Name: "对象", DataType: "uuid", Required: true}}
+	fn.Function.RecordRead = &c.ActionRecordRead{SchemaID: "schema", InstanceInputID: "fn-input", FieldIDs: []string{"field"}}
+	fn.Function.DataWrite = action.Action.DataWrite
+	definitions[fn.ID] = fn
+	body.ImplementationDigest = digest(fn)
+	if err := h.checkExecutionTransaction(context.Background(), p, body); err != nil {
+		t.Fatalf("matching bound update rejected: %v", err)
+	}
+	direct := body
+	direct.Session.SessionFingerprint = ""
+	direct.DefinitionID, direct.DefinitionDigest = fn.ID, digest(fn)
+	if err := h.checkExecutionTransaction(context.Background(), p, direct); err == nil {
+		t.Fatal("Function without an Action supplied its own record guard")
+	}
 	body.Transaction.Operations[0].IfMatch = `"replacement"`
 	if err := h.checkExecutionTransaction(context.Background(), p, body); err == nil {
 		t.Fatal("async guarded update accepted a substituted ETag")

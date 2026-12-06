@@ -120,9 +120,12 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 	if body.Session.SessionFingerprint != "" && root.Definition.Kind != c.KindAction {
 		return problem(422, "unsupported_async", "异步事务仅支持动作")
 	}
+	if implementation.Definition.ID != root.Definition.ID && (c.ValidateActionRecordRead(implementation.Definition) != nil || !c.BoundRecordReadsEqual(rootCall, implCall)) {
+		return problem(403, "data_scope_denied", "动作与实现函数的读取声明不一致")
+	}
 	if rootCall.RecordRead != nil {
 		guard := body.RecordRead
-		if c.ValidateActionRecordRead(root.Definition) != nil || guard == nil || !uuidPattern.MatchString(guard.InstanceID) ||
+		if root.Definition.Kind != c.KindAction || c.ValidateActionRecordRead(root.Definition) != nil || guard == nil || !uuidPattern.MatchString(guard.InstanceID) ||
 			guard.ETag == "" || guard.Authorization == "" || len(body.Transaction.Operations) != 1 || len(body.Transaction.Links)+len(body.Transaction.LinkDeletes) != 0 {
 			return problem(403, "data_scope_denied", "缺少有效的当前记录写入约束")
 		}
@@ -150,17 +153,8 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 		return problem(422, "invalid_execution_context", "Action实现绑定不一致")
 	}
 	for _, d := range []c.Definition{root.Definition, implementation.Definition} {
-		op := "function.invoke"
-		if d.Kind == c.KindAction {
-			op = "action.invoke"
-		}
-		decision, err := h.authorizeKind(ctx, p, op, d.ID, d.Kind)
-		if err != nil {
+		if err := h.authorizeExecutionCallable(ctx, p, d); err != nil {
 			return err
-		}
-		whole := func(fields []string) bool { return len(fields) == 0 || len(fields) == 1 && fields[0] == "*" }
-		if decision.RowFilter != nil || decision.NewRowFilter != nil || !whole(decision.ReadFields) || !whole(decision.WriteFields) {
-			return problem(422, "unsupported_authorization", "调用权限不能包含行或参数投影")
 		}
 	}
 	for _, call := range []*c.Callable{rootCall, implCall} {
@@ -172,6 +166,22 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 				return problem(403, "data_scope_denied", "事务超出调用定义声明的数据写入范围")
 			}
 		}
+	}
+	return nil
+}
+
+func (h *handler) authorizeExecutionCallable(ctx context.Context, p c.Principal, d c.Definition) error {
+	op := "function.invoke"
+	if d.Kind == c.KindAction {
+		op = "action.invoke"
+	}
+	decision, err := h.authorizeKind(ctx, p, op, d.ID, d.Kind)
+	if err != nil {
+		return err
+	}
+	whole := func(fields []string) bool { return len(fields) == 0 || len(fields) == 1 && fields[0] == "*" }
+	if decision.RowFilter != nil || decision.NewRowFilter != nil || !whole(decision.ReadFields) || !whole(decision.WriteFields) {
+		return problem(422, "unsupported_authorization", "调用权限不能包含行或参数投影")
 	}
 	return nil
 }

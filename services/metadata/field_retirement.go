@@ -57,30 +57,34 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 	if err != nil {
 		return nil, err
 	}
-	actionFields := actionRetirementReferences(next.ID, retiring, definitions)
+	actionFields, functionFields := recordRetirementReferences(next.ID, retiring, definitions)
 	var result []c.FieldRetirementImpact
 	for _, field := range next.Schema.Properties {
-		if actionFields[field.ID] || policyFields[field.ID] {
+		if actionFields[field.ID] || functionFields[field.ID] || policyFields[field.ID] {
 			result = append(result, c.FieldRetirementImpact{
-				FieldID: field.ID, ActionRecordRead: actionFields[field.ID], PermissionPolicy: policyFields[field.ID],
+				FieldID: field.ID, ActionRecordRead: actionFields[field.ID], FunctionRecordRead: functionFields[field.ID], PermissionPolicy: policyFields[field.ID],
 			})
 		}
 	}
 	return result, nil
 }
 
-func actionRetirementReferences(schemaID string, retiring map[string]bool, definitions []impactDefinition) map[string]bool {
-	referenced := make(map[string]bool)
+func recordRetirementReferences(schemaID string, retiring map[string]bool, definitions []impactDefinition) (actions, functions map[string]bool) {
+	actions, functions = make(map[string]bool), make(map[string]bool)
 	for _, entry := range definitions {
-		action := entry.d.Action
-		if action == nil || action.RecordRead == nil || action.RecordRead.SchemaID != schemaID {
+		call := callableBody(entry.d)
+		if call == nil || call.RecordRead == nil || call.RecordRead.SchemaID != schemaID {
 			continue
 		}
-		for _, id := range action.RecordRead.FieldIDs {
+		referenced := actions
+		if entry.d.Kind == c.KindFunction {
+			referenced = functions
+		}
+		for _, id := range call.RecordRead.FieldIDs {
 			if retiring[id] {
 				referenced[id] = true
 			}
 		}
 	}
-	return referenced
+	return actions, functions
 }

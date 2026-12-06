@@ -1,20 +1,22 @@
 import type { Callable, DefinitionRecord } from '../../lib/types'
 
-export function ActionRecordReadEditor({ action, schemas, locked, onChange }: {
-  action: Callable
+export function ActionRecordReadEditor({ callable, kind, schemas, locked, onChange }: {
+  callable: Callable
+  kind: 'action' | 'function'
   schemas: DefinitionRecord[]
   locked: boolean
   onChange: (read: Callable['recordRead']) => void
 }) {
-  const available = schemas.filter(({ definition }) => definition.schema && !definition.schema.storageBinding && action.targetSchemaIds?.includes(definition.id))
-  const input = (action.input ?? []).filter((parameter) => parameter.id && parameter.dataType === 'uuid' && parameter.required && !parameter.nullable && parameter.default === undefined)
-  const read = action.recordRead
+  const available = schemas.filter(({ definition }) => definition.schema && !definition.schema.storageBinding && (kind === 'function' || callable.targetSchemaIds?.includes(definition.id)))
+  const input = (callable.input ?? []).filter((parameter) => parameter.id && parameter.dataType === 'uuid' && parameter.required && !parameter.nullable && parameter.default === undefined)
+  const read = callable.recordRead
   const schema = available.find(({ definition }) => definition.id === read?.schemaId)?.definition.schema
-  if (!read && (locked || !action.runtime || !['none', 'dataWrite'].includes(action.sideEffects))) return null
+  if (!read && (locked || !(callable.runtime || callable.functionId) || !['none', 'dataWrite'].includes(callable.sideEffects))) return null
   return <section className="model-editor-panel">
     <h3>读取当前记录</h3>
     <p className="muted">发布后按调用者权限读取声明字段。源码从输入「当前记录」按字段 ID 取值。</p>
-    {action.sideEffects === 'dataWrite' && <p className="muted">选择读取模型后，写入范围限定为更新本次读取的记录。</p>}
+    {kind === 'function' && <p className="muted">声明读取后，此函数只能通过读取声明一致的动作运行。</p>}
+    {callable.sideEffects === 'dataWrite' && <p className="muted">选择读取模型后，写入范围限定为更新本次读取的记录。</p>}
     <div className="form-grid">
       <label>读取模型<select className="field" disabled={locked} value={read?.schemaId ?? ''} onChange={(event) => onChange(event.target.value ? { schemaId: event.target.value, instanceInputId: input[0]?.id ?? '', fieldIds: [] } : undefined)}>
         <option value="">不读取</option>
@@ -27,7 +29,7 @@ export function ActionRecordReadEditor({ action, schemas, locked, onChange }: {
       </select></label>}
     </div>
     {read && schema && <fieldset disabled={locked} className="model-fieldset"><legend>读取字段</legend>
-      {schema.properties.filter((field) => field.dataType !== 'longtext').map((field) => {
+      {schema.properties.filter((field) => field.dataType !== 'longtext' && !field.calculation).map((field) => {
         const selected = read.fieldIds.includes(field.id)
         return <label key={field.id}><input type="checkbox" checked={selected} disabled={!selected && read.fieldIds.length >= 16} onChange={(event) =>
           onChange({ ...read, fieldIds: event.target.checked ? [...read.fieldIds, field.id] : read.fieldIds.filter((id) => id !== field.id) })

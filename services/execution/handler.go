@@ -306,6 +306,12 @@ func (h *handler) resolvePlan(ctx context.Context, p c.Principal, out plan) (pla
 		if err := h.authorize(ctx, p, c.KindFunction, out.implementation.ID); err != nil {
 			return out, err
 		}
+		if err := c.ValidateActionRecordRead(out.implementation); err != nil {
+			return out, problem(422, "invalid_record_read", err.Error())
+		}
+		if !c.BoundRecordReadsEqual(out.root.Action, out.implementation.Function) {
+			return out, problem(422, "record_read_mismatch", "动作和实现函数的当前记录读取声明不一致")
+		}
 		out.implementation, err = h.resolveCallableEnums(ctx, p, out.implementation)
 		if err != nil {
 			return out, err
@@ -317,6 +323,9 @@ func (h *handler) resolvePlan(ctx context.Context, p c.Principal, out plan) (pla
 			return out, problem(422, "data_scope_mismatch", "Action与Function的数据写入范围必须一致")
 		}
 	} else {
+		if out.root.Function != nil && out.root.Function.RecordRead != nil {
+			return out, problem(422, "action_context_required", "此函数需要由声明相同记录读取范围的动作调用")
+		}
 		out.implementation = out.root
 	}
 	if err := executable(out.implementation); err != nil {
@@ -386,6 +395,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p c.Princ
 	}
 	if _, ok := h.cfg.DataTransactions.(actionRecordClient); ok && available && dataTransactionsConfigured(h.cfg.DataTransactions) {
 		out["actionRecordRead"] = true
+		out["boundActionRecordRead"] = true
 		out["asyncActionRecordRead"] = h.jobs != nil
 		out["asyncActionRecordWrite"] = h.asyncWritesReady()
 	}
@@ -510,16 +520,9 @@ func (h *handler) invoke(w http.ResponseWriter, r *http.Request, p c.Principal) 
 			record.RecordReadETag = snapshot.ETag
 			record.RecordReadAuthorization = snapshot.Authorization
 		}
-		runnerInput = make(map[string]json.RawMessage, len(namedInput)+1)
-		for key, value := range namedInput {
-			runnerInput[key] = value
-		}
-		runnerInput[c.ActionRecordInputName], err = json.Marshal(snapshot.Values)
+		runnerInput, err = withActionRecord(namedInput, snapshot)
 		if err != nil {
 			return err
-		}
-		if raw, _ := json.Marshal(runnerInput); len(raw) > MaxPayloadBytes {
-			return problem(422, "input_budget", "参数和当前记录超过执行输入预算")
 		}
 	}
 	// Recheck after setup and immediately before admission; no saved allow or

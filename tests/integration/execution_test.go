@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,12 @@ type executionHTTP struct {
 }
 
 func (h *executionHTTP) request(method, endpoint string, body any, headers map[string]string, want int, out any) http.Header {
+	h.t.Helper()
+	header, _ := h.requestStatus(method, endpoint, body, headers, out, want)
+	return header
+}
+
+func (h *executionHTTP) requestStatus(method, endpoint string, body any, headers map[string]string, out any, want ...int) (http.Header, int) {
 	h.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -70,13 +77,13 @@ func (h *executionHTTP) request(method, endpoint string, body any, headers map[s
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if res.StatusCode != want {
-		h.t.Fatalf("%s %s: got %d want %d: %s", method, r.URL.Path, res.StatusCode, want, encoded)
+	if !slices.Contains(want, res.StatusCode) {
+		h.t.Fatalf("%s %s: got %d want %v: %s", method, r.URL.Path, res.StatusCode, want, encoded)
 	}
 	if out != nil && json.Unmarshal(encoded, out) != nil {
 		h.t.Fatalf("invalid response: %s", encoded)
 	}
-	return res.Header
+	return res.Header, res.StatusCode
 }
 
 func executionInternal(service string, action func(http.ResponseWriter, *http.Request)) http.Handler {
@@ -308,7 +315,11 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Helper()
 			for deadline := time.Now().Add(30 * time.Second); ; {
 				var view c.RecordLifecycle
-				admin.request("GET", path, nil, nil, 200, &view)
+				_, code := admin.requestStatus("GET", path, nil, nil, &view, 200, 429)
+				if code == 429 && time.Now().Before(deadline) {
+					time.Sleep(time.Second)
+					continue
+				}
 				if len(view.History) != 1 || view.History[0].Compute == nil {
 					t.Fatalf("missing lifecycle compute: %+v", view)
 				}
@@ -418,6 +429,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	if len(jobs.Data) != 0 {
 		t.Fatalf("job history exposed a foreign tenant: %+v", jobs)
 	}
+	verifyActionRecordReadHTTP(t, admin, other, session.User, execServer.URL, dataServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
 	stopWorker()
 	key := c.NewID()
 	var result c.Invocation
@@ -563,7 +575,6 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		t.Fatal("execution disclosed code or traceback")
 	}
 	verifyMultiLanguageHTTP(t, admin, other, peerClient, execServer.URL, metaServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
-	verifyActionRecordReadHTTP(t, admin, other, session.User, execServer.URL, dataServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
 	verifyDataWriteTransactionsHTTP(t, admin, other, execServer.URL, dataServer.URL, publish)
 	verifyTransactionRecoveryHTTP(t, admin, execConfig, roots, dataServer.URL, publish)
 	verifyAsyncWriteRecoveryHTTP(t, admin, execConfig, ee.DB(), roots, dataServer.URL, publish)

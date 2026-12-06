@@ -82,7 +82,51 @@ async function fixture(page: Page) {
     unhandled.push(`${method} ${path}`)
     return reply({ error: { code: 'unhandled', message: '未定义的隔离接口' } }, 404)
   })
-  return { writes, unhandled, dataWrites, current }
+  return { writes, unhandled, dataWrites, current, drafts }
+}
+
+for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
+  test(`绑定函数的记录读取声明 ${width}px ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const state = await fixture(page)
+    await page.route('**/api/metadata/capabilities', (route) => route.fulfill({ json: { actionRecordRead: true, boundActionRecordRead: true } }))
+    const { tenantId, categoryId, groupId } = state.current[0].definition
+    const base = { tenantId, categoryId, groupId }
+    state.drafts.set('reader', { status: 'draft', etag: 'f', definition: { ...base, id: 'reader', kind: 'function', name: '读取名称', function: {
+      sideEffects: 'none', input: [{ id: 'fn-input', name: '实例', dataType: 'uuid', required: true }],
+      runtime: { language: 'python', entrypoint: 'main', source: 'def main(inputs): return {}', timeoutSeconds: 2 },
+    } } })
+    state.drafts.set('bound', { status: 'draft', etag: 'a', definition: { ...base, id: 'bound', kind: 'action', name: '读取名称动作', action: { sideEffects: 'none', functionId: 'reader' } } })
+    await page.goto('/#models/reader')
+    if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+    const model = editor.getByRole('combobox', { name: '读取模型', exact: true })
+    await model.selectOption('equipment')
+    await model.focus()
+    await page.keyboard.press('Tab')
+    await expect(editor.getByRole('combobox', { name: '实例 ID 参数', exact: true })).toBeFocused()
+    await editor.getByRole('checkbox', { name: '设备名称', exact: true }).check()
+    await expect(editor.getByRole('button', { name: '打开草稿试运行' })).toHaveCount(0)
+    await editor.getByRole('button', { name: '保存草稿' }).click()
+    await expect.poll(() => state.writes.length).toBe(1)
+    expect(state.writes[0].function?.recordRead).toEqual({ schemaId: 'equipment', instanceInputId: 'fn-input', fieldIds: ['name-field'] })
+    state.current.push({ definition: state.writes[0], status: 'active', etag: 'published' })
+    state.drafts.delete('reader')
+    await page.goto('about:blank')
+    await page.goto('/#models/bound')
+    await editor.getByRole('button', { name: '从实现函数复制参数声明' }).click()
+    await expect(model).toHaveValue('equipment')
+    await expect(editor.getByRole('checkbox', { name: '设备名称', exact: true })).toBeChecked()
+    await editor.getByRole('button', { name: '保存草稿' }).click()
+    await expect.poll(() => state.writes.length).toBe(2)
+    const action = state.writes[1].action!
+    expect(action.input?.[0].id).toBeTruthy()
+    expect(action.input?.[0].id).not.toBe('fn-input')
+    expect(action.recordRead).toEqual({ ...state.writes[0].function!.recordRead, instanceInputId: action.input![0].id })
+    expect(action.targetSchemaIds).toEqual(['equipment'])
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
 }
 
 for (const width of [1440, 390]) {

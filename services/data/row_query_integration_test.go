@@ -380,6 +380,32 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 		if snapshot := read(200); snapshot.ETag != got.ETag {
 			t.Fatal("worker snapshot differs from browser snapshot")
 		}
+		fn := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindFunction, Function: &c.Callable{
+			SideEffects: "none", Runtime: action.Action.Runtime, Input: action.Action.Input, RecordRead: action.Action.RecordRead,
+		}}
+		action.Action.Runtime, action.Action.FunctionID = nil, fn.ID
+		f.mu.Lock()
+		f.current[fn.ID] = c.CurrentDefinition{Definition: fn, ETag: digest(fn), Status: "active"}
+		f.current[action.ID] = c.CurrentDefinition{Definition: action, ETag: digest(action), Status: "active"}
+		f.mu.Unlock()
+		body.DefinitionDigest = digest(action)
+		read(409)
+		body.ImplementationDigest = digest(fn)
+		read(200)
+		checks := 0
+		f.authorize = func(req c.AuthorizationRequest) c.Decision {
+			decision := f.decision
+			if req.Operation == "function.invoke" {
+				checks++
+				decision.Allow = checks == 1
+			}
+			return decision
+		}
+		read(403)
+		if checks != 2 {
+			t.Fatal("Function invocation permission was not checked again before delivery")
+		}
+		f.authorize = nil
 		body.Session.Token = "fixture-session"
 		read(403)
 		body.Session.Token = ""

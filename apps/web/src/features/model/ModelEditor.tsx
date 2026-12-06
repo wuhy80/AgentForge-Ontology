@@ -85,6 +85,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [lifecyclePreviewAvailable, setLifecyclePreviewAvailable] = useState(false)
   const [lifecycleAvailable, setLifecycleAvailable] = useState(false)
   const [recordReadAvailable, setRecordReadAvailable] = useState(false)
+  const [boundReadAvailable, setBoundReadAvailable] = useState(false)
   const [managedDeleteAvailable, setManagedDeleteAvailable] = useState(false)
   const [mappedDeleteAvailable, setMappedDeleteAvailable] = useState(false)
   const [draftDeleteAvailable, setDraftDeleteAvailable] = useState(false)
@@ -173,6 +174,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     setLifecycleAvailable(false)
     setLifecyclePreviewAvailable(false)
     setRecordReadAvailable(false)
+    setBoundReadAvailable(false)
     if (!active || typeof api.metadataCapabilities !== 'function') return
     const controller = new AbortController()
     api.metadataCapabilities(controller.signal).then((capabilities) => {
@@ -188,6 +190,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         : managedSchema ? capabilities.managedSchemaLifecycle === true : mappedSchema ? capabilities.mappedSchemaLifecycle === true : writeCallable ? capabilities.writeCallableLifecycle === true : capabilities.callableLifecycle === 'pure-only')
       setLifecyclePreviewAvailable(capabilities.callableLifecyclePreview === true)
       setRecordReadAvailable(capabilities.actionRecordRead === true)
+      setBoundReadAvailable(capabilities.boundActionRecordRead === true)
     }).catch((cause: unknown) => { if (!controller.signal.aborted && definition.schema) setCapabilityError(cause instanceof Error ? cause.message : '迁移能力读取失败。') })
     return () => controller.abort()
   }, [api, active, locked, definition.kind, definition.schema?.storageBinding, managedSchema, mappedSchema, writeCallable])
@@ -486,8 +489,8 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
             {definition.action && <ActionTargetsEditor selected={callable.targetSchemaIds ?? []} schemas={currentSchemas} categories={categories} onChange={(targetSchemaIds) => update({ action: { ...callable, targetSchemaIds: targetSchemaIds.length ? targetSchemaIds : undefined } })} />}
             <CallableImplementationEditor callable={callable} kind={key} locked={locked} disabled={disabled} functions={currentFunctions} schemas={currentSchemas} links={currentManagedLinks} onChange={(value) => update({ [key]: value })} diagnostics={visibleDiagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definition.id} />
             <PropertyEditor title="输入参数" properties={callable.input ?? []} enums={currentEnums} locked={locked} onChange={(input) => update({ [key]: { ...callable, input } })} />
-            {definition.action && (recordReadAvailable || callable.recordRead) && <ActionRecordReadEditor action={callable} schemas={currentSchemas} locked={locked} onChange={(recordRead) => update({
-              action: { ...callable, recordRead, ...(recordRead && callable.sideEffects === 'dataWrite' ? {
+            {(callable.recordRead || boundReadAvailable || (recordReadAvailable && definition.action && !callable.functionId)) && <ActionRecordReadEditor callable={callable} kind={key} schemas={currentSchemas} locked={locked} onChange={(recordRead) => update({
+              [key]: { ...callable, recordRead, ...(recordRead && callable.sideEffects === 'dataWrite' ? {
                 dataWrite: [{ schemaId: recordRead.schemaId, operations: ['update'] }],
               } : {}) },
             })} />}
@@ -497,11 +500,18 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         })()}
         {definition.action && !definition.action.runtime && !locked && currentFunctions.some((entry) => entry.definition.id === definition.action!.functionId) && <div className="model-inline-actions"><button type="button" className="button" onClick={() => {
           const implementation = currentFunctions.find((entry) => entry.definition.id === definition.action!.functionId)!.definition.function!
-          update({ action: { ...definition.action!, sideEffects: implementation.sideEffects, dataWrite: structuredClone(implementation.dataWrite), input: structuredClone(implementation.input ?? []).map((property) => ({ ...property, id: '' })), output: structuredClone(implementation.output ?? []).map((property) => ({ ...property, id: '' })) } })
-        }}>从实现函数复制参数声明</button><span className="muted">替换本动作的输入、输出、副作用及业务写入范围。</span></div>}
+          const read = implementation.recordRead
+          const anchorId = read ? crypto.randomUUID() : ''
+          const input = structuredClone(implementation.input ?? []).map((property) => ({ ...property, id: property.id === read?.instanceInputId ? anchorId : '' }))
+          const output = structuredClone(implementation.output ?? []).map((property) => ({ ...property, id: '' }))
+          update({ action: { ...definition.action!, sideEffects: implementation.sideEffects, dataWrite: structuredClone(implementation.dataWrite), input, output,
+            recordRead: read && { ...structuredClone(read), instanceInputId: anchorId },
+            targetSchemaIds: read ? [...new Set([...(definition.action!.targetSchemaIds ?? []), read.schemaId])] : definition.action!.targetSchemaIds,
+          } })
+        }}>从实现函数复制参数声明</button><span className="muted">替换输入、输出、副作用和读写声明，并关联函数所需的读取模型。</span></div>}
       </fieldset>
-      {!suspended && !definition.action?.recordRead && (definition.action || definition.function) && <CallableRunner key={`draft:${definition.tenantId}:${definition.id}:${record?.etag}`} api={api} definitionId={definition.id} tenantId={definition.tenantId} mode="draft" draftEtag={record?.status === 'draft' ? record.etag : undefined} dataWrite={(definition.action ?? definition.function)?.sideEffects === 'dataWrite'} blocked={dirty || disabled || conflict} active={active && !uncertain} onDiagnostics={(result) => void receiveDraftDiagnostics(result)} onDiagnosticFocus={visibleDiagnostics?.length ? (item) => setDiagnosticFocus({ ...item }) : undefined} />}
-      {locked && !suspended && (definition.action || definition.function) && <CallableRunner key={`${definition.tenantId}:${definition.id}:${currentLink?.etag ?? record?.etag}`} api={api} definitionId={definition.id} tenantId={definition.tenantId} active={active && !uncertain} />}
+      {!suspended && !definition.action?.recordRead && !definition.function?.recordRead && (definition.action || definition.function) && <CallableRunner key={`draft:${definition.tenantId}:${definition.id}:${record?.etag}`} api={api} definitionId={definition.id} tenantId={definition.tenantId} mode="draft" draftEtag={record?.status === 'draft' ? record.etag : undefined} dataWrite={(definition.action ?? definition.function)?.sideEffects === 'dataWrite'} blocked={dirty || disabled || conflict} active={active && !uncertain} onDiagnostics={(result) => void receiveDraftDiagnostics(result)} onDiagnosticFocus={visibleDiagnostics?.length ? (item) => setDiagnosticFocus({ ...item }) : undefined} />}
+      {locked && !suspended && !definition.function?.recordRead && (definition.action || definition.function) && <CallableRunner key={`${definition.tenantId}:${definition.id}:${currentLink?.etag ?? record?.etag}`} api={api} definitionId={definition.id} tenantId={definition.tenantId} active={active && !uncertain} />}
       {definition.schema && <section className="model-editor-panel" {...panelProps('data')}>
         <ModelDataPreview key={definition.id || 'unpublished'} api={api} schemaId={definition.id} active={active && tab === 'data' && !uncertain} hasCurrent={locked} draft={record?.status !== 'active' || dirty} />
       </section>}
@@ -516,9 +526,10 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           {field.calculation && <div>候选模型中的计算属性仍使用此字段。</div>}
           {field.stageCalculation && <div>候选模型中的阶段计算仍读取此字段。</div>}
           {field.actionRecordRead && <div>仍有 Action 声明读取此字段。</div>}
+          {field.functionRecordRead && <div>仍有 Function 声明读取此字段。</div>}
           {field.permissionPolicy && <div>仍有权限策略引用此字段。</div>}
           {field.scanIncomplete && <div>保存查询超出检查预算，无法确认是否仍有引用。</div>}
-          {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.actionRecordRead && !field.permissionPolicy && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
+          {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.actionRecordRead && !field.functionRecordRead && !field.permissionPolicy && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
         </li>)}</ul>
       </section>}
       <div className="model-editor-footer"><span className="muted">{suspended ? '恢复定义后可继续编辑。' : dirty ? '先保存草稿，再预览或发布。' : record?.status === 'active' ? '当前内容已生效，可再次确认或恢复发布。' : '草稿已保存，发布后对业务生效。'}</span><div className="model-inline-actions"><button type="button" className="button" disabled={disabled || !record || dirty} onClick={() => void showPreview()}>{busy === 'preview' ? <LoaderCircle className="model-spin" size={16} /> : <FileCode2 size={16} />}预览计划</button>{!uncertain && <button type="button" className="button" disabled={disabled || !dirty || conflict || !bindingReady} onClick={() => void save()}>{busy === 'save' ? <LoaderCircle className="model-spin" size={16} /> : <Save size={16} />}保存草稿</button>}<button type="button" className="button primary" disabled={!!busy || suspended || !record || dirty || conflict} onClick={() => void publish()}>{busy === 'publish' ? <LoaderCircle className="model-spin" size={16} /> : uncertain ? <RefreshCw size={16} /> : <Send size={16} />}{uncertain ? '继续恢复发布' : record?.status === 'active' ? '确认生效状态' : '发布定义'}<ArrowRight size={15} /></button></div></div>

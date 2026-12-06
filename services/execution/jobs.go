@@ -77,6 +77,9 @@ func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Princip
 		if err != nil {
 			return err
 		}
+		if _, err := withActionRecord(record.Input, snapshot); err != nil {
+			return err
+		}
 		record.RecordReadDigest = actionRecordDigest(snapshot)
 	}
 	claimed, err := h.jobs.admitJob(r.Context(), record)
@@ -100,8 +103,8 @@ func pureJobCallable(definition c.Definition) bool {
 }
 
 func recordReadJobCallable(d c.Definition) bool {
-	return d.Action != nil && d.Action.RecordRead != nil &&
-		(d.Action.SideEffects == "" || d.Action.SideEffects == "none") && len(d.Action.DataWrite) == 0
+	call := definitionCallable(d)
+	return call != nil && call.RecordRead != nil && call.SideEffects == "none" && len(call.DataWrite) == 0
 }
 
 func (h *handler) jobActionRecord(ctx context.Context, record Record) (c.ActionRecordSnapshot, error) {
@@ -379,11 +382,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 			failJobAccess(record, err)
 			return
 		}
-		input = make(map[string]json.RawMessage, len(record.Input)+1)
-		for key, value := range record.Input {
-			input[key] = value
-		}
-		input[c.ActionRecordInputName], err = json.Marshal(snapshot.Values)
+		input, err = withActionRecord(record.Input, snapshot)
 		if asyncWriteAction(record.Root, record.Implementation) {
 			record.RecordReadETag, record.RecordReadAuthorization = snapshot.ETag, snapshot.Authorization
 		}
@@ -400,7 +399,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 			retryJob(record, "data_transactions_unavailable", "异步数据事务服务尚未配置")
 			return
 		}
-		result, err = h.cfg.Runner.(DataRunner).RunWithData(scriptCtx, runtime, record.Input, image)
+		result, err = h.cfg.Runner.(DataRunner).RunWithData(scriptCtx, runtime, input, image)
 	} else {
 		result.Output, err = h.cfg.Runner.Run(scriptCtx, runtime, input, image)
 	}
