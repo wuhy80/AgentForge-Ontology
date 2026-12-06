@@ -431,6 +431,15 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	verifyActionRecordReadHTTP(t, admin, other, session.User, execServer.URL, dataServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
 	stopWorker()
+	t.Run("SplitExecutionProcesses", func(t *testing.T) {
+		binary := os.Getenv("ONTOLOGY_TEST_EXECUTION_BINARY")
+		if binary == "" {
+			t.Skip("set ONTOLOGY_TEST_EXECUTION_BINARY to the locally built execution server")
+		}
+		second, _ := login(tenant, "admin")
+		second.t = t
+		verifyExecutionProcesses(t, binary, admin, second, metaServer, dataServer, fn.Definition)
+	})
 	key := c.NewID()
 	var result c.Invocation
 	admin.request("POST", execServer.URL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": key}, 201, &result)
