@@ -252,22 +252,18 @@ func (h *handler) workJobs(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ready, err := h.jobs.hasReadyJob(checkCtx)
+		cancel()
+		if err != nil || !ready {
+			continue
+		}
+		// Idle polling does not occupy synchronous execution slots. Once
+		// work exists, wait for a slot before taking the authoritative lease.
 		select {
 		case h.slots <- struct{}{}:
-		default:
-			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			ready, err := h.jobs.hasReadyJob(checkCtx)
-			cancel()
-			if err != nil || !ready {
-				continue
-			}
-			// A waiting channel send takes the released slot ahead of the
-			// next nonblocking synchronous admission.
-			select {
-			case h.slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
+		case <-ctx.Done():
+			return
 		}
 		claimCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 		record, err := h.jobs.leaseJob(claimCtx)
