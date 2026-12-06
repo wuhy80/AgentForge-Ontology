@@ -200,10 +200,11 @@ type PrepareResult struct {
 }
 
 type FieldRetirementImpact struct {
-	FieldID        string `json:"fieldId"`
-	SavedQuery     bool   `json:"savedQuery"`
-	Calculation    bool   `json:"calculation"`
-	ScanIncomplete bool   `json:"scanIncomplete"`
+	FieldID          string `json:"fieldId"`
+	SavedQuery       bool   `json:"savedQuery"`
+	Calculation      bool   `json:"calculation"`
+	StageCalculation bool   `json:"stageCalculation,omitempty"`
+	ScanIncomplete   bool   `json:"scanIncomplete"`
 }
 
 type ActivateRequest struct {

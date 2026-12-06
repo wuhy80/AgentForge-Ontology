@@ -76,7 +76,7 @@ func newPlatformMigrationFixture(t *testing.T) *platformMigrationFixture {
 	return f
 }
 
-func TestMySQLFieldRetirementRechecksSavedQueries(t *testing.T) {
+func TestMySQLFieldRetirementRechecksDependencies(t *testing.T) {
 	f := newPlatformMigrationFixture(t)
 	next := cloneMigrationDefinition(f.d)
 	next.Schema.Properties[1].Deprecated = true
@@ -123,8 +123,41 @@ func TestMySQLFieldRetirementRechecksSavedQueries(t *testing.T) {
 		t.Fatalf("unexpected calculation impact: %s", res.Body)
 	}
 	f.expect(f.call("POST", "/internal/publications/prepare", calcReq, ""), 422)
+
+	stageCandidate := cloneMigrationDefinition(next)
+	stageCandidate.Schema.Lifecycle = lifecycleDeclaration()
+	stage := &stageCandidate.Schema.Lifecycle.Stages[1]
+	stage.ComputeFunctionID = c.NewID()
+	stage.ComputeInputs = map[string]string{c.NewID(): testFieldPrice}
+	stageReq := c.PrepareRequest{OperationID: c.NewID(), Definition: stageCandidate, PreviousDigest: req.PreviousDigest, Digest: digest(stageCandidate)}
+	res = f.call("POST", "/internal/publications/preview", stageReq, "")
+	f.expect(res, 200)
+	if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || !reflect.DeepEqual(plan.FieldRetirement, []c.FieldRetirementImpact{{FieldID: testFieldPrice, StageCalculation: true}}) {
+		t.Fatalf("unexpected stage calculation impact: %s", res.Body)
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", stageReq, ""), 422)
+	// Keep the stage and switch its input in the same candidate.
+	replacement := stageCandidate.Schema.Properties[1]
+	replacement.ID, replacement.Name, replacement.Deprecated = c.NewID(), "新采购价", false
+	stageCandidate.Schema.Properties = append(stageCandidate.Schema.Properties, replacement)
+	for parameter := range stage.ComputeInputs {
+		stage.ComputeInputs[parameter] = replacement.ID
+	}
+	req.Definition, req.Digest = stageCandidate, digest(stageCandidate)
 	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
 	f.activate(req)
+
+	stageOnly := cloneMigrationDefinition(stageCandidate)
+	stageOnly.Schema.Lifecycle.Stages[1].Name = "已复核"
+	stageOnlyReq := c.PrepareRequest{OperationID: c.NewID(), Definition: stageOnly, PreviousDigest: req.Digest, Digest: digest(stageOnly)}
+	res = f.call("POST", "/internal/publications/preview", stageOnlyReq, "")
+	f.expect(res, 200)
+	plan = c.PrepareResult{}
+	if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || len(plan.Statements) != 0 {
+		t.Fatalf("stage-only edit must not generate DDL: %s", res.Body)
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", stageOnlyReq, ""), 200)
+	f.activate(stageOnlyReq)
 }
 
 func (f *platformMigrationFixture) call(method, path string, body any, etag string) *httptest.ResponseRecorder {

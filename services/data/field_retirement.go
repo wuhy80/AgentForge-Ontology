@@ -73,9 +73,19 @@ func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
 		}
 	}
 	var impact []c.FieldRetirementImpact
+	stageInputs := make(map[string]bool)
+	if next.Lifecycle != nil {
+		for _, stage := range next.Lifecycle.Stages {
+			for _, fieldID := range stage.ComputeInputs {
+				stageInputs[fieldID] = true
+			}
+		}
+	}
 	for _, field := range next.Properties {
 		if field.Deprecated && active[field.ID] {
-			impact = append(impact, c.FieldRetirementImpact{FieldID: field.ID, Calculation: inputs[field.ID]})
+			impact = append(impact, c.FieldRetirementImpact{
+				FieldID: field.ID, Calculation: inputs[field.ID], StageCalculation: stageInputs[field.ID],
+			})
 		}
 	}
 	return impact

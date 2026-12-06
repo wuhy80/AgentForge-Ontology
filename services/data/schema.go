@@ -244,9 +244,8 @@ func storageSignature(d c.Definition) string {
 	return digest(s)
 }
 
-// Existing gates include the presentation fields in their signature. Compare
-// against the stored classification so older gates and in-flight receipts
-// remain valid, without masking a change to any storage field.
+// The persisted signature includes presentation and record lifecycle metadata.
+// Use the original values for the physical comparison to preserve existing gates.
 func samePlatformStorage(stored, nextSignature, raw, oldDigest string, next c.Definition) bool {
 	if stored == nextSignature {
 		return true
@@ -258,6 +257,7 @@ func samePlatformStorage(stored, nextSignature, raw, oldDigest string, next c.De
 	}
 	schema := *next.Schema
 	schema.Tags, schema.PanoramaLayer = old.Schema.Tags, old.Schema.PanoramaLayer
+	schema.Lifecycle = old.Schema.Lifecycle
 	next.Schema = &schema
 	return stored == storageSignature(next)
 }

@@ -188,7 +188,7 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 			return err
 		}
 		for _, field := range impact {
-			if field.SavedQuery || field.Calculation || field.ScanIncomplete {
+			if field.SavedQuery || field.Calculation || field.StageCalculation || field.ScanIncomplete {
 				return problem(422, "field_retirement_blocked", "字段退役受阻，请重新预览存储计划")
 			}
 		}
