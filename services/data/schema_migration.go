@@ -183,6 +183,15 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 		if oldDigest != req.PreviousDigest {
 			return problem(409, "publication_conflict", "当前映射摘要已改变")
 		}
+		impact, err := platformFieldRetirement(ctx, tx, raw, oldDigest, req.Definition)
+		if err != nil {
+			return err
+		}
+		for _, field := range impact {
+			if field.SavedQuery || field.Calculation || field.ScanIncomplete {
+				return problem(422, "field_retirement_blocked", "字段退役受阻，请重新预览存储计划")
+			}
+		}
 		if !samePlatformStorage(oldSignature, signature, raw, oldDigest, req.Definition) {
 			var old c.Definition
 			if json.Unmarshal([]byte(raw), &old) != nil || digest(old) != oldDigest {

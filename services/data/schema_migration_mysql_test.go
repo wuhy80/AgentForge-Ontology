@@ -53,7 +53,7 @@ func newPlatformMigrationFixture(t *testing.T) *platformMigrationFixture {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		_, _ = engine.DB().ExecContext(cleanup, "DROP TABLE IF EXISTS "+quote(tableName(d.ID)))
-		for _, table := range []string{"af_data_idempotency", "af_data_write_receipts", "af_data_outbox", "af_data_schema_migrations", "af_data_gates"} {
+		for _, table := range []string{"af_data_idempotency", "af_data_write_receipts", "af_data_outbox", "af_data_saved_queries", "af_data_schema_migrations", "af_data_gates"} {
 			_, _ = engine.DB().ExecContext(cleanup, "DELETE FROM "+table+" WHERE tenant_id=?", d.TenantID)
 		}
 	})
@@ -74,6 +74,57 @@ func newPlatformMigrationFixture(t *testing.T) *platformMigrationFixture {
 	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
 	f.activate(req)
 	return f
+}
+
+func TestMySQLFieldRetirementRechecksSavedQueries(t *testing.T) {
+	f := newPlatformMigrationFixture(t)
+	next := cloneMigrationDefinition(f.d)
+	next.Schema.Properties[1].Deprecated = true
+	req := c.PrepareRequest{OperationID: c.NewID(), Definition: next, PreviousDigest: digest(f.d), Digest: digest(next)}
+	preview := func(blocked bool) {
+		res := f.call("POST", "/internal/publications/preview", req, "")
+		f.expect(res, 200)
+		var plan c.PrepareResult
+		if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || !reflect.DeepEqual(plan.FieldRetirement, []c.FieldRetirementImpact{{FieldID: testFieldPrice, SavedQuery: blocked}}) {
+			t.Fatalf("unexpected retirement preview: %s", res.Body)
+		}
+	}
+	preview(false)
+	const owner, name = "private-owner", "private-template"
+	input := c.SavedQueryInput{Name: name, Query: c.QuerySpec{From: c.Source{SchemaID: f.d.ID}, Select: []string{testFieldPrice}}}
+	body, _ := json.Marshal(input)
+	_, err := f.engine.DB().ExecContext(f.ctx, `INSERT INTO af_data_saved_queries
+ (tenant_id,user_id,id,name,name_key,template_json,etag,created_at,updated_at) VALUES (?,?,?,?,?,?,?,NOW(),NOW())`,
+		f.d.TenantID, owner, c.NewID(), name, nameKey(name), string(body), digest(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := f.call("POST", "/internal/publications/prepare", req, "")
+	f.expect(res, 422)
+	if !strings.Contains(res.Body.String(), "field_retirement_blocked") {
+		t.Fatal(res.Body.String())
+	}
+	preview(true)
+	if _, err := f.engine.DB().ExecContext(f.ctx, "DELETE FROM af_data_saved_queries WHERE tenant_id=? AND user_id=?", f.d.TenantID, owner); err != nil {
+		t.Fatal(err)
+	}
+	withCalculation := cloneMigrationDefinition(next)
+	withCalculation.Schema.Properties = append(withCalculation.Schema.Properties, c.Property{
+		ID: c.NewID(), Name: "合计", DataType: "decimal", Precision: 21, Scale: 3, Nullable: true, ReadOnly: true,
+		Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{
+			Op: "add", Args: []c.CalculationField{{FieldID: testFieldPrice}, {FieldID: testFieldPrice}},
+		}},
+	})
+	calcReq := c.PrepareRequest{OperationID: c.NewID(), Definition: withCalculation, PreviousDigest: req.PreviousDigest, Digest: digest(withCalculation)}
+	res = f.call("POST", "/internal/publications/preview", calcReq, "")
+	f.expect(res, 200)
+	var plan c.PrepareResult
+	if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || !reflect.DeepEqual(plan.FieldRetirement, []c.FieldRetirementImpact{{FieldID: testFieldPrice, Calculation: true}}) {
+		t.Fatalf("unexpected calculation impact: %s", res.Body)
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", calcReq, ""), 422)
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+	f.activate(req)
 }
 
 func (f *platformMigrationFixture) call(method, path string, body any, etag string) *httptest.ResponseRecorder {

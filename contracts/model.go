@@ -193,9 +193,17 @@ type PrepareRequest struct {
 }
 
 type PrepareResult struct {
-	OperationID string   `json:"operationId"`
-	Status      string   `json:"status"`
-	Statements  []string `json:"statements,omitempty"`
+	OperationID     string                  `json:"operationId"`
+	Status          string                  `json:"status"`
+	Statements      []string                `json:"statements,omitempty"`
+	FieldRetirement []FieldRetirementImpact `json:"fieldRetirement,omitempty"`
+}
+
+type FieldRetirementImpact struct {
+	FieldID        string `json:"fieldId"`
+	SavedQuery     bool   `json:"savedQuery"`
+	Calculation    bool   `json:"calculation"`
+	ScanIncomplete bool   `json:"scanIncomplete"`
 }
 
 type ActivateRequest struct {

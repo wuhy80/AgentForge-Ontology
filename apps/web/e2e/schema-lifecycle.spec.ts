@@ -2,6 +2,32 @@ import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 import type { Definition } from '../src/lib/types'
 
+for (const width of [1440, 390]) test(`字段退役影响在 ${width}px 下可查看`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const record = fixture.current.find((entry) => entry.definition.id === 'tags')!
+  record.definition.schema!.properties.push({ id: 'old-price', name: '旧价格', dataType: 'int64', deprecated: true })
+  await page.route('**/api/metadata/definitions/tags/preview', route => route.fulfill({ json: {
+    status: 'preview', operationId: 'preview', fieldRetirement: [
+      { fieldId: 'old-price', savedQuery: true, calculation: true, scanIncomplete: false },
+    ],
+  } }))
+  await page.goto('/#models/tags')
+  const preview = page.getByRole('button', { name: '预览计划' })
+  await preview.focus()
+  await expect(preview).toBeFocused()
+  await page.keyboard.press('Enter')
+  const impact = page.getByRole('region', { name: '字段退役影响' })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await impact.scrollIntoViewIfNeeded()
+    await expect(impact.getByText('旧价格')).toBeVisible()
+    await expect(impact.getByText('仍有保存查询引用此字段。')).toBeVisible()
+    await expect(impact.getByText('候选模型中的计算属性仍使用此字段。')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+})
+
 for (const width of [1440, 390]) test(`已发布虚拟计算输入可在 ${width}px 下切换`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)

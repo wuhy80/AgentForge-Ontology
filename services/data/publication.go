@@ -89,6 +89,11 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 			}
 			result.Statements = statements
 		}
+		result.FieldRetirement, err = platformFieldRetirement(r.Context(), h.cfg.Engine.DB(), raw, previous, req.Definition)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	} else if errors.Is(err, sql.ErrNoRows) {
 		if err := c.ValidateSchemaCopies(req.Definition.Schema, true); err != nil {
 			writeError(w, problem(422, "invalid_schema_backfill", err.Error()))

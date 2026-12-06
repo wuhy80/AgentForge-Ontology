@@ -370,7 +370,12 @@ export interface DefinitionDependencyImpact {
 }
 export interface Page<T> { data: T[]; hasMore: boolean; nextCursor?: string }
 export interface Publication { id: string; tenantId: string; definitionId: string; status: string; error?: string }
-export interface Preview { operationId: string; status: string; statements?: string[] }
+export interface Preview {
+  operationId: string
+  status: string
+  statements?: string[]
+  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; scanIncomplete: boolean }[]
+}
 export interface PermissionValueRef {
   source: 'user' | 'object'
   attribute?: 'id' | 'tenantId' | 'username' | 'displayName' | 'roleIds' | 'userGroupIds'

@@ -54,7 +54,8 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Pr
 			status := "prepare_failed"
 			release := false
 			var rejected *prepareRejection
-			if errors.As(err, &rejected) && pub.canReject && (rejected.status == 400 || rejected.status == 422) {
+			if errors.As(err, &rejected) && (pub.canReject && (rejected.status == 400 || rejected.status == 422) ||
+				rejected.status == 422 && rejected.code == "field_retirement_blocked") {
 				status = "rejected"
 				release = true
 			}
@@ -68,7 +69,11 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Pr
 				if pub.p.Status == "rejected" {
 					code = 422
 				}
-				writeJSON(w, code, map[string]any{"publication": pub.p, "error": contracts.Error{Code: "publication_not_completed", Message: "Data准备未完成；按相同If-Match重试可恢复，预检拒绝后可修改草稿"}})
+				failure := contracts.Error{Code: "publication_not_completed", Message: "Data准备未完成；按相同If-Match重试可恢复，预检拒绝后可修改草稿"}
+				if release && rejected.code == "field_retirement_blocked" {
+					failure = contracts.Error{Code: rejected.code, Message: "字段退役受阻，请重新预览存储计划"}
+				}
+				writeJSON(w, code, map[string]any{"publication": pub.p, "error": failure})
 				return nil
 			}
 		}
@@ -514,7 +519,10 @@ func (h *handler) savePublicationFailure(ctx context.Context, pub *publicationRo
 	})
 }
 
-type prepareRejection struct{ status int }
+type prepareRejection struct {
+	status int
+	code   string
+}
 
 func (e *prepareRejection) Error() string {
 	return fmt.Sprintf("Data preflight rejected (HTTP %d)", e.status)
@@ -546,9 +554,10 @@ func (h *handler) dataExchange(ctx context.Context, tenant, path string, body an
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 		if (path == "/internal/publications/prepare" || path == "/internal/publications/preview") && (resp.StatusCode == 400 || resp.StatusCode == 409 || resp.StatusCode == 422) {
-			return result, &prepareRejection{status: resp.StatusCode}
+			var failure contracts.Error
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&failure)
+			return result, &prepareRejection{status: resp.StatusCode, code: failure.Code}
 		}
 		return result, fmt.Errorf("Data coordination incomplete (HTTP %d)", resp.StatusCode)
 	}
