@@ -121,6 +121,14 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		activeClient.t = t
 		verifyMultiWorkerQueue(t, &activeClient, path, fn, func(log io.Writer) func() { return start(t, "worker", addr, log) })
 	})
+	t.Run("SustainedWorkerQueue", func(t *testing.T) {
+		if os.Getenv("ONTOLOGY_TEST_WORKER_SUSTAINED") != "1" {
+			t.Skip("set ONTOLOGY_TEST_WORKER_SUSTAINED=1 for the one-minute worker load test")
+		}
+		activeClient := client
+		activeClient.t = t
+		verifySustainedWorkerQueue(t, &activeClient, path, fn, func(log io.Writer) func() { return start(t, "worker", addr, log) })
+	})
 }
 
 // Fill the tenant queue before starting workers so every run measures the same
@@ -178,26 +186,10 @@ func verifyMultiWorkerQueue(t *testing.T, client *executionHTTP, path string, fn
 	}
 	stopFirst()
 	stopSecond()
-	// Child output is complete after Wait. Count only structured claim lines.
-	var queueMS []int
-	var claims [2]int
-	for i := range logs {
-		for _, line := range strings.Split(logs[i].String(), "\n") {
-			_, suffix, found := strings.Cut(line, "execution job claimed attempt=1 queue_age_ms=")
-			if found {
-				ms, err := strconv.Atoi(strings.TrimSpace(suffix))
-				if err != nil || ms < 0 {
-					t.Fatal("invalid worker queue age")
-				}
-				queueMS = append(queueMS, ms)
-				claims[i]++
-			}
-		}
+	queueMS, claims := workerQueueSamples(t, &logs, limit)
+	if !lastFinish.After(started) {
+		t.Fatal("invalid last completion time")
 	}
-	if len(queueMS) != limit || claims[0] == 0 || claims[1] == 0 || !lastFinish.After(started) {
-		t.Fatalf("expected both processes to share the burst: %v", claims)
-	}
-	slices.Sort(queueMS)
 	drain := lastFinish.Sub(started)
 	t.Logf("jobs=%d limited=1 worker_claims=%v queue_P95_ms=%d queue_P99_ms=%d drain_s=%.2f jobs_per_s=%.2f",
 		limit, claims, queueMS[(95*limit+99)/100-1], queueMS[(99*limit+99)/100-1], drain.Seconds(), limit/drain.Seconds())
@@ -213,4 +205,102 @@ func verifyMultiWorkerQueue(t *testing.T, client *executionHTTP, path string, fn
 	if canceled.Status != "canceled" || canceled.Attempt != 0 {
 		t.Fatal("unexpected attempt on canceled retry")
 	}
+}
+
+// Read the child logs only after both processes have stopped and drained stderr.
+func workerQueueSamples(t *testing.T, logs *[2]bytes.Buffer, expected int) ([]int, [2]int) {
+	t.Helper()
+	var ages []int
+	var claims [2]int
+	for i := range logs {
+		for _, line := range strings.Split(logs[i].String(), "\n") {
+			_, suffix, found := strings.Cut(line, "execution job claimed attempt=1 queue_age_ms=")
+			if !found {
+				continue
+			}
+			ms, err := strconv.Atoi(strings.TrimSpace(suffix))
+			if err != nil || ms < 0 {
+				t.Fatal("invalid worker queue age")
+			}
+			ages = append(ages, ms)
+			claims[i]++
+		}
+	}
+	if len(ages) != expected || claims[0] == 0 || claims[1] == 0 {
+		t.Fatalf("expected two workers to claim %d tasks, got %v", expected, claims)
+	}
+	slices.Sort(ages)
+	return ages, claims
+}
+
+func verifySustainedWorkerQueue(t *testing.T, client *executionHTTP, path string, fn c.Definition, start func(io.Writer) func()) {
+	const duration = time.Minute
+	var logs [2]bytes.Buffer
+	stopFirst, stopSecond := start(&logs[0]), start(&logs[1])
+	// Send up to three requests per second. A slow HTTP request can miss a
+	// tick; never issue catch-up bursts, and report the actual offered load.
+	accepted := map[string]int{}
+	var offered, limited int
+	var admissionMS []int
+	started := time.Now()
+	ticker := time.NewTicker(time.Second / 3)
+	defer ticker.Stop()
+	for range ticker.C {
+		if time.Since(started) >= duration {
+			break
+		}
+		offered++
+		req := c.InvocationRequest{DefinitionID: fn.ID, Async: true, Input: map[string]json.RawMessage{fn.Function.Input[0].ID: raw(strings.Repeat("甲", offered))}}
+		var response struct {
+			c.Invocation
+			Code string
+		}
+		sent := time.Now()
+		_, status := client.requestStatus("POST", path, req, map[string]string{"Idempotency-Key": c.NewID()}, &response, 202, 429)
+		admissionMS = append(admissionMS, int(time.Since(sent).Milliseconds()))
+		if status == 429 {
+			if response.Code != "job_queue_full" {
+				t.Fatalf("unexpected limit %q", response.Code)
+			}
+			limited++
+			continue
+		}
+		if response.ID == "" || accepted[response.ID] != 0 || response.Status != "queued" {
+			t.Fatal("invalid sustained admission")
+		}
+		accepted[response.ID] = offered
+	}
+	offeringEnded := time.Now()
+	if len(accepted) == 0 {
+		t.Fatal("no accepted tasks")
+	}
+	var completedDuringLoad int
+	var last time.Time
+	for id, size := range accepted {
+		job := waitForJobHTTP(t, client, path+"/"+id)
+		if job.ID != id || job.Status != "succeeded" || job.Attempt != 1 || string(job.Output[fn.Function.Output[0].ID]) != strconv.Quote(strconv.Itoa(size)) {
+			t.Fatalf("incorrect result or repeated attempt for submission %d", size)
+		}
+		finished, err := time.Parse(time.RFC3339Nano, job.FinishedAt)
+		if err != nil {
+			t.Fatal("invalid completion time")
+		}
+		if !finished.After(offeringEnded) {
+			completedDuringLoad++
+		}
+		if finished.After(last) {
+			last = finished
+		}
+	}
+	stopFirst()
+	stopSecond()
+	ages, claims := workerQueueSamples(t, &logs, len(accepted))
+	if completedDuringLoad == 0 {
+		t.Fatal("no worker completed a task during submission")
+	}
+	slices.Sort(admissionMS)
+	percentile := func(sorted []int, p int) int { return sorted[(p*len(sorted)+99)/100-1] }
+	t.Logf("offer_s=%.2f offered=%d accepted=%d limited=%d completed_during_load=%d worker_claims=%v post_P95_ms=%d post_P99_ms=%d queue_P95_ms=%d queue_P99_ms=%d drain_after_s=%.2f",
+		offeringEnded.Sub(started).Seconds(), offered, len(accepted), limited, completedDuringLoad, claims,
+		percentile(admissionMS, 95), percentile(admissionMS, 99), percentile(ages, 95), percentile(ages, 99), max(0, last.Sub(offeringEnded).Seconds()))
 }
