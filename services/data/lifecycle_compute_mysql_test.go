@@ -2,8 +2,10 @@ package data
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -65,5 +67,66 @@ func TestMySQLDamagedLifecycleEventsDoNotBlockOtherTenants(t *testing.T) {
 	}
 	if len(requests) != 1 || <-requests != otherTenant {
 		t.Fatal("expected only the healthy tenant's delivery at Execution")
+	}
+}
+
+func TestMySQLUnconfirmedLifecycleReceipts(t *testing.T) {
+	f := newMutationFixture(t)
+	db := f.engine.DB()
+	for _, tc := range []struct {
+		name, reply       string
+		accepted, expired bool
+	}{
+		{"different run", `{"status":"succeeded","invocationId":"other"}`, false, true},
+		{"invalid state after admission", `{"status":"unknown","invocationId":"other"}`, true, true},
+		{"invalid field after admission", `{"invocationId":"other","status":[]}`, true, true},
+		{"oversized failure code", `{"status":"failed","invocationId":"RUN","failureCode":"` + strings.Repeat("x", 65) + `"}`, true, false},
+		{"two receipts", `{"status":"succeeded","invocationId":"RUN"} {}`, false, false},
+		{"oversized receipt", `{"status":"succeeded","invocationId":"RUN"}` + strings.Repeat(" ", 4096), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := c.NewID()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, strings.ReplaceAll(tc.reply, "RUN", id))
+			}))
+			defer server.Close()
+			f.core.cfg.ExecutionURL = server.URL
+			if _, err := db.Exec(`INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload)
+				VALUES (?,?,?,?,'record.lifecycle.transitioned',?)`, id, f.p.TenantID, f.current.Definition.ID, c.NewID(),
+				string(mustMutationJSON(t, c.RecordTransitionEvent{RunID: id}))); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := db.Exec("DELETE FROM af_data_outbox WHERE id=?", id); err != nil {
+					t.Error(err)
+				}
+			})
+			state, confirmedID, hours := "pending", "", 1
+			if tc.accepted {
+				state, confirmedID = "queued", id
+			}
+			if tc.expired {
+				hours = -2
+			}
+			if _, err := db.Exec(`INSERT INTO af_data_lifecycle_computations (id,fingerprint,expires_at,retry_at,status,invocation_id)
+				VALUES (?,'',UTC_TIMESTAMP(6)+INTERVAL ? HOUR,'2000-01-01',?,?)`, id, hours, state, confirmedID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.core.deliverLifecycleComputation(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var status, code, invocation string
+			var deferred bool
+			if err := db.QueryRow(`SELECT status,failure_code,invocation_id,retry_at>UTC_TIMESTAMP(6) FROM af_data_lifecycle_computations WHERE id=?`, id).Scan(&status, &code, &invocation, &deferred); err != nil {
+				t.Fatal(err)
+			}
+			expectedCode := ""
+			if tc.expired {
+				state, expectedCode = "failed", "delivery_expired"
+			}
+			if status != state || invocation != confirmedID || code != expectedCode || !tc.expired && !deferred {
+				t.Fatalf("unconfirmed receipt changed the delivery: %q %q %q deferred=%t", status, code, invocation, deferred)
+			}
+		})
 	}
 }

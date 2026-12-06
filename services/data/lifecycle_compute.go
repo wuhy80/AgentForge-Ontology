@@ -85,7 +85,7 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	result, err := h.sendLifecycleComputation(ctx, tenant, delivery)
 	if err != nil {
 		if time.Now().After(delivery.ExpiresAt.Add(time.Hour)) {
-			result.Status, result.FailureCode = "failed", "delivery_expired"
+			result = c.LifecycleComputeStatus{Status: "failed", FailureCode: "delivery_expired"}
 		} else {
 			_, updateErr := db.ExecContext(ctx, `UPDATE af_data_lifecycle_computations
 				SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 SECOND WHERE id=? AND revision=?`, id, revision)
@@ -120,25 +120,29 @@ func (h *handler) sendLifecycleComputation(ctx context.Context, tenant string, d
 		return result, err
 	}
 	defer resp.Body.Close()
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4096))
+	const maxReceiptBytes = 4096
+	receipt, err := io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
+	if err != nil || len(receipt) > maxReceiptBytes {
+		return result, errors.New("lifecycle computation response unavailable")
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
-		if err := decoder.Decode(&result); err != nil {
-			return result, err
+		if err := json.Unmarshal(receipt, &result); err != nil {
+			return c.LifecycleComputeStatus{}, err
 		}
 		switch result.Status {
 		case "queued", "running", "succeeded", "failed", "timed_out", "canceled", "interrupted":
-			if result.InvocationID == delivery.Event.RunID {
+			if result.InvocationID == delivery.Event.RunID && len(result.FailureCode) <= 64 {
 				return result, nil
 			}
 		}
 	case 401, 403, 404, 409, 422:
 		var failure c.Error
-		if decoder.Decode(&failure) == nil && failure.Code != "" && failure.Code != "unauthorized" && len(failure.Code) <= 64 {
+		if json.Unmarshal(receipt, &failure) == nil && failure.Code != "" && failure.Code != "unauthorized" && len(failure.Code) <= 64 {
 			return c.LifecycleComputeStatus{Status: "failed", FailureCode: failure.Code}, nil
 		}
 	}
-	return result, errors.New("lifecycle computation response unavailable")
+	return c.LifecycleComputeStatus{}, errors.New("lifecycle computation response unavailable")
 }
 
 func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) {
