@@ -409,8 +409,14 @@ func (h *handler) savedQueriesExecuteHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	input, schema, err := h.validateSavedInput(r.Context(), p, savedQueryInput(saved))
+	var neighbor *c.Schema
+	if err == nil && input.Query.Relation != nil && input.Query.Relation.Where != nil {
+		var current c.CurrentDefinition
+		current, err = h.current(r.Context(), p.TenantID, input.Query.Relation.NeighborSchemaID)
+		neighbor = current.Definition.Schema
+	}
 	if err == nil {
-		_, err = savedParameterFields(&input.Query, schema, input.Parameters, request.Parameters, false)
+		_, err = savedParameterFields(&input.Query, schema, input.Parameters, request.Parameters, false, neighbor)
 	}
 	if err != nil {
 		writeError(w, err)

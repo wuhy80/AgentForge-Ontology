@@ -35,6 +35,7 @@ export interface RelationFilter {
   readonly direction: 'out' | 'in';
   readonly operator: 'exists' | 'not_exists';
   readonly where?: Expression;
+  readonly neighborSchemaId?: string;
 }
 export interface QuerySpec {
   readonly from: Source;

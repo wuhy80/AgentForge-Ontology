@@ -166,6 +166,10 @@ func (b *ontologySQLBinder) expression(expression *ontologySQLExpression, depth 
 // Definitions passed to the binder contain only currently query-authorized
 // fields. Unknown and hidden names deliberately receive one generic diagnostic.
 func bindOntologySQL(statement *ontologySQLStatement, definition c.Definition, parameters map[string]json.RawMessage) c.OntologySQLAnalysis {
+	return bindOntologySQLWithRelation(statement, definition, parameters, nil, nil)
+}
+
+func bindOntologySQLWithRelation(statement *ontologySQLStatement, definition c.Definition, parameters map[string]json.RawMessage, relation *c.RelationFilter, neighbor *c.Schema) c.OntologySQLAnalysis {
 	if statement != nil && (len(statement.Measures) > 0 || len(statement.GroupBy) > 0) {
 		return bindAggregateOntologySQL(statement, definition, parameters)
 	}
@@ -196,6 +200,13 @@ func bindOntologySQL(statement *ontologySQLStatement, definition c.Definition, p
 		b.analysis.Fields = append(b.analysis.Fields, property)
 	}
 	query.Where = b.expression(statement.Where, 0)
+	if relation != nil && statement.Relation != nil && statement.Relation.Where != nil && neighbor != nil {
+		b.definition.Schema = neighbor
+		b.statement = &ontologySQLStatement{Alias: statement.Relation.Entry}
+		relation.Where = b.expression(statement.Relation.Where, 0)
+		b.definition, b.statement = definition, statement
+	}
+	query.Relation = relation
 	if statement.Order != nil {
 		property, found := b.field(*statement.Order)
 		if found {

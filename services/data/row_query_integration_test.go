@@ -398,6 +398,24 @@ func TestRowQueryManagedSelfLinkIntegration(t *testing.T) {
 		}
 		f.query(filter, 403)
 		f.authorize = nil
+		filter.Relation.Where = &c.Expression{Op: "eq", Field: property.ID, Parameter: "名称"}
+		param := declarationForProperty("名称", property, false)
+		created := f.request("POST", "/data/saved-queries", c.SavedQueryInput{
+			Name: "关联端参数", Source: c.SavedQuerySource{Kind: "visual"}, Query: filter, Parameters: []c.SavedQueryParameter{param},
+		}, false)
+		var conditional c.SavedQuery
+		if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &conditional) != nil ||
+			conditional.Query.Relation.NeighborSchemaID != definition.ID || conditional.Query.Relation.Where.Parameter != param.Name {
+			t.Fatalf("save neighbor parameter: %d %s", created.Code, created.Body)
+		}
+		executedCondition := f.request("POST", "/data/saved-queries/"+conditional.ID+"/execute", c.SavedQueryExecuteRequest{
+			Parameters: map[string]json.RawMessage{"名称": raw("可见")},
+		}, false)
+		var resultCondition c.QueryResult
+		if executedCondition.Code != 200 || json.Unmarshal(executedCondition.Body.Bytes(), &resultCondition) != nil ||
+			len(resultCondition.Data) != 1 || resultCondition.Data[0].ID != ids[0] {
+			t.Fatalf("execute neighbor parameter: %d %s", executedCondition.Code, executedCondition.Body)
+		}
 		filter.Relation.Where = nil
 		filter.Relation.Operator = "not_exists"
 		for _, direction := range []struct{ name, expected string }{{"out", ids[2]}, {"in", ids[0]}} {

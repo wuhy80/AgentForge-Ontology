@@ -202,17 +202,7 @@ func replaceSavedQueryField(input *c.SavedQueryInput, schema *c.Schema, request 
 }
 
 func walkSavedQueryFields(q *c.QuerySpec, visit func(*string)) {
-	var visitPredicate func(*c.Expression)
-	visitPredicate = func(expression *c.Expression) {
-		if expression == nil {
-			return
-		}
-		visit(&expression.Field)
-		for i := range expression.Args {
-			visitPredicate(&expression.Args[i])
-		}
-	}
-	visitPredicate(q.Where)
+	walkSavedPredicate(q.Where, visit)
 	for i := range q.Select {
 		visit(&q.Select[i])
 	}
@@ -226,5 +216,15 @@ func walkSavedQueryFields(q *c.QuerySpec, visit func(*string)) {
 		for i := range q.Aggregate.Measures {
 			visit(&q.Aggregate.Measures[i].Field)
 		}
+	}
+}
+
+func walkSavedPredicate(expression *c.Expression, visit func(*string)) {
+	if expression == nil {
+		return
+	}
+	visit(&expression.Field)
+	for i := range expression.Args {
+		walkSavedPredicate(&expression.Args[i], visit)
 	}
 }

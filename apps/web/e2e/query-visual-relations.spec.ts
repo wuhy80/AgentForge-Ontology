@@ -68,7 +68,7 @@ async function fixture(page: Page, relationFilter = false, recordLifecycle = fal
       if (path === '/api/metadata/auth/session') return reply({ user: { id: 'reader', tenantId, username: 'reader', displayName: '查询用户', administrator: false, enabled: true, roleIds: [], etag: 'user' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture' })
       if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
       if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, maxSortFields: 1, operations: ['query'], rowQueries: true, rowAggregates: true, leftRowQueries: true, maxRowJoins: 4, savedQueries: true, ...(relationFilter ? { relationFilter: 'managed-one-hop' } : {}) })
-      if (relationFilter && path === '/api/metadata/schemas/orders/links') return reply({ data: [{ linkRef: { id: 'order-customer' }, direction: 'out', name: '客户', storageMode: 'managed', hasStorageBinding: true }] })
+      if (relationFilter && path === '/api/metadata/schemas/orders/links') return reply({ data: [{ linkRef: { id: 'order-customer' }, direction: 'out', name: '客户', sourceSchemaId: 'orders', targetSchemaId: 'customers', storageMode: 'managed', hasStorageBinding: true }] })
       if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
       if (path === '/api/metadata/auth/connections') return reply({ data: [], hasMore: false })
       if (/^\/api\/data\/schemas\/[^/]+\/write-capabilities$/.test(path)) return reply({ schemaId: path.split('/')[4], operations: [] })
@@ -294,6 +294,33 @@ test('可视化配置左关联去重计数并续页与切换 SQL', async ({ page
   await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
   await expect(page.getByLabel('指标1计数对象')).toHaveValue('n1')
   isolated(state)
+})
+
+for (const width of [1440, 390]) test(`关联端条件在 ${width}px 下可配置、运行与保存`, async ({ page }) => {
+  const state = await fixture(page, true)
+  await page.setViewportSize({ width, height: 844 })
+  await page.goto('/#query')
+  await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+  await page.getByRole('checkbox', { name: '金额', exact: true }).check()
+  await page.getByLabel('关联筛选').selectOption('order-customer:out')
+  const group = page.getByRole('group', { name: '关联端字段条件' })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    const add = group.getByRole('button', { name: '添加条件', exact: true })
+    await add.focus()
+    await expect(add).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await page.keyboard.press('Enter')
+  await group.getByLabel('比较值', { exact: true }).fill('示例记录')
+  await group.getByRole('button', { name: '应用关联端条件' }).click()
+  await page.getByRole('button', { name: '运行查询', exact: true }).click()
+  await expect.poll(() => state.queries[0]?.relation?.where?.args?.[0]).toEqual({ op: 'eq', field: 'name', value: '示例记录' })
+  await page.getByRole('button', { name: '保存当前查询', exact: true }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill('关联条件模板')
+  await page.getByRole('dialog').getByRole('button', { name: '确认保存', exact: true }).click()
+  await expect.poll(() => state.creates[0]?.query.relation?.where?.args?.[0]).toEqual({ op: 'eq', field: 'name', parameter: '条件1' })
+  expect(JSON.stringify(state.creates[0])).not.toContain('示例记录')
 })
 
 test('单跳无关联筛选保存并在可视化和 SQL 间往返', async ({ page }) => {

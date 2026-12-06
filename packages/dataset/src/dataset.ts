@@ -112,13 +112,15 @@ function rowScope(input: unknown): RowQuery {
 }
 function relationFilter(input: unknown): RelationFilter {
   const value = record(input);
-  keys(value, ['linkId', 'direction', 'operator', 'where']);
+  keys(value, ['linkId', 'direction', 'operator', 'where', 'neighborSchemaId']);
   const linkId = text(value.linkId, 'Link ID');
   const { direction, operator } = value;
   if (!uuid.test(linkId) || (direction !== 'out' && direction !== 'in') || (operator !== 'exists' && operator !== 'not_exists')) {
     fail('关联筛选需要稳定 Link ID、out/in 方向及 exists/not_exists 操作');
   }
-  return { linkId, direction, operator, ...(value.where === undefined ? {} : { where: expression(value.where) }) };
+  const neighborSchemaId = value.neighborSchemaId === undefined ? undefined : text(value.neighborSchemaId, '关联端模型 ID');
+  if (neighborSchemaId && !uuid.test(neighborSchemaId)) fail('关联端模型需要稳定 ID');
+  return { linkId, direction, operator, ...(value.where === undefined ? {} : { where: expression(value.where) }), ...(neighborSchemaId ? { neighborSchemaId } : {}) };
 }
 function plan(input: unknown, allowCursor = false): QuerySpec {
   const value = record(input);
@@ -283,6 +285,7 @@ export class DataSet {
     const expectedRelation = this.#plan.relation;
     if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || JSON.stringify(query.rows) !== JSON.stringify(this.#plan.rows) ||
       relation?.linkId !== expectedRelation?.linkId || relation?.direction !== expectedRelation?.direction || relation?.operator !== expectedRelation?.operator || !!relation?.where !== !!expectedRelation?.where ||
+      expectedRelation?.neighborSchemaId && relation?.neighborSchemaId !== expectedRelation.neighborSchemaId ||
       query.page.limit !== this.#plan.page.limit) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
     if (query.rows && query.aggregate && JSON.stringify(query.aggregate) !== JSON.stringify(this.#plan.aggregate)) fail('绑定响应改变了关联统计定义', 'invalid_binding');
     const fields = properties(response.fields);

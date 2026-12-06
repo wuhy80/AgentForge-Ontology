@@ -61,6 +61,7 @@ function fieldBindings(query: QuerySpec) {
     expression.args?.forEach(visit);
   }
   visit(query.where);
+  visit(query.relation?.where);
   return fields;
 }
 
@@ -74,5 +75,6 @@ export function assertVisualBindings(expected: QuerySpec, actual: QuerySpec) {
   if (JSON.stringify(counts(expected)) !== JSON.stringify(counts(actual))
     || expected.from.schemaId !== actual.from.schemaId || JSON.stringify(scope(expected)) !== JSON.stringify(scope(actual))
     || expected.relation?.linkId !== actual.relation?.linkId || expected.relation?.direction !== actual.relation?.direction || expected.relation?.operator !== actual.relation?.operator
+    || expected.relation?.neighborSchemaId && expected.relation.neighborSchemaId !== actual.relation?.neighborSchemaId
     || JSON.stringify(fieldBindings(expected)) !== JSON.stringify(fieldBindings(actual))) throw new Error('模型、关系或字段绑定已改变，原查询已保留，请重新读取');
 }

@@ -226,6 +226,8 @@
 .query-column-selected { background: var(--primary-soft); border-color: var(--primary); color: var(--ink); }
 .query-sort-settings { display: flex; flex-direction: column; gap: 12px; }
 .query-sort-settings .field { gap: 6px; }
+.query-neighbor-condition { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 7px; }
+.query-neighbor-condition legend { padding: 0 5px; color: var(--ink); }
 .query-sort-settings label { font-size: 11px; color: var(--muted); }
 .query-sort-settings input, .query-sort-settings select { font-size: 12px; width: 100%; }
 .query-sort-settings .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

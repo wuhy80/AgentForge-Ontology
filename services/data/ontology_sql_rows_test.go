@@ -64,6 +64,22 @@ func TestOntologySQLRelationFilter(t *testing.T) {
 	}
 }
 
+func TestOntologySQLRelationConditionBindsNeighborParameters(t *testing.T) {
+	text := `SELECT "e"."设备编码" FROM "设备" AS "e"
+WHERE EXISTS (SELECT 1 FROM LINK "e"."工单" WHERE "工单"."编号" = :编号)
+AND "e"."所属部门" = :部门;`
+	request := c.OntologySQLRequest{Text: text, DefaultCategoryID: "category-a", RequestID: "neighbor",
+		Parameters: map[string]json.RawMessage{"编号": raw("A"), "部门": raw("B")}}
+	app := rowSQLTestHandler(t, rowSQLDefinitions(), "")
+	w := callOntologySQL(t, app, "POST", "/data/query/ontology-sql/analyze", request)
+	var analysis c.OntologySQLAnalysis
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &analysis) != nil || !analysis.Ready || analysis.Query == nil ||
+		analysis.Query.Relation == nil || analysis.Query.Relation.Where == nil ||
+		analysis.Query.Relation.Where.Field != rowSQLWorkField || len(analysis.Parameters) != 2 {
+		t.Fatalf("neighbor condition analysis: %d %s", w.Code, w.Body)
+	}
+}
+
 func rowSQLDefinitions() []c.Definition {
 	root := testDefinition()
 	root.CategoryID = "category-a"

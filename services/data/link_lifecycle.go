@@ -186,6 +186,9 @@ func savedQueryDefinitionIDs(q c.QuerySpec) []string {
 	ids := []string{q.From.SchemaID}
 	if q.Relation != nil {
 		ids = append(ids, q.Relation.LinkID)
+		if q.Relation.NeighborSchemaID != "" {
+			ids = append(ids, q.Relation.NeighborSchemaID)
+		}
 	}
 	if q.Rows != nil {
 		for _, node := range q.Rows.Nodes {

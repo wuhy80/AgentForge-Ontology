@@ -250,6 +250,7 @@ type ontologySQLJoin struct {
 	Range                                              c.SQLRange
 }
 type ontologySQLRelation struct {
+	Where                  *ontologySQLExpression
 	Alias, Entry, Operator string
 	Range                  c.SQLRange
 }
@@ -554,6 +555,9 @@ func parseOntologySQL(text string) (*ontologySQLStatement, []c.SQLDiagnostic) {
 			p.expect(".")
 			entry := p.identifier()
 			relation.Entry, relation.Range.To = entry.Text, entry.Range.To
+			if p.accept("WHERE") {
+				relation.Where = p.expr(0)
+			}
 			p.expect(")")
 			s.Relation = relation
 			if p.accept("AND") {

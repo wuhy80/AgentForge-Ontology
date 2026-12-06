@@ -44,6 +44,7 @@ func (h *handler) compileSavedQuery(r *http.Request, p c.Principal, request c.Sa
 	binder := ontologySQLBinder{statement: statement, analysis: c.OntologySQLAnalysis{Diagnostics: []c.SQLDiagnostic{}}}
 	var err error
 	var relation *c.RelationFilter
+	var neighbor *c.Schema
 	if len(statement.Joins) != 0 {
 		binder.rowScope, err = h.rowSQLScope(r, p, statement, request.DefaultCategoryID)
 		if err != nil {
@@ -65,6 +66,14 @@ func (h *handler) compileSavedQuery(r *http.Request, p c.Principal, request c.Sa
 			relation, err = h.bindOntologySQLRelation(r, p, current, statement)
 			if err != nil {
 				return out, err
+			}
+			if statement.Relation.Where != nil {
+				plan, err := h.planRelationFilter(r.Context(), p, current, relation)
+				if err != nil {
+					return out, err
+				}
+				neighbor = relationSQLSchema(plan)
+				relation.NeighborSchemaID = plan.neighbor.Definition.ID
 			}
 		}
 		decision, err := h.authorize(r.Context(), p, "instance.query", current.Definition.ID)
@@ -115,6 +124,15 @@ func (h *handler) compileSavedQuery(r *http.Request, p c.Principal, request c.Sa
 	if err := visit(statement.Where); err != nil {
 		return out, err
 	}
+	if neighbor != nil {
+		root := binder.definition
+		binder.definition.Schema = neighbor
+		binder.statement = &ontologySQLStatement{Alias: statement.Relation.Entry}
+		if err := visit(statement.Relation.Where); err != nil {
+			return out, err
+		}
+		binder.definition, binder.statement = root, statement
+	}
 	if len(declarations) > c.MaxSavedQueryParameters {
 		return out, problem(422, "saved_query_budget", "SQL模板最多64个参数")
 	}
@@ -122,7 +140,7 @@ func (h *handler) compileSavedQuery(r *http.Request, p c.Principal, request c.Sa
 	if binder.rowScope != nil {
 		analysis = bindRowOntologySQL(statement, binder.rowScope, samples)
 	} else {
-		analysis = bindOntologySQL(statement, binder.definition, samples)
+		analysis = bindOntologySQLWithRelation(statement, binder.definition, samples, relation, neighbor)
 	}
 	if !analysis.Ready || analysis.Query == nil || len(analysis.Diagnostics) != 0 {
 		message := "SQL模板绑定检查未通过"
@@ -146,6 +164,9 @@ func (h *handler) compileSavedQuery(r *http.Request, p c.Principal, request c.Sa
 		}
 	}
 	placeholders(statement.Where, query.Where)
+	if neighbor != nil {
+		placeholders(statement.Relation.Where, query.Relation.Where)
+	}
 	for _, declaration := range declarations {
 		out.Parameters = append(out.Parameters, declaration)
 	}

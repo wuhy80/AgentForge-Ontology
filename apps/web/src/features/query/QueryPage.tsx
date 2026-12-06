@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Code2, LoaderCircle } from 'lucide-react';
 import { ApiClient, ApiError } from '../../lib/api';
-import type { DefinitionRecord, Organization, SavedQueryInput } from '../../lib/types';
+import type { DefinitionRecord, Organization, QueryContextModel, SavedQueryInput } from '../../lib/types';
 import { compileQuery, errorMessage } from './query';
 import { compileRowQuery, queryToSQLDraft } from './ontologySql';
 import { assertVisualBindings, loadRowContext } from './visualRows';
@@ -66,8 +66,16 @@ function QueryModes({ initialDraft, remember, ...props }: Props & { initialDraft
     const context = await props.api.queryContext({ schemaId: current.schema.definition.id, limit: 1 }, signal);
     const model = context.models.find((item) => item.schemaId === current.schema.definition.id);
     if (!model) throw new Error('模型当前不可查询，请检查授权');
+    let neighbor: QueryContextModel | undefined;
+    const relation = current.editor.relation;
+    if (relation?.where) {
+      if (!relation.neighborSchemaId) throw new Error('缺少关联端模型绑定');
+      const target = await props.api.queryContext({ schemaId: relation.neighborSchemaId, limit: 1 }, signal);
+      neighbor = target.models.find((item) => item.schemaId === relation.neighborSchemaId);
+      if (!neighbor) throw new Error('关联端模型当前不可查询');
+    }
     if (visualDraft.current !== current) throw new Error('查询配置已改变，请重新保存');
-    return { ...visualSavedTemplate(model.schemaId, model.fields, current.editor), source: { kind: 'visual', defaultCategoryId: props.categoryId } };
+    return { ...visualSavedTemplate(model.schemaId, model.fields, current.editor, neighbor?.fields), source: { kind: 'visual', defaultCategoryId: props.categoryId } };
   }
 
   async function switchMode(next: 'sql' | 'visual') {
@@ -93,14 +101,22 @@ function QueryModes({ initialDraft, remember, ...props }: Props & { initialDraft
           if (!model) throw new Error('当前模型不可查询，请检查授权后重试');
           const query = current.association ? compileRowQuery(current.association.rows, rowContext!, current.editor) : compileQuery(model.schemaId, model.fields, current.editor);
           let relationEntry: string | undefined;
+          let neighbor: QueryContextModel | undefined;
           if (query.relation) {
             const relation = query.relation;
             const links = await props.api.schemaLinks(model.schemaId, controller.signal);
             if (!active.current || request !== modeRequest.current) return;
             if (visualDraft.current !== current) throw new Error('查询配置已改变，请重新转换');
-            relationEntry = links.find((link) => supportsRelationFilter(link, !!current.schema.definition.schema?.storageBinding) && link.linkRef.id === relation.linkId && link.direction === relation.direction)?.name;
+            const entry = links.find((link) => supportsRelationFilter(link, !!current.schema.definition.schema?.storageBinding) && link.linkRef.id === relation.linkId && link.direction === relation.direction);
+            relationEntry = entry?.name;
+            if (entry && relation.where) {
+              const target = await props.api.queryContext({ schemaId: entry.targetSchemaId, limit: 1 }, controller.signal);
+              if (!active.current || request !== modeRequest.current) return;
+              if (visualDraft.current !== current) throw new Error('查询配置已改变，请重新转换');
+              neighbor = target.models.find((item) => item.schemaId === entry.targetSchemaId);
+            }
           }
-          const converted = queryToSQLDraft(query, model, rowContext, relationEntry);
+          const converted = queryToSQLDraft(query, model, rowContext, relationEntry, neighbor);
           if (query.rows || query.relation) {
             const requestId = crypto.randomUUID();
             const analysis = await props.api.analyzeOntologySQL({ text: converted.text, parameters: converted.parameters, defaultCategoryId: props.categoryId, requestId }, controller.signal);

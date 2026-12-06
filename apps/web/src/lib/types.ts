@@ -395,7 +395,7 @@ export interface QueryAggregate { groupBy?: string[]; measures: AggregateMeasure
 export interface QuerySpec {
   from: Source
   via?: LinkTraversal
-  relation?: { linkId: string; direction: 'out' | 'in'; operator: 'exists' | 'not_exists'; where?: Expression }
+  relation?: { linkId: string; direction: 'out' | 'in'; operator: 'exists' | 'not_exists'; where?: Expression; neighborSchemaId?: string }
   rows?: RowQuery
   aggregate?: QueryAggregate
   where?: Expression
@@ -431,6 +431,7 @@ export interface OntologySQLCompletions { requestId: string; textHash: string; i
 export interface OntologySQLFormat { requestId: string; textHash: string; text: string; diagnostics: SQLDiagnostic[] }
 export interface OntologySQLResult extends QueryResult { query: QuerySpec; requestId: string; textHash: string }
 export interface QueryContextField extends Property {
+  calculated?: boolean
   fileKind?: 'attachment' | 'image' | 'attachment-list' | 'image-list'
   filterable: boolean
   sortable: boolean

@@ -96,8 +96,8 @@ function literal(value: JsonValue, field: Property): string {
   return ['int64', 'decimal'].includes(field.dataType) ? value : `'${value.replaceAll("'", "''")}'`;
 }
 
-export function queryToSQL(query: QuerySpec, model: QueryContextModel, bindValue: (value: JsonValue, field: Property, op: string) => string = literal, context?: RowQueryContext, relationEntry?: string): string {
-  if (query.relation?.where) throw new Error('当前 OntologySQL 转换暂不支持关联端字段条件');
+export function queryToSQL(query: QuerySpec, model: QueryContextModel, bindValue: (value: JsonValue, field: Property, op: string) => string = literal, context?: RowQueryContext, relationEntry?: string, neighbor?: QueryContextModel): string {
+  if (query.relation?.where && !neighbor) throw new Error('缺少关联端字段条件的授权目录');
   if (query.relation && (!relationEntry || query.rows || query.aggregate)) throw new Error('关联筛选缺少可用的方向入口');
   if (query.via || query.from.schemaId !== model.schemaId || query.page.cursor || (query.orderBy?.length ?? 0) > 1) throw new Error('此查询不属于可转换的查询');
   let properties = model.fields;
@@ -113,17 +113,19 @@ export function queryToSQL(query: QuerySpec, model: QueryContextModel, bindValue
     if (query.rows && (!node || !field.filterable)) throw new Error('关联查询只支持各模型的主表字段');
     return { field, text: `${quoteIdentifier(node?.alias ?? model.name)}.${quoteIdentifier(field.name)}` };
   };
-  function expression(node: Expression, depth = 0): string {
+  function expression(node: Expression, depth = 0, related = false): string {
     if (depth > 10) throw new Error('查询条件嵌套过深');
     if (node.op === 'and' || node.op === 'or') {
       if (!node.args?.length || node.field || node.value !== undefined) throw new Error('条件组不完整');
-      return `(${node.args.map((child) => expression(child, depth + 1)).join(node.op === 'and' ? ' AND ' : ' OR ')})`;
+      return `(${node.args.map((child) => expression(child, depth + 1, related)).join(node.op === 'and' ? ' AND ' : ' OR ')})`;
     }
     if (node.op === 'not') {
       if (node.args?.length !== 1 || node.field || node.value !== undefined) throw new Error('NOT 条件不完整');
-      return `(NOT ${expression(node.args[0], depth + 1)})`;
+      return `(NOT ${expression(node.args[0], depth + 1, related)})`;
     }
-    const { field, text } = reference(node.field);
+    const resolved = related ? neighbor!.fields.find((field) => field.id === node.field && !field.calculated) : undefined;
+    if (related && !resolved) throw new Error('关联端字段当前不可用，请重新选择');
+    const { field, text } = resolved ? { field: resolved, text: `${quoteIdentifier(relationEntry!)}.${quoteIdentifier(resolved.name)}` } : reference(node.field);
     if (!field.filterable || node.args?.length) throw new Error(`${field.name} 当前不能用于筛选`);
     if (node.op === 'isNull' || node.op === 'isNotNull') return `${text} IS ${node.op === 'isNotNull' ? 'NOT ' : ''}NULL`;
     if (node.value === undefined) throw new Error('筛选条件缺少值');
@@ -161,12 +163,13 @@ export function queryToSQL(query: QuerySpec, model: QueryContextModel, bindValue
   const groupBy = aggregate?.groupBy?.length ? `\nGROUP BY ${aggregate.groupBy.map((id) => reference(id).text).join(', ')}` : '';
   const sort = order ? aggregate?.measures.some((measure) => measure.id === order.field) ? quoteIdentifier(outputs.find((item) => item.id === order.field)!.name) : reference(order.field).text : '';
   const condition = query.where ? expression(query.where) : '';
-  const relation = query.relation ? `${query.relation.operator === 'not_exists' ? 'NOT ' : ''}EXISTS (SELECT 1 FROM LINK ${quoteIdentifier(model.name)}.${quoteIdentifier(relationEntry!)})` : '';
+  const neighborWhere = query.relation?.where ? ` WHERE ${expression(query.relation.where, 0, true)}` : '';
+  const relation = query.relation ? `${query.relation.operator === 'not_exists' ? 'NOT ' : ''}EXISTS (SELECT 1 FROM LINK ${quoteIdentifier(model.name)}.${quoteIdentifier(relationEntry!)}${neighborWhere})` : '';
   const where = relation && condition ? `${relation} AND (${condition})` : relation || condition;
   return `SELECT ${columns}\nFROM ${quoteIdentifier(model.category)}.${quoteIdentifier(model.name)} AS ${quoteIdentifier(query.rows?.nodes[0].alias ?? model.name)}${joins}${where ? `\nWHERE ${where}` : ''}${groupBy}${order ? `\nORDER BY ${sort} ${order.direction.toUpperCase()}` : ''}\nLIMIT ${query.page.limit};`;
 }
 
-export function queryToSQLDraft(query: QuerySpec, model: QueryContextModel, context?: RowQueryContext, relationEntry?: string): { text: string; drafts: ParameterDrafts; parameters: Record<string, JsonValue> } {
+export function queryToSQLDraft(query: QuerySpec, model: QueryContextModel, context?: RowQueryContext, relationEntry?: string, neighbor?: QueryContextModel): { text: string; drafts: ParameterDrafts; parameters: Record<string, JsonValue> } {
   const drafts: ParameterDrafts = {};
   const parameters: Record<string, JsonValue> = {};
   let index = 0;
@@ -176,7 +179,7 @@ export function queryToSQLDraft(query: QuerySpec, model: QueryContextModel, cont
     parameters[name] = value;
     drafts[name] = { mode: 'value', text: String(value), signature: parameterSignature({ ...field, nullable: ['in', 'notIn'].includes(op) && !!field.nullable, name, ranges: [], provided: true }) };
     return `:${name}`;
-  }, context, relationEntry);
+  }, context, relationEntry, neighbor);
   return { text, drafts, parameters };
 }
 

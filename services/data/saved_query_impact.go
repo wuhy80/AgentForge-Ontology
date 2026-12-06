@@ -11,7 +11,7 @@ import (
 
 // Match definition bindings in persisted plans, excluding SQL source and field IDs.
 const savedQueryDefinitionMatch = `JSON_CONTAINS(JSON_EXTRACT(template_json,
- '$.query.from.schemaId', '$.query.relation.linkId', '$.query.rows.nodes[*].schemaId',
+ '$.query.from.schemaId', '$.query.relation.linkId', '$.query.relation.neighborSchemaId', '$.query.rows.nodes[*].schemaId',
  '$.query.rows.joins[*].linkId', '$.parameters[*].enumId'), JSON_QUOTE(?))`
 
 const savedQueryImpactBudget = 200
@@ -56,6 +56,13 @@ func savedQueryImpact(ctx context.Context, db interface {
 }
 
 func savedQueryUsesField(q *c.QuerySpec, schemaID, fieldID string) bool {
+	if q.Relation != nil && q.Relation.NeighborSchemaID == schemaID {
+		found := false
+		walkSavedPredicate(q.Relation.Where, func(field *string) { found = found || *field == fieldID })
+		if found {
+			return true
+		}
+	}
 	references := []string{}
 	if q.Rows == nil {
 		if q.From.SchemaID == schemaID {

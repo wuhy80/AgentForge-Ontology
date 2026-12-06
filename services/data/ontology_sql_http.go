@@ -179,15 +179,20 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 	}
 	filtered := definition
 	filtered.Schema = &filteredSchema
-	out = bindOntologySQL(stmt, filtered, req.Parameters)
-	out.RequestID, out.TextHash = req.RequestID, ontologySQLTextHash(req.Text)
-	out.Fields = safeQueryProperties(out.Fields)
 	var relationPlan *relationFilterPlan
 	var relation *c.RelationFilter
+	var neighbor *c.Schema
+	var relationDiagnostics []c.SQLDiagnostic
 	if stmt.Relation != nil {
 		relation, err = h.bindOntologySQLRelation(r, p, current, stmt)
 		if err == nil {
 			relationPlan, err = h.planRelationFilter(r.Context(), p, current, relation)
+			if err == nil {
+				neighbor = relationSQLSchema(relationPlan)
+				if stmt.Relation.Where != nil {
+					relation.NeighborSchemaID = relationPlan.neighbor.Definition.ID
+				}
+			}
 		}
 		if err != nil {
 			var public *apiError
@@ -195,12 +200,17 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 				return out, err
 			}
 			if hiddenSQLSource(err) {
-				out.Diagnostics = append(out.Diagnostics, sqlDiagnostic("link_unavailable", "关联入口不存在或当前不可查询", stmt.Relation.Range))
+				relationDiagnostics = append(relationDiagnostics, sqlDiagnostic("link_unavailable", "关联入口不存在或当前不可查询", stmt.Relation.Range))
 			} else {
-				out.Diagnostics = append(out.Diagnostics, sqlDiagnostic(public.code, public.message, stmt.Relation.Range))
+				relationDiagnostics = append(relationDiagnostics, sqlDiagnostic(public.code, public.message, stmt.Relation.Range))
 			}
+			relation = nil
 		}
 	}
+	out = bindOntologySQLWithRelation(stmt, filtered, req.Parameters, relation, neighbor)
+	out.Diagnostics = append(out.Diagnostics, relationDiagnostics...)
+	out.RequestID, out.TextHash = req.RequestID, ontologySQLTextHash(req.Text)
+	out.Fields = safeQueryProperties(out.Fields)
 	if err := validateOntologySQLDecision(definition, dec); err != nil {
 		var public *apiError
 		if !errors.As(err, &public) {
@@ -581,7 +591,7 @@ func queryContextModel(d c.Definition, decision c.Decision, category string) c.Q
 			_, err := calculationQueryColumn(d.Schema, property)
 			filterable = err == nil
 		}
-		model.Fields = append(model.Fields, c.QueryContextField{ID: property.ID, Deprecated: property.Deprecated, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind, Nullable: property.Nullable, Precision: property.Precision, Scale: property.Scale, Filterable: filterable && property.FileKind == "", Sortable: filterable && property.DataType != "text" && property.DataType != "longtext", EnumID: property.EnumID, EnumValues: property.EnumValues, EnumETag: property.EnumETag})
+		model.Fields = append(model.Fields, c.QueryContextField{ID: property.ID, Calculated: property.Calculation != nil, Deprecated: property.Deprecated, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind, Nullable: property.Nullable, Precision: property.Precision, Scale: property.Scale, Filterable: filterable && property.FileKind == "", Sortable: filterable && property.DataType != "text" && property.DataType != "longtext", EnumID: property.EnumID, EnumValues: property.EnumValues, EnumETag: property.EnumETag})
 	}
 	return model
 }

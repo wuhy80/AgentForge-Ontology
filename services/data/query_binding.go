@@ -156,6 +156,9 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 	bindExpressionFields(q.Where, current.Definition.Schema)
 	if out.relation != nil {
 		bindExpressionFields(q.Relation.Where, out.relation.neighbor.Definition.Schema)
+		if q.Relation.Where != nil {
+			q.Relation.NeighborSchemaID = out.relation.neighbor.Definition.ID
+		}
 	}
 	out.QueryBinding = c.QueryBinding{Query: q, Fields: safeQueryProperties(fields)}
 	out.current, out.decision = current, dec

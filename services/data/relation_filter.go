@@ -56,6 +56,9 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if start.Definition.ID != root.Definition.ID || start.ETag != root.ETag {
 		return nil, problem(422, "invalid_link_endpoint", "查询模型必须是关联筛选方向的起点")
 	}
+	if f.NeighborSchemaID != "" && f.NeighborSchemaID != neighbor.Definition.ID {
+		return nil, problem(422, "invalid_link_endpoint", "关联端模型绑定已改变")
+	}
 	discovery := [3]c.Decision{linkDiscovery}
 	for i, d := range []c.CurrentDefinition{root, neighbor} {
 		decision, err := h.authorize(ctx, p, "definition.read", d.Definition.ID)
@@ -110,6 +113,18 @@ func (h *handler) recheckRelationFilter(ctx context.Context, p c.Principal, plan
 		}
 	}
 	return nil
+}
+
+func relationSQLSchema(plan *relationFilterPlan) *c.Schema {
+	definition := plan.neighbor.Definition
+	schema := *definition.Schema
+	schema.Properties = nil
+	for _, property := range definition.Schema.Properties {
+		if property.Calculation == nil && primarySQLProperty(definition, property) && fieldAllowed(plan.neighborDecision.ReadFields, property.ID) {
+			schema.Properties = append(schema.Properties, property)
+		}
+	}
+	return &schema
 }
 
 func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.CurrentDefinition, decision c.Decision, q c.QuerySpec) (c.QueryResult, error) {

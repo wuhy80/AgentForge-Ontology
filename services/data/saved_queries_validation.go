@@ -29,9 +29,6 @@ func cloneSavedInput(input c.SavedQueryInput) (c.SavedQueryInput, error) {
 }
 
 func savedInputFields(input c.SavedQueryInput) error {
-	if input.Query.Relation != nil && input.Query.Relation.Where != nil {
-		return problem(422, "saved_query_relation_condition_unsupported", "关联端字段条件暂不支持保存为查询模板")
-	}
 	if !utf8.ValidString(input.Name) || utf8.RuneCountInString(input.Name) == 0 || utf8.RuneCountInString(input.Name) > 128 || len(nameKey(input.Name)) > 512 || strings.IndexFunc(input.Name, unicode.IsControl) >= 0 {
 		return problem(422, "invalid_saved_query_name", "保存查询名称须为1..128个字符且不能包含控制字符")
 	}
@@ -76,7 +73,7 @@ func savedSampleValue(property c.Property) json.RawMessage {
 // savedParameterFields rejects name-based field fallback before the ordinary
 // query compiler runs. Samples check logical capabilities without scanning rows;
 // they are never persisted and never used for an execution.
-func savedParameterFields(query *c.QuerySpec, schema *c.Schema, declarations []c.SavedQueryParameter, values map[string]json.RawMessage, sample bool) ([]c.SavedQueryParameter, error) {
+func savedParameterFields(query *c.QuerySpec, schema *c.Schema, declarations []c.SavedQueryParameter, values map[string]json.RawMessage, sample bool, neighbor ...*c.Schema) ([]c.SavedQueryParameter, error) {
 	fields := map[string]c.Property{}
 	for _, property := range schema.Properties {
 		fields[property.ID] = property
@@ -186,6 +183,19 @@ func savedParameterFields(query *c.QuerySpec, schema *c.Schema, declarations []c
 	if err := visit(query.Where, 0); err != nil {
 		return nil, err
 	}
+	if query.Relation != nil && query.Relation.Where != nil {
+		if len(neighbor) == 0 || neighbor[0] == nil {
+			return nil, problem(422, "saved_query_binding_changed", "保存查询缺少关联端模型绑定")
+		}
+		fields = make(map[string]c.Property)
+		for _, property := range neighbor[0].Properties {
+			fields[property.ID] = property
+		}
+		nodes = 0
+		if err := visit(query.Relation.Where, 0); err != nil {
+			return nil, err
+		}
+	}
 	if len(used) != len(provided) {
 		return nil, problem(422, "unused_saved_query_parameter", "参数声明包含未使用项")
 	}
@@ -256,7 +266,11 @@ func (h *handler) validateSavedInput(ctx context.Context, p c.Principal, input c
 		return input, nil, problem(422, "unsupported_authorization", "保存查询定义发现不支持行条件授权")
 	}
 	sample, _ := cloneSavedInput(input)
-	declarations, err := savedParameterFields(&sample.Query, current.Definition.Schema, input.Parameters, nil, true)
+	neighbor, err := h.savedNeighborSchema(ctx, p, current, sample.Query.Relation)
+	if err != nil {
+		return input, nil, err
+	}
+	declarations, err := savedParameterFields(&sample.Query, current.Definition.Schema, input.Parameters, nil, true, neighbor)
 	if err != nil {
 		return input, nil, err
 	}
@@ -268,6 +282,9 @@ func (h *handler) validateSavedInput(ctx context.Context, p c.Principal, input c
 	// compiler's canonical order/measure labels while restoring placeholders;
 	// temporary type-checking samples must never enter persisted definitions.
 	bound.Where = input.Query.Where
+	if bound.Relation != nil {
+		bound.Relation.Where = input.Query.Relation.Where
+	}
 	input.Query = bound
 	if err := h.recheck(ctx, p, "definition.read", current.Definition.ID, discovery); err != nil {
 		return input, nil, err
@@ -285,6 +302,19 @@ func (h *handler) validateSavedInput(ctx context.Context, p c.Principal, input c
 		return input, nil, problem(422, "saved_query_budget", "规范化后的保存查询模板不能超过128KiB")
 	}
 	return input, current.Definition.Schema, nil
+}
+
+func (h *handler) savedNeighborSchema(ctx context.Context, p c.Principal, root c.CurrentDefinition, relation *c.RelationFilter) (*c.Schema, error) {
+	if relation == nil || relation.Where == nil {
+		return nil, nil
+	}
+	scope := *relation
+	scope.Where = nil
+	plan, err := h.planRelationFilter(ctx, p, root, &scope)
+	if err != nil {
+		return nil, err
+	}
+	return plan.neighbor.Definition.Schema, nil
 }
 
 func (h *handler) validateSavedRowInput(ctx context.Context, p c.Principal, input c.SavedQueryInput) (c.SavedQueryInput, *c.Schema, error) {
