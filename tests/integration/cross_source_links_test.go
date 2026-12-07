@@ -56,17 +56,47 @@ func verifyCrossSourceLinkSessions(t *testing.T, de *storage.Engine, mysqlSource
 	visible, hidden := c.NewID(), c.NewID()
 	exec(de.DB(), "INSERT INTO "+left+" VALUES (?,1,'one'),(?,2,'two'),(?,3,'three')", tenant, tenant, tenant)
 	exec(pg, "INSERT INTO "+right+" VALUES ($1,$2,'visible'),($1,$3,'hidden')", tenant, visible, hidden)
-	exec(pg, "INSERT INTO "+edge+" VALUES ($1,1,$2),($1,2,$3),($1,3,$2)", tenant, visible, hidden)
+	exec(pg, "INSERT INTO "+edge+" VALUES ($1,1,$2)", tenant+"-other", visible)
 	model := func(source c.DataSource, table, name string) c.Definition {
 		return publish(c.Definition{Kind: c.KindSchema, Name: name, Schema: &c.Schema{Mode: "db_2_schema", StorageLayout: "single",
 			StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: table, IDColumn: "id", TenantColumn: "tenant"},
 			Properties:     []c.Property{{Name: "名称", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "label"}}}}}).Definition
 	}
 	root, neighbor := model(mysqlSource, left, "跨源根对象"), model(pgSource, right, "跨源关联对象")
-	link := publish(c.Definition{Kind: c.KindLink, Name: "跨源会话验收", Link: &c.Link{SourceSchemaID: root.ID, TargetSchemaID: neighbor.ID, ForwardName: "关联到", ReverseName: "来自", Cardinality: "N:M", OnDelete: "restrict",
-		StorageBinding: &c.LinkStorageBinding{Mode: "junction", DataSourceID: pgSource.ID, Table: edge, TenantColumn: "tenant", SourceColumn: "l", TargetColumn: "r"}}}).Definition
+	current := publish(c.Definition{Kind: c.KindLink, Name: "跨源会话验收", Link: &c.Link{SourceSchemaID: root.ID, TargetSchemaID: neighbor.ID, ForwardName: "关联到", ReverseName: "来自", Cardinality: "N:M", OnDelete: "restrict",
+		StorageBinding: &c.LinkStorageBinding{Mode: "junction", DataSourceID: pgSource.ID, Table: edge, TenantColumn: "tenant", SourceColumn: "l", TargetColumn: "r"}}})
+	link := current.Definition
 
 	queryURL := dataURL + "/data/query"
+	path := metaURL + "/metadata/definitions/" + link.ID
+	match := map[string]string{"If-Match": `"` + current.ETag + `"`}
+	admin.request("GET", path+"/disable-preview", nil, match, 200, nil)
+	exec(pg, "INSERT INTO "+edge+" VALUES ($1,1,$2)", tenant, visible)
+	var blocker c.Error
+	admin.request("POST", path+"/disable", nil, match, 409, &blocker)
+	if blocker.Code != "definition_data_in_use" {
+		t.Fatalf("cross-source edge added after preview: %s", blocker.Code)
+	}
+	exec(pg, "DELETE FROM "+edge+" WHERE tenant=$1", tenant)
+	admin.request("POST", path+"/disable", nil, match, 200, nil)
+	exec(pg, "INSERT INTO "+edge+" VALUES ($1,1,$2),($1,2,$3),($1,3,$2)", tenant, visible, hidden)
+	traversal := c.QuerySpec{From: c.Source{SchemaID: neighbor.ID}, Select: []string{neighbor.Schema.Properties[0].ID},
+		Via: &c.LinkTraversal{LinkID: link.ID, Direction: "out", InstanceID: "1"}, Page: c.Page{Limit: 10}}
+	admin.request("POST", queryURL, traversal, nil, 409, &blocker)
+	if blocker.Code != "definition_unavailable" {
+		t.Fatalf("disabled cross-source traversal: %s", blocker.Code)
+	}
+	admin.request("GET", path+"/restore-preview", nil, match, 200, nil)
+	var restored c.CurrentDefinition
+	admin.request("POST", path+"/restore", nil, match, 200, &restored)
+	if restored.ETag != current.ETag || restored.Status != "active" || restored.Definition.ID != link.ID {
+		t.Fatal("restored cross-source link lost its identity")
+	}
+	var restoredRows c.QueryResult
+	admin.request("POST", queryURL, traversal, nil, 200, &restoredRows)
+	if len(restoredRows.Data) != 1 || restoredRows.Data[0].ID != visible {
+		t.Fatal("restored cross-source binding missed its original target")
+	}
 	var sqlPage c.OntologySQLResult
 	admin.request("POST", queryURL+"/ontology-sql", c.OntologySQLRequest{DefaultCategoryID: root.CategoryID,
 		Text: `SELECT "r"."名称" FROM "跨源根对象" AS "r" WHERE NOT EXISTS (SELECT 1 FROM LINK "r"."关联到" WHERE "关联到"."名称" = 'visible')`}, nil, 200, &sqlPage)
@@ -108,8 +138,7 @@ func verifyCrossSourceLinkSessions(t *testing.T, de *storage.Engine, mysqlSource
 	apply(policy.Current)
 	reader := login(tenant, "link-reader")
 	reader.t = t
-	via := c.QuerySpec{From: c.Source{SchemaID: neighbor.ID}, Select: []string{neighbor.Schema.Properties[0].ID},
-		Via: &c.LinkTraversal{LinkID: link.ID, Direction: "out", InstanceID: "1"}, Page: c.Page{Limit: 10}}
+	via := traversal
 	var navigation c.QueryResult
 	reader.request("POST", queryURL, via, nil, 200, &navigation)
 	if len(navigation.Data) != 1 || navigation.Data[0].ID != visible {
