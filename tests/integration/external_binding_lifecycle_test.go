@@ -1,0 +1,170 @@
+package integration_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+)
+
+// The caller keeps its own copy of the binding, without registering a saved query.
+func exerciseExternalBinding(client *publicSecurityHTTP, metaURL string, current c.CurrentDefinition, check func(state string)) {
+	client.t.Helper()
+	path := metaURL + "/metadata/definitions/" + current.Definition.ID
+	match := map[string]string{"If-Match": `"` + current.ETag + `"`}
+	check("active")
+	client.request("POST", path+"/disable", nil, match, 200, nil)
+	check("disabled")
+	client.request("POST", path+"/restore", nil, match, 200, nil)
+	check("active")
+	client.request("POST", path+"/disable", nil, match, 200, nil)
+	client.request("DELETE", path, nil, match, 204, nil)
+	check("deleted")
+}
+
+func verifyExternalQueryBinding(t *testing.T, client *publicSecurityHTTP, metaURL, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
+	t.Helper()
+	var otherCategory, otherGroup c.Organization
+	client.request("POST", metaURL+"/metadata/categories", map[string]string{"name": "同名绑定核对"}, nil, 201, &otherCategory)
+	client.request("POST", metaURL+"/metadata/groups", map[string]string{"name": "对照组", "categoryId": otherCategory.ID}, nil, 201, &otherGroup)
+	schema := func(name, category, group string) c.CurrentDefinition {
+		return publish(c.Definition{Kind: c.KindSchema, Name: name, CategoryID: category, GroupID: group, Schema: &c.Schema{
+			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "标题", DataType: "string"}},
+		}})
+	}
+	origin := schema("导航起点", "", "")
+	target := schema("外部绑定目标", "", "")
+	other := schema(target.Definition.Name, otherCategory.ID, otherGroup.ID)
+	addRecord := func(model c.CurrentDefinition) c.Instance {
+		var row c.Instance
+		client.request("POST", dataURL+"/data/schemas/"+model.Definition.ID+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(),
+			Values: map[string]json.RawMessage{model.Definition.Schema.Properties[0].ID: json.RawMessage(`"example"`)}}, nil, 201, &row)
+		return row
+	}
+	anchor, otherRecord := addRecord(origin), addRecord(other)
+	link := func(model c.CurrentDefinition) c.CurrentDefinition {
+		return publish(c.Definition{Kind: c.KindLink, Name: "外部绑定路径", CategoryID: model.Definition.CategoryID, GroupID: model.Definition.GroupID,
+			Link: &c.Link{SourceSchemaID: origin.Definition.ID, TargetSchemaID: model.Definition.ID, ForwardName: "指向", ReverseName: "来自",
+				Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}},
+		})
+	}
+	oldLink, otherLink := link(target), link(other)
+	client.request("POST", dataURL+"/data/links/"+otherLink.Definition.ID+"/instances", c.LinkWriteRequest{SourceID: anchor.ID, TargetID: otherRecord.ID}, nil, 201, nil)
+	queryPath := dataURL + "/data/query"
+	bind := func(query c.QuerySpec) c.QuerySpec {
+		var binding c.QueryBinding
+		client.request("POST", queryPath+"/bind", query, nil, 200, &binding)
+		return binding.Query
+	}
+	base := bind(c.QuerySpec{From: c.Source{Category: "模型演进", Schema: target.Definition.Name}, Select: []string{"标题"}, Page: c.Page{Limit: 1}})
+	if base.From != (c.Source{SchemaID: target.Definition.ID}) || len(base.Select) != 1 || base.Select[0] != target.Definition.Schema.Properties[0].ID {
+		t.Fatal("external binding did not retain the target and field IDs")
+	}
+	related := base
+	related.Relation = &c.RelationFilter{LinkID: oldLink.Definition.ID, Direction: "in", Operator: "exists"}
+	rows := base
+	rows.Rows = &c.RowQuery{Nodes: []c.RowQueryNode{{ID: "n0", Alias: "目标", SchemaID: target.Definition.ID}, {ID: "n1", Alias: "起点", SchemaID: origin.Definition.ID}},
+		Joins: []c.RowQueryJoin{{From: "n0", To: "n1", LinkID: oldLink.Definition.ID, Direction: "in"}}}
+	rows.Select = []string{"n0." + base.Select[0]}
+	via := base
+	via.Via = &c.LinkTraversal{LinkID: oldLink.Definition.ID, Direction: "out", InstanceID: anchor.ID}
+	related, rows = bind(related), bind(rows)
+	verify := func(query c.QuerySpec, state string) {
+		t.Helper()
+		paths := []string{queryPath}
+		if query.Via == nil {
+			paths = append(paths, queryPath+"/bind")
+		}
+		for _, path := range paths {
+			if state == "active" {
+				if path == queryPath {
+					var result c.QueryResult
+					client.request("POST", path, query, nil, 200, &result)
+					if len(result.Data) != 0 || len(result.Rows) != 0 {
+						t.Fatal("external binding read a different target")
+					}
+				} else {
+					bind(query)
+				}
+				continue
+			}
+			status, code := 409, "definition_unavailable"
+			if state == "deleted" {
+				status, code = 404, "not_found"
+			}
+			var failure c.Error
+			client.request("POST", path, query, nil, status, &failure)
+			if failure.Code != code {
+				t.Fatalf("external binding at %s returned %s, want %s", path, failure.Code, code)
+			}
+		}
+	}
+	exerciseExternalBinding(client, metaURL, oldLink, func(state string) {
+		for _, query := range []c.QuerySpec{via, related, rows} {
+			verify(query, state)
+		}
+	})
+	exerciseExternalBinding(client, metaURL, target, func(state string) { verify(base, state) })
+	otherVia := c.QuerySpec{From: c.Source{SchemaID: other.Definition.ID}, Select: []string{other.Definition.Schema.Properties[0].ID},
+		Via: &c.LinkTraversal{LinkID: otherLink.Definition.ID, Direction: "out", InstanceID: anchor.ID}, Page: c.Page{Limit: 1}}
+	var result c.QueryResult
+	client.request("POST", queryPath, otherVia, nil, 200, &result)
+	if len(result.Data) != 1 || result.Data[0].ID != otherRecord.ID {
+		t.Fatal("the independent same-name binding lost its record")
+	}
+}
+
+func verifyExternalInvocationBinding(t *testing.T, client *publicSecurityHTTP, metaURL, executionURL string, started <-chan struct{}, publish func(c.Definition) c.CurrentDefinition) {
+	t.Helper()
+	function := publish(c.Definition{Kind: c.KindFunction, Name: "外部调用函数", Function: &c.Callable{
+		SideEffects: "none", Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {}\n"},
+	}})
+	action := publish(c.Definition{Kind: c.KindAction, Name: "外部调用动作", Action: &c.Callable{SideEffects: "none", FunctionID: function.Definition.ID}})
+	for _, current := range []c.CurrentDefinition{action, function} {
+		request := c.InvocationRequest{DefinitionID: current.Definition.ID, Input: map[string]json.RawMessage{}}
+		path := executionURL + "/execution/invocations"
+		originalKey := map[string]string{"Idempotency-Key": c.NewID()}
+		var first c.Invocation
+		exerciseExternalBinding(client, metaURL, current, func(state string) {
+			if state == "active" {
+				key := originalKey
+				if first.ID != "" {
+					key = map[string]string{"Idempotency-Key": c.NewID()}
+				}
+				var result c.Invocation
+				client.request("POST", path, request, key, 201, &result)
+				if result.DefinitionID != current.Definition.ID || result.Kind != current.Definition.Kind || result.ID == "" || result.Status != "succeeded" {
+					t.Fatal("invocation did not run the bound definition")
+				}
+				select {
+				case <-started:
+				default:
+					t.Fatal("successful invocation did not enter the runner")
+				}
+				if first.ID == "" {
+					first = result
+				}
+				var replay, read c.Invocation
+				client.request("POST", path, request, originalKey, 200, &replay)
+				client.request("GET", path+"/"+first.ID, nil, nil, 200, &read)
+				if replay.ID != first.ID || read.ID != first.ID || replay.Status != "succeeded" || read.Status != "succeeded" {
+					t.Fatal("old invocation result was not preserved across restoration")
+				}
+			} else {
+				for _, key := range []map[string]string{{"Idempotency-Key": c.NewID()}, originalKey} {
+					var failure c.Error
+					client.request("POST", path, request, key, 404, &failure)
+					if failure.Code != "not_found" {
+						t.Fatalf("unexpected %s invocation error: %s", state, failure.Code)
+					}
+				}
+				client.request("GET", path+"/"+first.ID, nil, nil, 404, nil)
+			}
+			select {
+			case <-started:
+				t.Fatal("unavailable or replayed invocation started a runner")
+			default:
+			}
+		})
+	}
+}

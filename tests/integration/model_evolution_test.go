@@ -267,13 +267,20 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	admin.request("DELETE", categoryDelete, nil, nil, 204, nil)
 	definitionURL := func(id string) string { return metaServer.URL + "/metadata/definitions/" + id }
 	publish := func(d c.Definition) c.CurrentDefinition {
-		d.CategoryID, d.GroupID = category.ID, group.ID
+		if d.CategoryID == "" && d.GroupID == "" {
+			d.CategoryID, d.GroupID = category.ID, group.ID
+		}
 		var draft, current c.CurrentDefinition
 		headers := admin.request("POST", metaServer.URL+"/metadata/definitions", d, nil, 201, &draft)
 		admin.request("POST", definitionURL(draft.Definition.ID)+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
 		admin.request("GET", definitionURL(draft.Definition.ID), nil, nil, 200, &current)
 		return current
 	}
+	t.Run("ExternalQueryBinding", func(t *testing.T) {
+		client := *admin
+		client.t = t
+		verifyExternalQueryBinding(t, &client, metaServer.URL, dataServer.URL, publish)
+	})
 	t.Run("ConcurrentPolicyLifecycle", func(t *testing.T) {
 		client := *admin
 		client.t = t
@@ -416,7 +423,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			policyURL := metaServer.URL + "/metadata/admin/policy"
 			var policy c.PolicyRecord
 			admin.request("GET", policyURL, nil, nil, 200, &policy)
-			policy.Current.Rules = append(policy.Current.Rules, c.PermissionRule{ID: c.NewID(), RoleID: session.User.RoleIDs[0], Effect: "allow", Operation: "function.invoke", ResourceID: "*"})
+			for _, operation := range []string{"function.invoke", "action.invoke"} {
+				policy.Current.Rules = append(policy.Current.Rules, c.PermissionRule{ID: c.NewID(), RoleID: session.User.RoleIDs[0], Effect: "allow", Operation: operation, ResourceID: "*"})
+			}
 			headers := admin.request("PUT", policyURL, policy.Current, map[string]string{"If-Match": `"` + policy.ETag + `"`}, 200, nil)
 			admin.request("POST", policyURL+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
 			admin = login(tenant, "admin")
@@ -521,6 +530,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				}
 			}
 		}()
+		t.Run("ExternalInvocationBinding", func(t *testing.T) {
+			client := *admin
+			client.t = t
+			verifyExternalInvocationBinding(t, &client, metaServer.URL, executionURL, runner.started, publish)
+		})
 		target := publish(c.Definition{Kind: c.KindSchema, Name: "Write deletion target", Schema: &c.Schema{
 			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "Title", DataType: "string"}},
 		}})

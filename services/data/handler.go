@@ -267,9 +267,12 @@ func (h *handler) authorizeKind(ctx context.Context, p c.Principal, operation, i
 }
 
 func (h *handler) current(ctx context.Context, tenant, id string) (c.CurrentDefinition, error) {
-	return h.metadata(ctx, tenant, "/metadata/definitions/"+url.PathEscape(id))
+	if id == "" {
+		return c.CurrentDefinition{}, problem(404, "not_found", "当前定义不存在")
+	}
+	return h.metadata(ctx, tenant, "/metadata/definitions/"+url.PathEscape(id), id)
 }
-func (h *handler) metadata(ctx context.Context, tenant, path string) (c.CurrentDefinition, error) {
+func (h *handler) metadata(ctx context.Context, tenant, path, expectedID string) (c.CurrentDefinition, error) {
 	var out c.CurrentDefinition
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(h.cfg.MetadataURL, "/")+path, nil)
 	if err != nil {
@@ -288,8 +291,12 @@ func (h *handler) metadata(ctx context.Context, tenant, path string) (c.CurrentD
 	if resp.StatusCode != 200 {
 		return out, problem(503, "metadata_unavailable", "当前定义不可读取")
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out) != nil || out.Definition.TenantID != tenant || out.ETag == "" {
-		return out, problem(503, "metadata_unavailable", "当前定义响应不合法")
+	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out) != nil || out.Definition.TenantID != tenant || out.Definition.ID == "" || out.ETag == "" {
+		return c.CurrentDefinition{}, problem(503, "metadata_unavailable", "当前定义响应不合法")
+	}
+	// Metadata may resolve an alternate UUID spelling to the stored identity.
+	if expectedID != "" && expectedID != out.Definition.ID && !(uuidPattern.MatchString(expectedID) && strings.EqualFold(expectedID, out.Definition.ID)) {
+		return c.CurrentDefinition{}, problem(503, "metadata_unavailable", "当前定义响应标识不一致")
 	}
 	out.ETag = bareETag(out.ETag)
 	if out.Status != "active" {
@@ -311,7 +318,7 @@ func (h *handler) resolve(ctx context.Context, p c.Principal, source c.Source) (
 			if e != nil {
 				return named, e
 			}
-			if named.Definition.ID != source.SchemaID {
+			if named.Definition.ID != current.Definition.ID {
 				return named, problem(422, "ambiguous_source", "名称与 ID 指向不同 Schema")
 			}
 		}
@@ -320,7 +327,7 @@ func (h *handler) resolve(ctx context.Context, p c.Principal, source c.Source) (
 	if source.Category == "" || source.Schema == "" {
 		return c.CurrentDefinition{}, problem(422, "invalid_source", "需要完整分类和 Schema 中文名或稳定 ID")
 	}
-	return h.metadata(ctx, p.TenantID, "/metadata/resolve?"+url.Values{"category": {source.Category}, "name": {source.Schema}, "kind": {"schema"}}.Encode())
+	return h.metadata(ctx, p.TenantID, "/metadata/resolve?"+url.Values{"category": {source.Category}, "name": {source.Schema}, "kind": {"schema"}}.Encode(), "")
 }
 
 // Holding this row lock serializes requests against publication admission. A

@@ -39,7 +39,7 @@ func queryBindingConfig(t *testing.T, fixture queryBindingFixture) Config {
 				t.Error("source names were not resolved through the existing endpoint")
 			}
 			fallthrough
-		case r.URL.Path == "/metadata/definitions/"+d.ID:
+		case strings.EqualFold(r.URL.Path, "/metadata/definitions/"+d.ID):
 			n := int(definitionReads.Add(1))
 			if fixture.changeCurrent != nil {
 				fixture.changeCurrent(n, &current)
@@ -224,6 +224,34 @@ func TestQueryBindingRejectsHiddenFieldsAndUnsupportedCombinations(t *testing.T)
 		if response.Code != 400 || !strings.Contains(response.Body.String(), "invalid_json") {
 			t.Fatalf("unknown protocol accepted: HTTP%d %s", response.Code, response.Body)
 		}
+	}
+}
+
+func TestBoundSourceRejectsDifferentMetadataIdentity(t *testing.T) {
+	for _, status := range []string{"active", "disabled"} {
+		cfg := queryBindingConfig(t, queryBindingFixture{definition: testDefinition(), decision: allowed(),
+			changeCurrent: func(_ int, current *c.CurrentDefinition) {
+				current.Definition.ID, current.Status = c.NewID(), status
+			},
+		})
+		for _, path := range []string{"/data/query/bind", "/data/query"} {
+			response := callOntologySQL(t, NewHandler(cfg), "POST", path, baseQuery())
+			var failure c.Error
+			if response.Code != 503 || json.Unmarshal(response.Body.Bytes(), &failure) != nil || failure.Code != "metadata_unavailable" {
+				t.Fatalf("%s accepted mismatched %s definition: %d %s", path, status, response.Code, response.Body)
+			}
+		}
+	}
+}
+
+func TestBoundSourceUsesStoredUUIDSpelling(t *testing.T) {
+	model := testDefinition()
+	query := baseQuery()
+	query.From = c.Source{SchemaID: strings.ToUpper(model.ID), Category: "生产管理", Schema: model.Name}
+	cfg := queryBindingConfig(t, queryBindingFixture{definition: model, decision: allowed()})
+	result := decodeQueryBinding(t, callOntologySQL(t, NewHandler(cfg), "POST", "/data/query/bind", query))
+	if result.Query.From != (c.Source{SchemaID: model.ID}) {
+		t.Fatal("binding did not use the UUID spelling returned by Metadata")
 	}
 }
 

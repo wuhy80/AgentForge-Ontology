@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"encoding/json"
-	"net/url"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -13,7 +12,7 @@ func (h *handler) hydrateEnums(ctx context.Context, current *c.CurrentDefinition
 		return nil
 	}
 	if err := c.ResolveDefinitionEnums(&current.Definition, func(id string) (c.CurrentDefinition, error) {
-		return h.metadata(ctx, current.Definition.TenantID, "/metadata/definitions/"+url.PathEscape(id))
+		return h.current(ctx, current.Definition.TenantID, id)
 	}); err != nil {
 		return problem(422, "enum_unavailable", "当前枚举不可用或选项超过预算")
 	}
