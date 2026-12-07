@@ -39,7 +39,7 @@ func (s *draftImpactTransport) RoundTrip(r *http.Request) (*http.Response, error
 }
 
 func verifyDraftExecutionDeletion(t *testing.T, ctx context.Context, client *publicSecurityHTTP, store *execution.SQLStore, runner lifecycleFixtureRunner,
-	impact *draftImpactTransport, tenant, subject, category, group, metaURL, execURL string) {
+	impact *draftImpactTransport, execConfig execution.Config, tenant, subject, category, group, metaURL, execURL string) {
 	t.Helper()
 	trialCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -133,7 +133,65 @@ func verifyDraftExecutionDeletion(t *testing.T, ctx context.Context, client *pub
 		client.request("DELETE", path, nil, etag(draft), 204, nil)
 	}
 
-	draft := create(c.KindFunction, "删除期间到达的试运行")
+	draft := create(c.KindAction, "中断试运行的草稿")
+	draftPath := definitions + "/" + draft.Definition.ID
+	lost := trial(draft, lostDraftFinishKey)
+	select {
+	case <-runner.started:
+	case status := <-lost:
+		t.Fatalf("draft returned %d before simulating API loss", status)
+	case <-time.After(5 * time.Second):
+		t.Fatal("draft did not reach the runner before simulated API loss")
+	}
+	select {
+	case runner.release <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("draft did not finish computation before simulated API loss")
+	}
+	expectStatus(lost, 500)
+	orphan, err := store.FindKey(ctx, tenant, subject, lostDraftFinishKey)
+	if err != nil || orphan.Invocation.Status != "running" {
+		t.Fatal("failed persistence did not leave a running trial")
+	}
+	edited := draft.Definition
+	edited.Description = "试运行中断后保存"
+	client.request("PUT", draftPath+"/draft", edited, etag(draft), 200, &draft)
+	resultPath := execURL + "/execution/invocations/" + orphan.Invocation.ID
+	client.request("GET", resultPath, nil, nil, 409, nil)
+	client.request("DELETE", draftPath, nil, etag(draft), 409, nil)
+	// Advance the persisted worker deadline, avoiding a real 100-second wait.
+	if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND id=?", tenant, orphan.Invocation.ID); err != nil {
+		t.Fatal(err)
+	}
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- execution.RunWorker(workerCtx, execConfig) }()
+	defer func() {
+		stopWorker()
+		if err := <-stopped; err != nil {
+			t.Errorf("recovery worker: %v", err)
+		}
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		found, err := store.FindKey(ctx, tenant, subject, lostDraftFinishKey)
+		if err == nil && found.Invocation.Status == "interrupted" && found.Invocation.ID == orphan.Invocation.ID && found.Invocation.Output == nil {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatal("worker did not persist the interruption of the original trial")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	client.request("GET", resultPath, nil, nil, 409, nil)
+	client.request("GET", draftPath+"/delete-preview", nil, etag(draft), 204, nil)
+	client.request("DELETE", draftPath, nil, etag(draft), 204, nil)
+	select {
+	case <-runner.started:
+		t.Fatal("draft recovery reran the computation")
+	default:
+	}
+
+	draft = create(c.KindFunction, "删除期间到达的试运行")
 	path := definitions + "/" + draft.Definition.ID
 	target := "/internal/definitions/" + draft.Definition.ID + "/execution-impact"
 	impact.target.Store(&target)

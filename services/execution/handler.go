@@ -705,6 +705,8 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request, p c.Principal) err
 	return h.deliver(w, r, p, record)
 }
 
+const interruptedMessage = "执行未在约定期限内完成，结果需重新发起计算核对"
+
 func (h *handler) deliver(w http.ResponseWriter, r *http.Request, p c.Principal, record Record) error {
 	if record.Job != nil {
 		return h.deliverJob(w, r, p, record)
@@ -718,7 +720,7 @@ func (h *handler) deliver(w http.ResponseWriter, r *http.Request, p c.Principal,
 	if record.Invocation.Status == "running" && time.Now().After(record.DeadlineAt) {
 		record.Invocation.Status = "interrupted"
 		record.Invocation.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		record.Invocation.Error = &c.Error{Code: "execution_interrupted", Message: "执行未在约定期限内完成，结果需重新发起计算核对"}
+		record.Invocation.Error = &c.Error{Code: "execution_interrupted", Message: interruptedMessage}
 		saved, err := h.cfg.Store.Finish(r.Context(), record)
 		if err != nil {
 			return err

@@ -41,6 +41,7 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 		}
 	}()
 	store := &SQLStore{DB: engine.DB()}
+	t.Run("DraftDeadline", func(t *testing.T) { verifyDraftDeadline(t, ctx, store, tenant) })
 	record := Record{TenantID: tenant, SubjectID: "caller", RequestKey: "same", RequestHash: digest("request"), ImageID: "sha256:test", Input: map[string]json.RawMessage{"输入": json.RawMessage(`"9223372036854775807"`)}, DeadlineAt: time.Now().UTC().Add(time.Minute), Invocation: c.Invocation{ID: c.NewID(), DefinitionID: "fn", Kind: c.KindFunction, Status: "running", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), CodeDigest: sourceDigest("code")}}
 	var claimed atomic.Int32
 	var wg sync.WaitGroup
@@ -163,5 +164,86 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 	}
 	if ok, err := store.Prepare(ctx, record); err != nil || ok {
 		t.Fatalf("terminal record re-prepared %v %v", ok, err)
+	}
+}
+
+func verifyDraftDeadline(t *testing.T, ctx context.Context, store *SQLStore, tenant string) {
+	now := time.Now().UTC()
+	r := Record{TenantID: tenant, SubjectID: "draft-caller", RequestHash: digest("trial"), DeadlineAt: now.Add(-time.Hour),
+		Root:       c.Definition{Kind: c.KindFunction, Function: &c.Callable{SideEffects: "none"}},
+		Invocation: c.Invocation{Kind: c.KindFunction, Mode: c.InvocationModeDraft, Status: "running"}}
+	claim := func(candidate Record) Record {
+		t.Helper()
+		candidate.Invocation.ID, candidate.RequestKey = c.NewID(), c.NewID()
+		if ok, err := store.Claim(ctx, candidate); err != nil || !ok {
+			t.Fatalf("claim trial: %v %v", ok, err)
+		}
+		return candidate
+	}
+	excluded := []Record{}
+	for _, modify := range []func(*Record){
+		func(copy *Record) { copy.DeadlineAt = now.Add(time.Hour) },
+		func(copy *Record) { copy.Invocation.Mode = c.InvocationModeCurrent },
+		func(copy *Record) { copy.Invocation.Mode = "" },
+		func(copy *Record) { copy.Job = &jobAdmission{}; copy.Invocation.Status = "job_running" },
+		func(copy *Record) {
+			copy.Invocation.Status = "committing"
+			copy.Transaction = &c.WriteTransactionRequest{}
+		},
+		func(copy *Record) { copy.Invocation.Status = "succeeded" },
+		func(copy *Record) { copy.Root.Function = &c.Callable{SideEffects: "dataWrite"} },
+	} {
+		copy := r
+		modify(&copy)
+		excluded = append(excluded, claim(copy))
+	}
+	var oldest Record
+	for i := range 33 {
+		r.DeadlineAt = now.Add(time.Duration(i-60) * time.Minute)
+		row := claim(r)
+		if i == 0 {
+			oldest = row
+		}
+	}
+	if err := store.interruptExpiredDrafts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var interrupted int
+	if err := store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND status='interrupted'", tenant).Scan(&interrupted); err != nil || interrupted != 32 {
+		t.Fatalf("interrupted records in one batch: %d, %v", interrupted, err)
+	}
+	lookup := func(row Record) Record {
+		t.Helper()
+		found, err := store.FindKey(ctx, tenant, row.SubjectID, row.RequestKey)
+		if err != nil || found.Invocation.ID != row.Invocation.ID {
+			t.Fatalf("lost original trial: %v", err)
+		}
+		return found
+	}
+	before := lookup(oldest)
+	if before.Invocation.Status != "interrupted" || before.Invocation.Error == nil || before.Invocation.Error.Code != "execution_interrupted" ||
+		before.Invocation.Output != nil || before.Invocation.FinishedAt == "" {
+		t.Fatal("missing terminal interruption")
+	}
+	if ok, err := store.Claim(ctx, oldest); err != nil || ok {
+		t.Fatalf("reclaimed interrupted trial: %v %v", ok, err)
+	}
+	oldest.Invocation.Status = "succeeded"
+	if ok, err := store.Finish(ctx, oldest); err != nil || ok {
+		t.Fatalf("late runner replaced interruption: %v %v", ok, err)
+	}
+	if err := store.interruptExpiredDrafts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := lookup(oldest); after.Invocation.FinishedAt != before.Invocation.FinishedAt || after.Invocation.Status != "interrupted" {
+		t.Fatal("second sweep changed a terminal record")
+	}
+	if err := store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND status='interrupted'", tenant).Scan(&interrupted); err != nil || interrupted != 33 {
+		t.Fatalf("interrupted records after second batch: %d, %v", interrupted, err)
+	}
+	for _, row := range excluded {
+		if found := lookup(row); found.Invocation.Status != row.Invocation.Status || found.Invocation.FinishedAt != "" {
+			t.Fatalf("sweep changed ineligible record in state %s", row.Invocation.Status)
+		}
 	}
 }

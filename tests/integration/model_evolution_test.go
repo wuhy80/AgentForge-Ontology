@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,7 @@ func (m *lifecycleFixtureMetadata) Current(ctx context.Context, tenant, id strin
 }
 
 const lateLifecycleClaimKey = "late-lifecycle-claim"
+const lostDraftFinishKey = "lost-draft-finish"
 
 func (s lifecycleFixtureStore) Claim(ctx context.Context, record execution.Record) (bool, error) {
 	if record.RequestKey == lateLifecycleClaimKey {
@@ -72,6 +74,13 @@ func (s lifecycleFixtureStore) Claim(ctx context.Context, record execution.Recor
 		}
 	}
 	return s.SQLStore.Claim(ctx, record)
+}
+
+func (s lifecycleFixtureStore) Finish(ctx context.Context, record execution.Record) (bool, error) {
+	if record.RequestKey == lostDraftFinishKey {
+		return false, errors.New("simulated loss of API before terminal persistence")
+	}
+	return s.SQLStore.Finish(ctx, record)
 }
 
 func (r lifecycleFixtureRunner) Ready(context.Context) (string, error) { return "fixture-image", nil }
@@ -228,13 +237,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		RemoteMetadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()},
 		read:           make(chan struct{}), resume: make(chan struct{}),
 	}
+	execConfig := execution.Config{Store: claimStore, ServiceToken: serviceToken, Runner: runner, Authorizer: authorizer, SessionChecker: checker, Metadata: execMetadata}
 	if execStore != nil {
 		workerCtx, stopWorker := context.WithCancel(ctx)
 		defer stopWorker()
-		app := execution.NewHandler(execution.Config{
-			WorkerContext: workerCtx, Store: claimStore, ServiceToken: serviceToken, Runner: runner, Authorizer: authorizer, SessionChecker: checker,
-			Metadata: execMetadata,
-		})
+		execConfig.WorkerContext = workerCtx
+		app := execution.NewHandler(execConfig)
 		server := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, checker, app))
 		t.Cleanup(server.Close)
 		roots.AddCert(server.Certificate())
@@ -434,7 +442,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Run("DraftExecutionDeletion", func(t *testing.T) {
 				client := *admin
 				client.t = t
-				verifyDraftExecutionDeletion(t, ctx, &client, execStore, runner, draftImpact, tenant, session.User.ID, category.ID, group.ID, metaServer.URL, executionURL)
+				verifyDraftExecutionDeletion(t, ctx, &client, execStore, runner, draftImpact, execConfig, tenant, session.User.ID, category.ID, group.ID, metaServer.URL, executionURL)
 			})
 			for _, mode := range []string{"running", "late-sync", "late-async"} {
 				late, async := mode != "running", mode == "late-async"

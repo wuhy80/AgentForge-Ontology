@@ -19,6 +19,7 @@ type jobStore interface {
 	finishJob(context.Context, Record) (bool, error)
 	cancelJob(context.Context, string, string, string) (Record, error)
 	purgeJobs(context.Context) error
+	interruptExpiredDrafts(context.Context) error
 	listJobs(context.Context, string, string, string, string, int) ([]c.InvocationSummary, error)
 }
 
@@ -42,7 +43,7 @@ func (s *SQLStore) jobActive(ctx context.Context, record Record) (bool, error) {
 }
 
 func (s *SQLStore) CheckJobs(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, "SELECT job_attempt,job_created,job_purge_at,request_identity,stopped FROM af_execution_invocations, af_execution_job_admissions, af_execution_schedules LIMIT 0")
+	rows, err := s.DB.QueryContext(ctx, "SELECT job_attempt,job_created,job_purge_at,draft_deadline,request_identity,stopped FROM af_execution_invocations, af_execution_job_admissions, af_execution_schedules LIMIT 0")
 	if err != nil {
 		return err
 	}
@@ -200,6 +201,18 @@ func (s *SQLStore) purgeJobs(ctx context.Context) error {
 	return err
 }
 
+// Only running synchronous trials have an indexed draft deadline. Updating
+// both representations together also fences a late Finish from the API.
+func (s *SQLStore) interruptExpiredDrafts(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations FORCE INDEX (draft_expiry)
+		SET status='interrupted',record_json=JSON_SET(JSON_REMOVE(record_json,'$.invocation.output'),
+			'$.invocation.status','interrupted','$.invocation.finishedAt',?,
+			'$.invocation.error',JSON_OBJECT('code','execution_interrupted','message',?))
+		WHERE draft_deadline<=UTC_TIMESTAMP(6) ORDER BY draft_deadline LIMIT 32`,
+		time.Now().UTC().Format(time.RFC3339Nano), interruptedMessage)
+	return err
+}
+
 func (s *SQLStore) listJobs(ctx context.Context, tenant, subject, created, id string, limit int) ([]c.InvocationSummary, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,job_created,job_attempt,
 		JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.definitionName')),
@@ -230,6 +243,12 @@ func (h *handler) reapJobs(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
+		expiryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := h.jobs.interruptExpiredDrafts(expiryCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Printf("execution draft expiry failed: %T", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

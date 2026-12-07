@@ -50,4 +50,13 @@ var Migrations = []storage.Migration{
 		ADD COLUMN stopped BOOLEAN NOT NULL DEFAULT FALSE,
 		ADD UNIQUE KEY schedule_request (tenant_id,subject_id,request_identity),
 		ADD KEY schedule_expiration (expires_at)`},
+	{ID: "008_execution_draft_deadlines", SQL: `ALTER TABLE af_execution_invocations
+		ADD COLUMN draft_deadline DATETIME(6) GENERATED ALWAYS AS (CASE
+			WHEN status='running' AND job_created IS NULL
+				AND JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.mode'))='draft'
+				AND JSON_EXTRACT(record_json,'$.transaction') IS NULL
+				AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.root.action.sideEffects')),
+					JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.root.function.sideEffects')),'') IN ('','none')
+			THEN deadline_at END) VIRTUAL,
+		ADD KEY draft_expiry (draft_deadline)`},
 }
