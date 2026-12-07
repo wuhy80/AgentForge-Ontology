@@ -133,6 +133,39 @@ func verifyDraftExecutionDeletion(t *testing.T, ctx context.Context, client *pub
 		client.request("DELETE", path, nil, etag(draft), 204, nil)
 	}
 
+	// An unpublished pure trial may outlive the first publication under a
+	// different side-effect declaration. Both snapshots share the same ID.
+	changed := create(c.KindAction, "试运行期间发布外部写入声明")
+	priorTrial := trial(changed, c.NewID())
+	select {
+	case <-runner.started:
+	case status := <-priorTrial:
+		t.Fatalf("trial returned %d before declaration publication", status)
+	case <-time.After(5 * time.Second):
+		t.Fatal("trial did not reach runner before declaration publication")
+	}
+	changedPath := definitions + "/" + changed.Definition.ID
+	declaration := changed.Definition
+	declaration.Action = &c.Callable{SideEffects: "externalWrite"}
+	client.request("PUT", changedPath+"/draft", declaration, etag(changed), 200, &changed)
+	client.request("POST", changedPath+"/publish", nil, etag(changed), 200, nil)
+	client.request("GET", changedPath, nil, nil, 200, &changed)
+	for _, op := range []struct{ method, suffix string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
+		var blocked c.Error
+		client.request(op.method, changedPath+op.suffix, nil, etag(changed), 409, &blocked)
+		if blocked.Code != "definition_execution_in_use" {
+			t.Fatalf("unexpected earlier trial blocker: %s", blocked.Code)
+		}
+	}
+	select {
+	case runner.release <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("earlier trial did not accept runner release")
+	}
+	expectStatus(priorTrial, 404)
+	client.request("POST", changedPath+"/disable", nil, etag(changed), 200, nil)
+	client.request("DELETE", changedPath, nil, etag(changed), 204, nil)
+
 	draft := create(c.KindAction, "中断试运行的草稿")
 	draftPath := definitions + "/" + draft.Definition.ID
 	lost := trial(draft, lostDraftFinishKey)

@@ -25,6 +25,17 @@ function editSource(source: string) {
 }
 
 describe('模型编辑的执行配置', () => {
+  it.each(['active', 'disabled'] as const)('旧服务不展示 %s 外部写入声明的生命周期操作', async (status) => {
+    const declaration = { ...fn, status, definition: { ...fn.definition, function: { sideEffects: 'externalWrite' as const } } }
+    const { api, props } = fixture(declaration)
+    Object.assign(api, { metadataCapabilities: vi.fn().mockResolvedValue({
+      callableLifecycle: 'pure-only', disabledCallableDelete: true, writeCallableLifecycle: true, disabledWriteCallableDelete: true,
+    }) })
+    await act(async () => { render(<ModelEditor {...props} onDeleted={vi.fn()} />) })
+    for (const name of ['停用定义', '恢复定义', '删除函数']) {
+      expect(screen.queryByRole('button', { name })).toBeNull()
+    }
+  })
   it('confirms callable disable and restore while keeping the same definition', async () => {
     const { api, props } = fixture(fn)
     const lifecycle = vi.fn().mockResolvedValueOnce({ ...fn, status: 'disabled' }).mockResolvedValueOnce({ ...fn })

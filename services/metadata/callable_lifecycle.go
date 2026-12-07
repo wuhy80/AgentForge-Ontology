@@ -20,6 +20,16 @@ func supportsCallableWriteLifecycle(callable *c.Callable) bool {
 	return callable != nil && callable.SideEffects == "dataWrite" && len(callable.DataWrite) != 0
 }
 
+func externalWriteDeclaration(callable *c.Callable) bool {
+	return callable != nil && callable.SideEffects == "externalWrite" && callable.Runtime == nil &&
+		callable.RecordRead == nil && len(callable.DataWrite) == 0
+}
+
+func supportsCallableLifecycle(callable *c.Callable) bool {
+	return supportsCallableWriteLifecycle(callable) || externalWriteDeclaration(callable) ||
+		callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") && len(callable.DataWrite) == 0
+}
+
 func supportsMappedSchemaLifecycle(d c.Definition) bool {
 	return d.Kind == c.KindSchema && d.Schema != nil && (d.Schema.Mode == "db_2_schema" || d.Schema.Mode == "schema_2_db") &&
 		d.Schema.StorageLayout == "single" && d.Schema.StorageBinding != nil
@@ -110,8 +120,7 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 			if recoverStorage && !storedDefinition {
 				return problem(422, "unsupported_lifecycle", "只有已绑定存储的单表模型和关系可以核对存储状态")
 			}
-			writeLifecycle := supportsCallableWriteLifecycle(callable)
-			if !storedDefinition && !writeLifecycle && !definitionOnlyLink(d) && d.Kind != c.KindEnum && (callable == nil || callable.SideEffects != "" && callable.SideEffects != "none" || len(callable.DataWrite) != 0) {
+			if !storedDefinition && !supportsCallableLifecycle(callable) && !definitionOnlyLink(d) && d.Kind != c.KindEnum {
 				return problem(422, "unsupported_lifecycle", "当前支持 Enum、托管和映射单表 Schema、仅定义或已绑定的关系及受支持的 Action 和 Function")
 			}
 			if row.draft.Valid {
@@ -175,7 +184,9 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 				// A write invocation claims its durable record before a locking
 				// Metadata read. Holding this definition row through the
 				// impact check makes a later claim wait until disable commits.
-				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{writes: writeLifecycle, preview: preview}); err != nil {
+				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{
+					writes: supportsCallableWriteLifecycle(callable), draftTrials: externalWriteDeclaration(callable), preview: preview,
+				}); err != nil {
 					return err
 				}
 			}

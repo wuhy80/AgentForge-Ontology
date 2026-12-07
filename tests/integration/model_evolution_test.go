@@ -550,6 +550,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			client.t = t
 			verifyExternalInvocationBinding(t, &client, metaServer.URL, executionURL, runner.started, publish)
 		})
+		t.Run("ExternalWriteDeclarations", func(t *testing.T) {
+			client := *admin
+			client.t = t
+			verifyExternalWriteDeclarations(t, &client, metaServer.URL, executionURL, runner.started, publish)
+		})
 		target := publish(c.Definition{Kind: c.KindSchema, Name: "Write deletion target", Schema: &c.Schema{
 			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "Title", DataType: "string"}},
 		}})

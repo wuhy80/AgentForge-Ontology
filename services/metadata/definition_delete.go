@@ -97,8 +97,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			disabledEnum := row.status == disabledDefinition && row.d.Kind == c.KindEnum && row.current.Valid && !row.draft.Valid
 			var storedDefinition bool
 			var unboundLink bool
-			var disabledCallable bool
-			var writeCallable bool
+			var callable *c.Callable
 			if row.status == disabledDefinition && row.current.Valid && !row.draft.Valid {
 				d, err := parseDefinition(row.current)
 				if err != nil {
@@ -106,10 +105,9 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 				}
 				storedDefinition = supportsStorageLifecycle(d) || supportsMappedSchemaLifecycle(d)
 				unboundLink = definitionOnlyLink(d)
-				callable := callableBody(d)
-				writeCallable = supportsCallableWriteLifecycle(callable)
-				disabledCallable = writeCallable || callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") && len(callable.DataWrite) == 0
+				callable = callableBody(d)
 			}
+			disabledCallable := supportsCallableLifecycle(callable)
 			if !draftOnly && !disabledEnum && !unboundLink && !storedDefinition && !disabledCallable {
 				return problem(409, "unsupported_delete_state", "当前只支持删除从未发布的草稿或受支持的已停用定义")
 			}
@@ -145,7 +143,9 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			// A trial may still be running against an earlier draft of the same ID.
 			draftCallable := draftOnly && (row.d.Kind == c.KindFunction || row.d.Kind == c.KindAction)
 			if disabledCallable || draftCallable {
-				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{writes: writeCallable, unpublished: draftCallable, deleting: true, preview: preview}); err != nil {
+				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{
+					writes: supportsCallableWriteLifecycle(callable), draftTrials: draftCallable || externalWriteDeclaration(callable), deleting: true, preview: preview,
+				}); err != nil {
 					return err
 				}
 			}
@@ -194,7 +194,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 }
 
 type callableImpactCheck struct {
-	writes, unpublished, deleting, preview bool
+	writes, draftTrials, deleting, preview bool
 }
 
 func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string, check callableImpactCheck) error {
@@ -209,7 +209,7 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 	if err != nil {
 		return unavailable
 	}
-	checkSchedules := !check.writes && !check.unpublished
+	checkSchedules := !check.writes && !check.draftTrials
 	if checkSchedules {
 		req.URL.RawQuery = "schedules=final"
 		if check.preview {
@@ -243,13 +243,13 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 		DraftAdmissionFence bool
 	}
 	if response.StatusCode != 200 || json.Unmarshal(body, &impact) != nil || impact.Pending == nil ||
-		check.writes && !impact.WriteAdmissionFence || check.unpublished && !impact.DraftAdmissionFence || checkSchedules && impact.ActiveSchedule == nil {
+		check.writes && !impact.WriteAdmissionFence || check.draftTrials && !impact.DraftAdmissionFence || checkSchedules && impact.ActiveSchedule == nil {
 		return unavailable
 	}
 	if checkSchedules && *impact.ActiveSchedule {
 		return problem(409, "definition_schedule_in_use", "仍有有效周期规则引用此定义")
 	}
-	if (check.deleting || check.writes) && *impact.Pending {
+	if (check.deleting || check.writes || check.draftTrials) && *impact.Pending {
 		return problem(409, "definition_execution_in_use", "定义仍有未完成执行")
 	}
 	return nil

@@ -87,7 +87,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [busy, setBusy] = useState<'save' | 'preview' | 'publish' | 'reload' | 'lifecycle' | 'delete' | ''>('')
   const [storageRecoveryAvailable, setStorageRecoveryAvailable] = useState(false)
   const [lifecyclePreviewAvailable, setLifecyclePreviewAvailable] = useState(false)
-  const [lifecycleAvailable, setLifecycleAvailable] = useState(false)
+  const [lifecycleCapabilities, setLifecycleCapabilities] = useState<MetadataCapabilities>()
   const [recordReadAvailable, setRecordReadAvailable] = useState(false)
   const [boundReadAvailable, setBoundReadAvailable] = useState(false)
   const [managedDeleteAvailable, setManagedDeleteAvailable] = useState(false)
@@ -95,8 +95,6 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [draftDeleteAvailable, setDraftDeleteAvailable] = useState(false)
   const [discardDraftAvailable, setDiscardDraftAvailable] = useState(false)
   const [disabledEnumDeleteAvailable, setDisabledEnumDeleteAvailable] = useState(false)
-  const [disabledCallableDeleteAvailable, setDisabledCallableDeleteAvailable] = useState(false)
-  const [disabledWriteCallableDeleteAvailable, setDisabledWriteCallableDeleteAvailable] = useState(false)
   const [confirmLifecycle, setConfirmLifecycle] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -126,11 +124,12 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     : definition.schema.mode === 'schema_2_db' && managedDeleteAvailable)
   const canDeleteEnum = disabledEnumDeleteAvailable && suspended && record?.definition.kind === 'enum'
   const retainedCallable = record?.definition.action ?? record?.definition.function
-  const canDeleteCallable = suspended && !!retainedCallable && (
-    retainedCallable.sideEffects === 'dataWrite'
-      ? disabledWriteCallableDeleteAvailable && !!retainedCallable.dataWrite?.length
-      : disabledCallableDeleteAvailable && (!retainedCallable.sideEffects || retainedCallable.sideEffects === 'none') && !retainedCallable.dataWrite?.length
-  )
+  const pureCallable = !!retainedCallable && (!retainedCallable.sideEffects || retainedCallable.sideEffects === 'none') && !retainedCallable.dataWrite?.length
+  const writeCallable = retainedCallable?.sideEffects === 'dataWrite' && !!retainedCallable.dataWrite?.length
+  const externalDeclaration = retainedCallable?.sideEffects === 'externalWrite' && !retainedCallable.runtime && !retainedCallable.dataWrite?.length && !retainedCallable.recordRead
+  const externalLifecycle = externalDeclaration && lifecycleCapabilities?.externalDeclarationLifecycle === true
+  const canDeleteCallable = suspended && (writeCallable ? lifecycleCapabilities?.disabledWriteCallableDelete === true
+    : (pureCallable || externalLifecycle) && lifecycleCapabilities?.disabledCallableDelete === true)
   const deleteKind = canDeleteManaged ? '模型' : canDeleteEnum ? '枚举' : canDeleteCallable ? kindLabels[definition.kind] : undefined
   const canDeleteDefinition = !!onDeleted && (!!deleteKind || (draftDeleteAvailable && record?.status === 'draft' && !locked))
   const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status)
@@ -142,11 +141,11 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     },
   })
   const disabled = !!busy || uncertain || suspended
-  const callable = definition.action ?? definition.function
   const managedSchema = definition.schema?.mode === 'schema_2_db' && definition.schema.storageLayout === 'single' && !definition.schema.storageBinding
   const mappedSchema = definition.schema?.storageLayout === 'single' && !!definition.schema.storageBinding
-  const writeCallable = callable?.sideEffects === 'dataWrite' && !!callable.dataWrite?.length
-  const lifecycleAllowed = lifecycleAvailable && (managedSchema || mappedSchema || record?.definition.kind === 'enum' || writeCallable || !!callable && (!callable.sideEffects || callable.sideEffects === 'none')) && (record?.status === 'active' || suspended)
+  const lifecycleAllowed = (record?.status === 'active' || suspended) && (definition.kind === 'enum' ? lifecycleCapabilities?.enumLifecycle === true
+    : managedSchema ? lifecycleCapabilities?.managedSchemaLifecycle === true : mappedSchema ? lifecycleCapabilities?.mappedSchemaLifecycle === true
+    : writeCallable ? lifecycleCapabilities?.writeCallableLifecycle === true : externalLifecycle || (pureCallable && lifecycleCapabilities?.callableLifecycle === 'pure-only'))
   const directoryCategoryId = definition.categoryId
   const sourceCategory = categories.find((item) => item.id === categoryId)
   const category = categories.find((item) => item.id === directoryCategoryId && item.tenantId === sourceCategory?.tenantId)
@@ -181,9 +180,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     setDraftDeleteAvailable(false)
     setDiscardDraftAvailable(false)
     setDisabledEnumDeleteAvailable(false)
-    setDisabledCallableDeleteAvailable(false)
-    setDisabledWriteCallableDeleteAvailable(false)
-    setLifecycleAvailable(false)
+    setLifecycleCapabilities(undefined)
     setLifecyclePreviewAvailable(false)
     setStorageRecoveryAvailable(false)
     setRecordReadAvailable(false)
@@ -197,18 +194,15 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       setManagedDeleteAvailable(capabilities.disabledManagedStorageDelete === true)
       setMappedDeleteAvailable(capabilities.disabledMappedSchemaDelete === true)
       setDisabledEnumDeleteAvailable(capabilities.disabledEnumDelete === true)
-      setDisabledCallableDeleteAvailable(capabilities.disabledCallableDelete === true)
-      setDisabledWriteCallableDeleteAvailable(capabilities.disabledWriteCallableDelete === true)
+      setLifecycleCapabilities(capabilities)
       setSchemaMigrations(capabilities.schemaMigrations)
-      setLifecycleAvailable(definition.kind === 'enum' ? capabilities.enumLifecycle === true
-        : managedSchema ? capabilities.managedSchemaLifecycle === true : mappedSchema ? capabilities.mappedSchemaLifecycle === true : writeCallable ? capabilities.writeCallableLifecycle === true : capabilities.callableLifecycle === 'pure-only')
       setLifecyclePreviewAvailable(capabilities.callableLifecyclePreview === true)
       setStorageRecoveryAvailable(capabilities.storageRecovery === true)
       setRecordReadAvailable(capabilities.actionRecordRead === true)
       setBoundReadAvailable(capabilities.boundActionRecordRead === true)
     }).catch((cause: unknown) => { if (!controller.signal.aborted && definition.schema) setCapabilityError(cause instanceof Error ? cause.message : '迁移能力读取失败。') })
     return () => controller.abort()
-  }, [api, active, locked, definition.kind, definition.schema?.storageBinding, managedSchema, mappedSchema, writeCallable])
+  }, [api, active, locked, definition.kind, definition.schema?.storageBinding])
 
   useEffect(() => {
     if (!active || !locked || suspended || currentRecord || !definition.id) return
@@ -413,11 +407,12 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         <p>{definition.kind === 'enum'
           ? suspended ? '恢复后，模型和参数可重新引用此枚举。' : '停用后，新定义将无法引用此枚举。已有引用会阻止停用。'
           : writeCallable ? suspended ? '恢复前会复核当前定义引用。' : '仍有运行中或提交待确认的调用时，停用会被拒绝。'
+          : externalDeclaration ? suspended ? '恢复后，可重新引用这份外部写入声明。' : '停用前会检查定义引用、调用授权和未完成的试运行。'
           : managedSchema || mappedSchema ? suspended ? '恢复前会复核物理表和引用。' : '停用前会检查对象存量、定义引用、保存查询和策略。'
           : suspended ? '恢复后，此定义可按现有权限调用。' : '停用后，此定义将暂停调用，已保存的内容仍可查看。'}</p>
         <div className="model-inline-actions"><button type="button" className="button primary" disabled={!!busy || dirty || uncertain} onClick={() => void changeLifecycle()}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" onClick={() => setConfirmLifecycle(false)}>取消</button></div>
       </div>}
-      {locked && !suspended && <div className="notice model-lock-notice">{allowAppend ? definition.schema?.storageBinding ? '此定义已生效。现有结构与来源绑定保持锁定，可新增允许空值的属性和索引，预览并发布后生效。' : '此定义已生效。可追加允许空值或有合法默认值的属性、新增普通或唯一索引；现有字段、索引与来源绑定保持锁定。发布前请核对计划，唯一索引须检查既有数据。' : definition.enum ? '此枚举已生效。可增加业务值、修改标签或停用值；已有编码保留，停用值仍可解释旧数据，不用于新写入。' : definition.function ? '此函数已生效。可更新执行语言、源码、入口和超时，保存并发布后生效；参数类型、约束和副作用保持锁定。' : definition.action ? definition.action.runtime ? '此动作已生效。可更新独立源码的执行语言、代码、入口和超时，保存并发布后生效；参数类型、约束、副作用和实现方式保持锁定。' : '此动作已生效。可修改展示信息和关联对象；参数、绑定实现和副作用保持锁定。' : definition.link && !linkStorageLocked ? '此关系定义已生效。可补充关系存储映射，保存并发布后启用关联查询；关系两端、基数及删除策略保持锁定。' : '此定义已生效。可修改名称、描述和显示标签；数据结构与绑定保持锁定。'}</div>}
+      {locked && !suspended && <div className="notice model-lock-notice">{allowAppend ? definition.schema?.storageBinding ? '此定义已生效。现有结构与来源绑定保持锁定，可新增允许空值的属性和索引，预览并发布后生效。' : '此定义已生效。可追加允许空值或有合法默认值的属性、新增普通或唯一索引；现有字段、索引与来源绑定保持锁定。发布前请核对计划，唯一索引须检查既有数据。' : definition.enum ? '此枚举已生效。可增加业务值、修改标签或停用值；已有编码保留，停用值仍可解释旧数据，不用于新写入。' : externalDeclaration ? '外部写入声明已生效，可维护展示信息。' : definition.function ? '此函数已生效。可更新执行语言、源码、入口和超时，保存并发布后生效；参数类型、约束和副作用保持锁定。' : definition.action ? definition.action.runtime ? '此动作已生效。可更新独立源码的执行语言、代码、入口和超时，保存并发布后生效；参数类型、约束、副作用和实现方式保持锁定。' : '此动作已生效。可修改展示信息和关联对象；参数、绑定实现和副作用保持锁定。' : definition.link && !linkStorageLocked ? '此关系定义已生效。可补充关系存储映射，保存并发布后启用关联查询；关系两端、基数及删除策略保持锁定。' : '此定义已生效。可修改名称、描述和显示标签；数据结构与绑定保持锁定。'}</div>}
       {!suspended && baselineError && <div className="notice notice-error" role="alert">{baselineError} 读取当前结构后才能追加字段、索引或调整枚举值。</div>}
       {capabilityError && <div className="notice notice-error" role="alert">{capabilityError} 读取迁移能力后才能追加平台字段或索引。</div>}
       {uncertain && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。使用同一份已保存内容继续恢复；返回列表后可从模型页的待恢复记录重新进入。</p><span className="muted">阶段：{publication?.status === 'activation_pending' ? '已提交，等待激活' : publication?.status === 'prepare_failed' ? '准备未完成' : '等待确认'}</span></div>}

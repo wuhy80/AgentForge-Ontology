@@ -458,6 +458,7 @@ export interface QueryFieldInsertionResult { requestId: string; textHash: string
 export interface MetadataCapabilities {
   callableLifecycle?: 'pure-only'
   writeCallableLifecycle?: boolean
+  externalDeclarationLifecycle?: boolean
   disabledWriteCallableDelete?: boolean
   unpublishedDraftDelete?: boolean
   discardPublishedDraft?: boolean

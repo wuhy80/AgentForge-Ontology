@@ -627,6 +627,21 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	request("POST", enumDeletePath+"/restore", deletableEnum.ETag, nil, 404, nil)
 	request("POST", enumDeletePath+"/publish", deletableEnum.ETag, nil, 404, nil)
+	declaration := create(c.Definition{Kind: c.KindFunction, Name: "External write declaration", Function: &c.Callable{SideEffects: "externalWrite"}})
+	publish(declaration, 200)
+	declarationPath := "/metadata/definitions/" + declaration.Definition.ID
+	executionImpact.Store(5) // Execution has not confirmed locking trial admission.
+	request("GET", declarationPath+"/disable-preview", declaration.ETag, nil, 503, nil)
+	request("POST", declarationPath+"/disable", declaration.ETag, nil, 503, nil)
+	executionImpact.Store(0)
+	request("POST", declarationPath+"/disable", declaration.ETag, nil, 200, nil)
+	request("GET", declarationPath+"/delete-preview", declaration.ETag, nil, 204, nil)
+	executionImpact.Store(5)
+	request("DELETE", declarationPath, declaration.ETag, nil, 503, nil)
+	executionImpact.Store(1)
+	request("DELETE", declarationPath, declaration.ETag, nil, 409, nil)
+	executionImpact.Store(0)
+	request("DELETE", declarationPath, declaration.ETag, nil, 204, nil)
 	writeTarget := validSchema()
 	writeTarget.Name = "Write lifecycle target"
 	writeSchema := create(writeTarget)

@@ -22,6 +22,37 @@ func exerciseExternalBinding(client *publicSecurityHTTP, metaURL string, current
 	check("deleted")
 }
 
+func verifyExternalWriteDeclarations(t *testing.T, client *publicSecurityHTTP, metaURL, execURL string, started <-chan struct{}, publish func(c.Definition) c.CurrentDefinition) {
+	t.Helper()
+	fn := publish(c.Definition{Kind: c.KindFunction, Name: "外部写入函数声明", Function: &c.Callable{SideEffects: "externalWrite", ArtifactRef: "fixture"}})
+	fnPath := metaURL + "/metadata/definitions/" + fn.Definition.ID
+	fnMatch := map[string]string{"If-Match": `"` + fn.ETag + `"`}
+	client.request("GET", fnPath+"/disable-preview", nil, fnMatch, 200, nil)
+	action := publish(c.Definition{Kind: c.KindAction, Name: "外部写入动作声明", Action: &c.Callable{SideEffects: "externalWrite", FunctionID: fn.Definition.ID}})
+	for _, current := range []c.CurrentDefinition{action, fn} {
+		exerciseExternalBinding(client, metaURL, current, func(state string) {
+			want := 404
+			if state == "active" {
+				want = 422
+			}
+			client.request("POST", execURL+"/execution/invocations", c.InvocationRequest{DefinitionID: current.Definition.ID, Input: map[string]json.RawMessage{}},
+				map[string]string{"Idempotency-Key": c.NewID()}, want, nil)
+			if current.Definition.Kind == c.KindAction && state != "deleted" {
+				var blocked c.Error
+				client.request("POST", fnPath+"/disable", nil, fnMatch, 409, &blocked)
+				if blocked.Code != "definition_in_use" {
+					t.Fatalf("bound implementation: unexpected blocker %s", blocked.Code)
+				}
+			}
+			select {
+			case <-started:
+				t.Fatal("external write declaration entered the runner")
+			default:
+			}
+		})
+	}
+}
+
 func verifyExternalQueryBinding(t *testing.T, client *publicSecurityHTTP, metaURL, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
 	t.Helper()
 	var otherCategory, otherGroup c.Organization

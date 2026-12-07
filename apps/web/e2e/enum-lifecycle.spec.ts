@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 
-for (const kind of ['enum', 'link', 'unbound', 'junction', 'foreign_key', 'schema', 'mapped_schema', 'forward_schema', 'write_action', 'write_function'] as const) for (const width of [1440, 390]) test(`${kind} 生命周期在 ${width}px 下可预览、停用和恢复`, async ({ page }) => {
+for (const kind of ['enum', 'link', 'unbound', 'junction', 'foreign_key', 'schema', 'mapped_schema', 'forward_schema', 'write_action', 'write_function', 'external_action', 'external_function'] as const) for (const width of [1440, 390]) test(`${kind} 生命周期在 ${width}px 下可预览、停用和恢复`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)
-  const id = kind === 'write_action' ? 'summarize' : kind === 'write_function' ? 'normalize' : kind === 'enum' ? 'status' : kind === 'schema' || kind === 'mapped_schema' || kind === 'forward_schema' ? 'tags' : 'note-tags'
+  const id = kind.endsWith('_action') ? 'summarize' : kind.endsWith('_function') ? 'normalize' : kind === 'enum' ? 'status' : kind === 'schema' || kind === 'mapped_schema' || kind === 'forward_schema' ? 'tags' : 'note-tags'
   const record = fixture.current.find((item) => item.definition.id === id)!
   const mappedSchema = kind === 'mapped_schema' || kind === 'forward_schema'
   if (mappedSchema) {
@@ -15,8 +15,13 @@ for (const kind of ['enum', 'link', 'unbound', 'junction', 'foreign_key', 'schem
   }
   const callable = record.definition.action ?? record.definition.function
   const verifyDeletion = kind === 'unbound' || kind === 'junction' || kind === 'foreign_key' || !!callable
-  const deleteLabel = callable ? (kind === 'write_action' ? '动作' : '函数') : '关系'
-  if (callable) {
+  const deleteLabel = callable ? (record.definition.kind === 'action' ? '动作' : '函数') : '关系'
+  const external = kind.startsWith('external_')
+  if (callable && external) {
+    callable.sideEffects = 'externalWrite'
+    delete callable.runtime
+    delete callable.functionId
+  } else if (callable) {
     callable.sideEffects = 'dataWrite'
     callable.dataWrite = [{ schemaId: 'notes', operations: ['create'] }]
   }
@@ -29,6 +34,7 @@ for (const kind of ['enum', 'link', 'unbound', 'junction', 'foreign_key', 'schem
   await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: {
     definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active', 'disabled'], enumLifecycle: true, managedLinkLifecycle: true, mappedLinkLifecycle: true, disabledMappedLinkDelete: true, managedSchemaLifecycle: true, mappedSchemaLifecycle: true, disabledMappedSchemaDelete: true, callableLifecyclePreview: true, writeCallableLifecycle: true, disabledWriteCallableDelete: true,
     definitionOnlyLinkLifecycle: true, disabledDefinitionOnlyLinkDelete: true,
+    externalDeclarationLifecycle: true, disabledCallableDelete: true,
   } }))
   await page.route(`**/api/metadata/definitions/${id}/*`, (route) => {
     const path = new URL(route.request().url()).pathname
@@ -47,6 +53,7 @@ for (const kind of ['enum', 'link', 'unbound', 'junction', 'foreign_key', 'schem
     await disable.focus()
     await expect(disable).toBeFocused()
     await page.keyboard.press('Enter')
+    if (external) await expect(page.getByText('停用前会检查定义引用、调用授权和未完成的试运行。')).toBeVisible()
     if (kind === 'unbound') await expect(page.getByText('停用前会检查定义引用、保存查询和定向策略。')).toBeVisible()
     await page.getByRole('button', { name: '确认停用', exact: true }).click()
     await expect(page.getByText('定义已停用。')).toBeVisible()
@@ -62,6 +69,7 @@ for (const kind of ['enum', 'link', 'unbound', 'junction', 'foreign_key', 'schem
       await cancel.click()
     }
     await page.getByRole('button', { name: '恢复定义', exact: true }).click()
+    if (external) await expect(page.getByText('恢复后，可重新引用这份外部写入声明。')).toBeVisible()
     await page.getByRole('button', { name: '确认恢复', exact: true }).click()
     await expect(page.getByText('定义已恢复。')).toBeVisible()
   }
