@@ -106,7 +106,7 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 		handler.ServeHTTP(w, req)
 		var impact map[string]bool
 		if err := json.Unmarshal(w.Body.Bytes(), &impact); w.Code != 200 || err != nil ||
-			!maps.Equal(impact, map[string]bool{"pending": false, "writeAdmissionFence": true}) {
+			!maps.Equal(impact, map[string]bool{"pending": false, "writeAdmissionFence": true, "draftAdmissionFence": true}) {
 			t.Fatalf("unexpected authorized terminal impact response: %d %s", w.Code, w.Body.String())
 		}
 	})

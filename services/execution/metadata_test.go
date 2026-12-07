@@ -17,6 +17,7 @@ func TestMetadataReaderRejectsRedirectsAndWrongTenant(t *testing.T) {
 	redirect := false
 	wrongTenant := false
 	draft := false
+	var admissionAck []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("s", 40) || r.Header.Get("X-Tenant-ID") != "tenant" {
 			t.Error("missing trusted request identity")
@@ -36,6 +37,11 @@ func TestMetadataReaderRejectsRedirectsAndWrongTenant(t *testing.T) {
 			}
 			status = "draft"
 		}
+		if r.Header.Get("X-Ontology-Callable-Admission") == "1" {
+			for _, value := range admissionAck {
+				w.Header().Add("X-Ontology-Callable-Admission", value)
+			}
+		}
 		writeJSON(w, 200, map[string]any{"definition": d, "etag": "etag", "status": status})
 	}))
 	defer server.Close()
@@ -45,6 +51,16 @@ func TestMetadataReaderRejectsRedirectsAndWrongTenant(t *testing.T) {
 	}
 	draft = true
 	if _, err := reader.Draft(context.Background(), "tenant", "function"); err != nil {
+		t.Fatal(err)
+	}
+	admission := context.WithValue(context.Background(), callableAdmissionKey{}, true)
+	for _, admissionAck = range [][]string{nil, {"0"}, {"1", "1"}} {
+		if _, err := reader.Draft(admission, "tenant", "function"); err == nil {
+			t.Fatal("accepted draft admission without a single affirmative receipt")
+		}
+	}
+	admissionAck = []string{"1"}
+	if _, err := reader.Draft(admission, "tenant", "function"); err != nil {
 		t.Fatal(err)
 	}
 	wrongTenant = true

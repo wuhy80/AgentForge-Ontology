@@ -114,7 +114,7 @@ func (h *handler) definitionExecutionImpact(w http.ResponseWriter, r *http.Reque
 		hasActiveDefinitionSchedule(context.Context, string, string, bool) (bool, error)
 	})
 	if ok {
-		impact := map[string]bool{"writeAdmissionFence": true}
+		impact := map[string]bool{"writeAdmissionFence": true, "draftAdmissionFence": true}
 		if mode := r.URL.Query().Get("schedules"); mode != "" {
 			if mode != "final" && mode != "preview" {
 				writeProblem(w, problem(422, "invalid_definition_impact", "周期规则检查模式无效"))
@@ -567,7 +567,7 @@ func (h *handler) invoke(w http.ResponseWriter, r *http.Request, p c.Principal) 
 	// A definition or session can change after claiming. Such a record becomes
 	// a failed invocation; it is never silently abandoned or automatically run.
 	admissionContext := r.Context()
-	if rootCallable.SideEffects == "dataWrite" {
+	if rootCallable.SideEffects == "dataWrite" || mode == c.InvocationModeDraft {
 		admissionContext = context.WithValue(admissionContext, callableAdmissionKey{}, true)
 	}
 	if err := h.checkRecord(admissionContext, r, p, record); err != nil {

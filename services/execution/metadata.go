@@ -59,7 +59,8 @@ func (m *RemoteMetadata) read(ctx context.Context, tenant, id string, draft bool
 	}
 	req.Header.Set("Authorization", "Bearer "+m.ServiceToken)
 	req.Header.Set("X-Tenant-ID", tenant)
-	if admission, _ := ctx.Value(callableAdmissionKey{}).(bool); !draft && admission {
+	admission, _ := ctx.Value(callableAdmissionKey{}).(bool)
+	if admission {
 		req.Header.Set("X-Ontology-Callable-Admission", "1")
 	}
 	client := http.Client{Timeout: 5 * time.Second}
@@ -77,6 +78,11 @@ func (m *RemoteMetadata) read(ctx context.Context, tenant, id string, draft bool
 	}
 	if res.StatusCode != 200 {
 		return out, problem(503, "metadata_unavailable", "无法确认当前定义")
+	}
+	if draft && admission {
+		if ack := res.Header.Values("X-Ontology-Callable-Admission"); len(ack) != 1 || ack[0] != "1" {
+			return out, problem(503, "metadata_unavailable", "无法确认草稿试运行准入")
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	if err != nil || len(body) > 1<<20 {

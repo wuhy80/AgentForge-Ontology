@@ -437,7 +437,8 @@ func (h *handler) getDefinition(w http.ResponseWriter, r *http.Request, p contra
 	statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
 	internal, _ := r.Context().Value(internalReaderKey{}).(bool)
 	query := h.db.QueryRowContext
-	if internal && !draft && r.Header.Get("X-Ontology-Callable-Admission") == "1" {
+	admission := internal && r.Header.Get("X-Ontology-Callable-Admission") == "1"
+	if admission {
 		tx, err := h.db.BeginTx(r.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return err
@@ -472,6 +473,9 @@ func (h *handler) getDefinition(w http.ResponseWriter, r *http.Request, p contra
 	d, err = h.definitionEnumMetadata(r.Context(), d)
 	if err != nil {
 		return err
+	}
+	if admission && draft {
+		w.Header().Set("X-Ontology-Callable-Admission", "1")
 	}
 	w.Header().Set("ETag", etagHeader(digest))
 	writeJSON(w, 200, contracts.CurrentDefinition{Definition: d, ETag: digest, Status: status})

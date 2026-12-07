@@ -240,7 +240,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		roots.AddCert(server.Certificate())
 		executionURL = server.URL
 	}
-	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: client}))
+	draftImpact := &draftImpactTransport{RoundTripper: transport, checked: make(chan struct{}), resume: make(chan struct{})}
+	metadataClient := &http.Client{Transport: draftImpact, Timeout: client.Timeout}
+	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient}))
 	login := func(id, username string) *publicSecurityHTTP {
 		browser := &publicSecurityHTTP{t: t, client: client}
 		var session c.Session
@@ -429,6 +431,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			headers := admin.request("PUT", policyURL, policy.Current, map[string]string{"If-Match": `"` + policy.ETag + `"`}, 200, nil)
 			admin.request("POST", policyURL+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
 			admin = login(tenant, "admin")
+			t.Run("DraftExecutionDeletion", func(t *testing.T) {
+				client := *admin
+				client.t = t
+				verifyDraftExecutionDeletion(t, ctx, &client, execStore, runner, draftImpact, tenant, session.User.ID, category.ID, group.ID, metaServer.URL, executionURL)
+			})
 			for _, mode := range []string{"running", "late-sync", "late-async"} {
 				late, async := mode != "running", mode == "late-async"
 				name, key, reached := "Running deletion function", c.NewID(), runner.started

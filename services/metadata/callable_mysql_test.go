@@ -67,7 +67,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			}
 			switch executionImpact.Load() {
 			case 1:
-				writeJSON(w, 200, map[string]bool{"pending": true, "activeSchedule": false, "writeAdmissionFence": true})
+				writeJSON(w, 200, map[string]bool{"pending": true, "activeSchedule": false, "writeAdmissionFence": true, "draftAdmissionFence": true})
 			case 2:
 				writeJSON(w, 200, map[string]bool{})
 			case 4:
@@ -77,7 +77,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			case 6:
 				_, _ = w.Write([]byte(`{"pending":false,"activeSchedule":false} {}`))
 			default:
-				writeJSON(w, 200, map[string]bool{"pending": false, "activeSchedule": false, "writeAdmissionFence": executionImpact.Load() != 3})
+				writeJSON(w, 200, map[string]bool{"pending": false, "activeSchedule": false, "writeAdmissionFence": executionImpact.Load() != 3, "draftAdmissionFence": true})
 			}
 			return
 		}
@@ -184,6 +184,19 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		t.Fatalf("unexpected unpublished draft blocker: %s", draftOnlyError.Code)
 	}
 	request("GET", discardPath+"/delete-preview", discard.ETag, nil, 204, nil)
+	for _, attempt := range []struct{ method, suffix string }{{"GET", "/delete-preview"}, {"DELETE", ""}} {
+		executionImpact.Store(5) // An older service confirms writes only.
+		request(attempt.method, discardPath+attempt.suffix, discard.ETag, nil, 503, &draftOnlyError)
+		if draftOnlyError.Code != "execution_impact_unavailable" {
+			t.Fatalf("draft deletion accepted an unconfirmed admission check: %s", draftOnlyError.Code)
+		}
+		executionImpact.Store(1)
+		request(attempt.method, discardPath+attempt.suffix, discard.ETag, nil, 409, &draftOnlyError)
+		if draftOnlyError.Code != "definition_execution_in_use" {
+			t.Fatalf("draft deletion ignored a pending invocation: %s", draftOnlyError.Code)
+		}
+	}
+	executionImpact.Store(0)
 	request("GET", discardPath+"/draft", "", nil, 200, nil)
 	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
 		t.Fatal(err)

@@ -142,8 +142,10 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 					return err
 				}
 			}
-			if disabledCallable {
-				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{writes: writeCallable, deleting: true, preview: preview}); err != nil {
+			// A trial may still be running against an earlier draft of the same ID.
+			draftCallable := draftOnly && (row.d.Kind == c.KindFunction || row.d.Kind == c.KindAction)
+			if disabledCallable || draftCallable {
+				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{writes: writeCallable, unpublished: draftCallable, deleting: true, preview: preview}); err != nil {
 					return err
 				}
 			}
@@ -192,7 +194,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 }
 
 type callableImpactCheck struct {
-	writes, deleting, preview bool
+	writes, unpublished, deleting, preview bool
 }
 
 func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string, check callableImpactCheck) error {
@@ -207,7 +209,8 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 	if err != nil {
 		return unavailable
 	}
-	if !check.writes {
+	checkSchedules := !check.writes && !check.unpublished
+	if checkSchedules {
 		req.URL.RawQuery = "schedules=final"
 		if check.preview {
 			req.URL.RawQuery = "schedules=preview"
@@ -237,11 +240,13 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 		Pending             *bool
 		ActiveSchedule      *bool
 		WriteAdmissionFence bool
+		DraftAdmissionFence bool
 	}
-	if response.StatusCode != 200 || json.Unmarshal(body, &impact) != nil || impact.Pending == nil || check.writes && !impact.WriteAdmissionFence || !check.writes && impact.ActiveSchedule == nil {
+	if response.StatusCode != 200 || json.Unmarshal(body, &impact) != nil || impact.Pending == nil ||
+		check.writes && !impact.WriteAdmissionFence || check.unpublished && !impact.DraftAdmissionFence || checkSchedules && impact.ActiveSchedule == nil {
 		return unavailable
 	}
-	if !check.writes && *impact.ActiveSchedule {
+	if checkSchedules && *impact.ActiveSchedule {
 		return problem(409, "definition_schedule_in_use", "仍有有效周期规则引用此定义")
 	}
 	if (check.deleting || check.writes) && *impact.Pending {
