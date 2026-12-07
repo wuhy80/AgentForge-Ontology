@@ -64,6 +64,37 @@ test('rows reject unsupported graphs, aggregates, names, shapes and injected bin
   await assert.rejects(dataset().bind(), (error) => error.code === 'invalid_binding');
 });
 
+test('terminal empty row pages accept the public omitted rows field', async () => {
+  const { dataset, transport } = fixture();
+  const bound = await dataset().bind();
+  const empty = { rowMode: true, data: [], fields: [property], hasMore: false };
+  transport.query = async () => empty;
+  const page = await bound.execute();
+  assert.deepEqual(page.result.rows, []);
+  assert.equal(await page.nextPage(), undefined);
+  for (const invalid of [{ rows: null }, { hasMore: true, nextCursor: 'more' }, { rows: [], hasMore: true, nextCursor: 'more' }, { rowMode: false }]) {
+    transport.query = async () => ({ ...empty, ...invalid });
+    await assert.rejects(bound.execute(), error => error.code === 'invalid_response');
+  }
+});
+
+test('importing a saved row plan refuses changes to projection, condition or order', async () => {
+  const { dataset, transport } = fixture();
+  const saved = dataset().orderBy(property.id).toQuery();
+  for (const edit of [
+    query => { query.select[0] = `n0.${field}`; },
+    query => { delete query.where; },
+    query => { query.where.value = '9.000000'; },
+    query => { query.orderBy[0].direction = 'desc'; },
+  ]) {
+    transport.bind = async query => {
+      edit(query);
+      return { query, fields: [{ ...property, id: query.select[0] }] };
+    };
+    await assert.rejects(DataSet.fromSpec(transport, saved).bind(), error => error.code === 'invalid_binding');
+  }
+});
+
 test('LEFT relation counts bind and page with aggregate result grain', async () => {
   const { dataset, transport, calls } = fixture();
   const left = structuredClone(scope);
@@ -93,7 +124,7 @@ test('LEFT relation counts bind and page with aggregate result grain', async () 
 
 test('row result rejects wrong mode, leaked object shape, missing/changed origins and mismatched values', async () => {
   for (const edit of [
-    (r) => { r.rowMode = false; }, (r) => { delete r.rows; },
+    (r) => { r.rowMode = false; },
     (r) => { r.data = [{ id: 'object', schemaId: model, etag: 'etag', values: { [property.id]: '0' } }]; },
     (r) => { r.aggregateRows = []; }, (r) => { r.rows[0].etag = 'object-etag'; },
     (r) => { r.rows[0].entities.pop(); }, (r) => { r.rows[0].entities[1].nodeId = 'n0'; },

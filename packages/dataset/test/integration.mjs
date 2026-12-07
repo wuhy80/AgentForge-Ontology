@@ -13,6 +13,7 @@ let originalID;
 let readerPage;
 let readerTransport;
 let readerBound;
+let lifecycleBindings;
 let adminTransport;
 let counts = { bind: 0, query: 0 };
 let checkpoint;
@@ -106,6 +107,38 @@ async function comparePages(bound, currentTransport, aggregate, expectedRows) {
     assert.ok(page);
   }
   assert.equal(all, expectedRows);
+}
+
+async function bindExternal(message) {
+  fixture = message;
+  const api = transport(message.auth);
+  lifecycleBindings = {};
+  for (const key of ['base', 'related', 'rows']) {
+    checkpoint = key;
+    const saved = DataSet.fromSpec(api, message[key]);
+    lifecycleBindings[key] = await saved.bind();
+    assert.deepEqual(lifecycleBindings[key].toQuery(), saved.toQuery());
+  }
+}
+
+async function checkExternal(state, keys) {
+  for (const key of keys) {
+    checkpoint = key;
+    const bound = lifecycleBindings[key];
+    const prior = { ...counts };
+    if (state === 'active') {
+      const page = await bound.execute();
+      assert.deepEqual(key === 'rows' ? page.result.rows : page.result.data, []);
+      assert.deepEqual((await bound.bind()).toQuery(), bound.toQuery());
+    } else {
+      const status = state === 'deleted' ? 404 : 409;
+      const code = state === 'deleted' ? 'not_found' : 'definition_unavailable';
+      const expected = error => error instanceof DataSetError && error.status === status && error.code === code;
+      await assert.rejects(bound.execute(), expected);
+      await assert.rejects(bound.bind(), expected);
+    }
+    assert.deepEqual(counts, { query: prior.query + 1, bind: prior.bind + 1 });
+  }
 }
 
 async function initial(message) {
@@ -240,7 +273,10 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     const message = JSON.parse(line);
     stage = message.stage;
     if (stage === 'stop') break;
-    if (stage === 'initial') await initial(message);
+    if (stage === 'external-bind') await bindExternal(message);
+    else if (stage === 'external-link') await checkExternal(message.state, ['related', 'rows']);
+    else if (stage === 'external-model') await checkExternal(message.state, ['base']);
+    else if (stage === 'initial') await initial(message);
     else if (stage === 'rows') await rows(message);
     else if (stage === 'cross-source-rows') await crossSourceRows(message);
     else if (stage === 'renamed') await renamed();

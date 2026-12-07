@@ -84,9 +84,9 @@ function aggregate(input: unknown): AggregateQuery {
     const field = item.field === undefined ? undefined : text(item.field, '汇总字段');
     if (op !== 'count' && !field) fail('此汇总方式需要字段');
     if (item.name !== undefined && typeof item.name !== 'string') fail('汇总名称必须为字符串');
-    return { id, op: op as AggregateOperation, ...(field ? { field } : {}), ...(item.name !== undefined ? { name: item.name as string } : {}) };
+    return { id, op: op as AggregateOperation, ...(field ? { field } : {}), ...(item.name ? { name: item.name as string } : {}) };
   });
-  return { ...(groupBy ? { groupBy } : {}), measures };
+  return { ...(groupBy?.length ? { groupBy } : {}), measures };
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function rowScope(input: unknown): RowQuery {
@@ -217,7 +217,9 @@ function result(input: unknown, query: QuerySpec): QueryResult {
   });
   if ((query.aggregate || query.rows) && data.length || !query.aggregate && value.aggregateRows !== undefined) fail('查询返回了不一致的结果形态', 'invalid_response');
   const aggregateRows = query.aggregate ? array(value.aggregateRows === undefined ? [] : value.aggregateRows, 'invalid_response').map((input) => ({ values: values(record(input, 'invalid_response').values) })) : undefined;
-  const rows = rowMode ? array(value.rows, 'invalid_response').map((input) => {
+  // The public API omits its empty rows slice on a terminal row-mode page.
+  const rowItems = value.rows === undefined && value.hasMore === false ? [] : value.rows;
+  const rows = rowMode ? array(rowItems, 'invalid_response').map((input) => {
     const row = record(input, 'invalid_response'); keys(row, ['id', 'values', 'entities'], 'invalid_response');
     const entries = array(row.entities, 'invalid_response');
     let previous = -1;
@@ -237,6 +239,7 @@ function result(input: unknown, query: QuerySpec): QueryResult {
     if (Object.entries(rowValues).some(([key, value]) => !present.has(key.split('.')[0]) && value !== null)) fail('缺失对象的关联字段须为空', 'invalid_response');
     return { id: text(row.id, '关联行标识', 'invalid_response'), values: rowValues, entities };
   }) : undefined;
+  if (value.hasMore && rows?.length === 0) fail('可续页的关联查询缺少结果行', 'invalid_response');
   if ((rows?.length ?? aggregateRows?.length ?? data.length) > query.page.limit) fail('查询结果超过每页预算', 'invalid_response');
   const cursor = value.nextCursor === undefined ? undefined : text(value.nextCursor, '分页游标', 'invalid_response');
   if (value.hasMore && !cursor || !value.hasMore && cursor) fail('分页状态与游标不一致', 'invalid_response');
@@ -291,11 +294,15 @@ export class DataSet {
     const query = plan(response.query);
     const relation = query.relation;
     const expectedRelation = this.#plan.relation;
-    if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || JSON.stringify(query.rows) !== JSON.stringify(this.#plan.rows) ||
+    // Row plans already require stable IDs for every reference. Rebinding an
+    // existing bound plan also needs no name resolution, even after a rename.
+    if ((this.isBound || this.#plan.rows) && JSON.stringify(query) !== JSON.stringify(this.#plan)) {
+      fail('绑定响应改变了稳定 ID 查询计划', 'invalid_binding');
+    }
+    if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || !!query.rows !== !!this.#plan.rows ||
       relation?.linkId !== expectedRelation?.linkId || relation?.direction !== expectedRelation?.direction || relation?.operator !== expectedRelation?.operator || !!relation?.where !== !!expectedRelation?.where ||
       expectedRelation?.neighborSchemaId && relation?.neighborSchemaId !== expectedRelation.neighborSchemaId ||
       query.page.limit !== this.#plan.page.limit) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
-    if (query.rows && query.aggregate && JSON.stringify(query.aggregate) !== JSON.stringify(this.#plan.aggregate)) fail('绑定响应改变了关联统计定义', 'invalid_binding');
     const fields = properties(response.fields);
     sameFields(fields, query);
     return new DataSet(this.#transport, query, fields);

@@ -37,6 +37,8 @@ if (second) render(second.result);
 
 bind调用 `POST /data/query/bind`，由服务端将名称解析成稳定Schema/field ID，并返回安全输出字段；只读取元数据和当前授权，不扫描业务行，也不创建持久定义。它不保证物理表就绪或以后执行成功。execute要求先bind，再调用原 `POST /data/query`；每页继续由后端校验当前权限、定义及来源，绑定计划不是授权令牌。`fromSpec`导入普通无游标QuerySpec后也须绑定，不能用导入标记绕过服务校验。
 
+对已经绑定的对象再次调用 `bind()` 可刷新字段目录。重新绑定时以及导入关联行计划时，SDK 会核对返回的稳定 ID 计划，发现投影、条件或排序被改写便返回 `invalid_binding`。有效的空关联行末页可直接读取 `page.result.rows`，其值为空数组。
+
 SDK保持int64、decimal及微秒时间的原始字符串，拒绝数值字段使用JavaScript number/BigInt；NULL和空字符串保留区别。页结果只能作为读取结果，修改它不会回写业务实例，也不会改变后续页的计划或游标。协议错误、未绑定执行、重复游标和未支持组合明确失败，不自动重绑名称、不重试或降级到本地数据。
 
 批量翻页必须显式给出1～100页预算。到预算即停止，本页hasMore仍由服务端返回，不能将截取页数当作完整数据集；取消使用标准AbortSignal，保留AbortError或调用者reason。

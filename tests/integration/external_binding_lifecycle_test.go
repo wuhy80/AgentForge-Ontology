@@ -69,6 +69,9 @@ func verifyExternalQueryBinding(t *testing.T, client *publicSecurityHTTP, metaUR
 	via := base
 	via.Via = &c.LinkTraversal{LinkID: oldLink.Definition.ID, Direction: "out", InstanceID: anchor.ID}
 	related, rows = bind(related), bind(rows)
+	sdk := startDataSetSDKScenario(t, client, client.client, dataURL, "external-bind", map[string]any{
+		"base": base, "related": related, "rows": rows,
+	})
 	verify := func(query c.QuerySpec, state string) {
 		t.Helper()
 		paths := []string{queryPath}
@@ -103,8 +106,12 @@ func verifyExternalQueryBinding(t *testing.T, client *publicSecurityHTTP, metaUR
 		for _, query := range []c.QuerySpec{via, related, rows} {
 			verify(query, state)
 		}
+		sdk.stage("external-link", map[string]any{"state": state})
 	})
-	exerciseExternalBinding(client, metaURL, target, func(state string) { verify(base, state) })
+	exerciseExternalBinding(client, metaURL, target, func(state string) {
+		verify(base, state)
+		sdk.stage("external-model", map[string]any{"state": state})
+	})
 	otherVia := c.QuerySpec{From: c.Source{SchemaID: other.Definition.ID}, Select: []string{other.Definition.Schema.Properties[0].ID},
 		Via: &c.LinkTraversal{LinkID: otherLink.Definition.ID, Direction: "out", InstanceID: anchor.ID}, Page: c.Page{Limit: 1}}
 	var result c.QueryResult

@@ -130,6 +130,21 @@ test('binding rejects changed stable identity/mode/budget and mismatched field o
   await assert.rejects(DataSet.from(transport, source).select('金额').bind(), errorCode('invalid_response'));
 });
 
+test('rebinding a bound dataset refreshes field labels and preserves its predicate and selection', async () => {
+  const { transport } = fixture();
+  const bound = await DataSet.from(transport, source).select('金额').where({ op: 'eq', field: '编码', value: 'original' }).bind();
+  transport.bind = async query => ({ query, fields: [{ ...byID['amount-id'], name: '结算额' }] });
+  assert.equal((await bound.bind()).fields[0].name, '结算额');
+  for (const edit of [
+    query => { query.select[0] = 'count-id'; },
+    query => { query.where.field = 'count-id'; },
+    query => { query.where.value = 'different'; },
+  ]) {
+    transport.bind = async query => { edit(query); return { query, fields: outputFields(query) }; };
+    await assert.rejects(bound.bind(), errorCode('invalid_binding'));
+  }
+});
+
 test('pagination uses exact bound plan and private cursor despite exported result mutation; each cursor is consumed once', async () => {
   const { transport, calls } = fixture((query, number) => entityResult(query, number === 1 ? { hasMore: true, nextCursor: 'signed-cursor' } : {}));
   const bound = await DataSet.from(transport, source).select('金额').where({ op: 'gte', field: '金额', value: '1.000001' }).limit(1).bind();
