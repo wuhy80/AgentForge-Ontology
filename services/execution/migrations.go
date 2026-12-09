@@ -1,6 +1,10 @@
 package execution
 
-import "github.com/wuhy80/AgentForge-Ontology/libs/storage"
+import (
+	"fmt"
+
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+)
 
 // Only an explicit -migrate command or an opted-in integration test applies
 // this service's tables. Normal requests and startup never create tables.
@@ -59,4 +63,22 @@ var Migrations = []storage.Migration{
 					JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.root.function.sideEffects')),'') IN ('','none')
 			THEN deadline_at END) VIRTUAL,
 		ADD KEY draft_expiry (draft_deadline)`},
+	{ID: "009_execution_impact_indexes", SQL: `ALTER TABLE af_execution_invocations
+		` + impactColumn009("pending_target", "$.invocation.definitionId", `JSON_EXTRACT(record_json,'$.root.id')`) + `,
+		` + impactColumn009("pending_implementation", "$.function.id", `COALESCE(JSON_EXTRACT(record_json,'$.root.action.functionId'),JSON_EXTRACT(record_json,'$.root.id'))`) + `,
+		ADD KEY impact_target (tenant_id,pending_target),
+		ADD KEY impact_implementation (tenant_id,pending_implementation)`},
+}
+
+// Freeze the two projections with the migration. NULL marks a terminal row
+// and the empty string marks a reference that cannot establish absence.
+func impactColumn009(name, path, expected string) string {
+	ref := "JSON_EXTRACT(record_json,'" + path + "')"
+	id := "JSON_UNQUOTE(" + ref + ")"
+	return fmt.Sprintf(`ADD COLUMN %s VARBINARY(128) GENERATED ALWAYS AS (CASE
+		WHEN status IN ('succeeded','failed','timed_out','canceled','interrupted') THEN NULL
+		WHEN JSON_TYPE(%s)='STRING' AND %s=%s
+			AND OCTET_LENGTH(%s) BETWEEN 1 AND 128 AND %s<>'*'
+			AND LOCATE(CHAR(92),%s)=0 AND NOT REGEXP_LIKE(%s,'^[[:space:]]|[[:space:]]$|[[:cntrl:]?/#]')
+		THEN %s ELSE '' END) VIRTUAL`, name, ref, ref, expected, id, id, id, id, id)
 }

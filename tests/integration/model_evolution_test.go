@@ -626,10 +626,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			admin.request("GET", path+"/delete-preview", nil, match, 204, nil)
 			// Model a durable claim arriving after preview from a caller that
 			// captured the old definition before the lifecycle change.
+			actionID := c.NewID()
 			record := execution.Record{
 				TenantID: tenant, SubjectID: "fixture", RequestKey: c.NewID(), RequestHash: strings.Repeat("a", 64),
+				Root:           c.Definition{ID: actionID, Kind: c.KindAction, Action: &c.Callable{FunctionID: function.Definition.ID}},
 				Implementation: function.Definition, DeadlineAt: time.Now().UTC().Add(time.Minute),
-				Invocation: c.Invocation{ID: c.NewID(), DefinitionID: c.NewID(), Kind: c.KindAction, Status: "running"},
+				Invocation: c.Invocation{ID: c.NewID(), DefinitionID: actionID, Kind: c.KindAction, Status: "running"},
 			}
 			if claimed, err := execStore.Claim(ctx, record); err != nil || !claimed {
 				t.Fatal("create isolated in-flight invocation")
@@ -639,9 +641,28 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			if blocker.Code != "definition_execution_in_use" {
 				t.Fatalf("unexpected in-flight deletion blocker: %s", blocker.Code)
 			}
+			if _, err := execStore.DB.ExecContext(ctx, `UPDATE af_execution_invocations
+				SET record_json=JSON_REMOVE(record_json,'$.function.id') WHERE tenant_id=? AND id=?`, tenant, record.Invocation.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, op := range []struct{ method, suffix string }{{"GET", "/delete-preview"}, {"DELETE", ""}} {
+				admin.request(op.method, path+op.suffix, nil, match, 503, &blocker)
+				if blocker.Code != "execution_impact_unavailable" {
+					t.Fatalf("unexpected incomplete invocation response: %s", blocker.Code)
+				}
+			}
+			admin.request("POST", path+"/restore", nil, match, 200, nil)
+			if callable.SideEffects == "none" {
+				admin.request("POST", path+"/disable", nil, match, 200, nil)
+			} else {
+				admin.request("POST", path+"/disable", nil, match, 503, &blocker)
+			}
 			record.Invocation.Status = "failed"
 			if finished, err := execStore.Finish(ctx, record); err != nil || !finished {
 				t.Fatal("finalize isolated in-flight invocation")
+			}
+			if callable.SideEffects != "none" {
+				admin.request("POST", path+"/disable", nil, match, 200, nil)
 			}
 			admin.request("DELETE", path, nil, match, 204, nil)
 			admin.request("POST", path+"/restore", nil, match, 404, nil)

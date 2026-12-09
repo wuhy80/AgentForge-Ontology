@@ -77,7 +77,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			case 6:
 				_, _ = w.Write([]byte(`{"pending":false,"activeSchedule":false} {}`))
 			default:
-				writeJSON(w, 200, map[string]bool{"pending": false, "activeSchedule": false, "writeAdmissionFence": executionImpact.Load() != 3, "draftAdmissionFence": true})
+				writeJSON(w, 200, map[string]bool{"pending": false, "activeSchedule": false, "writeAdmissionFence": executionImpact.Load() != 3, "draftAdmissionFence": true, "pendingReferencesChecked": executionImpact.Load() != 7})
 			}
 			return
 		}
@@ -619,6 +619,9 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			t.Fatalf("unexpected execution blocker: %s", blocked.Code)
 		}
 		executionImpact.Store(2)
+		request("DELETE", path, item.ETag, nil, 503, nil)
+		executionImpact.Store(7) // Earlier replicas can only confirm matching JSON paths.
+		request("GET", path+"/delete-preview", item.ETag, nil, 503, nil)
 		request("DELETE", path, item.ETag, nil, 503, nil)
 		executionImpact.Store(0)
 		request("DELETE", path, item.ETag, nil, 204, nil)

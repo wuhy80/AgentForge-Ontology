@@ -131,9 +131,14 @@ func (h *handler) definitionExecutionImpact(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			impact["activeSchedule"] = active
+			if r.URL.Query().Get("schedulesOnly") == "true" {
+				writeJSON(w, 200, impact)
+				return
+			}
 		}
 		if pending, err := store.hasUnfinishedDefinitionInvocation(r.Context(), tenant, id); err == nil {
 			impact["pending"] = pending
+			impact["pendingReferencesChecked"] = true
 			writeJSON(w, 200, impact)
 			return
 		}

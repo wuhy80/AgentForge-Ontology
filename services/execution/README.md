@@ -4,6 +4,8 @@
 
 ## 当前能力
 
+定义生命周期影响检查依赖 Execution 迁移 `009_execution_impact_indexes`。旧库升级时显式运行本服务的 `-migrate`，API 和 Worker 启动会核对新列。迁移将已有调用纳入目标及实现索引，回执和故障语义见[定义删除的执行影响检查](../../docs/执行与调度.md#定义删除的执行影响检查)。
+
 默认要求 `ONTOLOGY_EXECUTION_ISOLATION=sandbox` 的rootless Docker、runsc及cgroup v2资源预算；仅受控开发显式设为 `trusted` 时兼容普通Docker。缺少沙盒条件不会自动降级；`-check-isolation` 可单独检查环境。隔离协议唯一见[Function](../../docs/模块/Function.md)，单机准备和未部署边界见[部署与运维](../../docs/部署与运维.md#后续安全加固代码尚未部署)。
 
 - 同步执行已生效、`sideEffects: none`或显式声明`dataWrite`范围、配置`runtime`的Python、JavaScript、Go Function及直接源码Action。Action也可使用`functionId`绑定签名相同的已生效Function；绑定双方的中文参数名、类型、空值、默认值和必填语义须一致，参数ID可以各自独立。Action的内联源码、函数引用和制品引用互斥。

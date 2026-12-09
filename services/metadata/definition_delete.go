@@ -215,6 +215,9 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 		if check.preview {
 			req.URL.RawQuery = "schedules=preview"
 		}
+		if !check.deleting {
+			req.URL.RawQuery += "&schedulesOnly=true"
+		}
 	}
 	req.Header.Set("Authorization", "Bearer "+h.cfg.ServiceToken)
 	req.Header.Set("X-Tenant-ID", tenant)
@@ -237,20 +240,25 @@ func (h *handler) checkCallableExecution(ctx context.Context, tenant, id string,
 		return unavailable
 	}
 	var impact struct {
-		Pending             *bool
-		ActiveSchedule      *bool
-		WriteAdmissionFence bool
-		DraftAdmissionFence bool
+		Pending                  *bool
+		ActiveSchedule           *bool
+		WriteAdmissionFence      bool
+		DraftAdmissionFence      bool
+		PendingReferencesChecked bool
 	}
-	if response.StatusCode != 200 || json.Unmarshal(body, &impact) != nil || impact.Pending == nil ||
+	checkPending := check.deleting || check.writes || check.draftTrials
+	if response.StatusCode != 200 || json.Unmarshal(body, &impact) != nil || checkPending && impact.Pending == nil ||
 		check.writes && !impact.WriteAdmissionFence || check.draftTrials && !impact.DraftAdmissionFence || checkSchedules && impact.ActiveSchedule == nil {
 		return unavailable
 	}
 	if checkSchedules && *impact.ActiveSchedule {
 		return problem(409, "definition_schedule_in_use", "仍有有效周期规则引用此定义")
 	}
-	if (check.deleting || check.writes || check.draftTrials) && *impact.Pending {
+	if checkPending && *impact.Pending {
 		return problem(409, "definition_execution_in_use", "定义仍有未完成执行")
+	}
+	if checkPending && !impact.PendingReferencesChecked {
+		return unavailable
 	}
 	return nil
 }

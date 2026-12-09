@@ -48,11 +48,16 @@ type SQLStore struct{ DB *sql.DB }
 // the implementation captured by a bound Action. Expired attempts still
 // count until their durable state is resolved.
 func (s *SQLStore) hasUnfinishedDefinitionInvocation(ctx context.Context, tenant, id string) (bool, error) {
-	var pending bool
-	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
-		WHERE tenant_id=? AND status IN ('queued','job_running','running','committing')
-		AND (JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.definitionId'))=?
-			OR JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.function.id'))=?))`, tenant, id, id).Scan(&pending)
+	var pending, unknown bool
+	err := s.DB.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_target=?) OR
+		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_implementation=?),
+		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_target='') OR
+		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_implementation='')`,
+		tenant, id, tenant, id, tenant, tenant).Scan(&pending, &unknown)
+	if err == nil && !pending && unknown {
+		return false, problem(503, "execution_impact_unavailable", "未完成调用的定义引用无法确认")
+	}
 	return pending, err
 }
 
