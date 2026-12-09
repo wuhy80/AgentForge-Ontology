@@ -459,6 +459,7 @@ export interface MetadataCapabilities {
   callableLifecycle?: 'pure-only'
   writeCallableLifecycle?: boolean
   externalDeclarationLifecycle?: boolean
+  legacyWriteDeclarationLifecycle?: boolean
   disabledWriteCallableDelete?: boolean
   unpublishedDraftDelete?: boolean
   discardPublishedDraft?: boolean

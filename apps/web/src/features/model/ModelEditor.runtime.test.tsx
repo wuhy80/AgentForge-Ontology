@@ -36,6 +36,16 @@ describe('模型编辑的执行配置', () => {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
   })
+  it('只支持外部声明的服务不会显示旧数据写入声明的恢复和删除', async () => {
+    const declaration: DefinitionRecord = { ...fn, status: 'disabled', definition: { ...fn.definition, function: { sideEffects: 'dataWrite' } } }
+    const { api, props } = fixture(declaration)
+    Object.assign(api, { metadataCapabilities: vi.fn().mockResolvedValue({
+      externalDeclarationLifecycle: true, disabledCallableDelete: true, writeCallableLifecycle: true, disabledWriteCallableDelete: true,
+    }) })
+    await act(async () => { render(<ModelEditor {...props} onDeleted={vi.fn()} />) })
+    expect(screen.queryByRole('button', { name: '恢复定义' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '删除函数' })).toBeNull()
+  })
   it('confirms callable disable and restore while keeping the same definition', async () => {
     const { api, props } = fixture(fn)
     const lifecycle = vi.fn().mockResolvedValueOnce({ ...fn, status: 'disabled' }).mockResolvedValueOnce({ ...fn })

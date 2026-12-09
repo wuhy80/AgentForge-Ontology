@@ -144,7 +144,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			draftCallable := draftOnly && (row.d.Kind == c.KindFunction || row.d.Kind == c.KindAction)
 			if disabledCallable || draftCallable {
 				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{
-					writes: supportsCallableWriteLifecycle(callable), draftTrials: draftCallable || externalWriteDeclaration(callable), deleting: true, preview: preview,
+					writes: supportsCallableWriteLifecycle(callable), draftTrials: draftCallable || writeDeclarationOnly(callable), deleting: true, preview: preview,
 				}); err != nil {
 					return err
 				}

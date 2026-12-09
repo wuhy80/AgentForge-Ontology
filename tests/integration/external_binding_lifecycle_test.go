@@ -1,6 +1,9 @@
 package integration_test
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 
@@ -50,6 +53,59 @@ func verifyExternalWriteDeclarations(t *testing.T, client *publicSecurityHTTP, m
 			default:
 			}
 		})
+	}
+}
+
+func verifyLegacyWriteDeclarations(t *testing.T, client *publicSecurityHTTP, db *sql.DB, tenant, category, group, metaURL, execURL string) {
+	t.Helper()
+	var capabilities struct {
+		LegacyWriteDeclarationLifecycle bool
+		DisabledCallableDelete          bool
+	}
+	client.request("GET", metaURL+"/metadata/capabilities", nil, nil, 200, &capabilities)
+	if !capabilities.LegacyWriteDeclarationLifecycle || !capabilities.DisabledCallableDelete {
+		t.Fatal("workbench cannot discover legacy write declaration management")
+	}
+	for _, kind := range []c.Kind{c.KindAction, c.KindFunction} {
+		d := c.Definition{TenantID: tenant, CategoryID: category, GroupID: group, Kind: kind, Name: "旧写入声明" + string(kind)}
+		body := &c.Callable{SideEffects: "dataWrite"}
+		if kind == c.KindAction {
+			d.Action = body
+		} else {
+			d.Function = body
+		}
+		var invalid c.Error
+		client.request("POST", metaURL+"/metadata/definitions", d, nil, 422, &invalid)
+		if invalid.Code != "invalid_data_write" {
+			t.Fatalf("new declaration without a write scope: %s", invalid.Code)
+		}
+		// Seed exactly the persisted shape accepted before dataWrite scopes existed.
+		d.ID = c.NewID()
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256(raw)
+		etag := hex.EncodeToString(hash[:])
+		if _, err := db.Exec(`INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status)
+			VALUES (?,?,?,?,?,?,?,?,?,'active')`, d.ID, tenant, category, group, kind, d.Name, d.Name, string(raw), etag); err != nil {
+			t.Fatal(err)
+		}
+		var current c.CurrentDefinition
+		path := metaURL + "/metadata/definitions/" + d.ID
+		client.request("GET", path, nil, nil, 200, &current)
+		if current.ETag != etag || current.Definition.ID != d.ID {
+			t.Fatal("legacy definition not loaded with original identity")
+		}
+		exerciseExternalBinding(client, metaURL, current, func(state string) {
+			want := 404
+			if state == "active" {
+				want = 422
+			}
+			client.request("POST", execURL+"/execution/invocations", c.InvocationRequest{DefinitionID: d.ID, Input: map[string]json.RawMessage{}},
+				map[string]string{"Idempotency-Key": c.NewID()}, want, nil)
+		})
+		client.request("POST", path+"/restore", nil, map[string]string{"If-Match": `"` + etag + `"`}, 404, nil)
 	}
 }
 

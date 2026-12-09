@@ -20,13 +20,15 @@ func supportsCallableWriteLifecycle(callable *c.Callable) bool {
 	return callable != nil && callable.SideEffects == "dataWrite" && len(callable.DataWrite) != 0
 }
 
-func externalWriteDeclaration(callable *c.Callable) bool {
-	return callable != nil && callable.SideEffects == "externalWrite" && callable.Runtime == nil &&
+// Before write scopes were introduced, a dataWrite callable could be published
+// as a declaration without a runtime or any granted operations.
+func writeDeclarationOnly(callable *c.Callable) bool {
+	return callable != nil && (callable.SideEffects == "externalWrite" || callable.SideEffects == "dataWrite") && callable.Runtime == nil &&
 		callable.RecordRead == nil && len(callable.DataWrite) == 0
 }
 
 func supportsCallableLifecycle(callable *c.Callable) bool {
-	return supportsCallableWriteLifecycle(callable) || externalWriteDeclaration(callable) ||
+	return supportsCallableWriteLifecycle(callable) || writeDeclarationOnly(callable) ||
 		callable != nil && (callable.SideEffects == "" || callable.SideEffects == "none") && len(callable.DataWrite) == 0
 }
 
@@ -185,7 +187,7 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 				// Metadata read. Holding this definition row through the
 				// impact check makes a later claim wait until disable commits.
 				if err := h.checkCallableExecution(ctx, p.TenantID, id, callableImpactCheck{
-					writes: supportsCallableWriteLifecycle(callable), draftTrials: externalWriteDeclaration(callable), preview: preview,
+					writes: supportsCallableWriteLifecycle(callable), draftTrials: writeDeclarationOnly(callable), preview: preview,
 				}); err != nil {
 					return err
 				}

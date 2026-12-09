@@ -555,6 +555,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			client.t = t
 			verifyExternalWriteDeclarations(t, &client, metaServer.URL, executionURL, runner.started, publish)
 		})
+		t.Run("LegacyWriteDeclarations", func(t *testing.T) {
+			client := *admin
+			client.t = t
+			verifyLegacyWriteDeclarations(t, &client, me.DB(), tenant, category.ID, group.ID, metaServer.URL, executionURL)
+		})
 		target := publish(c.Definition{Kind: c.KindSchema, Name: "Write deletion target", Schema: &c.Schema{
 			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "Title", DataType: "string"}},
 		}})
