@@ -648,6 +648,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 	}
 	if execStore != nil {
+		t.Run("ControlledDeletion", func(t *testing.T) {
+			browser := *admin
+			browser.t = t
+			verifyControlledDeletion(t, ctx, &browser, outsider, me.DB(), metaServer.URL, tenant, password, login, publish)
+		})
 		t.Run("StageComputationBlocksSchemaDisable", func(t *testing.T) {
 			browser := *admin
 			browser.t = t

@@ -208,6 +208,27 @@ func verifyCrossSourceLinkSessions(t *testing.T, de *storage.Engine, mysqlSource
 	renewed.request("POST", queryURL+"/bind", bound.Query, nil, 403, nil)
 	renewed.request("POST", queryURL, bound.Query, nil, 403, nil)
 	renewed.request("POST", runSaved, c.SavedQueryExecuteRequest{Cursor: firstRow.NextCursor}, nil, 403, nil)
+	// Revocation stops execution, but the reader's saved plan still refers to the Link.
+	exec(pg, "DELETE FROM "+edge+" WHERE tenant=$1", tenant)
+	admin.request("POST", path+"/disable", nil, match, 409, &blocker)
+	if blocker.Code != "definition_saved_query_in_use" {
+		t.Fatalf("cross-source Link ignored a retained reader template: %s", blocker.Code)
+	}
+	renewed.request("DELETE", dataURL+"/data/saved-queries/"+saved.ID, nil, map[string]string{"If-Match": `"` + saved.ETag + `"`}, 204, nil)
 	renewed.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
 	renewed.request("POST", queryURL, q, nil, 401, nil)
+	admin.request("POST", path+"/disable", nil, match, 200, nil)
+	admin.request("GET", path+"/delete-preview", nil, match, 204, nil)
+	exec(pg, "INSERT INTO "+edge+" VALUES ($1,1,$2)", tenant, visible)
+	admin.request("DELETE", path, nil, match, 409, &blocker)
+	if blocker.Code != "definition_data_in_use" {
+		t.Fatalf("cross-source deletion ignored an edge added after preview: %s", blocker.Code)
+	}
+	exec(pg, "DELETE FROM "+edge+" WHERE tenant=$1", tenant)
+	admin.request("DELETE", path, nil, match, 204, nil)
+	admin.request("POST", queryURL, traversal, nil, 404, nil)
+	var foreignEdges int
+	if err := pg.QueryRow("SELECT COUNT(*) FROM "+edge+" WHERE tenant=$1", tenant+"-other").Scan(&foreignEdges); err != nil || foreignEdges != 1 {
+		t.Fatalf("logical deletion did not preserve the foreign edge: count=%d err=%v", foreignEdges, err)
+	}
 }
