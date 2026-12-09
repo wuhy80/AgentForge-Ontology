@@ -41,7 +41,7 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 		}
 	}()
 	store := &SQLStore{DB: engine.DB()}
-	t.Run("DraftDeadline", func(t *testing.T) { verifyDraftDeadline(t, ctx, store, tenant) })
+	t.Run("SynchronousDeadline", func(t *testing.T) { verifySynchronousDeadline(t, ctx, store, tenant) })
 	record := Record{TenantID: tenant, SubjectID: "caller", RequestKey: "same", RequestHash: digest("request"), ImageID: "sha256:test", Input: map[string]json.RawMessage{"输入": json.RawMessage(`"9223372036854775807"`)}, DeadlineAt: time.Now().UTC().Add(time.Minute), Invocation: c.Invocation{ID: c.NewID(), DefinitionID: "fn", Kind: c.KindFunction, Status: "running", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), CodeDigest: sourceDigest("code")}}
 	var claimed atomic.Int32
 	var wg sync.WaitGroup
@@ -167,7 +167,7 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 	}
 }
 
-func verifyDraftDeadline(t *testing.T, ctx context.Context, store *SQLStore, tenant string) {
+func verifySynchronousDeadline(t *testing.T, ctx context.Context, store *SQLStore, tenant string) {
 	now := time.Now().UTC()
 	r := Record{TenantID: tenant, SubjectID: "draft-caller", RequestHash: digest("trial"), DeadlineAt: now.Add(-time.Hour),
 		Root:       c.Definition{Kind: c.KindFunction, Function: &c.Callable{SideEffects: "none"}},
@@ -183,8 +183,11 @@ func verifyDraftDeadline(t *testing.T, ctx context.Context, store *SQLStore, ten
 	excluded := []Record{}
 	for _, modify := range []func(*Record){
 		func(copy *Record) { copy.DeadlineAt = now.Add(time.Hour) },
-		func(copy *Record) { copy.Invocation.Mode = c.InvocationModeCurrent },
-		func(copy *Record) { copy.Invocation.Mode = "" },
+		func(copy *Record) { copy.Invocation.Mode = "unknown" },
+		func(copy *Record) {
+			copy.Invocation.Mode = c.InvocationModeCurrent
+			copy.DeadlineAt = now.Add(time.Hour)
+		},
 		func(copy *Record) { copy.Job = &jobAdmission{}; copy.Invocation.Status = "job_running" },
 		func(copy *Record) {
 			copy.Invocation.Status = "committing"
@@ -198,14 +201,33 @@ func verifyDraftDeadline(t *testing.T, ctx context.Context, store *SQLStore, ten
 		excluded = append(excluded, claim(copy))
 	}
 	var oldest Record
+	var expiredWrite Record
 	for i := range 33 {
 		r.DeadlineAt = now.Add(time.Duration(i-60) * time.Minute)
+		switch i {
+		case 1:
+			r.Invocation.Mode = "" // Original records predate mode.
+		case 2:
+			r.Invocation.Mode = c.InvocationModeCurrent
+		case 3:
+			r.Root.Function = &c.Callable{SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: "objects", Operations: []string{"create"}}}}
+		}
 		row := claim(r)
 		if i == 0 {
 			oldest = row
 		}
+		if i == 3 {
+			expiredWrite = row
+		}
 	}
-	if err := store.interruptExpiredDrafts(ctx); err != nil {
+	// Prepare wins first on this row. Leave the expired deadline in place.
+	prepared := claim(r)
+	prepared.Invocation.Status = "committing"
+	prepared.Transaction = &c.WriteTransactionRequest{IdempotencyKey: prepared.Invocation.ID}
+	if ok, err := store.Prepare(ctx, prepared); err != nil || !ok {
+		t.Fatalf("prepare before expiry sweep: %v %v", ok, err)
+	}
+	if err := store.interruptExpiredInvocations(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var interrupted int
@@ -232,7 +254,12 @@ func verifyDraftDeadline(t *testing.T, ctx context.Context, store *SQLStore, ten
 	if ok, err := store.Finish(ctx, oldest); err != nil || ok {
 		t.Fatalf("late runner replaced interruption: %v %v", ok, err)
 	}
-	if err := store.interruptExpiredDrafts(ctx); err != nil {
+	expiredWrite.Invocation.Status = "committing"
+	expiredWrite.Transaction = &c.WriteTransactionRequest{IdempotencyKey: expiredWrite.Invocation.ID}
+	if ok, err := store.Prepare(ctx, expiredWrite); err != nil || ok {
+		t.Fatalf("late preparation replaced interruption: %v %v", ok, err)
+	}
+	if err := store.interruptExpiredInvocations(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if after := lookup(oldest); after.Invocation.FinishedAt != before.Invocation.FinishedAt || after.Invocation.Status != "interrupted" {
@@ -245,5 +272,8 @@ func verifyDraftDeadline(t *testing.T, ctx context.Context, store *SQLStore, ten
 		if found := lookup(row); found.Invocation.Status != row.Invocation.Status || found.Invocation.FinishedAt != "" {
 			t.Fatalf("sweep changed ineligible record in state %s", row.Invocation.Status)
 		}
+	}
+	if found := lookup(prepared); found.Invocation.Status != "committing" || found.Transaction == nil || found.Transaction.IdempotencyKey != prepared.Invocation.ID {
+		t.Fatal("interruption discarded a prepared transaction")
 	}
 }

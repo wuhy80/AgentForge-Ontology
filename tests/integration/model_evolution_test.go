@@ -63,6 +63,7 @@ func (m *lifecycleFixtureMetadata) Current(ctx context.Context, tenant, id strin
 
 const lateLifecycleClaimKey = "late-lifecycle-claim"
 const lostDraftFinishKey = "lost-draft-finish"
+const lostCurrentFinishKey = "lost-current-finish"
 
 func (s lifecycleFixtureStore) Claim(ctx context.Context, record execution.Record) (bool, error) {
 	if record.RequestKey == lateLifecycleClaimKey {
@@ -77,7 +78,7 @@ func (s lifecycleFixtureStore) Claim(ctx context.Context, record execution.Recor
 }
 
 func (s lifecycleFixtureStore) Finish(ctx context.Context, record execution.Record) (bool, error) {
-	if record.RequestKey == lostDraftFinishKey {
+	if record.RequestKey == lostDraftFinishKey || record.RequestKey == lostCurrentFinishKey {
 		return false, errors.New("simulated loss of API before terminal persistence")
 	}
 	return s.SQLStore.Finish(ctx, record)
@@ -549,6 +550,53 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			client := *admin
 			client.t = t
 			verifyExternalInvocationBinding(t, &client, metaServer.URL, executionURL, runner.started, publish)
+		})
+		t.Run("InterruptedCurrentDeletion", func(t *testing.T) {
+			client := *admin
+			client.t = t
+			fn := publish(c.Definition{Kind: c.KindFunction, Name: "停用后恢复中断调用", Function: &c.Callable{
+				SideEffects: "none", Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {}\n"},
+			}})
+			path := definitionURL(fn.Definition.ID)
+			match := map[string]string{"If-Match": `"` + fn.ETag + `"`}
+			invoke := executionURL + "/execution/invocations"
+			req := c.InvocationRequest{DefinitionID: fn.Definition.ID, Input: map[string]json.RawMessage{}}
+			key := map[string]string{"Idempotency-Key": lostCurrentFinishKey}
+			client.request("POST", invoke, req, key, 500, nil)
+			select {
+			case <-runner.started:
+			default:
+				t.Fatal("original current invocation never reached the runner")
+			}
+			var session c.Session
+			client.request("GET", metaServer.URL+"/metadata/auth/session", nil, nil, 200, &session)
+			orphan, err := execStore.FindKey(ctx, tenant, session.User.ID, lostCurrentFinishKey)
+			if err != nil || orphan.Invocation.Status != "running" {
+				t.Fatal("current invocation did not retain its claim")
+			}
+			client.request("POST", path+"/disable", nil, match, 200, nil)
+			client.request("GET", invoke+"/"+orphan.Invocation.ID, nil, nil, 404, nil)
+			var blocked c.Error
+			client.request("DELETE", path, nil, match, 409, &blocked)
+			if blocked.Code != "definition_execution_in_use" {
+				t.Fatalf("unexpected deletion blocker: %s", blocked.Code)
+			}
+			recoverExpiredInvocation(t, ctx, execStore, execConfig, orphan)
+			client.request("GET", path+"/delete-preview", nil, match, 204, nil)
+			client.request("POST", invoke, req, key, 404, nil)
+			client.request("POST", path+"/restore", nil, match, 200, nil)
+			var replay c.Invocation
+			client.request("POST", invoke, req, key, 200, &replay)
+			if replay.ID != orphan.Invocation.ID || replay.Status != "interrupted" || replay.Output != nil {
+				t.Fatal("same-key replay did not return the original interrupted invocation")
+			}
+			select {
+			case <-runner.started:
+				t.Fatal("recovery or replay reran the interrupted invocation")
+			default:
+			}
+			client.request("POST", path+"/disable", nil, match, 200, nil)
+			client.request("DELETE", path, nil, match, 204, nil)
 		})
 		t.Run("ExternalWriteDeclarations", func(t *testing.T) {
 			client := *admin

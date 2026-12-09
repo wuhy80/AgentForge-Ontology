@@ -19,7 +19,7 @@ type jobStore interface {
 	finishJob(context.Context, Record) (bool, error)
 	cancelJob(context.Context, string, string, string) (Record, error)
 	purgeJobs(context.Context) error
-	interruptExpiredDrafts(context.Context) error
+	interruptExpiredInvocations(context.Context) error
 	listJobs(context.Context, string, string, string, string, int) ([]c.InvocationSummary, error)
 }
 
@@ -201,14 +201,17 @@ func (s *SQLStore) purgeJobs(ctx context.Context) error {
 	return err
 }
 
-// Only running synchronous trials have an indexed draft deadline. Updating
-// both representations together also fences a late Finish from the API.
-func (s *SQLStore) interruptExpiredDrafts(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations FORCE INDEX (draft_expiry)
+// A synchronous claim may outlive its API process. Both Prepare and Finish
+// compare the same status, so a committed plan can never be interrupted here.
+func (s *SQLStore) interruptExpiredInvocations(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations FORCE INDEX (job_claim)
 		SET status='interrupted',record_json=JSON_SET(JSON_REMOVE(record_json,'$.invocation.output'),
 			'$.invocation.status','interrupted','$.invocation.finishedAt',?,
 			'$.invocation.error',JSON_OBJECT('code','execution_interrupted','message',?))
-		WHERE draft_deadline<=UTC_TIMESTAMP(6) ORDER BY draft_deadline LIMIT 32`,
+		WHERE status='running' AND deadline_at<=UTC_TIMESTAMP(6) AND job_created IS NULL
+		  AND JSON_EXTRACT(record_json,'$.transaction') IS NULL
+		  AND (draft_deadline IS NOT NULL OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.mode')),'') IN ('','current'))
+		ORDER BY deadline_at,id LIMIT 32`,
 		time.Now().UTC().Format(time.RFC3339Nano), interruptedMessage)
 	return err
 }
@@ -244,10 +247,10 @@ func (h *handler) reapJobs(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		expiryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := h.jobs.interruptExpiredDrafts(expiryCtx)
+		err := h.jobs.interruptExpiredInvocations(expiryCtx)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			log.Printf("execution draft expiry failed: %T", err)
+			log.Printf("execution invocation expiry failed: %T", err)
 		}
 		select {
 		case <-ctx.Done():

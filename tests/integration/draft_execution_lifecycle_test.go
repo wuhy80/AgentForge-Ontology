@@ -38,6 +38,33 @@ func (s *draftImpactTransport) RoundTrip(r *http.Request) (*http.Response, error
 	return resp, err
 }
 
+func recoverExpiredInvocation(t *testing.T, ctx context.Context, store *execution.SQLStore, execConfig execution.Config, orphan execution.Record) {
+	t.Helper()
+	// Advance the persisted worker deadline, avoiding a real 100-second wait.
+	if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND id=?", orphan.TenantID, orphan.Invocation.ID); err != nil {
+		t.Fatal(err)
+	}
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- execution.RunWorker(workerCtx, execConfig) }()
+	defer func() {
+		stopWorker()
+		if err := <-stopped; err != nil {
+			t.Errorf("recovery worker: %v", err)
+		}
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		found, err := store.FindKey(ctx, orphan.TenantID, orphan.SubjectID, orphan.RequestKey)
+		if err == nil && found.Invocation.Status == "interrupted" && found.Invocation.ID == orphan.Invocation.ID && found.Invocation.Output == nil {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatal("worker did not persist the interruption of the original invocation")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func verifyDraftExecutionDeletion(t *testing.T, ctx context.Context, client *publicSecurityHTTP, store *execution.SQLStore, runner lifecycleFixtureRunner,
 	impact *draftImpactTransport, execConfig execution.Config, tenant, subject, category, group, metaURL, execURL string) {
 	t.Helper()
@@ -192,29 +219,7 @@ func verifyDraftExecutionDeletion(t *testing.T, ctx context.Context, client *pub
 	resultPath := execURL + "/execution/invocations/" + orphan.Invocation.ID
 	client.request("GET", resultPath, nil, nil, 409, nil)
 	client.request("DELETE", draftPath, nil, etag(draft), 409, nil)
-	// Advance the persisted worker deadline, avoiding a real 100-second wait.
-	if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND id=?", tenant, orphan.Invocation.ID); err != nil {
-		t.Fatal(err)
-	}
-	workerCtx, stopWorker := context.WithCancel(ctx)
-	stopped := make(chan error, 1)
-	go func() { stopped <- execution.RunWorker(workerCtx, execConfig) }()
-	defer func() {
-		stopWorker()
-		if err := <-stopped; err != nil {
-			t.Errorf("recovery worker: %v", err)
-		}
-	}()
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		found, err := store.FindKey(ctx, tenant, subject, lostDraftFinishKey)
-		if err == nil && found.Invocation.Status == "interrupted" && found.Invocation.ID == orphan.Invocation.ID && found.Invocation.Output == nil {
-			break
-		}
-		if err != nil || time.Now().After(deadline) {
-			t.Fatal("worker did not persist the interruption of the original trial")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	recoverExpiredInvocation(t, ctx, store, execConfig, orphan)
 	client.request("GET", resultPath, nil, nil, 409, nil)
 	client.request("GET", draftPath+"/delete-preview", nil, etag(draft), 204, nil)
 	client.request("DELETE", draftPath, nil, etag(draft), 204, nil)
