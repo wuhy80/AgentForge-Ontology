@@ -15,6 +15,34 @@ function fixture() {
 async function load() { fireEvent.click(await screen.findByRole('button', { name: /我的查询/ })); fireEvent.click(await screen.findByRole('button', { name: '订单筛选' })); await screen.findByRole('button', { name: '运行保存查询' }); }
 
 describe('保存查询目录与稳定模板运行', () => {
+  it('按当前权限预览完整关联汇总，撤权后不能再查看旧计划', async () => {
+    const { api, onDenied } = fixture();
+    const plan: SavedQuery = { ...record, shared: true, query: {
+      from: { schemaId: 'stable-orders' }, select: [], page: { limit: 10 },
+      rows: { nodes: [{ id: 'a', schemaId: 'stable-orders', alias: '订单' }, { id: 'b', schemaId: 'details', alias: '明细' }],
+        joins: [{ from: 'a', to: 'b', linkId: 'order-items', direction: 'in', type: 'left' }] },
+      where: { op: 'and', args: [{ op: 'gte', field: 'b.amount', parameter: '最低金额' }, { op: 'isNotNull', field: 'a.state' }] },
+      aggregate: { groupBy: ['a.state'], measures: [{ id: 'm0', op: 'sum', field: 'b.amount', name: '总额' }] },
+      orderBy: [{ field: 'm0', direction: 'desc' }],
+    } };
+    api.getSavedQuery.mockResolvedValue(plan);
+    fireEvent.click(await screen.findByRole('button', { name: '我的查询' }));
+    const preview = await screen.findByRole('button', { name: '预览计划 订单筛选' });
+    fireEvent.click(preview);
+    const dialog = await screen.findByRole('dialog', { name: '查询计划' });
+    expect(within(dialog).getByText('关联行汇总 · 每页 10 条')).toBeTruthy();
+    expect(within(dialog).getByText('a → b · LEFT · 反向 · order-items')).toBeTruthy();
+    expect(within(dialog).getByText(/b.amount 大于或等于 参数「最低金额」 且 a.state 不为空值/)).toBeTruthy();
+    expect(JSON.parse(dialog.querySelector('pre')!.textContent!)).toEqual({ query: plan.query, parameters: plan.parameters });
+    expect(dialog.textContent).not.toContain(record.source.text);
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭对话框' }));
+    api.getSavedQuery.mockRejectedValue(new ApiError(403, 'forbidden', '查询权限已撤销'));
+    fireEvent.click(preview);
+    await waitFor(() => expect(onDenied).toHaveBeenCalledWith('查询权限已撤销'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.queryContext).not.toHaveBeenCalled();
+    expect(api.executeSavedQuery).not.toHaveBeenCalled();
+  });
   it('关联模板读取各模型枚举，按匹配行展示来源、续页并在目标撤权时清除', async () => {
     const { api, onDenied } = fixture();
     const joined: SavedQuery = { ...record, query: { ...record.query, rows: { nodes: [{ id: 'n0', schemaId: 'stable-orders', alias: '订单' }, { id: 'n1', schemaId: 'details', alias: '明细' }], joins: [{ from: 'n0', to: 'n1', linkId: 'relation', direction: 'out' }] }, select: ['n1.amount'], where: { op: 'gte', field: 'n1.amount', parameter: '最低金额' } } };

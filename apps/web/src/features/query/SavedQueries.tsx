@@ -3,6 +3,7 @@ import { ArrowRight, FolderOpen, LoaderCircle, Pencil, Play, RefreshCw, Save, Tr
 import { Dialog } from '../../components/Dialog';
 import { ApiClient, ApiError } from '../../lib/api';
 import type { DefinitionRecord, Property, QueryResult, SavedQuery, SavedQueryInput, SavedQuerySummary, Values } from '../../lib/types';
+import { SavedQueryPlan } from './SavedQueryPlan';
 import { SavedQueryFieldReplacement } from './SavedQueryFieldReplacement';
 import { AggregateResults } from './AggregateResults';
 import { RowResults } from './RowResults';
@@ -33,6 +34,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
   const [groupId, setGroupId] = useState('');
   const [items, setItems] = useState<SavedQuerySummary[]>([]);
   const [cursor, setCursor] = useState<string>();
+  const [plan, setPlan] = useState<SavedQuery>();
   const [selected, setSelected] = useState<SavedQuery>();
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState<{ kind: 'save' | 'rename' | 'delete'; item?: SavedQuerySummary; record?: SavedQuery }>();
@@ -67,7 +69,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
   }, [api, filterSchema]);
 
   function authorizationChanged(message: string) {
-    sequence.current++; controller.current?.abort(); setSelected(undefined); setDialog(undefined); setBusy(false); setError(message);
+    sequence.current++; controller.current?.abort(); setPlan(undefined); setSelected(undefined); setDialog(undefined); setBusy(false); setError(message);
     if (shared) { setItems([]); setCursor(undefined); }
     deniedCallback.current(message);
   }
@@ -86,13 +88,15 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
     } catch (cause) { if (!request.signal.aborted && current === listSequence.current) { if (denied(cause)) authorizationChanged(errorMessage(cause)); else setError(errorMessage(cause)); } }
     finally { if (!request.signal.aborted && current === listSequence.current) setLoading(false); }
   }
-  async function read(item: SavedQuerySummary, rename = false) {
+  async function read(item: SavedQuerySummary, purpose: 'run' | 'rename' | 'preview' = 'run') {
     controller.current?.abort(); const request = new AbortController(); controller.current = request; const current = ++sequence.current;
-    setBusy(true); setError(''); setNotice(''); setSelected(undefined);
+    setBusy(true); setError(''); setNotice(''); setPlan(undefined);
+    if (purpose !== 'preview') setSelected(undefined);
     try {
       const record = await api.getSavedQuery(item.id, request.signal);
       if (request.signal.aborted || current !== sequence.current) return;
-      if (rename) { setDialog({ kind: 'rename', item, record }); setName(record.name); }
+      if (purpose === 'preview') setPlan(record);
+      else if (purpose === 'rename') { setDialog({ kind: 'rename', item, record }); setName(record.name); }
       else { setSelected(record); setNotice('已加载查询模板，请填写参数后点击运行。'); }
     } catch (cause) { if (!request.signal.aborted && current === sequence.current) { if (denied(cause)) authorizationChanged(errorMessage(cause)); else setError(errorMessage(cause)); } }
     finally { if (!request.signal.aborted && current === sequence.current) setBusy(false); }
@@ -156,7 +160,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
   if (!available) return <>{children}</>;
   return <>
     <section className="card query-saved" aria-label="我的查询">
-      <div className="query-section-heading"><button type="button" className="button subtle" aria-expanded={open} onClick={() => { setOpen(!open); if (!open) void list(); }}><FolderOpen size={16} />我的查询</button><div className="query-actions"><button type="button" className="button" disabled={busy || !!selected || uncertain} onClick={() => { setName(''); setError(''); setDialog({ kind: 'save' }); }}><Save size={15} />保存当前查询</button>{selected && <button type="button" className="button" onClick={() => { sequence.current++; controller.current?.abort(); setSelected(undefined); setNotice(''); }}>返回编写<ArrowRight size={14} /></button>}</div></div>
+      <div className="query-section-heading"><button type="button" className="button subtle" aria-expanded={open} disabled={busy} onClick={() => { setOpen(!open); if (!open) void list(); }}><FolderOpen size={16} />我的查询</button><div className="query-actions"><button type="button" className="button" disabled={busy || !!selected || uncertain} onClick={() => { setName(''); setError(''); setDialog({ kind: 'save' }); }}><Save size={15} />保存当前查询</button>{selected && <button type="button" className="button" onClick={() => { sequence.current++; controller.current?.abort(); setSelected(undefined); setNotice(''); }}>返回编写<ArrowRight size={14} /></button>}</div></div>
       {open && <div className="query-saved-list">{sharingAvailable && <div className="query-actions">
         <button type="button" className="button subtle" disabled={busy} aria-pressed={!shared} onClick={() => { setShared(false); setItems([]); void list(false, false); }}>我保存的</button>
         <button type="button" className="button subtle" disabled={busy} aria-pressed={shared} onClick={() => { setShared(true); setItems([]); void list(false, true); }}>共享给我的</button>
@@ -181,7 +185,9 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
         disabled={busy} onClick={() => setBatchOpen(true)}>批量切换字段（{checked.length}）</button>}{items.map((item) => <div key={item.id} className="query-saved-item">{batchAvailable && !item.shared && <input type="checkbox"
         aria-label={`选中查询 ${item.name}`} checked={checked.some((entry) => entry.id === item.id)}
         disabled={busy || checked.length >= 8 && !checked.some((entry) => entry.id === item.id)}
-        onChange={(event) => setChecked((previous) => event.target.checked ? [...previous, item] : previous.filter((entry) => entry.id !== item.id))} />}<button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions">{!item.shared && <>{replacementAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`切换字段 ${item.name}`} onClick={() => setReplacing(item)}>切换字段</button>}{sharingAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`共享查询 ${item.name}`} onClick={() => void changeShare(item)}>{item.groupId ? '管理共享' : '共享'}</button>}<button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, true)}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></>}</div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
+        onChange={(event) => setChecked((previous) => event.target.checked ? [...previous, item] : previous.filter((entry) => entry.id !== item.id))} />}<button type="button" className="button subtle query-saved-name" disabled={busy} onClick={() => void read(item)}><FolderOpen size={14} />{item.name}</button><div className="query-actions">
+          <button type="button" className="button subtle" aria-disabled={busy} aria-label={`预览计划 ${item.name}`} onClick={() => { if (!busy) void read(item, 'preview'); }}>预览计划</button>
+          {!item.shared && <>{replacementAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`切换字段 ${item.name}`} onClick={() => setReplacing(item)}>切换字段</button>}{sharingAvailable && <button type="button" className="button subtle" disabled={busy} aria-label={`共享查询 ${item.name}`} onClick={() => void changeShare(item)}>{item.groupId ? '管理共享' : '共享'}</button>}<button type="button" className="button subtle" aria-label={`重命名查询 ${item.name}`} disabled={busy} onClick={() => void read(item, 'rename')}><Pencil size={14} />重命名</button><button type="button" className="button subtle" aria-label={`删除查询 ${item.name}`} disabled={busy} onClick={() => { setError(''); setDialog({ kind: 'delete', item }); }}><Trash2 size={14} />删除</button></>}</div></div>)}{cursor && <button type="button" className="button" disabled={loading || busy} onClick={() => void list(true)}>加载更多查询</button>}</div>}
       {uncertain && <div className="notice" role="status">请核对目录是否已保存此查询。<button type="button" className="button subtle" onClick={() => { setOpen(true); setShared(false); setFilterField(''); setItems([]); setCursor(undefined); void list(false, false, ''); }}>刷新并核对</button><button type="button" className="button subtle" onClick={() => { setUncertain(false); setError(''); }}>已核对，允许重新创建</button></div>}
     </section>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status">{notice}</div>}
@@ -192,6 +198,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
       onSaved={() => { setBatchOpen(false); setSelected(undefined); setNotice('所选查询字段已切换。'); void list(); }} />}
     {replacing && <SavedQueryFieldReplacement api={api} item={replacing} onClose={() => setReplacing(undefined)}
       onSaved={() => { setReplacing(undefined); setSelected(undefined); setNotice('查询字段已切换。'); void list(); }} />}
+    {plan && <SavedQueryPlan record={plan} onClose={() => setPlan(undefined)} />}
     {sharing && <Dialog title="共享查询" onClose={() => { if (!busy) setSharing(undefined); }}>
       <label>用户组<select className="field" value={groupId} disabled={busy} onChange={(event) => setGroupId(event.target.value)}>
         <option value="">仅本人</option>

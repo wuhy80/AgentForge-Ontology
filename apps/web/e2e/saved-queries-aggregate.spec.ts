@@ -232,6 +232,53 @@ for (const width of [1440, 390]) test(`团队模板共享与撤回 ${width}px`, 
 });
 
 for (const width of [1440, 390]) {
+  test(`共享查询计划预览与撤权（${width}px）`, async ({ page }) => {
+    const state = await fixture(page);
+    const query: QuerySpec = {
+      from: { schemaId: 'orders' }, select: ['amount'],
+      where: { op: 'gte', field: 'amount', parameter: '金额下限' }, page: { limit: 25 },
+    };
+    const parameters = [{ name: '金额下限', dataType: 'decimal', precision: 24, scale: 6, nullable: false }];
+    let revoked = false;
+    let reads = 0;
+    await page.route('**/api/data/capabilities', route => route.fulfill({ json: { backend: 'mysql', operations: ['query'], savedQueries: true, savedQuerySharing: true } }));
+    await page.route('**/api/data/saved-queries?*', route => route.fulfill({ json: {
+      data: new URL(route.request().url()).searchParams.get('scope') === 'shared' ? [{ id: 'team', name: '复核订单', shared: true }] : [], hasMore: false,
+    } }));
+    await page.route('**/api/data/saved-queries/team', route => {
+      expect(route.request().method()).toBe('GET');
+      reads++;
+      return revoked ? route.fulfill({ status: 403, json: { code: 'forbidden', message: '共享已撤回' } })
+        : route.fulfill({ json: { id: 'team', name: '复核订单', shared: true, query, parameters, source: { kind: 'visual' } } });
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/#query');
+    await page.getByRole('button', { name: '我的查询', exact: true }).click();
+    await page.getByRole('button', { name: '共享给我的' }).click();
+    const preview = page.getByRole('button', { name: '预览计划 复核订单' });
+    for (const theme of ['精密白', '深空蓝']) {
+      await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click();
+      await preview.focus();
+      await preview.press('Enter');
+      const dialog = page.getByRole('dialog', { name: '查询计划' });
+      await expect(dialog.getByText('amount 大于或等于 参数「金额下限」')).toBeVisible();
+      const details = dialog.getByText('完整计划 JSON');
+      await details.focus();
+      await details.press('Enter');
+      await expect(dialog.locator('pre')).toBeVisible();
+      expect(JSON.parse(await dialog.locator('pre').innerText())).toEqual({ query, parameters });
+      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(preview).toBeFocused();
+    }
+    revoked = true;
+    await preview.click();
+    await expect(page.getByText('共享已撤回').first()).toBeVisible();
+    await expect(page.getByRole('dialog', { name: '查询计划' })).toHaveCount(0);
+    expect(reads).toBe(3);
+    expect(state.executes).toHaveLength(0);
+  });
+
   test(`SQL保存不含实参，加载不执行，显式运行、改名与删除 ${width}px`, async ({ page }) => {
     const state = await fixture(page); await page.setViewportSize({ width, height: 1000 }); await page.goto('/#query');
     const editor = page.getByLabel('OntologySQL 编辑器', { exact: true });
