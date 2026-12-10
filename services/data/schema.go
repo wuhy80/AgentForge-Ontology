@@ -102,7 +102,11 @@ func validateSchema(d c.Definition) error {
 		if _, err := sqlType(p); err != nil {
 			return err
 		}
-		if p.Calculation != nil {
+		if storedCalculation(p) {
+			if _, err := calculationExpression(s, p); err != nil {
+				return err
+			}
+		} else if p.Calculation != nil {
 			continue
 		}
 		switch p.DataType {
@@ -197,7 +201,15 @@ func ddl(d c.Definition) (string, error) {
 		return "", err
 	}
 	cols := []string{"`tenant_id` varbinary(128) NOT NULL", "`id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`etag` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL"}
-	for _, p := range storedProperties(d.Schema.Properties) {
+	for _, p := range physicalProperties(d.Schema.Properties) {
+		if storedCalculation(p) {
+			column, err := platformAddedColumn(d.Schema, p)
+			if err != nil {
+				return "", err
+			}
+			cols = append(cols, column)
+			continue
+		}
 		t, _ := sqlType(p)
 		if p.DataType == "uuid" {
 			t += " CHARACTER SET ascii COLLATE ascii_bin"
@@ -227,7 +239,7 @@ func ddl(d c.Definition) (string, error) {
 // an explicit additive plan for supported changes and rejects all other DDL.
 func storageSignature(d c.Definition) string {
 	s := *d.Schema
-	s.Properties = storedProperties(s.Properties)
+	s.Properties = physicalProperties(s.Properties)
 	s.Indexes = append([]c.Index(nil), s.Indexes...)
 	for i := range s.Properties {
 		s.Properties[i].Name = ""

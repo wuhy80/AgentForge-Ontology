@@ -372,9 +372,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		verifyDefinitionStableID(t, ctx, &client, me.DB(), metaServer.URL, tenant, publish)
 	})
 	t.Run("VirtualCalculation", func(t *testing.T) {
-		base, quantity, total := c.NewID(), c.NewID(), c.NewID()
+		base, quantity, total, stored := c.NewID(), c.NewID(), c.NewID(), c.NewID()
 		model := publish(c.Definition{Kind: c.KindSchema, Name: "Virtual calculation fixture", Schema: &c.Schema{
 			Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{
+				{ID: stored, Name: "存储合计", DataType: "decimal", Precision: 38, Scale: 2, ReadOnly: true, Nullable: true,
+					Calculation: &c.Calculation{Strategy: "stored_sync", Expression: c.CalculationExpression{Op: "multiply",
+						Args: []c.CalculationField{{FieldID: base}, {FieldID: quantity}}}}},
 				{ID: base, Name: "单价", DataType: "decimal", Precision: 18, Scale: 3},
 				{ID: quantity, Name: "数量", DataType: "int64"},
 				{ID: total, Name: "合计", DataType: "decimal", Precision: 18, Scale: 2, ReadOnly: true, Nullable: true,
@@ -387,7 +390,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("POST", instances, c.WriteRequest{IdempotencyKey: c.NewID(),
 			Values: map[string]json.RawMessage{base: json.RawMessage(`"0.335"`), quantity: json.RawMessage(`"3"`)}}, nil, 201, &row)
 		admin.request("GET", instances+"/"+row.ID, nil, nil, 200, &row)
-		if string(row.Values[total]) != `"1.01"` {
+		if string(row.Values[total]) != `"1.01"` || string(row.Values[stored]) != `"1.01"` {
 			t.Fatalf("unexpected calculated result: %s", row.Values[total])
 		}
 	})

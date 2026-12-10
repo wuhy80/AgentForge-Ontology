@@ -304,6 +304,10 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 			if !readableCalculation(f, dec.ReadFields) {
 				return result, problem(403, "forbidden_field", "无权读取该属性")
 			}
+			if storedCalculation(f) {
+				scan(f)
+				continue
+			}
 			for _, arg := range f.Calculation.Expression.Args {
 				dependency, _ := findProperty(d.Schema, arg.FieldID)
 				scan(dependency)
@@ -353,7 +357,7 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		descending = direction == "desc"
 		result.Sort = &f
 		sortColumn = quote(columnName(f.ID))
-		if f.Calculation != nil {
+		if f.Calculation != nil && !storedCalculation(f) {
 			sortColumn, err = calculationQueryColumn(d.Schema, f)
 			if err != nil {
 				return result, err

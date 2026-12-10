@@ -102,7 +102,7 @@ for (const width of [1440, 390]) test(`字段复制回填与退役标记在 ${wi
   expect(saved?.schema?.properties[0]).toMatchObject({ id: 'tags-title', deprecated: true })
 })
 
-for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按稳定字段保存`, async ({ page }) => {
+for (const strategy of ['virtual', 'stored_sync'] as const) for (const width of [1440, 390]) test(`计算属性 ${strategy} 在 ${width}px 下按稳定字段保存`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)
   const record = fixture.current.find((entry) => entry.definition.id === 'tags')!
@@ -110,7 +110,7 @@ for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按�
     { id: 'amount', name: '金额', dataType: 'decimal', precision: 18, scale: 2 },
     { id: 'count', name: '数量', dataType: 'int64' },
   )
-  await page.route('**/api/metadata/capabilities', (route) => route.fulfill({ json: { schemaMigrations: { addFields: true, addIndexes: true } } }))
+  await page.route('**/api/metadata/capabilities', (route) => route.fulfill({ json: { schemaMigrations: { addFields: true, addIndexes: true, storedCalculation: strategy === 'stored_sync' } } }))
   let saved: Definition | undefined
   await page.route('**/api/metadata/definitions/tags/draft', async (route) => {
     if (route.request().method() !== 'PUT') return route.fallback()
@@ -124,10 +124,17 @@ for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按�
     await page.getByRole('button', { name: '添加属性', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '添加属性' })
     await dialog.getByRole('textbox', { name: '对象属性第4项名称' }).fill('总金额')
-    const virtual = dialog.getByRole('checkbox', { name: '虚拟计算' })
+    const virtual = dialog.getByRole('checkbox', { name: strategy === 'virtual' ? '虚拟计算' : '计算属性' })
     await virtual.focus()
     await expect(virtual).toBeFocused()
     await page.keyboard.press('Space')
+    if (strategy === 'stored_sync') {
+      const select = dialog.getByRole('combobox', { name: '计算方式' })
+      await select.focus()
+      await page.keyboard.press('End')
+      await expect(select).toHaveValue('stored_sync')
+      await dialog.getByRole('spinbutton', { name: '对象属性第4项总位数' }).fill('38')
+    }
     await dialog.getByRole('combobox', { name: '运算', exact: true }).selectOption('multiply')
     await dialog.getByRole('combobox', { name: '输入属性 1' }).selectOption('amount')
     await dialog.getByRole('combobox', { name: '输入属性 2' }).selectOption('count')
@@ -135,10 +142,10 @@ for (const width of [1440, 390]) test(`虚拟计算属性在 ${width}px 下按�
     if (theme === '精密白') await dialog.getByRole('button', { name: '取消' }).click()
     else await dialog.getByRole('button', { name: '添加属性', exact: true }).click()
   }
-  await expect(page.getByText('虚拟计算 · 只读')).toBeVisible()
+  await expect(page.getByText(strategy === 'virtual' ? '虚拟计算 · 只读' : '同步存储 · 只读')).toBeVisible()
   await page.getByRole('button', { name: '保存草稿' }).click()
   await expect.poll(() => saved?.schema?.properties.at(-1)?.calculation).toEqual({
-    strategy: 'virtual', expression: { op: 'multiply', args: [{ fieldId: 'amount' }, { fieldId: 'count' }] },
+    strategy, expression: { op: 'multiply', args: [{ fieldId: 'amount' }, { fieldId: 'count' }] },
   })
 })
 

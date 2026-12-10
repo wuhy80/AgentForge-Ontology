@@ -9,7 +9,7 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, virtualOperandSwitch, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, virtualOperandSwitch, storedCalculation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
@@ -17,6 +17,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   allowAppend: boolean
   copyBackfill?: boolean
   fieldDeprecation?: boolean
+  storedCalculation?: boolean
   virtualOperandSwitch?: boolean
   disabled: boolean
   active: boolean
@@ -97,6 +98,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
     {schema.properties.length === 0 ? <div className="model-inline-empty">暂未设置对象属性。</div> : <div className="table-wrap model-property-summary"><table aria-label="对象属性列表">
       <thead><tr><th>业务名称</th><th>数据类型</th><th>约束</th><th>数据源</th><th>表</th><th>字段</th><th>操作</th></tr></thead>
       <tbody>{schema.properties.map((property, index) => {
+        const sync = property.calculation?.strategy === 'stored_sync'
         const mapping = property.mapping
         const sourceId = mapping?.dataSourceId ?? binding?.dataSourceId
         const source = sources.find((item) => item.id === sourceId)
@@ -109,10 +111,10 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         return <tr key={property.id || `new-${index}`}>
           <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong>{property.deprecated && <span className="badge">已退役</span>}</td>
           <td>{typeLabels[property.dataType] ?? property.dataType}{property.dataType === 'decimal' && <span className="muted"> ({property.precision ?? 18}, {property.scale ?? 0})</span>}</td>
-          <td>{property.calculation ? '虚拟计算 · 只读' : constraints}</td>
-          <td title={source?.name}>{property.calculation ? '读取时计算' : binding ? source?.name || (sourceId ? '当前绑定数据源' : '待配置') : '平台默认存储'}</td>
-          <td title={location}><code>{property.calculation ? '—' : location || '待配置'}</code></td>
-          <td title={mapping?.column}><code>{property.calculation ? '—' : binding ? mapping?.column || '待配置' : '自动映射'}</code></td>
+          <td>{sync ? '同步存储 · 只读' : property.calculation ? '虚拟计算 · 只读' : constraints}</td>
+          <td title={source?.name}>{property.calculation?.strategy === 'virtual' ? '读取时计算' : binding ? source?.name || (sourceId ? '当前绑定数据源' : '待配置') : '平台默认存储'}</td>
+          <td title={location}><code>{property.calculation?.strategy === 'virtual' ? '—' : location || '待配置'}</code></td>
+          <td title={mapping?.column}><code>{property.calculation?.strategy === 'virtual' ? '—' : binding ? mapping?.column || '待配置' : '自动映射'}</code></td>
           <td><div className="model-property-row-actions"><button type="button" className="button subtle" aria-label={`编辑对象属性第${index + 1}项`} disabled={disabled} onClick={() => open(index)}><Pencil size={13} />编辑</button>{canRemove && <button type="button" className="button subtle model-icon-button" aria-label={`删除对象属性第${index + 1}项`} disabled={disabled} onClick={() => remove(index)}><Trash2 size={14} /></button>}</div></td>
         </tr>
       })}</tbody>
@@ -135,13 +137,16 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
             <input type="checkbox" checked={!!calculation} disabled={propertyLocked || (!calculation && operands.length === 0)} onChange={(event) => update(event.target.checked
               ? { calculation: { strategy: 'virtual', expression: { op: 'add', args: [{ fieldId: '' }, { fieldId: '' }] } },
                   dataType: 'decimal', readOnly: true, nullable: true, required: false, precision: 18, scale: 2, enumId: undefined, default: undefined, backfillFromFieldId: undefined }
-              : { calculation: undefined, readOnly: false })} />虚拟计算
+              : { calculation: undefined, readOnly: false })} />{storedCalculation || calculation?.strategy === 'stored_sync' ? '计算属性' : '虚拟计算'}
           </label>}
           {calculation && <div className="form-grid">
+            {(storedCalculation || calculation.strategy === 'stored_sync') && <label>计算方式<select className="field" disabled={propertyLocked} value={calculation.strategy} onChange={(event) => update({
+              calculation: { ...calculation, strategy: event.target.value as typeof calculation.strategy },
+            })}><option value="virtual">读取时计算</option><option value="stored_sync">写入时同步存储</option></select></label>}
             <label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, op: event.target.value as typeof calculation.expression.op } },
             })}><option value="add">加</option><option value="subtract">减</option><option value="multiply">乘</option></select></label>
-            {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked && !virtualOperandSwitch} value={arg.fieldId} onChange={(event) => update({
+            {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked && (!virtualOperandSwitch || calculation.strategy !== 'virtual')} value={arg.fieldId} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, args: calculation.expression.args.map((item, position) => position === index ? { fieldId: event.target.value } : item) } },
             })}><option value="">选择数值属性</option>{operands.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}</select></label>)}
           </div>}
@@ -169,11 +174,11 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
           {editing.property.backfillFromFieldId && editCopy && <p className="muted">发布时复制一次。后续记录按新字段自身的写入规则处理。</p>}
           {!calculation && <PropertyDefaultEditor property={editing.property} label={`对象属性第${editing.index + 1}项默认值`} disabled={propertyLocked || !!editing.property.backfillFromFieldId && editCopy} enumValues={enums.find((entry) => entry.definition.id === editing.property.enumId)?.definition.enum?.values} onChange={update} />}
           {editing.property.dataType === 'longtext' && <p className="muted">最多 4 MiB（UTF-8 字节），不支持索引或排序。</p>}
-          {propertyLocked && calculation && virtualOperandSwitch && <p className="muted">更换输入属性后，发布即按新引用计算。</p>}
+          {propertyLocked && calculation?.strategy === 'virtual' && virtualOperandSwitch && <p className="muted">更换输入属性后，发布即按新引用计算。</p>}
           {propertyLocked && <p className="muted">属性已生效，可修改业务名称；数据类型、约束和映射的变更需通过迁移处理。</p>}
           {allowAppend && !propertyLocked && !calculation && <p className="muted">{nullableAppendOnly ? '为已生效映射模型新增属性时，必须允许空值。' : '新增属性须允许空值，或设置合法的非空默认值。发布后为已有记录补齐默认值或 NULL，保留实例 ID；发布前打开的记录需刷新后再修改。'}</p>}
           </section>
-          {!calculation && <section><h3>数据源与列映射</h3>{binding ? <PropertyMappingEditor catalog={catalog} active={active} forward={schema.mode === 'schema_2_db'} index={editing.index} property={editing.property} binding={binding} sources={sources} locked={propertyLocked} onChange={(mapping) => update({ mapping })} /> : <p className="muted">当前使用平台自动映射。如需指定数据源、表和字段，请先在基础信息中选择主数据源和主表。</p>}
+          {(!calculation || calculation.strategy === 'stored_sync') && <section><h3>数据源与列映射</h3>{binding ? <PropertyMappingEditor catalog={catalog} active={active} forward={schema.mode === 'schema_2_db'} index={editing.index} property={editing.property} binding={binding} sources={sources} locked={propertyLocked} onChange={(mapping) => update({ mapping })} /> : <p className="muted">当前使用平台自动映射。如需指定数据源、表和字段，请先在基础信息中选择主数据源和主表。</p>}
             {currentId && editing.property.id ? <PropertyStorageStatus key={`${currentId}:${currentETag}:${editing.property.id}`} api={api} schemaId={currentId} currentETag={currentETag} propertyId={editing.property.id} explicit={!!binding} draft={draft} /> : <p className="muted model-storage-explanation">此属性尚未生效，发布后可核对实际数据库字段。</p>}
           </section>}
         </fieldset>

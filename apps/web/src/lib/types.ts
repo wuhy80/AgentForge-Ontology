@@ -51,7 +51,7 @@ export interface Property {
   enumEtag?: string
   default?: JsonValue
   mapping?: PropertyMapping
-  calculation?: { strategy: 'virtual'; expression: { op: 'add' | 'subtract' | 'multiply'; args: { fieldId: string }[] } }
+  calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply'; args: { fieldId: string }[] } }
 }
 export interface Index {
   id: string
@@ -502,7 +502,7 @@ export interface MetadataCapabilities {
   disable: boolean
   schemaInheritance: boolean
   dbToSchema: boolean
-  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; destructive: boolean }
+  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; destructive: boolean }
   enumReferences?: boolean
 }
 export interface DataCapabilities {

@@ -8,7 +8,7 @@
 
 目录另提供 `hasStorageBinding`，用于区分已配置存储的托管 Link 与仅有定义的 Link。正向和反向条目的 `topology` 返回已生效的树或 DAG 类型，普通关系取空字符串。
 
-本批增加默认平台Schema安全追加准入与Enum使用闭环。能力响应 `definitionUpdates=display-and-safe-additions`、`schemaMigrations={addFields:true,addIndexes:true,destructive:false}`、`enumReferences=true`；`callableRuntimes` 声明可保存的三语言，实际执行就绪仍以Execution能力接口为准，Metadata自身 `invocation=false`。新增属性/索引的准入和Data物理编译共用[追加校验](../../contracts/schema_migration.go)；完整范围、默认值及恢复规则见所属主要说明。
+本批增加默认平台Schema安全追加准入与Enum使用闭环。能力响应 `definitionUpdates=display-and-safe-additions`、`schemaMigrations={addFields:true,addIndexes:true,destructive:false}`、`enumReferences=true`；`callableRuntimes` 声明可保存的三语言，实际执行就绪仍以Execution能力接口为准，Metadata自身 `invocation=false`。新增属性/索引的准入和Data物理编译共用[追加校验](../../contracts/schema_migration.go)；完整范围、默认值及恢复规则见所属主要说明。能力 `schemaMigrations.storedCalculation` 表示可为托管单表配置[同步存储计算属性](../../docs/模块/Schema.md#同记录同步存储与回填)。
 
 属性持久化只接受 `enumId`；GET当前/草稿及授权最小调用签名可附加服务端解析的 `enumValues`、`enumEtag`。这些为只读派生元数据，客户端保存前须移除，服务器拒绝伪造上下文；原定义ETag不因只读展开变为业务版本。Enum更新对当前依赖默认值执行检查，实际编码/废弃规则唯一见[Enum](../../docs/模块/Enum.md#当前实现协议2026-11-08)。
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -26,6 +27,84 @@ func TestVirtualCalculationNullRoundingAndOverflow(t *testing.T) {
 	if _, err := calculateProperty(field, values); !errors.As(err, &detail) || detail.code != "calculation_overflow" {
 		t.Fatalf("expected range failure: %v", err)
 	}
+}
+
+func TestMySQLStoredCalculationBackfillAndRecovery(t *testing.T) {
+	f := newPlatformMigrationFixture(t)
+	row, _ := f.create("STORED", "stored-calculation")
+	next := cloneMigrationDefinition(f.d)
+	field := c.Property{ID: c.NewID(), Name: "价格合计", DataType: "decimal", Precision: 22, Scale: 3, Nullable: true, ReadOnly: true,
+		Calculation: &c.Calculation{Strategy: "stored_sync", Expression: c.CalculationExpression{Op: "add",
+			Args: []c.CalculationField{{FieldID: testFieldPrice}, {FieldID: testFieldPrice}}}}}
+	next.Schema.Properties = append(next.Schema.Properties, field)
+	req := c.PrepareRequest{OperationID: c.NewID(), Definition: next, PreviousDigest: digest(f.d), Digest: digest(next)}
+	path := "/data/schemas/" + next.ID + "/instances/" + row.ID
+	preview := f.call("POST", "/internal/publications/preview", req, "")
+	f.expect(preview, 200)
+	if !strings.Contains(preview.Body.String(), "GENERATED ALWAYS") {
+		t.Fatal("missing generated column in preview")
+	}
+	if err := verifyTable(f.ctx, f.engine.DB(), f.d); err != nil {
+		t.Fatal(err)
+	}
+
+	// Interrupt the ETag backfill after MySQL has committed the generated column.
+	table := quote(tableName(f.d.ID))
+	trigger := quote(physical("af_fail_", next.ID))
+	execDDL := func(ddl string) {
+		t.Helper()
+		if _, err := f.engine.DB().ExecContext(f.ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execDDL("CREATE TRIGGER " + trigger + " BEFORE UPDATE ON " + table + " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='interrupt backfill'")
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 503)
+	f.expect(f.call("GET", path, nil, ""), 409)
+	execDDL("DROP TRIGGER " + trigger)
+	column, err := platformAddedColumn(next.Schema, field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same type, nullability and storage strategy with a different formula.
+	execDDL("ALTER TABLE " + table + " MODIFY COLUMN " + strings.Replace(column, " + ", " - ", 1))
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 503)
+	execDDL("ALTER TABLE " + table + " MODIFY COLUMN " + column)
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+	f.activate(req)
+	get := func(want string) c.Instance {
+		t.Helper()
+		rec := f.call("GET", path, nil, "")
+		f.expect(rec, 200)
+		var got c.Instance
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || string(got.Values[field.ID]) != want {
+			t.Fatalf("unexpected stored field: %s", rec.Body.String())
+		}
+		return got
+	}
+	after := get(`"18014398509481986.002"`)
+	if after.ETag == row.ETag {
+		t.Fatal("backfill kept stale record token")
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+	if get(`"18014398509481986.002"`).ETag != after.ETag {
+		t.Fatal("replay repeated backfill")
+	}
+	f.expect(f.call("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{field.ID: raw("9.000")}}, after.ETag), 422)
+	f.expect(f.call("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{testFieldPrice: raw("-0.335")}}, after.ETag), 200)
+	after = get(`"-0.670"`)
+	q := c.QuerySpec{From: c.Source{SchemaID: next.ID}, Select: []string{field.ID}, Where: &c.Expression{Op: "eq", Field: field.ID, Value: raw("-0.670")},
+		OrderBy: []c.Order{{Field: field.ID, Direction: "desc"}}, Page: c.Page{Limit: 1}}
+	result := f.call("POST", "/data/query", q, "")
+	f.expect(result, 200)
+	var page c.QueryResult
+	if err := json.Unmarshal(result.Body.Bytes(), &page); err != nil || len(page.Data) != 1 || string(page.Data[0].Values[field.ID]) != `"-0.670"` {
+		t.Fatal("stored column projection, filter or sort failed")
+	}
+	if _, err := compileQuery(next, req.Digest, c.Principal{TenantID: f.d.TenantID}, c.Decision{ReadFields: []string{field.ID}}, q, f.secret); err == nil {
+		t.Fatal("hidden operands exposed")
+	}
+	f.expect(f.call("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{testFieldPrice: json.RawMessage("null")}}, after.ETag), 200)
+	get("null")
 }
 
 func TestMySQLVirtualCalculationProjection(t *testing.T) {

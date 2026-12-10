@@ -214,18 +214,19 @@ func verifyTable(ctx context.Context, db schemaCatalog, d c.Definition) error {
 	if !strings.EqualFold(engine, "InnoDB") || !strings.EqualFold(rowFormat, "Dynamic") {
 		return fmt.Errorf("physical table must use InnoDB ROW_FORMAT=DYNAMIC")
 	}
-	rows, err := db.QueryContext(ctx, "SELECT column_name,column_type,is_nullable,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position", tableName(d.ID))
+	rows, err := db.QueryContext(ctx, "SELECT column_name,column_type,is_nullable,collation_name,extra,generation_expression FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position", tableName(d.ID))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type expected struct {
-		kind      string
-		nullable  bool
-		collation string
+		kind       string
+		nullable   bool
+		collation  string
+		expression string
 	}
 	columns := map[string]expected{"tenant_id": {kind: "varbinary(128)"}, "id": {kind: "char(36)", collation: "ascii_bin"}, "etag": {kind: "char(36)", collation: "ascii_bin"}}
-	for _, p := range storedProperties(d.Schema.Properties) {
+	for _, p := range physicalProperties(d.Schema.Properties) {
 		t, _ := sqlType(p)
 		collation := ""
 		if p.DataType == "string" || p.DataType == "text" || p.DataType == "longtext" {
@@ -234,18 +235,29 @@ func verifyTable(ctx context.Context, db schemaCatalog, d c.Definition) error {
 		if p.DataType == "uuid" {
 			collation = "ascii_bin"
 		}
-		columns[columnName(p.ID)] = expected{t, p.Nullable, collation}
+		var expression string
+		if storedCalculation(p) {
+			expression, err = calculationExpression(d.Schema, p)
+			if err != nil {
+				return err
+			}
+		}
+		columns[columnName(p.ID)] = expected{t, p.Nullable, collation, expression}
 	}
 	count := 0
 	for rows.Next() {
-		var name, kind, nullable string
-		var collation sql.NullString
-		if err = rows.Scan(&name, &kind, &nullable, &collation); err != nil {
+		var name, kind, nullable, extra string
+		var collation, expression sql.NullString
+		if err = rows.Scan(&name, &kind, &nullable, &collation, &extra, &expression); err != nil {
 			return err
 		}
 		want, ok := columns[name]
 		if !ok {
 			return fmt.Errorf("unexpected physical column")
+		}
+		if (want.expression != "" && extra != "STORED GENERATED") || (want.expression == "" && extra != "") ||
+			!strings.EqualFold(strings.ReplaceAll(expression.String, " ", ""), strings.ReplaceAll(want.expression, " ", "")) {
+			return fmt.Errorf("physical column generation does not match validated definition")
 		}
 		if kind == "tinyint" && want.kind == "tinyint(1)" {
 			kind = "tinyint(1)"

@@ -31,18 +31,18 @@ func ValidateCalculations(s *Schema) error {
 		}
 		f := p.Calculation
 		if s.Mode != "schema_2_db" || s.StorageLayout != "single" || s.StorageBinding != nil ||
-			f.Strategy != "virtual" || !p.ReadOnly || !p.Nullable || p.Required || p.DataType != "decimal" ||
+			(f.Strategy != "virtual" && f.Strategy != "stored_sync") || !p.ReadOnly || !p.Nullable || p.Required || p.DataType != "decimal" ||
 			p.Precision < 1 || p.Precision > 38 || p.Scale < 0 || p.Scale > 30 || p.Scale > p.Precision ||
 			len(p.Default) != 0 || p.EnumID != "" || p.FileKind != "" || p.Mapping != nil {
-			return fmt.Errorf("虚拟计算属性仅支持平台托管单表的可空只读 decimal 字段")
+			return fmt.Errorf("计算属性仅支持平台托管单表的可空只读 decimal 字段")
 		}
 		if len(f.Expression.Args) != 2 || (f.Expression.Op != "add" && f.Expression.Op != "subtract" && f.Expression.Op != "multiply") {
-			return fmt.Errorf("虚拟计算须选择两个字段和加、减或乘")
+			return fmt.Errorf("计算属性须选择两个字段和加、减或乘")
 		}
 		for _, arg := range f.Expression.Args {
 			source, ok := fields[arg.FieldID]
 			if !ok || source.Calculation != nil || (source.DataType != "int64" && source.DataType != "decimal") {
-				return fmt.Errorf("虚拟计算仅可引用同一模型的已存储数值字段")
+				return fmt.Errorf("计算属性仅可引用同一模型的已存储数值字段")
 			}
 		}
 	}
@@ -52,7 +52,7 @@ func ValidateCalculations(s *Schema) error {
 	for _, index := range s.Indexes {
 		for _, id := range index.FieldIDs {
 			if fields[id].Calculation != nil {
-				return fmt.Errorf("虚拟计算属性不可建立索引")
+				return fmt.Errorf("计算属性不可建立索引")
 			}
 		}
 	}

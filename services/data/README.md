@@ -124,9 +124,11 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 `GET /data/links/{linkId}/neighborhood` 返回受权的祖先或后代子图。同模型的托管拓扑关系可用重复的 `additionalLinkId` 一同遍历，包含路径中的主关系在内最多四条。多关系响应的每条边携带 `linkId`。请求预算及路径裁剪见 [Link](../../docs/模块/Link.md#有界祖先和后代查询)。
 
-## 虚拟计算属性
+## 计算属性
 
 默认托管单表的实例详情和单模型 QuerySpec 可投影虚拟 decimal。读取时复核计算字段和输入字段的列权限。虚拟字段不进入建表、存储映射或写入计划。字段声明与支持范围见 [Schema](../../docs/模块/Schema.md#首批虚拟计算属性)。
+
+同步存储公式使用 `stored_sync`，存储映射返回生成列。发布与恢复复核 MySQL 生成表达式，读取和查询需要同时具备输出字段和全部输入字段的读权限。先更新 Metadata、Data 与工作台，再发布使用该策略的定义。已发布这类模型的租户需要支持生成列的 Data 服务。[同步存储与回填](../../docs/模块/Schema.md#同记录同步存储与回填)
 
 ## 持久 CSV 导入
 

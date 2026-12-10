@@ -8,9 +8,20 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-// calculationQueryColumn only admits expressions whose entire declared
-// operand domains fit in exact MySQL decimal arithmetic and the output type.
+func storedCalculation(field c.Property) bool {
+	return field.Calculation != nil && field.Calculation.Strategy == "stored_sync"
+}
+
 func calculationQueryColumn(schema *c.Schema, field c.Property) (string, error) {
+	if storedCalculation(field) {
+		return quote(columnName(field.ID)), nil
+	}
+	return calculationExpression(schema, field)
+}
+
+// calculationExpression only admits expressions whose entire declared
+// operand domains fit in exact MySQL decimal arithmetic and the output type.
+func calculationExpression(schema *c.Schema, field c.Property) (string, error) {
 	unsupported := problem(422, "unsupported_calculation", "计算属性的数值范围无法保证精确筛选和排序")
 	if schema.StorageBinding != nil || field.Calculation == nil || len(field.Calculation.Expression.Args) != 2 {
 		return "", unsupported
@@ -54,6 +65,18 @@ func calculationQueryColumn(schema *c.Schema, field c.Property) (string, error) 
 	}
 	return fmt.Sprintf("CAST(ROUND((%s %s %s), %d) AS DECIMAL(%d,%d))",
 		columns[0], op, columns[1], field.Scale, field.Precision, field.Scale), nil
+}
+
+// Generated columns follow their inputs, even if the logical definition lists
+// a calculated property first. Mutation planners still bind only base fields.
+func physicalProperties(fields []c.Property) []c.Property {
+	out := storedProperties(fields)
+	for _, field := range fields {
+		if storedCalculation(field) {
+			out = append(out, field)
+		}
+	}
+	return out
 }
 
 func storedProperties(fields []c.Property) []c.Property {

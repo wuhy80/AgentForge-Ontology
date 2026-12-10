@@ -52,15 +52,21 @@ func platformAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, e
 	if err = validateSchema(next); err != nil {
 		return addition, nil, err
 	}
-	addition.Properties = storedProperties(addition.Properties)
+	addition.Properties = physicalProperties(addition.Properties)
 	table := quote(tableName(next.ID))
 	statements := []string{}
 	sets := []string{}
 	for _, p := range addition.Properties {
-		statements = append(statements, "ALTER TABLE "+table+" ADD COLUMN "+platformColumn(p, true))
-		sets = append(sets, platformBackfillAssignment(p))
+		column, err := platformAddedColumn(next.Schema, p)
+		if err != nil {
+			return addition, nil, err
+		}
+		statements = append(statements, "ALTER TABLE "+table+" ADD COLUMN "+column)
+		if !storedCalculation(p) {
+			sets = append(sets, platformBackfillAssignment(p))
+		}
 	}
-	if len(sets) > 0 {
+	if len(addition.Properties) > 0 {
 		sets = append(sets, "`etag`=UUID()")
 		statements = append(statements, "UPDATE "+table+" SET "+strings.Join(sets, ",")+" WHERE `tenant_id`=?")
 	}
@@ -73,6 +79,18 @@ func platformAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, e
 		statements = append(statements, "ALTER TABLE "+table+" ADD "+platformIndex(idx))
 	}
 	return addition, statements, nil
+}
+
+func platformAddedColumn(schema *c.Schema, p c.Property) (string, error) {
+	if !storedCalculation(p) {
+		return platformColumn(p, true), nil
+	}
+	expression, err := calculationExpression(schema, p)
+	if err != nil {
+		return "", err
+	}
+	kind, _ := sqlType(p)
+	return quote(columnName(p.ID)) + " " + kind + " GENERATED ALWAYS AS (" + expression + ") STORED", nil
 }
 
 func platformBackfillAssignment(p c.Property) string {
@@ -304,7 +322,11 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 	table := quote(tableName(old.ID))
 	for _, p := range addition.Properties {
 		if _, exists := columns[columnName(p.ID)]; !exists {
-			if _, err = conn.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+platformColumn(p, true)); err != nil {
+			column, err := platformAddedColumn(req.Definition.Schema, p)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = conn.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column); err != nil {
 				return nil, err
 			}
 		}
@@ -317,6 +339,9 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 		defer tx.Rollback()
 		sets, args := []string{}, []any{}
 		for _, p := range addition.Properties {
+			if storedCalculation(p) {
+				continue
+			}
 			sets = append(sets, platformBackfillAssignment(p))
 			if p.BackfillFromFieldID != "" {
 				continue
@@ -330,7 +355,7 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 			}
 			args = append(args, value)
 		}
-		if len(sets) > 0 {
+		if len(addition.Properties) > 0 {
 			sets = append(sets, "`etag`=UUID()")
 			args = append(args, old.TenantID)
 			if _, err = tx.ExecContext(ctx, "UPDATE "+table+" SET "+strings.Join(sets, ",")+" WHERE `tenant_id`=?", args...); err != nil {

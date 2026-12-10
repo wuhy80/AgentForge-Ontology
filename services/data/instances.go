@@ -264,7 +264,13 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var e error
-		out, e = selectInstance(r.Context(), tx, current.Definition, p.TenantID, r.PathValue("entityId"), dec.RowFilter, false)
+		fields := storedProperties(current.Definition.Schema.Properties)
+		for _, field := range current.Definition.Schema.Properties {
+			if storedCalculation(field) && readableCalculation(field, dec.ReadFields) {
+				fields = append(fields, field)
+			}
+		}
+		out, e = selectInstanceFields(r.Context(), tx, current.Definition, fields, p.TenantID, r.PathValue("entityId"), dec.RowFilter, false)
 		if e != nil {
 			return e
 		}
@@ -279,7 +285,7 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := projectInstance(out, dec.ReadFields)
 	for _, field := range current.Definition.Schema.Properties {
-		if field.Calculation != nil && readableCalculation(field, dec.ReadFields) {
+		if field.Calculation != nil && !storedCalculation(field) && readableCalculation(field, dec.ReadFields) {
 			value, err := calculateProperty(field, out.Values)
 			if err != nil {
 				writeError(w, err)
@@ -415,7 +421,7 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 				scanned[f.ID] = raw
 			}
 			for _, selected := range compiled.Projection {
-				if selected.Calculation == nil {
+				if selected.Calculation == nil || storedCalculation(selected) {
 					item.Values[selected.ID] = scanned[selected.ID]
 					continue
 				}
