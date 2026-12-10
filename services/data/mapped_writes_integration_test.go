@@ -39,9 +39,18 @@ type mappedWriteFixture struct {
 
 func newMappedWriteFixture(t *testing.T) *mappedWriteFixture {
 	t.Helper()
+	return mappedWriteFixtureFor(t, "dedicated", "")
+}
+
+// An existing table is reverse-mapped by a separately registered tenant.
+func mappedWriteFixtureFor(t *testing.T, isolation, existingTable string) *mappedWriteFixture {
+	t.Helper()
 	platformDSN, sourceDSN := os.Getenv("MYSQL_TEST_DSN"), os.Getenv("MAPPED_WRITE_TEST_DSN")
+	if isolation == "column" {
+		sourceDSN = os.Getenv("MAPPED_SHARED_WRITE_TEST_DSN")
+	}
 	if platformDSN == "" || sourceDSN == "" {
-		t.Skip("MYSQL_TEST_DSN and MAPPED_WRITE_TEST_DSN are required for real source write verification")
+		t.Skip("isolated platform and mapped write source DSNs are required")
 	}
 	platformConfig, e1 := mysql.ParseDSN(platformDSN)
 	sourceConfig, e2 := mysql.ParseDSN(sourceDSN)
@@ -63,6 +72,7 @@ func newMappedWriteFixture(t *testing.T) *mappedWriteFixture {
 	}
 	input := mappedTestSourceInput(t, "mysql", sourceDSN, "隔离写入源")
 	source := c.DataSource{ID: c.NewID(), TenantID: "mapped-write-" + c.NewID(), Name: input.Name, Driver: "mysql", Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLSMode: "disable", TenantIsolation: "dedicated", Enabled: true, PasswordSet: true, ETag: digest(c.NewID())}
+	source.TenantIsolation = isolation
 	f := &mappedWriteFixture{t: t, ctx: ctx, source: source, db: db}
 	f.cfg = Config{Engine: engine, DataSourceKey: strings.Repeat("source-write-test-", 3), ServiceToken: strings.Repeat("source-service-test-", 3), CursorSecret: strings.Repeat("source-cursor-test-", 3), SourceNetworkPolicy: testSourceNetworkPolicy(t)}
 	f.cfg.SourceNetworkPolicy, err = ParseSourceNetworkPolicy(fmt.Sprintf(`[{"cidr":"127.0.0.1/32","ports":[%d],"allowInsecureTLS":true}]`, source.Port))
@@ -84,6 +94,13 @@ func newMappedWriteFixture(t *testing.T) *mappedWriteFixture {
 		{ID: f.amount, Name: "精确值", DataType: "decimal", Precision: 38, Scale: 4, Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "amount"}},
 		{ID: f.hidden, Name: "私有值", DataType: "text", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "private_value"}},
 	}, Indexes: []c.Index{{ID: c.NewID(), Name: "业务键唯一", Unique: true, FieldIDs: []string{f.code}}, {ID: c.NewID(), Name: "精确组合唯一", Unique: true, FieldIDs: []string{f.code, f.amount}}}}}
+	if isolation == "column" {
+		d.Schema.StorageBinding.TenantColumn = "tenant_id"
+	}
+	if existingTable != "" {
+		d.Schema.Mode = "db_2_schema"
+		d.Schema.StorageBinding.Table = existingTable
+	}
 	f.current = c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -117,7 +134,12 @@ func newMappedWriteFixture(t *testing.T) *mappedWriteFixture {
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM "+quote(table)+" WHERE tenant_id=?", source.TenantID)
 		}
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM af_source_write_identity WHERE tenant_id=? AND source_id=?", source.TenantID, source.ID)
-		_, _ = db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+quote(d.Schema.StorageBinding.Table))
+		if isolation == "column" {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM af_source_write_shared_owners WHERE tenant_id=? AND source_id=?", source.TenantID, source.ID)
+		}
+		if existingTable == "" {
+			_, _ = db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+quote(d.Schema.StorageBinding.Table))
+		}
 		for _, table := range []string{"af_data_mapped_steps", "af_data_mapped_targets", "af_data_gates", "af_data_sources"} {
 			_, _ = engine.DB().ExecContext(context.Background(), "DELETE FROM "+quote(table)+" WHERE tenant_id=?", source.TenantID)
 		}

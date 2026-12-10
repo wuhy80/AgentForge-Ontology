@@ -91,6 +91,10 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 		columns = append(columns, s.table.quoted(property.Mapping.Column))
 	}
 	conditions, args := []string{}, []any{}
+	if s.table.tenantColumn != "" {
+		partition := crossSourceTenantPredicate(s.table, s.p.TenantID)
+		conditions, args = append(conditions, partition.SQL), append(args, partition.Args...)
+	}
 	if match.ID != "" {
 		if !uuidPattern.MatchString(match.ID) || match.ID != strings.ToLower(match.ID) {
 			return item, false, problem(422, "invalid_instance_id", "写入目标必须使用规范UUID")
@@ -149,6 +153,9 @@ func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error
 		return err
 	}
 	columns, marks, args := []string{s.table.quoted(s.table.keyColumn)}, []string{"?"}, []any{item.ID}
+	if s.table.tenantColumn != "" {
+		columns, marks, args = append(columns, s.table.quoted(s.table.tenantColumn)), append(marks, "?"), append(args, s.p.TenantID)
+	}
 	for _, p := range sortedMappedProperties(s.current.Definition.Schema.Properties) {
 		value, err := typedValue(p, item.Values[p.ID])
 		if err != nil {
@@ -179,8 +186,8 @@ func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c
 		}
 		sets, args = append(sets, s.table.quoted(p.Mapping.Column)+"=?"), append(args, value)
 	}
-	args = append(args, old.ID)
-	_, err := s.tx.ExecContext(ctx, "UPDATE "+s.table.qualified()+" SET "+strings.Join(sets, ",")+" WHERE "+s.table.quoted(s.table.keyColumn)+"=?", args...)
+	where := s.idPredicate(old.ID)
+	_, err := s.tx.ExecContext(ctx, "UPDATE "+s.table.qualified()+" SET "+strings.Join(sets, ",")+" WHERE "+where.SQL, append(args, where.Args...)...)
 	return err
 }
 
@@ -188,8 +195,19 @@ func (s *mappedMutationStore) Delete(ctx context.Context, item c.Instance) error
 	if err := s.checkDeleteRelations(ctx); err != nil {
 		return err
 	}
-	_, err := s.tx.ExecContext(ctx, "DELETE FROM "+s.table.qualified()+" WHERE "+s.table.quoted(s.table.keyColumn)+"=?", item.ID)
+	where := s.idPredicate(item.ID)
+	_, err := s.tx.ExecContext(ctx, "DELETE FROM "+s.table.qualified()+" WHERE "+where.SQL, where.Args...)
 	return err
+}
+
+func (s *mappedMutationStore) idPredicate(id string) sqlPredicate {
+	match := sqlPredicate{SQL: s.table.quoted(s.table.keyColumn) + "=?", Args: []any{id}}
+	if s.table.tenantColumn != "" {
+		partition := crossSourceTenantPredicate(s.table, s.p.TenantID)
+		match.SQL += " AND " + partition.SQL
+		match.Args = append(match.Args, partition.Args...)
+	}
+	return match
 }
 
 func (s *mappedMutationStore) Receipt(ctx context.Context, operation, key string) (hash, raw string, found bool, err error) {

@@ -54,7 +54,7 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 		return false, err
 	}
 	defer db.Close()
-	if source.Driver != "mysql" || source.TenantIsolation != "dedicated" {
+	if source.Driver != "mysql" || source.TenantIsolation != "dedicated" && source.TenantIsolation != "column" {
 		return false, errors.New("CSV receipt source identity changed")
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -62,8 +62,8 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 		return false, err
 	}
 	defer tx.Rollback()
-	var secret []byte
-	if err := tx.QueryRowContext(ctx, "SELECT secret FROM af_source_write_identity WHERE id=1 AND tenant_id=? AND source_id=? FOR SHARE", p.TenantID, target.SourceID).Scan(&secret); err != nil {
+	secret, err := mappedIdentitySecret(ctx, tx, source, p.TenantID, true)
+	if err != nil {
 		return false, err
 	}
 	if digest(secret) != target.Identity {

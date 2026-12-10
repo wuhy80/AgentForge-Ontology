@@ -12,8 +12,12 @@ import (
 // checked again with row permissions under the source transaction.
 func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Principal, current c.CurrentDefinition) (map[string]bool, error) {
 	protected, err := h.mappedProtectedWriteFields(ctx, current)
-	if err != nil {
-		return nil, err
+	if err != nil || len(protected) == 0 {
+		return protected, err
+	}
+	source, _, err := h.loadSource(ctx, p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
+	if err != nil || source.TenantIsolation == "column" {
+		return protected, err
 	}
 	links, err := h.mappedWriteLinks(ctx, p.TenantID, current.Definition.ID)
 	if err != nil {

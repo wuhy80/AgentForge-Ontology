@@ -27,6 +27,7 @@ var mappedWriteMigrations = []storage.Migration{
 	{ID: "002_source_write_gates", SQL: `CREATE TABLE af_source_write_gates (tenant_id VARBINARY(128) NOT NULL, schema_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, definition_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, table_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, catalog_signature CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, status VARCHAR(16) NOT NULL, operation_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, PRIMARY KEY(tenant_id,schema_id), UNIQUE KEY source_write_target(table_key)) ENGINE=InnoDB`},
 	{ID: "003_source_write_receipts", SQL: `CREATE TABLE af_source_write_receipts (tenant_id VARBINARY(128) NOT NULL, schema_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, subject_id VARBINARY(255) NOT NULL, operation VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, request_key VARBINARY(128) NOT NULL, request_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, response LONGTEXT NOT NULL, PRIMARY KEY(tenant_id,schema_id,subject_id,operation,request_key)) ENGINE=InnoDB`},
 	{ID: "004_source_write_outbox", SQL: `CREATE TABLE af_source_write_outbox (id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY, tenant_id VARBINARY(128) NOT NULL, schema_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, entity_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, event_type VARCHAR(40) NOT NULL, payload LONGTEXT NOT NULL, created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB`},
+	{ID: "005_source_shared_owners", SQL: `CREATE TABLE af_source_write_shared_owners (tenant_id VARBINARY(128) NOT NULL, source_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, secret BINARY(32) NOT NULL, PRIMARY KEY(tenant_id,source_id)) ENGINE=InnoDB`},
 }
 
 type mappedWriteState struct {
@@ -47,7 +48,7 @@ func mappedWriteUnsupported(reason string) error {
 // Validate the complete physical scope before allowing a mutation. A source
 // account having UPDATE privileges is not itself a write certification.
 func validateMappedWriteTable(ctx context.Context, d c.Definition, tables []*mappedTable) error {
-	if len(tables) != 1 || !tables[0].primary || tables[0].source.Driver != "mysql" || tables[0].source.TenantIsolation != "dedicated" || tables[0].tenantColumn != "" {
+	if !mappedWriteScope(tables) {
 		return mappedWriteUnsupported("mapped_write_scope_unsupported")
 	}
 	t := tables[0]
@@ -70,6 +71,12 @@ func validateMappedWriteTable(ctx context.Context, d c.Definition, tables []*map
 		return mappedWriteUnsupported("mapped_write_key_unsupported")
 	}
 	expected := map[string]bool{t.keyColumn: true}
+	if t.tenantColumn != "" {
+		if err := validateSharedWritePartition(ctx, t, collations); err != nil {
+			return err
+		}
+		expected[t.tenantColumn] = true
+	}
 	for _, p := range d.Schema.Properties {
 		if p.Mapping.Column == t.keyColumn {
 			return mappedWriteUnsupported("mapped_write_key_property_unsupported")
@@ -99,7 +106,7 @@ func validateMappedWriteTable(ctx context.Context, d c.Definition, tables []*map
 	if err := t.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.triggers WHERE event_object_schema=? AND event_object_table=?", t.namespace, t.name).Scan(&triggers); err != nil {
 		return err
 	}
-	if err := t.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.referential_constraints rc JOIN information_schema.key_column_usage kc ON kc.constraint_schema=rc.constraint_schema AND kc.constraint_name=rc.constraint_name AND kc.table_name=rc.table_name WHERE ((kc.table_schema=? AND kc.table_name=?) OR (kc.referenced_table_schema=? AND kc.referenced_table_name=?)) AND (rc.delete_rule NOT IN ('RESTRICT','NO ACTION') OR rc.update_rule NOT IN ('RESTRICT','NO ACTION'))", t.namespace, t.name, t.namespace, t.name).Scan(&unsafeForeignKeys); err != nil {
+	if err := t.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.referential_constraints rc JOIN information_schema.key_column_usage kc ON kc.constraint_schema=rc.constraint_schema AND kc.constraint_name=rc.constraint_name AND kc.table_name=rc.table_name WHERE ((kc.table_schema=? AND kc.table_name=?) OR (kc.referenced_table_schema=? AND kc.referenced_table_name=?)) AND (? OR rc.delete_rule NOT IN ('RESTRICT','NO ACTION') OR rc.update_rule NOT IN ('RESTRICT','NO ACTION'))", t.namespace, t.name, t.namespace, t.name, t.tenantColumn != "").Scan(&unsafeForeignKeys); err != nil {
 		return err
 	}
 	if triggers != 0 || unsafeForeignKeys != 0 {
@@ -197,25 +204,21 @@ func mappedWriteCatalogGrants(grants []string, namespace string) bool {
 
 func readMappedWriteState(ctx context.Context, table *mappedTable, current c.CurrentDefinition, lock *sql.Tx) (mappedWriteState, bool, error) {
 	var state mappedWriteState
-	var tenant, source string
-	query := "SELECT tenant_id,source_id,secret FROM af_source_write_identity WHERE id=1"
-	var err error
-	if lock == nil {
-		err = table.db.QueryRowContext(ctx, query).Scan(&tenant, &source, &state.secret)
-	} else {
-		err = lock.QueryRowContext(ctx, query+" FOR SHARE").Scan(&tenant, &source, &state.secret)
+	tenant := current.Definition.TenantID
+	var reader mappedIdentityReader = table.db
+	if lock != nil {
+		reader = lock
 	}
+	var err error
+	state.secret, err = mappedIdentitySecret(ctx, reader, table.source, tenant, lock != nil)
 	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
 		return state, false, nil
 	}
 	if err != nil {
 		return state, false, err
 	}
-	if tenant != current.Definition.TenantID || source != table.source.ID || len(state.secret) != 32 {
-		return state, false, mappedWriteUnsupported("mapped_write_owner_mismatch")
-	}
 	var key, signature string
-	query = "SELECT definition_digest,status,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"
+	query := "SELECT definition_digest,status,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"
 	args := []any{tenant, current.Definition.ID}
 	if lock == nil {
 		err = table.db.QueryRowContext(ctx, query, args...).Scan(&state.digest, &state.status, &key, &signature)
@@ -228,7 +231,7 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 	if err != nil {
 		return state, false, err
 	}
-	if state.status != "ready" || state.digest != current.ETag || key != digest(table.locator()) || signature != table.catalog.Signature {
+	if state.status != "ready" || state.digest != current.ETag || key != mappedWriteTableKey(table) || signature != table.catalog.Signature {
 		return state, false, nil
 	}
 	return state, true, nil
@@ -307,15 +310,23 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 		if _, err := rand.Read(secret); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_source_write_identity(id,tenant_id,source_id,secret) VALUES(1,?,?,?) ON DUPLICATE KEY UPDATE id=id", tenantID, table.source.ID, secret); err != nil {
+		ownerTenant, ownerSource := tenantID, table.source.ID
+		if table.tenantColumn != "" {
+			ownerTenant, ownerSource = "", ""
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO af_source_write_identity(id,tenant_id,source_id,secret) VALUES(1,?,?,?) ON DUPLICATE KEY UPDATE id=id", ownerTenant, ownerSource, secret); err != nil {
 			return err
 		}
-		var ownerTenant, ownerSource string
-		if err := tx.QueryRowContext(ctx, "SELECT tenant_id,source_id FROM af_source_write_identity WHERE id=1 FOR UPDATE").Scan(&ownerTenant, &ownerSource); err != nil {
-			return err
+		if table.tenantColumn != "" {
+			if _, err := rand.Read(secret); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO af_source_write_shared_owners(tenant_id,source_id,secret) VALUES(?,?,?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenantID, table.source.ID, secret); err != nil {
+				return err
+			}
 		}
-		if ownerTenant != tenantID || ownerSource != table.source.ID {
-			return mappedWriteUnsupported("mapped_write_owner_mismatch")
+		if _, err := mappedIdentitySecret(ctx, tx, table.source, tenantID, true); err != nil {
+			return err
 		}
 		var oldDigest, oldStatus string
 		err = tx.QueryRowContext(ctx, "SELECT definition_digest,status FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE", tenantID, schemaID).Scan(&oldDigest, &oldStatus)
@@ -325,8 +336,13 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_source_write_gates(tenant_id,schema_id,definition_digest,table_key,catalog_signature,status,operation_id) VALUES(?,?,?,?,?,'ready','initialize') ON DUPLICATE KEY UPDATE schema_id=schema_id", tenantID, schemaID, current.ETag, digest(table.locator()), table.catalog.Signature); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_source_write_gates(tenant_id,schema_id,definition_digest,table_key,catalog_signature,status,operation_id) VALUES(?,?,?,?,?,'ready','initialize') ON DUPLICATE KEY UPDATE schema_id=schema_id", tenantID, schemaID, current.ETag, mappedWriteTableKey(table), table.catalog.Signature); err != nil {
 			return err
+		}
+		if _, ready, err := readMappedWriteState(ctx, table, current, tx); err != nil {
+			return err
+		} else if !ready {
+			return mappedWriteUnsupported("mapped_write_target_conflict")
 		}
 		return tx.Commit()
 	})
@@ -341,11 +357,17 @@ func mappedWriteETag(secret []byte, tenant, schema, definition string, instance 
 }
 
 func prepareMappedWriteProjection(ctx context.Context, tables []*mappedTable, current c.CurrentDefinition) error {
-	if len(tables) != 1 || tables[0].source.Driver != "mysql" || tables[0].source.TenantIsolation != "dedicated" {
-		return nil
+	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
+		return err
 	}
 	state, enabled, err := readMappedWriteState(ctx, tables[0], current, nil)
 	if err != nil {
+		var my *mysql.MySQLError
+		if tables[0].tenantColumn != "" && errors.As(err, &my) && (my.Number == 1142 || my.Number == 1143) {
+			// Accounts that can read business rows without reading the write
+			// controls do not receive authenticated write ETags.
+			return nil
+		}
 		return err
 	}
 	if enabled {

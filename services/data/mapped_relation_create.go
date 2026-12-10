@@ -38,6 +38,9 @@ func (s *mappedMutationStore) checkCreateRelations(ctx context.Context, item c.I
 		if string(raw) == "null" {
 			continue
 		}
+		if s.table.tenantColumn != "" {
+			return mappedWriteUnsupported("mapped_relation_mutation_unsupported")
+		}
 		var targetID string
 		if json.Unmarshal(raw, &targetID) != nil || !uuidPattern.MatchString(targetID) || targetID != strings.ToLower(targetID) {
 			return problem(422, "invalid_link_instance", "关系目标必须为规范UUID")

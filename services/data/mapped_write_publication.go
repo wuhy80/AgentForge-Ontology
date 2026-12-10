@@ -12,8 +12,8 @@ import (
 // Closing it drains admitted source transactions before any physical DDL or
 // definition switch. Platform gate locks alone cannot provide that guarantee.
 func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest, tables []*mappedTable) (bool, error) {
-	if len(tables) != 1 || tables[0].source.Driver != "mysql" || tables[0].source.TenantIsolation != "dedicated" {
-		return false, nil
+	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
+		return false, err
 	}
 	t := tables[0]
 	tx, err := t.db.BeginTx(ctx, nil)
@@ -29,7 +29,7 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 	if err != nil {
 		return false, err
 	}
-	if key != digest(t.locator()) {
+	if key != mappedWriteTableKey(t) {
 		return false, problem(409, "mapped_write_recovery_required", "来源写入绑定无法与当前发布核对")
 	}
 	if actual == req.Digest && operation == req.OperationID {
@@ -56,8 +56,8 @@ func (h *handler) activateMappedWriteGate(ctx context.Context, current c.Current
 		return err
 	}
 	defer closeMappedTables(tables)
-	if len(tables) != 1 || tables[0].source.Driver != "mysql" || tables[0].source.TenantIsolation != "dedicated" {
-		return nil
+	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
+		return err
 	}
 	t := tables[0]
 	var exists int
@@ -81,7 +81,7 @@ func (h *handler) activateMappedWriteGate(ctx context.Context, current c.Current
 	if err != nil {
 		return err
 	}
-	if actual != req.Digest || operation != req.OperationID || (status != "blocked" && status != "ready") || key != digest(t.locator()) {
+	if actual != req.Digest || operation != req.OperationID || (status != "blocked" && status != "ready") || key != mappedWriteTableKey(t) {
 		return problem(409, "mapped_write_recovery_required", "来源写入gate不属于当前已准备的模型操作")
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE af_source_write_gates SET status='ready',catalog_signature=? WHERE tenant_id=? AND schema_id=?", t.catalog.Signature, current.Definition.TenantID, current.Definition.ID); err != nil {

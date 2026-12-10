@@ -15,7 +15,12 @@ import (
 )
 
 func TestMySQLMappedCSVImport(t *testing.T) {
-	f := newMappedWriteFixture(t)
+	for _, isolation := range []string{"dedicated", "column"} {
+		t.Run(isolation, func(t *testing.T) { verifyMappedCSVImport(t, mappedWriteFixtureFor(t, isolation, "")) })
+	}
+}
+
+func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 	p := c.Principal{TenantID: f.source.TenantID, Subject: "csv-writer"}
 	cfg := f.cfg
 	revoked := false

@@ -168,6 +168,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	if csvDSN != "" {
 		csvSource = csvImportSource(t, csvDSN)
 	}
+	sharedCSVDSN := os.Getenv("ONTOLOGY_TEST_SHARED_CSV_SOURCE_DSN")
+	var sharedCSVSource *c.DataSourceInput
+	if sharedCSVDSN != "" {
+		sharedCSVSource = csvImportSource(t, sharedCSVDSN)
+		sharedCSVSource.TenantIsolation, sharedCSVSource.Name = "column", "共享 CSV 导入来源"
+	}
 	crossLinkDSN := os.Getenv("ONTOLOGY_TEST_CROSS_LINK_PG_DSN")
 	sourceDSN, err := mysql.ParseDSN(ddsn)
 	if err != nil {
@@ -182,6 +188,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		ports := portText
 		if csvSource != nil && csvSource.Port != port {
 			ports += "," + strconv.Itoa(csvSource.Port)
+		}
+		if sharedCSVSource != nil && sharedCSVSource.Port != port && (csvSource == nil || sharedCSVSource.Port != csvSource.Port) {
+			ports += "," + strconv.Itoa(sharedCSVSource.Port)
 		}
 		if crossLinkDSN != "" {
 			postgresSource = crossLinkPostgresSource(t, crossLinkDSN)
@@ -336,6 +345,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Skip("set isolated ONTOLOGY_TEST_CSV_SOURCE_DSN")
 		}
 		verifyMappedCSVImportSession(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish, tenant, *csvSource, csvDSN)
+	})
+	t.Run("SharedCSVImport", func(t *testing.T) {
+		if sharedCSVSource == nil {
+			t.Skip("set isolated ONTOLOGY_TEST_SHARED_CSV_SOURCE_DSN")
+		}
+		verifyMappedCSVImportSession(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish, tenant, *sharedCSVSource, sharedCSVDSN)
 	})
 	t.Run("SavedQueryEnumAdmission", func(t *testing.T) {
 		client := *admin

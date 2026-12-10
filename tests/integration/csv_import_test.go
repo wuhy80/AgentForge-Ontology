@@ -65,7 +65,7 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 		}
 	})
 	title := c.NewID()
-	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import fixture", Schema: &c.Schema{
+	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import "+source.TenantIsolation, Schema: &c.Schema{
 		Mode: "schema_2_db", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: table, IDColumn: "id"},
 		Properties: []c.Property{{ID: title, Name: "Title", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "title"}}},
 		Indexes:    []c.Index{{ID: c.NewID(), Name: "标题唯一", Unique: true, FieldIDs: []string{title}}},
@@ -74,7 +74,7 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, name := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates", "af_source_write_identity"} {
+		for _, name := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates", "af_source_write_shared_owners", "af_source_write_identity"} {
 			if _, err := db.Exec("DELETE FROM "+name+" WHERE tenant_id=?", tenant); err != nil {
 				t.Error(err)
 			}
