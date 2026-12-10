@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../../components/Dialog'
 import type { ApiClient } from '../../lib/api'
-import type { ScheduleMode, ScheduleRequest, ScheduleSummary, Values } from '../../lib/types'
+import type { ScheduleBacklogPolicy, ScheduleMode, ScheduleRequest, ScheduleSummary, Values } from '../../lib/types'
 import { errorMessage } from '../query/query'
 
 const labels: Record<ScheduleMode, string> = { interval: '固定间隔', daily: '每天', weekly: '每周', cron: 'CRON 表达式' }
 const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
+export const backlogLabels: Record<ScheduleBacklogPolicy, string> = {
+  coalesce: '合并执行一次', skip_missed: '跳过积压批次', catch_up: '按计划逐期补跑',
+}
+const backlogDescriptions: Record<ScheduleBacklogPolicy, string> = {
+  coalesce: '多个周期同时到期时只执行一次。上次任务未结束或队列已满时跳过本次。',
+  skip_missed: '两个或更多周期同时到期时全部跳过，从下个未来时刻恢复。单期到期时如遇任务重叠或队列已满也会跳过。',
+  catch_up: '按原计划时刻依次执行。上次任务未结束或队列已满时，保留该期并在 15 秒后重试，直至规则停止或会话到期。',
+}
 
 export function scheduleTimingText(rule: ScheduleSummary) {
   if (rule.invalid) return '规则配置损坏'
@@ -15,11 +23,13 @@ export function scheduleTimingText(rule: ScheduleSummary) {
   return `${weekday ? '每周' + weekdays[weekday - 1].slice(2) : '每天'} ${at}（${timeZone}）`
 }
 
-export function ScheduleDialog({ api, definitionId, name, input, modes, onClose, onCreated }: {
+export function ScheduleDialog({ api, definitionId, name, input, modes, backlogPolicies, onClose, onCreated }: {
   api: ApiClient; definitionId: string; name: string; input: Values; modes: ScheduleMode[]
+  backlogPolicies: ScheduleBacklogPolicy[]
   onClose: () => void; onCreated: (rule: ScheduleSummary) => void
 }) {
   const [mode, setMode] = useState(modes[0])
+  const [backlogPolicy, setBacklogPolicy] = useState<ScheduleBacklogPolicy>(backlogPolicies[0] ?? 'coalesce')
   const [interval, setIntervalValue] = useState('300')
   const [at, setAt] = useState('09:00')
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
@@ -36,6 +46,7 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, onClose,
       : mode === 'cron' ? { cron: { expression: expression.trim(), timeZone: timeZone.trim() } }
       : { calendar: { at, timeZone: timeZone.trim(), ...(mode === 'weekly' ? { weekday } : {}) } }
     const body: ScheduleRequest = { definitionId, input, ...timing }
+    if (backlogPolicy !== 'coalesce') body.backlogPolicy = backlogPolicy
     const signature = JSON.stringify(body)
     if (intent.current?.signature !== signature) intent.current = { signature, key: crypto.randomUUID() }
     const controller = new AbortController()
@@ -68,6 +79,13 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, onClose,
             <p id="schedule-cron-format" className="muted">依次填写分、时、日、月、星期（0 为周日）。例如 <code>0 9 * * 1-5</code> 表示周一至周五 09:00。</p>
           </> : <label className="field">当地时间<input type="time" required value={at} onChange={(e) => setAt(e.target.value)} /></label>}
           <label className="field">时区<input required maxLength={128} value={timeZone} placeholder="Asia/Shanghai" onChange={(e) => setTimeZone(e.target.value)} /></label>
+        </>}
+        {!!backlogPolicies.length && <>
+          <label className="field">积压处理<select value={backlogPolicy} aria-describedby="schedule-backlog-description"
+            onChange={(event) => setBacklogPolicy(event.target.value as ScheduleBacklogPolicy)}>
+            {backlogPolicies.map((value) => <option key={value} value={value}>{backlogLabels[value]}</option>)}
+          </select></label>
+          <p id="schedule-backlog-description" className="muted">{backlogDescriptions[backlogPolicy]}</p>
         </>}
       </fieldset>
       {error && <p className="notice notice-error" role="alert">{error}</p>}

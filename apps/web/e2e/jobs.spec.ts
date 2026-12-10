@@ -9,6 +9,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
   record.definition.function!.input = [{ id: 'title-input', name: '标题', dataType: 'string' }]
   await page.route('**/api/execution/capabilities', (route) => route.fulfill({ json: {
     invocation: true, async: true, synchronous: true, runtimes: ['javascript'], scheduleModes: ['interval', 'daily', 'weekly', 'cron'],
+    scheduleBacklogPolicies: ['coalesce', 'skip_missed', 'catch_up'],
   } }))
   const rules: ScheduleSummary[] = []
   const created = new Map<string, { body: ScheduleRequest; id: string }>()
@@ -30,7 +31,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     }
     const id = crypto.randomUUID()
     const timing = body.cron ? { cron: body.cron } : body.calendar ? { calendar: body.calendar } : { everySeconds: body.everySeconds! }
-    const rule = { ...timing, definitionId: body.definitionId, id, nextAt: 1900000000, expiresAt: 1900003600 }
+    const rule = { ...timing, definitionId: body.definitionId, backlogPolicy: body.backlogPolicy, id, nextAt: 1900000000, expiresAt: 1900003600 }
     rules.push(rule)
     created.set(key, { body, id })
     if (body.calendar?.weekday) return route.fulfill({ status: 503, json: { code: 'unavailable', message: '请用原请求重试' } })
@@ -58,6 +59,8 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await expect(frequency).toBeFocused()
     expect(await frequency.evaluate((el) => el.clientWidth > 175 && el.clientHeight >= 36)).toBe(true)
     await expect(dialog.getByLabel('间隔秒数')).toHaveValue('300')
+    const backlog = dialog.getByLabel('积压处理')
+    await expect(backlog).toHaveValue('coalesce')
     await frequency.selectOption('daily')
     await expect(dialog.getByLabel('触发星期')).toHaveCount(0)
     await frequency.selectOption('weekly')
@@ -79,9 +82,11 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
       await frequency.selectOption('daily')
       await dialog.getByLabel('时区').fill('UTC')
     }
+    await backlog.selectOption('skip_missed')
+    await expect(backlog).toHaveAccessibleDescription(/全部跳过/)
     await dialog.getByRole('button', { name: '保存周期规则' }).click()
     await expect(dialog).toBeHidden()
-    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, ...(daily ? { calendar: { at: '09:00', timeZone: 'UTC' } } : { everySeconds: 300 }) })
+    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, backlogPolicy: 'skip_missed', ...(daily ? { calendar: { at: '09:00', timeZone: 'UTC' } } : { everySeconds: 300 }) })
     await create.click()
     await frequency.selectOption('cron')
     await frequency.press('Tab')
@@ -91,16 +96,25 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await expect(dialog.getByLabel('当地时间')).toHaveCount(0)
     await expression.fill('0,30 9-17 * * 1-5')
     await dialog.getByLabel('时区').fill('Asia/Shanghai')
+    await dialog.getByLabel('时区').press('Tab')
+    await expect(backlog).toBeFocused()
+    await backlog.selectOption('catch_up')
+    await expect(backlog).toHaveAccessibleDescription(/保留该期/)
     expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     await dialog.getByRole('button', { name: '保存周期规则' }).click()
     await expect(dialog).toBeHidden()
-    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, cron: { expression: '0,30 9-17 * * 1-5', timeZone: 'Asia/Shanghai' } })
+    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, backlogPolicy: 'catch_up', cron: { expression: '0,30 9-17 * * 1-5', timeZone: 'Asia/Shanghai' } })
     const cronRule = rules.find(rule => !!rule.cron)!
-    cronRule.lastTrigger = { outcome: 'retrying', dueAt: 1900000000, retryAt: 1900000015 }
+    cronRule.lastTrigger = { outcome: theme === '精密白' ? 'waiting_queue' : 'waiting_overlap', dueAt: 1900000000, retryAt: 1900000015 }
+    rules.find(rule => !rule.invalid && rule.backlogPolicy === 'skip_missed')!.lastTrigger = { outcome: 'missed', dueAt: 1899999000 }
+    rules.find(rule => !!rule.calendar?.weekday)!.lastTrigger = { outcome: 'retrying', dueAt: 1900000000, retryAt: 1900000015 }
     rules.push({ id: 'invalid-rule', invalid: true, nextAt: 1900000000, expiresAt: 1900003600 })
     await page.goto('/#jobs')
     const section = page.getByRole('region', { name: '周期规则' })
     const cron = section.getByRole('listitem').filter({ hasText: 'CRON 0,30 9-17 * * 1-5（Asia/Shanghai）' })
+    await expect(cron).toContainText('按计划逐期补跑')
+    await expect(cron).toContainText(theme === '精密白' ? '等待队列空位' : '等待上次任务结束')
+    await expect(section.getByRole('listitem').filter({ hasText: '跳过积压批次' })).toContainText('已跳过积压的所有周期')
     await expect(cron).toContainText('下次重试')
     await expect(cron).not.toContainText('下次触发')
     await expect(cron.getByRole('button', { name: '查看本次任务' })).toHaveCount(0)
@@ -123,6 +137,8 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await invalidDialog.getByRole('button', { name: '确认停止规则' }).click()
     await expect(invalid).toHaveCount(0)
     const row = section.getByRole('listitem').filter({ hasText: '每周日 17:45（Asia/Shanghai）' })
+    await expect(row).toContainText('暂时无法核对会话、权限或定义')
+    await expect(row).toContainText('下次重试')
     await expect(row).toContainText('normalize')
     expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     await row.getByRole('button', { name: '停止规则' }).click()

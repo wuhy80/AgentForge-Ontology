@@ -303,6 +303,18 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		if replayed.Code != 200 || json.Unmarshal(replayed.Body.Bytes(), &existing) != nil || !reflect.DeepEqual(existing, rule) {
 			t.Fatalf("replayed schedule: %d %s", replayed.Code, replayed.Body)
 		}
+		withPolicy := func(policy string) string {
+			return strings.TrimSuffix(scheduleBody, "}") + `,"backlogPolicy":"` + policy + `"}`
+		}
+		if w := call("POST", "/execution/schedules", "schedule-request", withPolicy("coalesce"), tenant); w.Code != 200 {
+			t.Fatalf("explicit default did not replay the legacy request: HTTP %d", w.Code)
+		}
+		if w := call("POST", "/execution/schedules", "schedule-request", withPolicy("catch_up"), tenant); w.Code != 409 {
+			t.Fatalf("same key with a changed policy: HTTP %d", w.Code)
+		}
+		if w := call("POST", "/execution/schedules", "", withPolicy("unknown"), tenant); w.Code != 422 {
+			t.Fatalf("unknown policy: HTTP %d", w.Code)
+		}
 		if changed := call("POST", "/execution/schedules", "schedule-request", strings.Replace(scheduleBody, ":60}", ":120}", 1), tenant); changed.Code != 409 {
 			t.Fatalf("changed schedule request: %d %s", changed.Code, changed.Body)
 		}
@@ -384,6 +396,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'fill-schedule-%'", tenant)
+		var fillerID string
 		for range 32 {
 			now := time.Now().UTC()
 			load := Record{TenantID: tenant, SubjectID: "user", RequestKey: "fill-schedule-" + c.NewID(), DeadlineAt: now,
@@ -391,6 +404,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			if ok, err := store.admitJob(ctx, load); !ok || err != nil {
 				t.Fatalf("fill schedule tenant: %v", err)
 			}
+			fillerID = load.Invocation.ID
 		}
 		triggerAgain()
 		if last("queue_full").JobID != "" {
@@ -405,6 +419,85 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		if retry := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant); retry.Code != 409 {
 			t.Fatalf("stopped schedule was recreated: %d %s", retry.Code, retry.Body)
+		}
+		scheduleAt := func(policy string, due int64) c.ScheduleSummary {
+			t.Helper()
+			w := call("POST", "/execution/schedules", c.NewID(), withPolicy(policy), tenant)
+			var result c.ScheduleSummary
+			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.BacklogPolicy != policy {
+				t.Fatalf("create %s rule: HTTP %d", policy, w.Code)
+			}
+			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?", due, tenant, result.ID); err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		past = time.Now().Unix() - 125
+		skip := scheduleAt("skip_missed", past)
+		worker.scheduleTick(ctx, store)
+		if missed := last("missed"); missed.DueAt != past || missed.RetryAt != 0 || missed.JobID != "" {
+			t.Fatal("skip policy retained a stale occurrence")
+		}
+		var future int64
+		if err := store.DB.QueryRow("SELECT next_at FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, skip.ID).Scan(&future); err != nil || future != past+180 {
+			t.Fatalf("expected first future slot after skipping all missed slots: %v", err)
+		}
+		if call("DELETE", "/execution/schedules/"+skip.ID, "", "", tenant).Code != 204 {
+			t.Fatal("could not stop skip rule")
+		}
+		catch := scheduleAt("catch_up", past)
+		releaseBackoff := func() {
+			t.Helper()
+			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET retry_at=0 WHERE tenant_id=? AND id=?", tenant, catch.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		worker.scheduleTick(ctx, store)
+		waiting := last("waiting_queue")
+		if waiting.DueAt != past || waiting.RetryAt <= time.Now().Unix() {
+			t.Fatal("full queue consumed the oldest slot")
+		}
+		if _, err := store.cancelJob(ctx, tenant, "user", fillerID); err != nil {
+			t.Fatal(err)
+		}
+		// A second worker that selected the same slot before the first
+		// recorded backoff cannot advance it with an earlier authority result.
+		if err := store.advanceSchedule(ctx, Record{TenantID: tenant, SubjectID: "user"}, catch.ID, past, future, "rejected", true); err != nil {
+			t.Fatal(err)
+		}
+		if last("waiting_queue") != waiting {
+			t.Fatal("stale worker advanced a slot during backoff")
+		}
+		releaseBackoff()
+		worker.scheduleTick(ctx, store)
+		first := last("queued")
+		if first.DueAt != past || first.JobID == "" {
+			t.Fatal("did not resume the oldest slot")
+		}
+		for range 2 {
+			group.Go(func() { worker.scheduleTick(ctx, store) })
+		}
+		group.Wait()
+		if w := last("waiting_overlap"); w.DueAt != past+60 || w.RetryAt <= time.Now().Unix() || w.JobID != "" {
+			t.Fatal("overlap did not preserve the adjacent slot")
+		}
+		if _, err := store.cancelJob(ctx, tenant, "user", first.JobID); err != nil {
+			t.Fatal(err)
+		}
+		releaseBackoff()
+		worker.scheduleTick(ctx, store)
+		if second := last("queued"); second.DueAt != past+60 || second.JobID == "" || second.JobID == first.JobID {
+			t.Fatal("second slot did not receive its own job")
+		}
+		worker.scheduleTick(ctx, store)
+		last("waiting_overlap")
+		if call("DELETE", "/execution/schedules/"+catch.ID, "", "", tenant).Code != 204 {
+			t.Fatal("could not stop waiting catch-up rule")
+		}
+		releaseBackoff()
+		worker.scheduleTick(ctx, store)
+		if err := store.DB.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+catch.ID+":%").Scan(&count); err != nil || count != 2 {
+			t.Fatalf("stopped catch-up rule created extra jobs: %d, %v", count, err)
 		}
 	})
 	t.Run("DamagedScheduleRecovery", func(t *testing.T) {
@@ -425,6 +518,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			{raw: `{"id":"wrong","input":{"secret":"private-input"}}`},
 			{raw: `{"id":"RULE","definitionId":"*","everySeconds":60}`},
 			{raw: `{"id":"RULE","definitionId":"fn","everySeconds":0,"sessionFingerprint":"` + strings.Repeat("a", 64) + `"}`, knownTarget: true},
+			{raw: `{"id":"RULE","definitionId":"fn","everySeconds":60,"backlogPolicy":"unknown","sessionFingerprint":"` + strings.Repeat("a", 64) + `"}`, knownTarget: true},
 			{raw: strings.Repeat("x", maxStoredScheduleBytes+1)},
 		} {
 			key := c.NewID()

@@ -23,15 +23,17 @@ type CronSchedule struct {
 }
 
 type ScheduleRequest struct {
-	DefinitionID string                     `json:"definitionId"`
-	Input        map[string]json.RawMessage `json:"input"`
+	DefinitionID  string                     `json:"definitionId"`
+	Input         map[string]json.RawMessage `json:"input"`
+	BacklogPolicy string                     `json:"backlogPolicy,omitempty"`
 	ScheduleTiming
 }
 
 type ScheduleSummary struct {
-	ID           string `json:"id"`
-	DefinitionID string `json:"definitionId,omitempty"`
-	Invalid      bool   `json:"invalid,omitempty"`
+	ID            string `json:"id"`
+	DefinitionID  string `json:"definitionId,omitempty"`
+	Invalid       bool   `json:"invalid,omitempty"`
+	BacklogPolicy string `json:"backlogPolicy,omitempty"`
 	ScheduleTiming
 	NextAt      int64            `json:"nextAt"`
 	ExpiresAt   int64            `json:"expiresAt"`

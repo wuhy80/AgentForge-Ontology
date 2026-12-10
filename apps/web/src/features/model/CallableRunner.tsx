@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Play, RefreshCw, X } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
-import type { DefinitionRecord, Invocation, ScheduleMode, SourceDiagnostic, Values } from '../../lib/types'
+import type { DefinitionRecord, Invocation, ScheduleBacklogPolicy, ScheduleMode, SourceDiagnostic, Values } from '../../lib/types'
 import { buildWriteValues, errorMessage, initialDrafts, propertyValueText, writeIntentSignature, type FieldDrafts } from '../query/query'
 import { CallableInputs, testCaseDrafts } from './CallableInputs'
 import { languageLabels } from '../../lib/runtime-language'
@@ -23,6 +23,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
   const [retry, setRetry] = useState(false)
   const [asyncAvailable, setAsyncAvailable] = useState(false)
   const [scheduleModes, setScheduleModes] = useState<ScheduleMode[]>([])
+  const [backlogPolicies, setBacklogPolicies] = useState<ScheduleBacklogPolicy[]>([])
   const [scheduleInput, setScheduleInput] = useState<Values>()
   const [scheduleNotice, setScheduleNotice] = useState('')
   const pending = useRef<{ signature: string; key: string; input: Values; async: boolean; dispatched?: boolean } | undefined>(undefined)
@@ -72,6 +73,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
       setCurrent(record); setDrafts(initialDrafts(target.input ?? []))
       const pure = target.sideEffects === 'none' && !target.dataWrite?.length
       setScheduleModes(!isDraft && pure && !target.recordRead ? capabilities.scheduleModes ?? [] : [])
+      setBacklogPolicies(capabilities.scheduleBacklogPolicies ?? [])
       const writeAction = record.definition.action && target.sideEffects === 'dataWrite' &&
         target.dataWrite?.length && (target.dataWrite.every((grant) => !grant.linkId) || capabilities.asyncLinkWriteActions)
       setAsyncAvailable(!!capabilities.async && !isDraft &&
@@ -174,7 +176,7 @@ export function CallableRunner({ api, definitionId, tenantId, active = true, mod
           }}>创建周期规则</button>}
         </fieldset>
         {scheduleNotice && <p role="status">{scheduleNotice}</p>}
-        {scheduleInput && <ScheduleDialog api={api} definitionId={definitionId} name={current.definition.name} input={scheduleInput} modes={scheduleModes}
+        {scheduleInput && <ScheduleDialog api={api} definitionId={definitionId} name={current.definition.name} input={scheduleInput} modes={scheduleModes} backlogPolicies={backlogPolicies}
           onClose={() => setScheduleInput(undefined)} onCreated={(rule) => {
             setScheduleInput(undefined)
             setScheduleNotice(`周期规则已创建，下次触发于 ${new Date(rule.nextAt * 1000).toLocaleString()}。可在「我的任务」查看或停止。`)

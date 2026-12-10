@@ -409,6 +409,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p c.Princ
 	out := map[string]any{"invocation": available, "draftInvocation": available, "sourceDiagnostics": true, "testCases": true, "runtimes": runtimes, "supportedRuntimes": supportedRuntimes, "sourceTools": sourceTools, "synchronous": true, "async": h.jobs != nil && available, "sideEffects": []string{"none"}, "maxTimeoutSeconds": 30, "maxConcurrent": cap(h.slots), "maxPayloadBytes": MaxPayloadBytes, "actionInlineSource": true, "actionRequiresFunctionInvoke": true}
 	if _, ok := h.cfg.Store.(*SQLStore); ok && h.jobs != nil {
 		out["scheduleModes"] = []string{"interval", "daily", "weekly", "cron"}
+		out["scheduleBacklogPolicies"] = []string{"coalesce", "skip_missed", "catch_up"}
 	}
 	if _, ok := h.cfg.Runner.(DataRunner); ok && dataTransactionsConfigured(h.cfg.DataTransactions) {
 		if _, durable := h.cfg.Store.(PreparingStore); durable && available {

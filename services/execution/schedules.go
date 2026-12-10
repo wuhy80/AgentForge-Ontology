@@ -24,11 +24,23 @@ type schedule struct {
 // Allow for the server-added ID and fingerprint in addition to request data.
 const maxStoredScheduleBytes = 6*MaxPayloadBytes + 1024
 
+// Keep the original JSON and request digest for existing coalescing rules.
+func normalizeBacklogPolicy(input *c.ScheduleRequest) error {
+	switch input.BacklogPolicy {
+	case "", "coalesce":
+		input.BacklogPolicy = ""
+	case "skip_missed", "catch_up":
+	default:
+		return problem(422, "invalid_schedule", "未知的周期积压处理方式")
+	}
+	return nil
+}
+
 // The separate row ID and owner columns remain usable when the saved
 // request cannot be decoded. Never expose its inputs or session fingerprint.
 func readStoredSchedule(raw []byte, id string, anchor, now int64) (schedule, int64, bool) {
 	var item schedule
-	if json.Unmarshal(raw, &item) != nil || item.ID != id || !validID(item.DefinitionID) || !draftETagPattern.MatchString(item.Fingerprint) {
+	if json.Unmarshal(raw, &item) != nil || item.ID != id || !validID(item.DefinitionID) || !draftETagPattern.MatchString(item.Fingerprint) || normalizeBacklogPolicy(&item.ScheduleRequest) != nil {
 		return schedule{}, 0, false
 	}
 	next, err := nextScheduleTime(item.ScheduleTiming, anchor, now)
@@ -67,6 +79,9 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if err := decodeRequest(w, r, &input); err != nil {
 		return err
 	}
+	if err := normalizeBacklogPolicy(&input); err != nil {
+		return err
+	}
 	key := r.Header.Get("Idempotency-Key")
 	if key != "" && !requestKeyPattern.MatchString(key) {
 		return problem(422, "invalid_idempotency_key", "周期规则的请求标识不合法")
@@ -92,7 +107,7 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		hash := sha256.Sum256([]byte(item.Fingerprint + ":" + key))
 		identity = hash[:]
 	}
-	out := c.ScheduleSummary{ID: item.ID, DefinitionID: input.DefinitionID, ScheduleTiming: input.ScheduleTiming, NextAt: next, ExpiresAt: p.ExpiresAt}
+	out := c.ScheduleSummary{ID: item.ID, DefinitionID: input.DefinitionID, ScheduleTiming: input.ScheduleTiming, BacklogPolicy: input.BacklogPolicy, NextAt: next, ExpiresAt: p.ExpiresAt}
 	raw, err := json.Marshal(item)
 	if err != nil {
 		return err
@@ -183,6 +198,7 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 		saved, _, valid := readStoredSchedule(raw, item.ID, now, now)
 		if valid {
 			item.DefinitionID, item.ScheduleTiming = saved.DefinitionID, saved.ScheduleTiming
+			item.BacklogPolicy = saved.BacklogPolicy
 			if trigger.Outcome != "" {
 				item.LastTrigger = &trigger
 			}
@@ -278,7 +294,22 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
  AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`, due, tenant, subject, id, due)
 		return
 	}
-	_ = store.advanceSchedule(ctx, record, id, due, next)
+	outcome := "rejected"
+	if err == nil {
+		outcome = "queued"
+	}
+	if err == nil && item.BacklogPolicy != "" {
+		following, err := nextScheduleTime(item.ScheduleTiming, due, due)
+		if err != nil {
+			return
+		}
+		if item.BacklogPolicy == "catch_up" {
+			next = following
+		} else if following <= now.Unix() {
+			outcome = "missed"
+		}
+	}
+	_ = store.advanceSchedule(ctx, record, id, due, next, outcome, item.BacklogPolicy == "catch_up")
 }
 
 func scheduleRejected(err error) bool {
@@ -297,29 +328,46 @@ func scheduleRejected(err error) bool {
 	return false
 }
 
-func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string, due, next int64) error {
+func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string, due, next int64, outcome string, catchUp bool) error {
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?,retry_at=0,last_due_at=?,last_outcome='rejected',last_job_id=''
- WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE`, next, due, record.TenantID, record.SubjectID, id, due)
+	var locked int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM af_execution_schedules
+ WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND ready_at<=UNIX_TIMESTAMP()
+ AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE FOR UPDATE`, record.TenantID, record.SubjectID, id, due).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	count, err := result.RowsAffected()
-	if err != nil || count != 1 {
-		return err
-	}
-	if record.Invocation.ID != "" {
-		outcome, jobID, err := admitScheduledJob(ctx, tx, record, id)
+	var jobID string
+	if outcome == "queued" {
+		outcome, jobID, err = admitScheduledJob(ctx, tx, record, id)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE af_execution_schedules SET last_outcome=?,last_job_id=? WHERE tenant_id=? AND subject_id=? AND id=?", outcome, jobID, record.TenantID, record.SubjectID, id); err != nil {
-			return err
+	}
+	wait := catchUp && (outcome == "overlap" || outcome == "queue_full")
+	if wait {
+		next = due
+		if outcome == "overlap" {
+			outcome = "waiting_overlap"
+		} else {
+			outcome = "waiting_queue"
 		}
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?,last_due_at=?,last_outcome=?,last_job_id=?,
+ retry_at=IF(?,LEAST(expires_at,UNIX_TIMESTAMP()+15),0) WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UNIX_TIMESTAMP()`,
+		next, due, outcome, jobID, wait, record.TenantID, record.SubjectID, id)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return err
 	}
 	return tx.Commit()
 }

@@ -31,7 +31,7 @@
 | `GET /execution/invocations` | 分页查看本人后台任务摘要 |
 | `GET /execution/invocations/{id}` | 当前发起用户按 ID 核对状态与读取结果。持久任务的可选 `firstClaimedAt` 为首次取得租约的 UTC 时间，重试保留原值 |
 | `DELETE /execution/invocations/{id}` | 当前发起用户取消排队或运行中的持久任务 |
-| `POST /execution/schedules` | 浏览器会话登记当前态纯计算规则，支持原会话内按请求标识重放。`scheduleModes` 声明可用计时方式，含 `cron` 时支持指定时区的五字段表达式。格式和副本升级顺序见[周期触发](../../docs/执行与调度.md#6-周期触发)，参数与响应见[公开类型](../../contracts/schedules.go) |
+| `POST /execution/schedules` | 浏览器会话登记当前态纯计算规则，支持原会话内按请求标识重放。`scheduleModes` 声明计时方式，`scheduleBacklogPolicies` 声明可选的积压处理策略。格式和副本升级顺序见[周期触发](../../docs/执行与调度.md#6-周期触发)，参数与响应见[公开类型](../../contracts/schedules.go) |
 | `GET /execution/schedules` | 当前用户查看本人规则摘要及可选的最近触发结果。已入队时返回任务 ID，等待重试时返回原计划时刻和重试时间。 |
 | `DELETE /execution/schedules/{id}` | 停止本人的规则，已进入队列的任务单独管理 |
 | `POST /execution/source-tools` | 对已保存且可编辑的Function/Action临时Go源码解析或格式化，不执行、不保存 |
