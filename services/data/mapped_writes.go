@@ -38,7 +38,7 @@ type mappedWriteState struct {
 
 func missingSourceControls(err error) bool {
 	var my *mysql.MySQLError
-	return errors.As(err, &my) && my.Number == 1146
+	return errors.As(err, &my) && my.Number == 1146 || postgresErrorCode(err) == "42P01"
 }
 
 func mappedWriteUnsupported(reason string) error {
@@ -52,6 +52,9 @@ func validateMappedWriteTable(ctx context.Context, d c.Definition, tables []*map
 		return mappedWriteUnsupported("mapped_write_scope_unsupported")
 	}
 	t := tables[0]
+	if t.source.Driver == "postgresql" {
+		return validatePostgresWriteTable(ctx, d, tables)
+	}
 	if err := requireMappedWriteCatalogVisibility(ctx, t); err != nil {
 		return err
 	}
@@ -218,7 +221,7 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 		return state, false, err
 	}
 	var key, signature string
-	query := "SELECT definition_digest,status,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"
+	query := sourceControlSQL(table.source.Driver, "SELECT definition_digest,status,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?")
 	args := []any{tenant, current.Definition.ID}
 	if lock == nil {
 		err = table.db.QueryRowContext(ctx, query, args...).Scan(&state.digest, &state.status, &key, &signature)
@@ -291,8 +294,11 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 		return err
 	}
 	table := tables[0]
-	if err := storage.Migrate(ctx, table.db, "source_write", mappedWriteMigrations); err != nil {
-		return err
+	driver := table.source.Driver
+	if driver == "mysql" {
+		if err := storage.Migrate(ctx, table.db, "source_write", mappedWriteMigrations); err != nil {
+			return err
+		}
 	}
 	// Hold the platform publication lock during explicit enablement; source
 	// mutations themselves use their source gate as the atomic admission barrier.
@@ -306,6 +312,11 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 			return err
 		}
 		defer tx.Rollback()
+		if driver == "postgresql" {
+			if err := initializePostgresWriteControls(ctx, tx); err != nil {
+				return err
+			}
+		}
 		secret := make([]byte, 32)
 		if _, err := rand.Read(secret); err != nil {
 			return err
@@ -314,14 +325,14 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 		if table.tenantColumn != "" {
 			ownerTenant, ownerSource = "", ""
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_source_write_identity(id,tenant_id,source_id,secret) VALUES(1,?,?,?) ON DUPLICATE KEY UPDATE id=id", ownerTenant, ownerSource, secret); err != nil {
+		if _, err := tx.ExecContext(ctx, sourceRegistrationSQL(driver, "INSERT INTO af_source_write_identity(id,tenant_id,source_id,secret) VALUES(1,?,?,?)", "id=id"), ownerTenant, ownerSource, secret); err != nil {
 			return err
 		}
 		if table.tenantColumn != "" {
 			if _, err := rand.Read(secret); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO af_source_write_shared_owners(tenant_id,source_id,secret) VALUES(?,?,?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenantID, table.source.ID, secret); err != nil {
+			if _, err := tx.ExecContext(ctx, sourceRegistrationSQL(driver, "INSERT INTO af_source_write_shared_owners(tenant_id,source_id,secret) VALUES(?,?,?)", "tenant_id=tenant_id"), tenantID, table.source.ID, secret); err != nil {
 				return err
 			}
 		}
@@ -329,14 +340,14 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 			return err
 		}
 		var oldDigest, oldStatus string
-		err = tx.QueryRowContext(ctx, "SELECT definition_digest,status FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE", tenantID, schemaID).Scan(&oldDigest, &oldStatus)
+		err = tx.QueryRowContext(ctx, sourceControlSQL(driver, "SELECT definition_digest,status FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), tenantID, schemaID).Scan(&oldDigest, &oldStatus)
 		if err == nil && (oldDigest != current.ETag || oldStatus != "ready") {
 			return problem(409, "mapped_write_recovery_required", "来源写入正在切换，请恢复对应模型发布")
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_source_write_gates(tenant_id,schema_id,definition_digest,table_key,catalog_signature,status,operation_id) VALUES(?,?,?,?,?,'ready','initialize') ON DUPLICATE KEY UPDATE schema_id=schema_id", tenantID, schemaID, current.ETag, mappedWriteTableKey(table), table.catalog.Signature); err != nil {
+		if _, err = tx.ExecContext(ctx, sourceRegistrationSQL(driver, "INSERT INTO af_source_write_gates(tenant_id,schema_id,definition_digest,table_key,catalog_signature,status,operation_id) VALUES(?,?,?,?,?,'ready','initialize')", "schema_id=schema_id"), tenantID, schemaID, current.ETag, mappedWriteTableKey(table), table.catalog.Signature); err != nil {
 			return err
 		}
 		if _, ready, err := readMappedWriteState(ctx, table, current, tx); err != nil {
@@ -363,7 +374,7 @@ func prepareMappedWriteProjection(ctx context.Context, tables []*mappedTable, cu
 	state, enabled, err := readMappedWriteState(ctx, tables[0], current, nil)
 	if err != nil {
 		var my *mysql.MySQLError
-		if tables[0].tenantColumn != "" && errors.As(err, &my) && (my.Number == 1142 || my.Number == 1143) {
+		if postgresErrorCode(err) == "42501" || tables[0].tenantColumn != "" && errors.As(err, &my) && (my.Number == 1142 || my.Number == 1143) {
 			// Accounts that can read business rows without reading the write
 			// controls do not receive authenticated write ETags.
 			return nil

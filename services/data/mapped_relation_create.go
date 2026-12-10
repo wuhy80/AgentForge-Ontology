@@ -38,7 +38,7 @@ func (s *mappedMutationStore) checkCreateRelations(ctx context.Context, item c.I
 		if string(raw) == "null" {
 			continue
 		}
-		if s.table.tenantColumn != "" {
+		if s.table.tenantColumn != "" || s.table.source.Driver != "mysql" {
 			return mappedWriteUnsupported("mapped_relation_mutation_unsupported")
 		}
 		var targetID string

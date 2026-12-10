@@ -64,7 +64,7 @@ func TestMappedWriteScopeRejectsBeforeOpeningUncertifiedTargets(t *testing.T) {
 	}
 	for _, tables := range [][]*mappedTable{
 		nil,
-		{{primary: true, source: c.DataSource{Driver: "postgresql", TenantIsolation: "dedicated"}}},
+		{{primary: true, source: c.DataSource{Driver: "unsupported", TenantIsolation: "dedicated"}}},
 		{{primary: true, source: c.DataSource{Driver: "mysql", TenantIsolation: "column"}}},
 		{{primary: true, source: c.DataSource{Driver: "mysql", TenantIsolation: "dedicated"}}, {source: c.DataSource{Driver: "mysql", TenantIsolation: "dedicated"}}},
 	} {

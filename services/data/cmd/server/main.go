@@ -23,7 +23,7 @@ func main() {
 }
 func run() error {
 	migrate := flag.Bool("migrate", false, "显式应用 Data 平台迁移后退出")
-	initializeMapped := flag.Bool("initialize-mapped-writes", false, "显式初始化指定 MySQL 单表模型的写入设施后退出")
+	initializeMapped := flag.Bool("initialize-mapped-writes", false, "显式初始化指定 MySQL 或 PostgreSQL 单表模型的写入设施后退出")
 	mappedTenant := flag.String("tenant", "", "显式来源写初始化的租户ID")
 	mappedSchema := flag.String("schema", "", "显式来源写初始化的Schema ID")
 	flag.Parse()

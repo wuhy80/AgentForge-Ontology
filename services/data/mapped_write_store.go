@@ -21,7 +21,14 @@ type mappedMutationStore struct {
 	recheckRelations []func(context.Context) error
 }
 
-func (s *mappedMutationStore) Tx() *sql.Tx { return s.tx }
+func (s *mappedMutationStore) Tx() *sql.Tx {
+	// The common engine evaluates predicates against bound values with MySQL
+	// semantics. Reads, writes and receipts on the source always use s.tx.
+	if s.table.source.Driver == "postgresql" {
+		return s.platformTx
+	}
+	return s.tx
+}
 
 func (s *mappedMutationStore) Stamp(item c.Instance) (c.Instance, error) {
 	return stampMappedInstance(s.state.secret, s.current, item)
@@ -39,8 +46,10 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 		return err
 	}
 	defer closeMappedTables(tables)
-	if err := validateMappedWriteTable(ctx, current.Definition, tables); err != nil {
-		return err
+	if tables[0].source.Driver != "postgresql" {
+		if err := validateMappedWriteTable(ctx, current.Definition, tables); err != nil {
+			return err
+		}
 	}
 	run := func(platformTx *sql.Tx) error {
 		if err := h.gate(ctx, platformTx, p, current); err != nil {
@@ -51,6 +60,21 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 			return err
 		}
 		defer tx.Rollback()
+		if tables[0].source.Driver == "postgresql" {
+			// The table can change between discovery and admission. Lock it
+			// against DDL before re-reading its physical catalog.
+			if _, err := tx.ExecContext(ctx, "LOCK TABLE ONLY "+tables[0].qualified()+" IN ROW EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+			catalog, err := readSourceTable(ctx, tables[0].db, tables[0].source, tables[0].namespace, tables[0].name)
+			if err != nil {
+				return err
+			}
+			tables[0].catalog = catalog
+			if err := validateMappedWriteTable(ctx, current.Definition, tables); err != nil {
+				return err
+			}
+		}
 		state, enabled, err := readMappedWriteState(ctx, tables[0], current, tx)
 		if err != nil {
 			return err
@@ -60,6 +84,9 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 		}
 		store := &mappedMutationStore{tx: tx, table: tables[0], p: p, current: current, state: state, h: h, platformTx: platformTx}
 		if err := fn(store); err != nil {
+			if postgresErrorCode(err) == "23505" {
+				return problem(409, "constraint_conflict", "写入与当前唯一约束冲突")
+			}
 			return err
 		}
 		for _, check := range store.recheckRelations {
@@ -122,7 +149,8 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 	for i := range values {
 		dest[i] = &values[i]
 	}
-	err := s.tx.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+s.table.qualified()+" WHERE "+strings.Join(conditions, " AND ")+" FOR UPDATE", args...).Scan(dest...)
+	query := "SELECT " + strings.Join(columns, ",") + " FROM " + s.table.qualified() + " WHERE " + strings.Join(conditions, " AND ") + " FOR UPDATE"
+	err := s.tx.QueryRowContext(ctx, sourceBind(s.table.source.Driver, query), args...).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, false, nil
 	}
@@ -163,7 +191,8 @@ func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error
 		}
 		columns, marks, args = append(columns, s.table.quoted(p.Mapping.Column)), append(marks, "?"), append(args, value)
 	}
-	_, err := s.tx.ExecContext(ctx, "INSERT INTO "+s.table.qualified()+" ("+strings.Join(columns, ",")+") VALUES ("+strings.Join(marks, ",")+")", args...)
+	query := "INSERT INTO " + s.table.qualified() + " (" + strings.Join(columns, ",") + ") VALUES (" + strings.Join(marks, ",") + ")"
+	_, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, query), args...)
 	return err
 }
 
@@ -187,7 +216,7 @@ func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c
 		sets, args = append(sets, s.table.quoted(p.Mapping.Column)+"=?"), append(args, value)
 	}
 	where := s.idPredicate(old.ID)
-	_, err := s.tx.ExecContext(ctx, "UPDATE "+s.table.qualified()+" SET "+strings.Join(sets, ",")+" WHERE "+where.SQL, append(args, where.Args...)...)
+	_, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, "UPDATE "+s.table.qualified()+" SET "+strings.Join(sets, ",")+" WHERE "+where.SQL), append(args, where.Args...)...)
 	return err
 }
 
@@ -196,7 +225,7 @@ func (s *mappedMutationStore) Delete(ctx context.Context, item c.Instance) error
 		return err
 	}
 	where := s.idPredicate(item.ID)
-	_, err := s.tx.ExecContext(ctx, "DELETE FROM "+s.table.qualified()+" WHERE "+where.SQL, where.Args...)
+	_, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, "DELETE FROM "+s.table.qualified()+" WHERE "+where.SQL), where.Args...)
 	return err
 }
 
@@ -211,7 +240,7 @@ func (s *mappedMutationStore) idPredicate(id string) sqlPredicate {
 }
 
 func (s *mappedMutationStore) Receipt(ctx context.Context, operation, key string) (hash, raw string, found bool, err error) {
-	err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_source_write_receipts WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key).Scan(&hash, &raw)
+	err = s.tx.QueryRowContext(ctx, sourceControlSQL(s.table.source.Driver, "SELECT request_hash,response FROM af_source_write_receipts WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=? FOR UPDATE"), s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key).Scan(&hash, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
 	}
@@ -219,7 +248,7 @@ func (s *mappedMutationStore) Receipt(ctx context.Context, operation, key string
 }
 
 func (s *mappedMutationStore) SaveReceipt(ctx context.Context, operation, key, hash, raw string) error {
-	_, err := s.tx.ExecContext(ctx, "INSERT INTO af_source_write_receipts(tenant_id,schema_id,subject_id,operation,request_key,request_hash,response) VALUES(?,?,?,?,?,?,?)", s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key, hash, raw)
+	_, err := s.tx.ExecContext(ctx, sourceControlSQL(s.table.source.Driver, "INSERT INTO af_source_write_receipts(tenant_id,schema_id,subject_id,operation,request_key,request_hash,response) VALUES(?,?,?,?,?,?,?)"), s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key, hash, raw)
 	return err
 }
 
@@ -228,6 +257,6 @@ func (s *mappedMutationStore) Emit(ctx context.Context, event string, item c.Ins
 	if err != nil {
 		return err
 	}
-	_, err = s.tx.ExecContext(ctx, "INSERT INTO af_source_write_outbox(id,tenant_id,schema_id,entity_id,event_type,payload) VALUES(?,?,?,?,?,?)", c.NewID(), s.p.TenantID, s.current.Definition.ID, item.ID, event, string(raw))
+	_, err = s.tx.ExecContext(ctx, sourceControlSQL(s.table.source.Driver, "INSERT INTO af_source_write_outbox(id,tenant_id,schema_id,entity_id,event_type,payload) VALUES(?,?,?,?,?,?)"), c.NewID(), s.p.TenantID, s.current.Definition.ID, item.ID, event, string(raw))
 	return err
 }

@@ -30,6 +30,14 @@ func verifyModelEvolutionCSVImport(t *testing.T, ctx context.Context, cfg data.C
 
 func csvImportSource(t *testing.T, dsn string) *c.DataSourceInput {
 	t.Helper()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		input := crossLinkPostgresSource(t, dsn)
+		if !strings.HasPrefix(input.Database, "security_csv_") {
+			t.Fatal("CSV fixture requires an isolated security_csv_ database")
+		}
+		input.Name, input.TenantIsolation = "CSV 导入隔离来源", "dedicated"
+		return input
+	}
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil || cfg.Net != "tcp" || !strings.HasPrefix(cfg.DBName, "security_csv_") {
 		t.Fatal("CSV fixture requires an isolated security_csv_ MySQL database")
@@ -48,7 +56,7 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 	t.Helper()
 	var source c.DataSource
 	admin.request("POST", dataURL+"/data/sources", input, nil, 201, &source)
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(map[string]string{"postgresql": "pgx", "mysql": "mysql"}[source.Driver], dsn)
 	if err != nil {
 		t.Fatal("open isolated CSV source")
 	}
@@ -65,7 +73,7 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 		}
 	})
 	title := c.NewID()
-	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import "+source.TenantIsolation, Schema: &c.Schema{
+	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import " + source.TenantIsolation, Schema: &c.Schema{
 		Mode: "schema_2_db", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: table, IDColumn: "id"},
 		Properties: []c.Property{{ID: title, Name: "Title", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "title"}}},
 		Indexes:    []c.Index{{ID: c.NewID(), Name: "标题唯一", Unique: true, FieldIDs: []string{title}}},
@@ -75,7 +83,11 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 	}
 	t.Cleanup(func() {
 		for _, name := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates", "af_source_write_shared_owners", "af_source_write_identity"} {
-			if _, err := db.Exec("DELETE FROM "+name+" WHERE tenant_id=?", tenant); err != nil {
+			stmt := "DELETE FROM " + name + " WHERE tenant_id=?"
+			if source.Driver == "postgresql" {
+				stmt = "DELETE FROM public." + name + " WHERE tenant_id=$1"
+			}
+			if _, err := db.Exec(stmt, tenant); err != nil {
 				t.Error(err)
 			}
 		}

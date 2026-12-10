@@ -307,7 +307,7 @@ func mappedColumnCompatible(property c.Property, column c.SourceColumn, driver s
 	if property.DataType == "uuid" && column.DataType == "string" {
 		return column.MaxLength == 36
 	}
-	if property.DataType == "longtext" && driver == "postgresql" && column.DataType == "text" {
+	if driver == "postgresql" && (property.DataType == "longtext" && column.DataType == "text" || property.DataType == "text" && column.DatabaseType == "text") {
 		return true
 	}
 	if property.DataType != column.DataType {

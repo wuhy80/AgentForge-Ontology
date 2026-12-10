@@ -16,7 +16,7 @@ func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Prin
 		return protected, err
 	}
 	source, _, err := h.loadSource(ctx, p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
-	if err != nil || source.TenantIsolation == "column" {
+	if err != nil || source.TenantIsolation == "column" || source.Driver != "mysql" {
 		return protected, err
 	}
 	links, err := h.mappedWriteLinks(ctx, p.TenantID, current.Definition.ID)

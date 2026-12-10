@@ -22,7 +22,7 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 	}
 	defer tx.Rollback()
 	var actual, status, operation, key string
-	err = tx.QueryRowContext(ctx, "SELECT definition_digest,status,operation_id,table_key FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE", req.Definition.TenantID, req.Definition.ID).Scan(&actual, &status, &operation, &key)
+	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,status,operation_id,table_key FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), req.Definition.TenantID, req.Definition.ID).Scan(&actual, &status, &operation, &key)
 	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -38,7 +38,7 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 	if status != "ready" || actual != req.PreviousDigest {
 		return false, problem(409, "mapped_write_recovery_required", "来源存在尚未恢复的写入或模型切换")
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE af_source_write_gates SET status='blocked',definition_digest=?,operation_id=? WHERE tenant_id=? AND schema_id=?", req.Digest, req.OperationID, req.Definition.TenantID, req.Definition.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, sourceControlSQL(t.source.Driver, "UPDATE af_source_write_gates SET status='blocked',definition_digest=?,operation_id=? WHERE tenant_id=? AND schema_id=?"), req.Digest, req.OperationID, req.Definition.TenantID, req.Definition.ID); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -61,7 +61,7 @@ func (h *handler) activateMappedWriteGate(ctx context.Context, current c.Current
 	}
 	t := tables[0]
 	var exists int
-	err = t.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?", current.Definition.TenantID, current.Definition.ID).Scan(&exists)
+	err = t.db.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT COUNT(*) FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"), current.Definition.TenantID, current.Definition.ID).Scan(&exists)
 	if missingSourceControls(err) || err == nil && exists == 0 {
 		return nil
 	}
@@ -77,14 +77,14 @@ func (h *handler) activateMappedWriteGate(ctx context.Context, current c.Current
 	}
 	defer tx.Rollback()
 	var actual, operation, status, key string
-	err = tx.QueryRowContext(ctx, "SELECT definition_digest,operation_id,status,table_key FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE", current.Definition.TenantID, current.Definition.ID).Scan(&actual, &operation, &status, &key)
+	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,operation_id,status,table_key FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), current.Definition.TenantID, current.Definition.ID).Scan(&actual, &operation, &status, &key)
 	if err != nil {
 		return err
 	}
 	if actual != req.Digest || operation != req.OperationID || (status != "blocked" && status != "ready") || key != mappedWriteTableKey(t) {
 		return problem(409, "mapped_write_recovery_required", "来源写入gate不属于当前已准备的模型操作")
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE af_source_write_gates SET status='ready',catalog_signature=? WHERE tenant_id=? AND schema_id=?", t.catalog.Signature, current.Definition.TenantID, current.Definition.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, sourceControlSQL(t.source.Driver, "UPDATE af_source_write_gates SET status='ready',catalog_signature=? WHERE tenant_id=? AND schema_id=?"), t.catalog.Signature, current.Definition.TenantID, current.Definition.ID); err != nil {
 		return err
 	}
 	return tx.Commit()

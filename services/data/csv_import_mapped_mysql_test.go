@@ -20,6 +20,12 @@ func TestMySQLMappedCSVImport(t *testing.T) {
 	}
 }
 
+func TestPostgresMappedCSVImport(t *testing.T) {
+	for _, isolation := range []string{"dedicated", "column"} {
+		t.Run(isolation, func(t *testing.T) { verifyMappedCSVImport(t, mappedWriteSourceFixture(t, "postgresql", isolation, "")) })
+	}
+}
+
 func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 	p := c.Principal{TenantID: f.source.TenantID, Subject: "csv-writer"}
 	cfg := f.cfg
@@ -31,7 +37,8 @@ func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 		return c.Session{User: c.User{ID: p.Subject, TenantID: p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
 	})
 	api := NewHandler(cfg)
-	table := quote(f.current.Definition.Schema.StorageBinding.Table)
+	driver := f.source.Driver
+	table, _ := sourceQuote(driver, f.current.Definition.Schema.StorageBinding.Table)
 	t.Cleanup(func() {
 		for _, name := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
 			_, _ = cfg.Engine.DB().Exec("DELETE FROM "+name+" WHERE tenant_id=?", p.TenantID)
@@ -199,7 +206,7 @@ func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 			if finish == "pause" {
 				wantRows = 2
 			}
-			if err := f.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE code IN (?,?)", finish, finish+"-next").Scan(&rows); err != nil || rows != wantRows {
+			if err := f.db.QueryRow(sourceBind(driver, "SELECT COUNT(*) FROM "+table+" WHERE code IN (?,?)"), finish, finish+"-next").Scan(&rows); err != nil || rows != wantRows {
 				t.Fatalf("incorrect source rows after %s: %d %v", finish, rows, err)
 			}
 		})
@@ -224,10 +231,10 @@ func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 			t.Fatalf("concurrent import: %+v", job)
 		}
 		var receipts, events int
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_receipts WHERE tenant_id=? AND operation=? AND request_key LIKE ?", p.TenantID, csvReceiptOperation, "csv-job:"+id+":%").Scan(&receipts); err != nil {
+		if err := f.db.QueryRow(sourceControlSQL(driver, "SELECT COUNT(*) FROM af_source_write_receipts WHERE tenant_id=? AND operation=? AND request_key LIKE ?"), p.TenantID, csvReceiptOperation, "csv-job:"+id+":%").Scan(&receipts); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox o JOIN "+table+" r ON r.id=o.entity_id WHERE o.tenant_id=? AND o.schema_id=? AND r.code LIKE 'parallel-%'", p.TenantID, schema).Scan(&events); err != nil {
+		if err := f.db.QueryRow(sourceControlSQL(driver, "SELECT COUNT(*) FROM af_source_write_outbox o JOIN "+table+" r ON r.id=o.entity_id WHERE o.tenant_id=? AND o.schema_id=? AND r.code LIKE 'parallel-%'"), p.TenantID, schema).Scan(&events); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE code LIKE 'parallel-%'").Scan(&rows); err != nil || receipts != 2 || events != 3 || rows != 3 {

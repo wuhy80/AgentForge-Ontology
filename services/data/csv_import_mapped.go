@@ -54,7 +54,7 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 		return false, err
 	}
 	defer db.Close()
-	if source.Driver != "mysql" || source.TenantIsolation != "dedicated" && source.TenantIsolation != "column" {
+	if source.Driver != "mysql" && source.Driver != "postgresql" || source.TenantIsolation != "dedicated" && source.TenantIsolation != "column" {
 		return false, errors.New("CSV receipt source identity changed")
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -70,19 +70,19 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 		return false, errors.New("CSV receipt source identity changed")
 	}
 	var marker int
-	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE", p.TenantID, schema).Scan(&marker); err != nil {
+	if err := tx.QueryRowContext(ctx, sourceControlSQL(source.Driver, "SELECT 1 FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), p.TenantID, schema).Scan(&marker); err != nil {
 		return false, err
 	}
-	var matches bool
-	err = tx.QueryRowContext(ctx, `SELECT BINARY request_hash=? AND BINARY response=? FROM af_source_write_receipts
- WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=?`, hash, csvCommittedReceipt, p.TenantID, schema, p.Subject, csvReceiptOperation, key).Scan(&matches)
+	var actual, response string
+	err = tx.QueryRowContext(ctx, sourceControlSQL(source.Driver, `SELECT request_hash,response FROM af_source_write_receipts
+ WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=?`), p.TenantID, schema, p.Subject, csvReceiptOperation, key).Scan(&actual, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	if err == nil && !matches {
+	if err == nil && (actual != hash || response != csvCommittedReceipt) {
 		return false, errors.New("invalid mapped CSV receipt")
 	}
-	return matches, err
+	return err == nil, err
 }
 
 func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, targetJSON, raw []byte) error {

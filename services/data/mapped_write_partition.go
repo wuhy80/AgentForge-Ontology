@@ -9,15 +9,18 @@ import (
 )
 
 func mappedWriteScope(tables []*mappedTable) bool {
-	if len(tables) != 1 || !tables[0].primary || tables[0].source.Driver != "mysql" {
+	if len(tables) != 1 || !tables[0].primary {
 		return false
 	}
 	t := tables[0]
+	if t.source.Driver != "mysql" && t.source.Driver != "postgresql" {
+		return false
+	}
 	switch t.source.TenantIsolation {
 	case "dedicated":
 		return t.tenantColumn == ""
 	case "column":
-		return t.tenantColumn != "" && t.namespace == t.source.Database
+		return t.tenantColumn != "" && (t.source.Driver == "postgresql" || t.namespace == t.source.Database)
 	}
 	return false
 }
@@ -27,7 +30,11 @@ func mappedWriteTableKey(t *mappedTable) string {
 		return digest(t.locator())
 	}
 	// One schema per tenant and physical table, including source aliases.
-	return digest([]string{"partition", t.source.TenantID, strings.ToLower(t.namespace), strings.ToLower(t.name)})
+	namespace, name := t.namespace, t.name
+	if t.source.Driver == "mysql" {
+		namespace, name = strings.ToLower(namespace), strings.ToLower(name)
+	}
+	return digest([]string{"partition", t.source.TenantID, namespace, name})
 }
 
 func validateSharedWritePartition(ctx context.Context, t *mappedTable, collations map[string]string) error {
@@ -56,6 +63,11 @@ func hasMappedWriteControls(ctx context.Context, tables []*mappedTable) (bool, e
 		return false, nil
 	}
 	t := tables[0]
+	if t.source.Driver == "postgresql" {
+		var exists bool
+		err := t.db.QueryRowContext(ctx, "SELECT COALESCE(has_table_privilege(to_regclass('public.af_source_write_gates'),'SELECT'),false)").Scan(&exists)
+		return exists, err
+	}
 	if t.tenantColumn == "" {
 		return true, nil
 	}
@@ -82,7 +94,7 @@ func mappedIdentitySecret(ctx context.Context, reader mappedIdentityReader, sour
 	}
 	var ownerTenant, ownerSource string
 	var secret []byte
-	if err := reader.QueryRowContext(ctx, query, args...).Scan(&ownerTenant, &ownerSource, &secret); err != nil {
+	if err := reader.QueryRowContext(ctx, sourceControlSQL(source.Driver, query), args...).Scan(&ownerTenant, &ownerSource, &secret); err != nil {
 		return nil, err
 	}
 	if tenant != ownerTenant || source.ID != ownerSource || len(secret) != 32 {

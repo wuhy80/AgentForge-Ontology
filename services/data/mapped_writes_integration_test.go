@@ -42,19 +42,66 @@ func newMappedWriteFixture(t *testing.T) *mappedWriteFixture {
 	return mappedWriteFixtureFor(t, "dedicated", "")
 }
 
+func TestPostgresMappedWritesAndPublication(t *testing.T) {
+	f := mappedWriteSourceFixture(t, "postgresql", "column", "")
+	schema := f.current.Definition.ID
+	if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, schema); err != nil {
+		t.Fatal(err)
+	}
+	f.testPublicationDrainsSourceTransactions()
+	request := c.WriteRequest{Values: f.values("alpha", "9007199254740993.1234"), IdempotencyKey: "pg-create"}
+	response := f.request("POST", f.base(), request, "")
+	f.requireStatus(response, 201)
+	var row c.Instance
+	if err := json.Unmarshal(response.Body.Bytes(), &row); err != nil {
+		t.Fatal(err)
+	}
+	replay := f.request("POST", f.base(), request, "")
+	f.requireStatus(replay, 200)
+	var again c.Instance
+	if err := json.Unmarshal(replay.Body.Bytes(), &again); err != nil || again.ID != row.ID || again.ETag != row.ETag {
+		t.Fatal("invalid create replay")
+	}
+	match := c.WriteMatch{IndexID: f.current.Definition.Schema.Indexes[0].ID, Values: map[string]json.RawMessage{f.code: json.RawMessage(`"alpha"`)}}
+	update := c.UpsertRequest{Match: match, Values: map[string]json.RawMessage{f.code: json.RawMessage(`"alpha"`), f.amount: json.RawMessage(`"9007199254740994.1000"`)}, IdempotencyKey: "pg-upsert"}
+	f.requireStatus(f.request("POST", f.base()+"/upsert", update, row.ETag), 200)
+	read := f.request("GET", f.base()+"/"+row.ID, nil, "")
+	f.requireStatus(read, 200)
+	if err := json.Unmarshal(read.Body.Bytes(), &again); err != nil || string(again.Values[f.amount]) != `"9007199254740994.1000"` || again.ETag == row.ETag {
+		t.Fatal("incorrect PostgreSQL row state or decimal precision")
+	}
+	f.requireStatus(f.request("DELETE", f.base()+"/"+row.ID, nil, row.ETag), 412)
+	f.requireStatus(f.request("DELETE", f.base()+"/"+row.ID, nil, again.ETag), 204)
+	table, _ := sourceQuote("postgresql", f.current.Definition.Schema.StorageBinding.Table)
+	if _, err := f.db.Exec("ALTER TABLE " + table + " ENABLE ROW LEVEL SECURITY"); err != nil {
+		t.Fatal(err)
+	}
+	f.requireStatus(f.request("POST", f.base(), c.WriteRequest{Values: f.values("drift", "2"), IdempotencyKey: "row-security"}, ""), 422)
+}
+
 // An existing table is reverse-mapped by a separately registered tenant.
 func mappedWriteFixtureFor(t *testing.T, isolation, existingTable string) *mappedWriteFixture {
+	return mappedWriteSourceFixture(t, "mysql", isolation, existingTable)
+}
+
+func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable string) *mappedWriteFixture {
 	t.Helper()
 	platformDSN, sourceDSN := os.Getenv("MYSQL_TEST_DSN"), os.Getenv("MAPPED_WRITE_TEST_DSN")
 	if isolation == "column" {
 		sourceDSN = os.Getenv("MAPPED_SHARED_WRITE_TEST_DSN")
 	}
+	if driver == "postgresql" {
+		sourceDSN = os.Getenv("MAPPED_POSTGRES_WRITE_TEST_DSN")
+		if isolation == "column" {
+			sourceDSN = os.Getenv("MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN")
+		}
+	}
 	if platformDSN == "" || sourceDSN == "" {
 		t.Skip("isolated platform and mapped write source DSNs are required")
 	}
 	platformConfig, e1 := mysql.ParseDSN(platformDSN)
-	sourceConfig, e2 := mysql.ParseDSN(sourceDSN)
-	if e1 != nil || e2 != nil || sourceConfig.DBName == platformConfig.DBName || !strings.HasPrefix(sourceConfig.DBName, "security_") {
+	input := mappedTestSourceInput(t, driver, sourceDSN, "隔离写入源")
+	if e1 != nil || input.Database == platformConfig.DBName || !strings.HasPrefix(input.Database, "security_") {
 		t.Fatal("source write verification requires a separate explicitly isolated security_ source database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -66,13 +113,11 @@ func mappedWriteFixtureFor(t *testing.T, isolation, existingTable string) *mappe
 	if err := storage.Migrate(ctx, engine.DB(), "data", Migrations); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("mysql", sourceDSN)
+	db, err := sql.Open(map[string]string{"mysql": "mysql", "postgresql": "pgx"}[driver], sourceDSN)
 	if err != nil {
 		t.Fatal("cannot open isolated source write target")
 	}
-	input := mappedTestSourceInput(t, "mysql", sourceDSN, "隔离写入源")
-	source := c.DataSource{ID: c.NewID(), TenantID: "mapped-write-" + c.NewID(), Name: input.Name, Driver: "mysql", Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLSMode: "disable", TenantIsolation: "dedicated", Enabled: true, PasswordSet: true, ETag: digest(c.NewID())}
-	source.TenantIsolation = isolation
+	source := c.DataSource{ID: c.NewID(), TenantID: "mapped-write-" + c.NewID(), Name: input.Name, Driver: driver, Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLSMode: "disable", TenantIsolation: isolation, Enabled: true, PasswordSet: true, ETag: digest(c.NewID())}
 	f := &mappedWriteFixture{t: t, ctx: ctx, source: source, db: db}
 	f.cfg = Config{Engine: engine, DataSourceKey: strings.Repeat("source-write-test-", 3), ServiceToken: strings.Repeat("source-service-test-", 3), CursorSecret: strings.Repeat("source-cursor-test-", 3), SourceNetworkPolicy: testSourceNetworkPolicy(t)}
 	f.cfg.SourceNetworkPolicy, err = ParseSourceNetworkPolicy(fmt.Sprintf(`[{"cidr":"127.0.0.1/32","ports":[%d],"allowInsecureTLS":true}]`, source.Port))
@@ -131,14 +176,15 @@ func mappedWriteFixtureFor(t *testing.T, isolation, existingTable string) *mappe
 	}
 	t.Cleanup(func() {
 		for _, table := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates"} {
-			_, _ = db.ExecContext(context.Background(), "DELETE FROM "+quote(table)+" WHERE tenant_id=?", source.TenantID)
+			_, _ = db.ExecContext(context.Background(), sourceControlSQL(driver, "DELETE FROM "+table+" WHERE tenant_id=?"), source.TenantID)
 		}
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM af_source_write_identity WHERE tenant_id=? AND source_id=?", source.TenantID, source.ID)
+		_, _ = db.ExecContext(context.Background(), sourceControlSQL(driver, "DELETE FROM af_source_write_identity WHERE tenant_id=? AND source_id=?"), source.TenantID, source.ID)
 		if isolation == "column" {
-			_, _ = db.ExecContext(context.Background(), "DELETE FROM af_source_write_shared_owners WHERE tenant_id=? AND source_id=?", source.TenantID, source.ID)
+			_, _ = db.ExecContext(context.Background(), sourceControlSQL(driver, "DELETE FROM af_source_write_shared_owners WHERE tenant_id=? AND source_id=?"), source.TenantID, source.ID)
 		}
 		if existingTable == "" {
-			_, _ = db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+quote(d.Schema.StorageBinding.Table))
+			name, _ := sourceQuote(driver, d.Schema.StorageBinding.Table)
+			_, _ = db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+name)
 		}
 		for _, table := range []string{"af_data_mapped_steps", "af_data_mapped_targets", "af_data_gates", "af_data_sources"} {
 			_, _ = engine.DB().ExecContext(context.Background(), "DELETE FROM "+quote(table)+" WHERE tenant_id=?", source.TenantID)
