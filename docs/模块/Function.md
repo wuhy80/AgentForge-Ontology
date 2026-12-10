@@ -73,6 +73,8 @@ Execution 在启动前通过 Data 预取授权字段。容器仅收到字段值�
 
 ### 托管关系写入
 
+同一计划可以把前项创建的对象同时用于 UUID 字段和关系端点。关系端点无效时，前面创建的对象一起回滚。Data 已提交但响应丢失后，Execution 可用持久化的原计划核对回执。核对期间撤销关系创建权限会阻止交付，恢复权限后可用原调用 ID 取得结果。[执行与调度](../执行与调度.md)
+
 Python 和 JavaScript 使用 `ctx.data.create_link(linkId, source, target, clientKey)` 与 `ctx.data.delete_link(linkId, id, ifMatch, clientKey)`。Go 使用 `ctx.Data.CreateLink(linkId, source, target, clientKey)` 与 `ctx.Data.DeleteLink(linkId, id, ifMatch, clientKey)`，端点类型为 `OntologyLinkEndpoint{ID, ClientKey}`。Python 和 JavaScript 端点为 `{id}` 或 `{clientKey}`，后者指向已暂存的 create 或 upsert 结果。删除使用已知关系实例 ID 和带双引号的强 ETag。
 
 对象操作与关系增删共用 100 项预算和唯一 clientKey；删除旧边、写对象、创建新边复用同一 Data 事务。根定义与实际实现须分别声明每项关系写入，运行者仍须拥有当前关系操作及两端记录权限。已声明关系参与停用与删除依赖检查。当前记录读取后的单项更新仍限原记录。运行器不返回边 ID 或业务记录，状态恢复使用原计划。Go 部署须同步更新可信运行器镜像。普通边约束见 [Link](Link.md#当前关系数据库实现2026-11-07)。

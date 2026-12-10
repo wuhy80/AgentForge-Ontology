@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -280,6 +281,48 @@ func TestRemoteDataTransactionsNeverFollowsRedirectWithSession(t *testing.T) {
 	client := &RemoteDataTransactions{URL: server.URL, ServiceToken: strings.Repeat("k", 48)}
 	if _, err := client.Execute(context.Background(), c.ExecutionTransactionRequest{}); err == nil {
 		t.Fatal("redirect accepted as receipt")
+	}
+}
+
+func TestIncompleteTransactionReceiptKeepsOriginalInvocationPending(t *testing.T) {
+	replies := []string{
+		`{"atomic":true,"status":"failed"}`,
+		`{"atomic":true,"status":"failed","committed":null}`,
+		`{"atomic":true,"status":"failed","committed":true}`,
+		`{"atomic":true,"status":"committed","committed":true,"error":{"code":"conflict"}}`,
+		`{"atomic":true,"status":"committed","committed":true,"results":[]}`,
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var plan c.ExecutionTransactionRequest
+		i := int(requests.Add(1)) - 1
+		if json.NewDecoder(req.Body).Decode(&plan) != nil || i >= len(replies) {
+			t.Error("unexpected transaction request")
+			w.WriteHeader(400)
+			return
+		}
+		if plan.Lookup != (i > 0) {
+			t.Error("recovery read resubmitted the write")
+		}
+		_, _ = w.Write([]byte(replies[i]))
+	}))
+	defer server.Close()
+	f, store, runner := dataFixture()
+	setDataHandler(f, store, runner, &RemoteDataTransactions{URL: server.URL, ServiceToken: strings.Repeat("k", 48)})
+	key := "incomplete-receipt"
+	first := invocation(t, request(f.h, "POST", "/execution/invocations", key, validBody), 202)
+	path := "/execution/invocations/" + first.ID
+	for range replies[1 : len(replies)-1] {
+		got := invocation(t, request(f.h, "GET", path, "", ""), 202)
+		if got.Status != "committing" || got.ID != first.ID || len(got.Output) != 0 {
+			t.Fatal("an incomplete receipt delivered a terminal result")
+		}
+	}
+	got := invocation(t, request(f.h, "GET", path, "", ""), 200)
+	replay := invocation(t, request(f.h, "POST", "/execution/invocations", key, validBody), 200)
+	if got.ID != first.ID || replay.ID != first.ID || got.Status != "succeeded" || got.Transaction == nil ||
+		!got.Transaction.Committed || runner.calls.Load() != 1 {
+		t.Fatal("a corrected receipt did not recover the original invocation once")
 	}
 }
 

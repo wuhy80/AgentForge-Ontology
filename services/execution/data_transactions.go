@@ -78,10 +78,30 @@ func (d *RemoteDataTransactions) Execute(ctx context.Context, input c.ExecutionT
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&out) != nil || decoder.Decode(new(any)) != io.EOF || !out.Atomic || out.Committed != (out.Status == "committed") || (out.Status != "committed" && out.Status != "failed" && out.Status != "not_found") || (!input.Lookup && out.Status == "not_found") {
+	var receipt struct {
+		c.WriteTransactionResult
+		Committed *bool `json:"committed"`
+	}
+	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF || !receipt.Atomic || receipt.Committed == nil {
 		return c.WriteTransactionResult{}, problem(503, "transaction_pending", "事务回执暂不可确认")
 	}
-	return out, nil
+	out = receipt.WriteTransactionResult
+	out.Committed = *receipt.Committed
+	switch out.Status {
+	case "committed":
+		if out.Committed && out.Error == nil {
+			return out, nil
+		}
+	case "failed":
+		if !out.Committed {
+			return out, nil
+		}
+	case "not_found":
+		if input.Lookup && !out.Committed && out.Error == nil {
+			return out, nil
+		}
+	}
+	return c.WriteTransactionResult{}, problem(503, "transaction_pending", "事务回执暂不可确认")
 }
 
 func supportedSideEffects(callable *c.Callable) bool {

@@ -110,12 +110,31 @@ func (l *lostTransactionResponse) Execute(ctx context.Context, request c.Executi
 	return result, err
 }
 
-func verifyTransactionRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execution.Config, roots *x509.CertPool, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
+func verifyTransactionRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execution.Config, roots *x509.CertPool, dataURL string,
+	publish func(c.Definition) c.CurrentDefinition, savePolicy func([]c.PermissionRule), rules []c.PermissionRule, role string) {
 	t.Helper()
 	schema := publish(c.Definition{Kind: c.KindSchema, Name: "事务恢复对象", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "代码", DataType: "string", Required: true}, {Name: "主记录", DataType: "uuid", Nullable: true}}}}).Definition
 	field := schema.Schema.Properties[0].ID
 	parentField := schema.Schema.Properties[1].ID
-	fn := publish(c.Definition{Kind: c.KindFunction, Name: "丢失响应事务恢复", Function: &c.Callable{SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: schema.ID, Operations: []string{"create"}}}, Output: []c.Property{{Name: "完成", DataType: "boolean", Required: true}}, Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 10, Source: fmt.Sprintf("def main(inputs,ctx):\n    ctx.data.create(%q,{%q:'master'},'master')\n    ctx.data.create(%q,{%q:'child'},'child',value_refs={%q:{'clientKey':'master'}})\n    return {'完成':True}\n", schema.ID, field, schema.ID, field, parentField)}}}).Definition
+	link := publish(c.Definition{Kind: c.KindLink, Name: "事务恢复关系", Link: &c.Link{
+		SourceSchemaID: schema.ID, TargetSchemaID: schema.ID, ForwardName: "明细", ReverseName: "所属",
+		Cardinality: "1:N", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+	}}).Definition
+	source := fmt.Sprintf(`def main(inputs, ctx):
+    ctx.data.create(%q, {%q: 'master'}, 'master')
+    ctx.data.create(%q, {%q: 'child'}, 'child', value_refs={%q: {'clientKey': 'master'}})
+    target = {'id': %q} if inputs['端点缺失'] else {'clientKey': 'child'}
+    ctx.data.create_link(%q, {'clientKey': 'master'}, target, 'edge')
+    return {'完成': True}
+`, schema.ID, field, schema.ID, field, parentField, c.NewID(), link.ID)
+	fn := publish(c.Definition{Kind: c.KindFunction, Name: "丢失响应事务恢复", Function: &c.Callable{
+		SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{
+			{SchemaID: schema.ID, Operations: []string{"create"}}, {LinkID: link.ID, Operations: []string{"create"}},
+		},
+		Input:   []c.Property{{Name: "端点缺失", DataType: "boolean", Required: true}},
+		Output:  []c.Property{{Name: "完成", DataType: "boolean", Required: true}},
+		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 10, Source: source},
+	}}).Definition
 	loss := &lostTransactionResponse{inner: cfg.DataTransactions}
 	cfg.DataTransactions = loss
 	start := func() *httptest.Server {
@@ -124,7 +143,20 @@ func verifyTransactionRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execu
 		return server
 	}
 	first := start()
-	intent := c.InvocationRequest{DefinitionID: fn.ID, Input: map[string]json.RawMessage{}}
+	t.Cleanup(first.Close)
+	intent := c.InvocationRequest{DefinitionID: fn.ID, Input: map[string]json.RawMessage{fn.Function.Input[0].ID: raw(true)}}
+	var rolledBack c.Invocation
+	admin.request("POST", first.URL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": c.NewID()}, 201, &rolledBack)
+	if rolledBack.Status != "failed" || rolledBack.Transaction == nil || rolledBack.Transaction.Committed || rolledBack.Transaction.OperationCount != 3 {
+		t.Fatal("missing relation endpoint did not roll back the mixed transaction")
+	}
+	query := c.QuerySpec{From: c.Source{SchemaID: schema.ID}, Select: []string{field, parentField}, Page: c.Page{Limit: 10}}
+	var page c.QueryResult
+	admin.request("POST", dataURL+"/data/query", query, nil, 200, &page)
+	if len(page.Data) != 0 {
+		t.Fatal("failed relation left objects behind")
+	}
+	intent.Input[fn.Function.Input[0].ID] = raw(false)
 	key := c.NewID()
 	var pending c.Invocation
 	admin.request("POST", first.URL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": key}, 202, &pending)
@@ -135,27 +167,50 @@ func verifyTransactionRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execu
 	// New handler, same SQL store, no in-memory invocation state survives.
 	second := start()
 	defer second.Close()
+	savePolicy(append(append([]c.PermissionRule{}, rules...), c.PermissionRule{ID: c.NewID(), RoleID: role, Effect: "deny", Operation: "link.create", ResourceID: link.ID}))
+	path := second.URL + "/execution/invocations/" + pending.ID
+	var unconfirmed c.Invocation
+	admin.request("GET", path, nil, nil, 202, &unconfirmed)
+	if unconfirmed.Status != "committing" || unconfirmed.ID != pending.ID || len(unconfirmed.Output) != 0 {
+		t.Fatal("lost relation authority delivered the committed result")
+	}
+	var denied c.Invocation
+	admin.request("POST", second.URL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": c.NewID()}, 201, &denied)
+	if denied.Status != "failed" || denied.Transaction == nil || denied.Transaction.Committed || len(denied.Output) != 0 {
+		t.Fatal("object permissions allowed a denied relationship write")
+	}
+	savePolicy(rules)
 	var result c.Invocation
-	admin.request("GET", second.URL+"/execution/invocations/"+pending.ID, nil, nil, 200, &result)
-	if result.Status != "succeeded" || result.Transaction == nil || !result.Transaction.Committed || result.ID != pending.ID {
+	admin.request("GET", path, nil, nil, 200, &result)
+	if result.Status != "succeeded" || result.Transaction == nil || !result.Transaction.Committed || result.Transaction.OperationCount != 3 ||
+		result.ID != pending.ID || string(result.Output[fn.Function.Output[0].ID]) != "true" {
 		t.Fatal("durable transaction did not recover after restart")
 	}
-	admin.request("POST", second.URL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": key}, 200, &result)
-	var page c.QueryResult
-	admin.request("POST", dataURL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: schema.ID}, Select: []string{field, parentField}, Page: c.Page{Limit: 10}}, nil, 200, &page)
+	var replay c.Invocation
+	admin.request("POST", second.URL+"/execution/invocations", intent, map[string]string{"Idempotency-Key": key}, 200, &replay)
+	if replay.ID != result.ID || replay.Status != result.Status || string(replay.Output[fn.Function.Output[0].ID]) != "true" {
+		t.Fatal("same-key replay did not deliver the original confirmed result")
+	}
+	admin.request("POST", dataURL+"/data/query", query, nil, 200, &page)
 	if len(page.Data) != 2 {
 		t.Fatal("recovery duplicated a committed write")
 	}
-	var masterID, referencedID string
+	var masterID, childID, referencedID string
 	for _, row := range page.Data {
 		if string(row.Values[field]) == `"master"` {
 			masterID = row.ID
 		} else if string(row.Values[field]) == `"child"` {
+			childID = row.ID
 			_ = json.Unmarshal(row.Values[parentField], &referencedID)
 		}
 	}
 	if masterID == "" || referencedID != masterID {
 		t.Fatal("recovery changed the SDK result ID reference")
+	}
+	var edges struct{ Data []c.LinkInstance }
+	admin.request("GET", dataURL+"/data/links/"+link.ID+"/instances?direction=out&limit=2&instanceId="+masterID, nil, nil, 200, &edges)
+	if len(edges.Data) != 1 || edges.Data[0].TargetID != childID {
+		t.Fatal("mixed transaction recovery changed the committed relationship")
 	}
 }
 
