@@ -6,6 +6,7 @@ toolchain go1.26.10
 
 require (
 	github.com/go-sql-driver/mysql v1.7.1
+	github.com/robfig/cron/v3 v3.0.1
 	github.com/wuhy80/AgentForge-Ontology/contracts v0.0.0
 	github.com/wuhy80/AgentForge-Ontology/libs/platform v0.0.0
 	github.com/wuhy80/AgentForge-Ontology/libs/storage v0.0.0

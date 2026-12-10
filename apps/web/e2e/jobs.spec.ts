@@ -8,7 +8,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
   const record = fixture.current.find(({ definition }) => definition.id === 'normalize')!
   record.definition.function!.input = [{ id: 'title-input', name: '标题', dataType: 'string' }]
   await page.route('**/api/execution/capabilities', (route) => route.fulfill({ json: {
-    invocation: true, async: true, synchronous: true, runtimes: ['javascript'], scheduleModes: ['interval', 'daily', 'weekly'],
+    invocation: true, async: true, synchronous: true, runtimes: ['javascript'], scheduleModes: ['interval', 'daily', 'weekly', 'cron'],
   } }))
   const rules: ScheduleSummary[] = []
   const created = new Map<string, { body: ScheduleRequest; id: string }>()
@@ -26,7 +26,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
       return route.fulfill({ json: rules.find((rule) => rule.id === previous.id) })
     }
     const id = crypto.randomUUID()
-    const timing = body.calendar ? { calendar: body.calendar } : { everySeconds: body.everySeconds! }
+    const timing = body.cron ? { cron: body.cron } : body.calendar ? { calendar: body.calendar } : { everySeconds: body.everySeconds! }
     const rule = { ...timing, definitionId: body.definitionId, id, nextAt: 1900000000, expiresAt: 1900003600 }
     rules.push(rule)
     created.set(key, { body, id })
@@ -79,6 +79,19 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await dialog.getByRole('button', { name: '保存周期规则' }).click()
     await expect(dialog).toBeHidden()
     expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, ...(daily ? { calendar: { at: '09:00', timeZone: 'UTC' } } : { everySeconds: 300 }) })
+    await create.click()
+    await frequency.selectOption('cron')
+    await frequency.press('Tab')
+    const expression = dialog.getByRole('textbox', { name: 'CRON 表达式' })
+    await expect(expression).toBeFocused()
+    await expect(expression).toHaveAccessibleDescription(/星期/)
+    await expect(dialog.getByLabel('当地时间')).toHaveCount(0)
+    await expression.fill('0,30 9-17 * * 1-5')
+    await dialog.getByLabel('时区').fill('Asia/Shanghai')
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await dialog.getByRole('button', { name: '保存周期规则' }).click()
+    await expect(dialog).toBeHidden()
+    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, cron: { expression: '0,30 9-17 * * 1-5', timeZone: 'Asia/Shanghai' } })
     rules.push({ id: 'invalid-rule', invalid: true, nextAt: 1900000000, expiresAt: 1900003600 })
     await page.goto('/#jobs')
     const section = page.getByRole('region', { name: '周期规则' })
@@ -105,6 +118,12 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await second.getByRole('button', { name: '停止规则' }).click()
     await stop.getByRole('button', { name: '确认停止规则' }).click()
     await expect(second).toHaveCount(0)
+    const cron = section.getByRole('listitem').filter({ hasText: 'CRON 0,30 9-17 * * 1-5（Asia/Shanghai）' })
+    await expect(cron).toContainText('下次触发')
+    await cron.getByRole('button', { name: '停止规则' }).click()
+    await expect(stop).toContainText('CRON 0,30')
+    await stop.getByRole('button', { name: '确认停止规则' }).click()
+    await expect(cron).toHaveCount(0)
     await page.reload()
     await expect(section).toContainText('暂无周期规则')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)

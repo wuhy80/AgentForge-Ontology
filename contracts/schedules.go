@@ -13,6 +13,13 @@ type CalendarSchedule struct {
 type ScheduleTiming struct {
 	EverySeconds *int64            `json:"everySeconds,omitempty"`
 	Calendar     *CalendarSchedule `json:"calendar,omitempty"`
+	Cron         *CronSchedule     `json:"cron,omitempty"`
+}
+
+// CronSchedule uses minute, hour, day of month, month and weekday in local time.
+type CronSchedule struct {
+	Expression string `json:"expression"`
+	TimeZone   string `json:"timeZone"`
 }
 
 type ScheduleRequest struct {

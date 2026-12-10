@@ -4,11 +4,12 @@ import type { ApiClient } from '../../lib/api'
 import type { ScheduleMode, ScheduleRequest, ScheduleSummary, Values } from '../../lib/types'
 import { errorMessage } from '../query/query'
 
-const labels: Record<ScheduleMode, string> = { interval: '固定间隔', daily: '每天', weekly: '每周' }
+const labels: Record<ScheduleMode, string> = { interval: '固定间隔', daily: '每天', weekly: '每周', cron: 'CRON 表达式' }
 const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
 
 export function scheduleTimingText(rule: ScheduleSummary) {
   if (rule.invalid) return '规则配置损坏'
+  if (rule.cron) return `CRON ${rule.cron.expression}（${rule.cron.timeZone}）`
   if (!rule.calendar) return `每 ${rule.everySeconds} 秒`
   const { at, timeZone, weekday } = rule.calendar
   return `${weekday ? '每周' + weekdays[weekday - 1].slice(2) : '每天'} ${at}（${timeZone}）`
@@ -23,6 +24,7 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, onClose,
   const [at, setAt] = useState('09:00')
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
   const [weekday, setWeekday] = useState(1)
+  const [expression, setExpression] = useState('0 9 * * 1-5')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const intent = useRef<{ signature: string; key: string } | undefined>(undefined)
@@ -31,6 +33,7 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, onClose,
   async function create() {
     if (active.current) return
     const timing = mode === 'interval' ? { everySeconds: Number(interval) }
+      : mode === 'cron' ? { cron: { expression: expression.trim(), timeZone: timeZone.trim() } }
       : { calendar: { at, timeZone: timeZone.trim(), ...(mode === 'weekly' ? { weekday } : {}) } }
     const body: ScheduleRequest = { definitionId, input, ...timing }
     const signature = JSON.stringify(body)
@@ -59,7 +62,11 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, onClose,
           {mode === 'weekly' && <label className="field">触发星期<select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
             {weekdays.map((label, index) => <option key={label} value={index + 1}>{label}</option>)}
           </select></label>}
-          <label className="field">当地时间<input type="time" required value={at} onChange={(e) => setAt(e.target.value)} /></label>
+          {mode === 'cron' ? <>
+            <label className="field">CRON 表达式<input type="text" required maxLength={256} value={expression} autoComplete="off" spellCheck={false}
+              aria-describedby="schedule-cron-format" onChange={(e) => setExpression(e.target.value)} /></label>
+            <p id="schedule-cron-format" className="muted">依次填写分、时、日、月、星期（0 为周日）。例如 <code>0 9 * * 1-5</code> 表示周一至周五 09:00。</p>
+          </> : <label className="field">当地时间<input type="time" required value={at} onChange={(e) => setAt(e.target.value)} /></label>}
           <label className="field">时区<input required maxLength={128} value={timeZone} placeholder="Asia/Shanghai" onChange={(e) => setTimeZone(e.target.value)} /></label>
         </>}
       </fieldset>

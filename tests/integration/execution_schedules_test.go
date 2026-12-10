@@ -3,6 +3,7 @@ package integration_test
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -23,7 +24,7 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 	})
 	var caps struct{ ScheduleModes []string }
 	owner.request("GET", execURL+"/execution/capabilities", nil, nil, 200, &caps)
-	if !slices.Equal(caps.ScheduleModes, []string{"interval", "daily", "weekly"}) {
+	if !slices.Equal(caps.ScheduleModes, []string{"interval", "daily", "weekly", "cron"}) {
 		t.Fatal("calendar capability missing")
 	}
 	target := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Minute)
@@ -49,6 +50,19 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 	seconds := int64(120)
 	req.ScheduleTiming = c.ScheduleTiming{EverySeconds: &seconds}
 	owner.request("POST", path, req, nil, 201, &interval)
+	expression := fmt.Sprintf("%d %d %d %d *", target.Minute(), target.Hour(), target.Day(), target.Month())
+	req.Cron = &c.CronSchedule{Expression: expression, TimeZone: "UTC"}
+	owner.request("POST", path, req, nil, 422, nil) // Conflicts with the interval.
+	req.EverySeconds = nil
+	cronKey := map[string]string{"Idempotency-Key": c.NewID()}
+	var cronRule, cronReplay c.ScheduleSummary
+	owner.request("POST", path, req, cronKey, 201, &cronRule)
+	owner.request("POST", path, req, cronKey, 200, &cronReplay)
+	if cronRule.NextAt != target.Unix() || !reflect.DeepEqual(cronRule, cronReplay) || !reflect.DeepEqual(cronRule.Cron, req.Cron) {
+		t.Fatal("CRON schedule lost its expression, occurrence or request identity")
+	}
+	req.Cron.Expression = "0 23 31 2 *"
+	owner.request("POST", path, req, nil, 422, nil)
 	other.request("DELETE", path+"/"+rule.ID, nil, nil, 204, nil)
 	var list struct{ Data []c.ScheduleSummary }
 	other.request("GET", path, nil, nil, 200, &list)
@@ -58,17 +72,17 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 	var safeList json.RawMessage
 	observer.request("GET", path, nil, nil, 200, &safeList)
 	var rawList struct{ Data []map[string]json.RawMessage }
-	if json.Unmarshal(safeList, &list) != nil || json.Unmarshal(safeList, &rawList) != nil || len(list.Data) != 3 {
+	if json.Unmarshal(safeList, &list) != nil || json.Unmarshal(safeList, &rawList) != nil || len(list.Data) != 4 {
 		t.Fatal("invalid schedule list")
 	}
-	want := map[string]c.ScheduleSummary{rule.ID: rule, denied.ID: denied, interval.ID: interval}
+	want := map[string]c.ScheduleSummary{rule.ID: rule, denied.ID: denied, interval.ID: interval, cronRule.ID: cronRule}
 	for i, item := range list.Data {
 		if !reflect.DeepEqual(item, want[item.ID]) {
 			t.Fatal("unexpected schedule summary")
 		}
 		delete(want, item.ID)
 		for field := range rawList.Data[i] {
-			if !slices.Contains([]string{"id", "definitionId", "nextAt", "expiresAt", "everySeconds", "calendar"}, field) {
+			if !slices.Contains([]string{"id", "definitionId", "nextAt", "expiresAt", "everySeconds", "calendar", "cron"}, field) {
 				t.Fatalf("unexpected schedule list field %q", field)
 			}
 		}
@@ -83,24 +97,26 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 			t.Fatal(err)
 		}
 	}
-	due(rule.ID)
-	var jobID string
-	for deadline := time.Now().Add(15 * time.Second); jobID == "" && time.Now().Before(deadline); {
-		err := db.QueryRow("SELECT id FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+rule.ID+":%").Scan(&jobID)
-		if err == sql.ErrNoRows {
-			time.Sleep(100 * time.Millisecond)
-			continue
+	for _, id := range []string{rule.ID, cronRule.ID} {
+		due(id)
+		var jobID string
+		for deadline := time.Now().Add(15 * time.Second); jobID == "" && time.Now().Before(deadline); {
+			err := db.QueryRow("SELECT id FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+id+":%").Scan(&jobID)
+			if err == sql.ErrNoRows {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err != nil {
-			t.Fatal(err)
+		if jobID == "" {
+			t.Fatal("calendar rule did not enqueue a task")
 		}
-	}
-	if jobID == "" {
-		t.Fatal("calendar rule did not enqueue a task")
-	}
-	done := waitForJobHTTP(t, &observer, execURL+"/execution/invocations/"+jobID)
-	if done.Attempt != 1 || done.Status != "succeeded" || string(done.Output[fn.Function.Output[0].ID]) != `"4"` {
-		t.Fatal("unexpected scheduled task output")
+		done := waitForJobHTTP(t, &observer, execURL+"/execution/invocations/"+jobID)
+		if done.Attempt != 1 || done.Status != "succeeded" || string(done.Output[fn.Function.Output[0].ID]) != `"4"` {
+			t.Fatal("unexpected scheduled task output")
+		}
 	}
 	owner.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
 	due(denied.ID)
@@ -118,13 +134,15 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 		time.Sleep(100 * time.Millisecond)
 	}
 	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+rule.ID+":%").Scan(&count); err != nil || count != 1 {
-		t.Fatal("calendar slot was not admitted exactly once")
+	for _, id := range []string{rule.ID, cronRule.ID} {
+		if err := db.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+id+":%").Scan(&count); err != nil || count != 1 {
+			t.Fatal("calendar slot was not admitted exactly once")
+		}
 	}
 	if err := db.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+denied.ID+":%").Scan(&count); err != nil || count != 0 {
 		t.Fatal("revoked calendar rule created a job")
 	}
-	for _, id := range []string{rule.ID, denied.ID, interval.ID} {
+	for _, id := range []string{rule.ID, denied.ID, interval.ID, cronRule.ID} {
 		observer.request("DELETE", path+"/"+id, nil, nil, 204, nil)
 	}
 	observer.request("GET", path, nil, nil, 200, &list)

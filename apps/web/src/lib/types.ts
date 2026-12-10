@@ -328,12 +328,15 @@ export interface Invocation {
 }
 export type InvocationSummary = Pick<Invocation, 'id' | 'definitionName' | 'kind' | 'status' | 'createdAt' | 'finishedAt'> & { attempt: number }
 export interface InvocationPage { data: InvocationSummary[]; nextCursor?: string }
-export type ScheduleMode = 'interval' | 'daily' | 'weekly'
-export type ScheduleTiming = { everySeconds: number; calendar?: never } | { calendar: { at: string; timeZone: string; weekday?: number }; everySeconds?: never }
+export type ScheduleMode = 'interval' | 'daily' | 'weekly' | 'cron'
+export type ScheduleTiming =
+  | { everySeconds: number; calendar?: never; cron?: never }
+  | { calendar: { at: string; timeZone: string; weekday?: number }; everySeconds?: never; cron?: never }
+  | { cron: { expression: string; timeZone: string }; everySeconds?: never; calendar?: never }
 export type ScheduleRequest = ScheduleTiming & { definitionId: string; input: Values }
 export type ScheduleSummary = { id: string; nextAt: number; expiresAt: number } & (
   (ScheduleTiming & { definitionId: string; invalid?: false }) |
-  { invalid: true; definitionId?: never; everySeconds?: never; calendar?: never }
+  { invalid: true; definitionId?: never; everySeconds?: never; calendar?: never; cron?: never }
 )
 export interface Definition {
   id: string
