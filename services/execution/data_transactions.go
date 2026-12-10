@@ -218,6 +218,9 @@ func (h *handler) resolveDataTransaction(w http.ResponseWriter, r *http.Request,
 		return err
 	}
 	request := c.ExecutionTransactionRequest{Session: check, InvocationID: record.Invocation.ID, DefinitionID: record.Root.ID, DefinitionDigest: digest(record.Root), ImplementationID: record.Implementation.ID, ImplementationDigest: digest(record.Implementation), Transaction: *record.Transaction, Lookup: lookup}
+	if record.Job != nil {
+		request.JobSessionFingerprint = record.Job.SessionFingerprint
+	}
 	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		request.RecordRead = &c.ExecutionRecordWriteGuard{InstanceID: actionRecordInstanceID(record), ETag: record.RecordReadETag, Authorization: record.RecordReadAuthorization}
 	}

@@ -653,6 +653,11 @@ func (h *handler) checkRecord(ctx context.Context, r *http.Request, p c.Principa
 	if err := h.session(ctx, r, p); err != nil {
 		return err
 	}
+	if record.Job != nil {
+		if _, err := h.jobPrincipal(ctx, record); err != nil {
+			return err
+		}
+	}
 	var current plan
 	var err error
 	if record.Invocation.Mode == c.InvocationModeDraft {

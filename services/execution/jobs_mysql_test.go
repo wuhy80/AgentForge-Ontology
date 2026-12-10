@@ -136,6 +136,54 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		return w
 	}
 	const collection = "/execution/invocations"
+	t.Run("WritePlanRequiresActiveLease", func(t *testing.T) {
+		write, _, runner := dataFixture()
+		action := c.Definition{ID: c.NewID(), TenantID: tenant, Kind: c.KindAction, Action: write.fn.Function}
+		at := time.Now().UTC()
+		job := Record{TenantID: tenant, SubjectID: "user", RequestKey: c.NewID(), Root: action, Implementation: action,
+			DeadlineAt: at, Job: &jobAdmission{ExpiresAt: at.Add(time.Minute)},
+			Invocation: c.Invocation{ID: c.NewID(), Status: "queued", CreatedAt: at.Format(jobTimeLayout)}}
+		if inserted, err := store.admitJob(ctx, job); err != nil || !inserted {
+			t.Fatalf("admit write job: inserted=%v err=%v", inserted, err)
+		}
+		t.Cleanup(func() {
+			if _, err := store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		claim := func(attempt int) Record {
+			t.Helper()
+			record, err := store.leaseJob(ctx)
+			if err != nil || record.Invocation.ID != job.Invocation.ID || record.Invocation.Attempt != attempt {
+				t.Fatalf("lease attempt %d: %v", attempt, err)
+			}
+			if err := prepareJobPlan(&record, runner.result); err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}
+		assertRejected := func(record Record) {
+			t.Helper()
+			if saved, err := store.prepareWriteJob(ctx, record); err != nil || saved {
+				t.Fatalf("obsolete attempt prepared a write plan: saved=%v err=%v", saved, err)
+			}
+		}
+		first := claim(1)
+		if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertRejected(first)
+		second := claim(2)
+		assertRejected(first)
+		if _, err := store.cancelJob(ctx, tenant, job.SubjectID, job.Invocation.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertRejected(second)
+		persisted, err := store.FindID(ctx, tenant, job.SubjectID, job.Invocation.ID)
+		if err != nil || persisted.Invocation.Status != "canceled" || persisted.Transaction != nil {
+			t.Fatalf("canceled write job retained a stale plan: %v", err)
+		}
+	})
 	t.Run("LifecycleRetryKeepsFirstClaim", func(t *testing.T) {
 		now := time.Now().UTC()
 		original := now.Add(-time.Minute).Format(time.RFC3339Nano)

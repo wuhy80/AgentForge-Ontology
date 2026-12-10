@@ -148,6 +148,9 @@ type ExecutionTransactionRequest struct {
 	Lookup               bool                       `json:"lookup,omitempty"`
 	Transaction          WriteTransactionRequest    `json:"transaction"`
 	RecordRead           *ExecutionRecordWriteGuard `json:"recordRead,omitempty"`
+
+	// Browser recovery of a job checks the original admission as well as the live browser session.
+	JobSessionFingerprint string `json:"jobSessionFingerprint,omitempty"`
 }
 
 type ExecutionRecordWriteGuard struct {

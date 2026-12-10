@@ -107,6 +107,33 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 	if err := h.checkExecutionTransaction(context.Background(), p, valid); err != nil {
 		t.Fatalf("async relation plan rejected: %v", err)
 	}
+	t.Run("browser job receipt", func(t *testing.T) {
+		recovery := valid
+		recovery.JobSessionFingerprint = valid.Session.SessionFingerprint
+		recovery.Session = c.SessionCheck{Method: http.MethodGet, Token: strings.Repeat("s", 64)}
+		owner := c.User{TenantID: p.TenantID, ID: p.Subject, Enabled: true}
+		previous := h.cfg.SessionChecker
+		t.Cleanup(func() { h.cfg.SessionChecker = previous })
+		h.cfg.SessionChecker = transactionSessionFunc(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
+			if check != (c.SessionCheck{Method: http.MethodGet, SessionFingerprint: recovery.JobSessionFingerprint}) {
+				t.Fatal("expected the original job session check")
+			}
+			return c.Session{User: owner, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+		})
+		if err := h.checkExecutionTransaction(t.Context(), p, recovery); err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range []c.User{
+			{ID: p.Subject, TenantID: p.TenantID},
+			{ID: "other", TenantID: p.TenantID, Enabled: true},
+			{ID: p.Subject, TenantID: "other", Enabled: true},
+		} {
+			owner = user
+			if err := h.checkExecutionTransaction(t.Context(), p, recovery); err == nil {
+				t.Fatal("expected a live session for the same submitting identity")
+			}
+		}
+	})
 	for _, name := range []string{"root_invoke", "function_invoke", "snapshot", "scope", "undeclared_link", "undeclared_link_delete", "unbound"} {
 		t.Run(name, func(t *testing.T) {
 			raw, _ := json.Marshal(valid)

@@ -29,6 +29,10 @@ func (h *handler) executionTransactionHTTP(w http.ResponseWriter, r *http.Reques
 		(check.Method == http.MethodPost || body.Lookup && check.Method == http.MethodGet)
 	job := background && lifecycleFingerprint.MatchString(check.SessionFingerprint) && check.Token == "" &&
 		check.Method == http.MethodGet && check.CSRFToken == "" && check.Origin == ""
+	if body.JobSessionFingerprint != "" && (!browser || !lifecycleFingerprint.MatchString(body.JobSessionFingerprint)) {
+		writeError(w, problem(403, "invalid_execution_context", "任务恢复需要有效的原提交会话"))
+		return
+	}
 	if check.AccessToken != "" || check.Path != "" || check.Resource != "" || (!browser && !job) ||
 		body.Transaction.IdempotencyKey != "execution:"+body.InvocationID || body.InvocationID == "" || len(body.InvocationID) > 64 {
 		writeError(w, problem(403, "invalid_execution_context", "事务需要原调用者的浏览器会话及有效执行上下文"))
@@ -99,6 +103,15 @@ func transactionCallable(d c.Definition) *c.Callable {
 }
 
 func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, body c.ExecutionTransactionRequest) error {
+	if body.JobSessionFingerprint != "" {
+		original, err := h.executionTransactionPrincipal(ctx, c.SessionCheck{Method: http.MethodGet, SessionFingerprint: body.JobSessionFingerprint})
+		if err != nil {
+			return err
+		}
+		if original.TenantID != p.TenantID || original.Subject != p.Subject {
+			return problem(403, "invalid_execution_context", "当前账号与任务提交者不一致")
+		}
+	}
 	root, err := h.current(ctx, p.TenantID, body.DefinitionID)
 	if err != nil {
 		return err
@@ -117,7 +130,7 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 	if rootCall == nil || implCall == nil || rootCall.SideEffects != "dataWrite" || implCall.SideEffects != "dataWrite" || implCall.Runtime == nil || implCall.ArtifactRef != "" || implCall.FunctionID != "" || c.ValidateScriptRuntime(implCall.Runtime) != nil {
 		return problem(422, "invalid_execution_context", "定义未声明可执行的数据写入实现")
 	}
-	if body.Session.SessionFingerprint != "" && root.Definition.Kind != c.KindAction {
+	if (body.Session.SessionFingerprint != "" || body.JobSessionFingerprint != "") && root.Definition.Kind != c.KindAction {
 		return problem(422, "unsupported_async", "异步事务仅支持动作")
 	}
 	if implementation.Definition.ID != root.Definition.ID && (c.ValidateActionRecordRead(implementation.Definition) != nil || !c.BoundRecordReadsEqual(rootCall, implCall)) {

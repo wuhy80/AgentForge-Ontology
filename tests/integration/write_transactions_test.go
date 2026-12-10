@@ -38,7 +38,7 @@ func (l *asyncCommitLoss) Execute(ctx context.Context, request c.ExecutionTransa
 	return result, err
 }
 
-func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execution.Config, db *sql.DB, roots *x509.CertPool, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
+func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin, submitter *executionHTTP, cfg execution.Config, db *sql.DB, roots *x509.CertPool, metaURL, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
 	t.Helper()
 	schema := publish(c.Definition{Kind: c.KindSchema, Name: "后台动作对象", Schema: &c.Schema{
 		Mode: "schema_2_db", Properties: []c.Property{{Name: "代码", DataType: "string", Required: true}},
@@ -46,12 +46,14 @@ func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execut
 	field := schema.Schema.Properties[0].ID
 	action := publish(c.Definition{Kind: c.KindAction, Name: "后台写入动作", Action: &c.Callable{
 		SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: schema.ID, Operations: []string{"create"}}},
+		Input:  []c.Property{{Name: "代码", DataType: "string", Required: true}},
+		Output: []c.Property{{Name: "完成", DataType: "boolean", Required: true}},
 		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 10,
-			Source: fmt.Sprintf("def main(inputs, ctx):\n    ctx.data.create(%q, {%q:'once'}, 'record')\n    return {}\n", schema.ID, field)},
+			Source: fmt.Sprintf("def main(inputs, ctx):\n    ctx.data.create(%q, {%q:inputs['代码']}, 'record')\n    return {'完成': True}\n", schema.ID, field)},
 	}}).Definition
-	loss := &asyncCommitLoss{DataTransactionClient: cfg.DataTransactions, committed: make(chan struct{})}
 	window, stop := context.WithTimeout(context.Background(), 45*time.Second)
 	defer stop()
+	dataClient := cfg.DataTransactions
 	start := func(ctx context.Context, client execution.DataTransactionClient) *httptest.Server {
 		cfg.WorkerContext, cfg.DataTransactions = ctx, client
 		server := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, cfg.SessionChecker, execution.NewHandler(cfg)))
@@ -59,25 +61,32 @@ func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execut
 		t.Cleanup(server.Close)
 		return server
 	}
-	firstContext, stopFirst := context.WithCancel(window)
-	defer stopFirst()
-	first := start(firstContext, loss)
-	intent := c.InvocationRequest{DefinitionID: action.ID, Async: true}
-	headers := map[string]string{"Idempotency-Key": c.NewID()}
-	var job c.Invocation
-	admin.request("POST", first.URL+"/execution/invocations", intent, headers, 202, &job)
-	select {
-	case <-loss.committed:
-	case <-window.Done():
-		t.Fatal("asynchronous write never reached its first commit")
+	intent := c.InvocationRequest{DefinitionID: action.ID, Async: true, Input: map[string]json.RawMessage{action.Action.Input[0].ID: raw("worker")}}
+	submitWithLostReceipt := func(caller *executionHTTP) (string, map[string]string, c.Invocation, *asyncCommitLoss) {
+		loss := &asyncCommitLoss{DataTransactionClient: dataClient, committed: make(chan struct{})}
+		workerContext, stopWorker := context.WithCancel(window)
+		defer stopWorker()
+		server := start(workerContext, loss)
+		headers := map[string]string{"Idempotency-Key": c.NewID()}
+		var job c.Invocation
+		path := server.URL + "/execution/invocations"
+		caller.request("POST", path, intent, headers, 202, &job)
+		select {
+		case <-loss.committed:
+		case <-window.Done():
+			t.Fatal("asynchronous write never reached its first commit")
+		}
+		return path, headers, job, loss
 	}
+	collection, headers, job, loss := submitWithLostReceipt(admin)
 	path := "/execution/invocations/" + job.ID
-	admin.request("DELETE", first.URL+path, nil, nil, 409, nil)
-	stopFirst()
+	admin.request("DELETE", collection+"/"+job.ID, nil, nil, 409, nil)
 	if _, err := db.ExecContext(window, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE id=? AND status='committing'", job.ID); err != nil {
 		t.Fatal(err)
 	}
-	second := start(window, loss)
+	replacement, stopReplacement := context.WithCancel(window)
+	defer stopReplacement()
+	second := start(replacement, loss)
 	for loss.attempts.Load() < 2 {
 		select {
 		case <-window.Done():
@@ -94,10 +103,36 @@ func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin *executionHTTP, cfg execut
 	if finished.ID != job.ID {
 		t.Fatal("replay changed the invocation ID")
 	}
+	stopReplacement()
+	// The owner may have two active browser sessions. Data checks the current
+	// request and the submitting session when the browser recovers a job.
+	intent.Input[action.Action.Input[0].ID] = raw("browser")
+	collection, headers, job, _ = submitWithLostReceipt(submitter)
+	var recovered c.Invocation
+	admin.request("GET", collection+"/"+job.ID, nil, nil, 200, &recovered)
+	if recovered.ID != job.ID || recovered.Attempt != 1 || string(recovered.Output[action.Action.Output[0].ID]) != "true" {
+		t.Fatal("active submitting session did not authorize receipt recovery")
+	}
+	admin.request("POST", collection, intent, headers, 200, &recovered)
+	intent.Input[action.Action.Input[0].ID] = raw("revoked")
+	collection, headers, job, loss = submitWithLostReceipt(submitter)
+	submitter.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
+	admin.request("GET", collection+"/"+job.ID, nil, nil, 401, nil)
+	admin.request("POST", collection, intent, headers, 401, nil)
+	if loss.attempts.Load() != 1 {
+		t.Fatal("the revoked job was submitted to Data again")
+	}
 	var page c.QueryResult
 	admin.request("POST", dataURL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: schema.ID}, Select: []string{field}, Page: c.Page{Limit: 10}}, nil, 200, &page)
-	if len(page.Data) != 1 || string(page.Data[0].Values[field]) != `"once"` {
+	if len(page.Data) != 3 {
 		t.Fatal("asynchronous recovery changed the logical write count")
+	}
+	expected := map[string]bool{`"worker"`: true, `"browser"`: true, `"revoked"`: true}
+	for _, row := range page.Data {
+		delete(expected, string(row.Values[field]))
+	}
+	if len(expected) != 0 {
+		t.Fatal("jobs did not each leave exactly one committed row")
 	}
 }
 
