@@ -122,7 +122,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 托管自关联 Link 可声明 `tree` 或 `dag`。普通和事务建边都在同一 Link 存储门内复核完整边集，最多 4096 条。事务换父复用现有删除及创建计划。详见 [Link](../../docs/模块/Link.md#首批托管拓扑约束)。
 
-`GET /data/links/{linkId}/neighborhood` 返回单条拓扑关系的授权祖先或后代子图。请求预算及路径裁剪见 [Link](../../docs/模块/Link.md#有界祖先和后代查询)。
+`GET /data/links/{linkId}/neighborhood` 返回受权的祖先或后代子图。同模型的托管拓扑关系可用重复的 `additionalLinkId` 一同遍历，包含路径中的主关系在内最多四条。多关系响应的每条边携带 `linkId`。请求预算及路径裁剪见 [Link](../../docs/模块/Link.md#有界祖先和后代查询)。
 
 ## 虚拟计算属性
 

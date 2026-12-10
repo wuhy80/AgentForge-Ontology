@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../../lib/api'
-import type { LinkNeighborhood } from '../../lib/types'
+import type { LinkNeighborhood, SchemaLink } from '../../lib/types'
 import { errorMessage } from '../query/query'
 
-export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction }: {
-  api: ApiClient; linkId: string; instanceId: string; direction: 'out' | 'in'
+export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hierarchies }: {
+  api: ApiClient; linkId: string; instanceId: string; direction: 'out' | 'in'; hierarchies: SchemaLink[]
 }) {
   const [depth, setDepth] = useState(3)
+  const [included, setIncluded] = useState<string[]>([])
+  const choices = hierarchies.filter(item => item.linkRef.id !== linkId)
   const [result, setResult] = useState<LinkNeighborhood>()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -21,7 +23,7 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction }: 
     request.current = controller
     setLoading(true); setResult(undefined); setError('')
     try {
-      const data = await api.linkNeighborhood(linkId, instanceId, direction, depth, controller.signal)
+      const data = await api.linkNeighborhood(linkId, instanceId, direction, depth, controller.signal, included)
       if (!controller.signal.aborted) setResult(data)
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
@@ -31,6 +33,15 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction }: 
   }
 
   return <section aria-label={`${label}关系图`}>
+    {choices.length > 0 && <fieldset className="query-aggregate-groups">
+      <legend>一同遍历的关系（最多三项）</legend>
+      {choices.map(item => <label key={item.linkRef.id}><input type="checkbox"
+        checked={included.includes(item.linkRef.id)} disabled={loading || included.length >= 3 && !included.includes(item.linkRef.id)}
+        onChange={event => {
+          setIncluded(event.target.checked ? [...included, item.linkRef.id] : included.filter(id => id !== item.linkRef.id))
+          setResult(undefined); setError('')
+        }} /> {item.name}</label>)}
+    </fieldset>}
     <div className="model-preview-toolbar">
       <label>遍历层数<select className="field" value={depth} disabled={loading} onChange={(event) => {
         setDepth(Number(event.target.value)); setResult(undefined); setError('')
@@ -40,13 +51,13 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction }: 
     </div>
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {result && <>
-      {result.nodes.length === 1 ? <p className="model-inline-empty">没有可见的{label}。</p> : <NeighborhoodGraph result={result} />}
+      {result.nodes.length === 1 ? <p className="model-inline-empty">没有可见的{label}。</p> : <NeighborhoodGraph result={result} hierarchies={hierarchies} />}
       {result.truncated && <p className="muted">已达到 40 个关联节点的显示上限。</p>}
     </>}
   </section>
 }
 
-function NeighborhoodGraph({ result }: { result: LinkNeighborhood }) {
+function NeighborhoodGraph({ result, hierarchies }: { result: LinkNeighborhood; hierarchies: SchemaLink[] }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const layers = useMemo(() => {
     const grouped = new Map<number, typeof result.nodes>()
@@ -107,7 +118,8 @@ function NeighborhoodGraph({ result }: { result: LinkNeighborhood }) {
     </div>
     <details><summary>查看记录标识和关系</summary>
       <ul>{result.nodes.map((node) => <li key={node.id}>{labels.get(node.id)}（第 {node.depth} 层） <code>{node.id}</code></li>)}</ul>
-      <ul>{result.edges.map((edge) => <li key={`${edge.sourceId}:${edge.targetId}`}>{labels.get(edge.sourceId)} → {labels.get(edge.targetId)}</li>)}</ul>
+      <ul>{result.edges.map((edge) => <li key={`${edge.linkId ?? ''}:${edge.sourceId}:${edge.targetId}`}>{labels.get(edge.sourceId)} → {labels.get(edge.targetId)}
+        {edge.linkId && ` · ${hierarchies.find(item => item.linkRef.id === edge.linkId)?.name ?? edge.linkId}`}</li>)}</ul>
     </details>
   </>
 }

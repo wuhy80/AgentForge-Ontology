@@ -439,8 +439,9 @@ export class ApiClient {
   createLinkInstance(linkId: string, sourceId: string, targetId: string): Promise<LinkInstance> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId } })
   }
-  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal): Promise<LinkNeighborhood> {
+  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = []): Promise<LinkNeighborhood> {
     const params = new URLSearchParams({ instanceId, direction, depth: String(depth), limit: '40' })
+    for (const id of additionalLinkIds) params.append('additionalLinkId', id)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/neighborhood?${params}`, { signal })
   }
   deleteLinkInstance(linkId: string, id: string, etag: string): Promise<void> {

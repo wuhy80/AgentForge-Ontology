@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -26,8 +28,14 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 	if err != nil {
 		return out, err
 	}
-	parameters := r.URL.Query()
+	parameters, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return out, problem(422, "invalid_link_query", "层级查询参数编码无效")
+	}
 	for key, values := range parameters {
+		if key == "additionalLinkId" && len(values) < c.MaxNeighborhoodLinks {
+			continue
+		}
 		if (key != "direction" && key != "instanceId" && key != "depth" && key != "limit") || len(values) != 1 {
 			return out, problem(422, "invalid_link_query", "层级查询包含未知或重复参数")
 		}
@@ -39,23 +47,40 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		(direction != "in" && direction != "out") || !uuidPattern.MatchString(anchor) {
 		return out, problem(422, "invalid_link_query", "层级查询需要方向、实例 UUID、1 至 8 层及 1 至 100 个节点")
 	}
-	current, err := h.currentLink(ctx, p, r.PathValue("linkId"))
-	if err != nil {
-		return out, err
+	ids := append([]string{r.PathValue("linkId")}, parameters["additionalLinkId"]...)
+	slices.Sort(ids)
+	relations := make([]c.CurrentDefinition, 0, len(ids))
+	grants := make([]c.Decision, 0, len(ids))
+	var model c.CurrentDefinition
+	for i, id := range ids {
+		if !uuidPattern.MatchString(id) || (i > 0 && id == ids[i-1]) {
+			return out, problem(422, "invalid_link_query", "层级查询需要互不重复的关系 UUID")
+		}
+		current, err := h.currentLink(ctx, p, id)
+		if err != nil {
+			return out, err
+		}
+		decision, err := h.authorizeLink(ctx, p, "link.query", id)
+		if err != nil {
+			return out, err
+		}
+		link := current.Definition.Link
+		if link.Topology == "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed" || link.SourceSchemaID != link.TargetSchemaID {
+			return out, problem(422, "unsupported_link_topology", "层级查询需要已生效的同模型托管树或 DAG")
+		}
+		if i == 0 {
+			plan, err := h.logicalLinkPlan(ctx, current.Definition)
+			if err != nil {
+				return out, err
+			}
+			model = plan.source
+		} else if link.SourceSchemaID != model.Definition.ID {
+			return out, problem(422, "unsupported_link_topology", "合并遍历的关系必须属于同一对象模型")
+		}
+		relations = append(relations, current)
+		grants = append(grants, decision)
 	}
-	relation, err := h.authorizeLink(ctx, p, "link.query", current.Definition.ID)
-	if err != nil {
-		return out, err
-	}
-	if current.Definition.Link.Topology == "" {
-		return out, problem(422, "unsupported_link_topology", "层级查询需要已生效的托管树或 DAG")
-	}
-	plan, err := h.planLink(ctx, current.Definition)
-	if err != nil {
-		return out, err
-	}
-	defer plan.close()
-	schema := plan.source.Definition
+	schema := model.Definition
 	read, err := h.authorize(ctx, p, "instance.read", schema.ID)
 	if err != nil {
 		return out, err
@@ -65,17 +90,35 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		return out, err
 	}
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.linkGates(ctx, tx, p, plan, &current); err != nil {
+		if err := h.gate(ctx, tx, p, model); err != nil {
 			return err
+		}
+		for _, filter := range []*c.Expression{read.RowFilter, query.RowFilter} {
+			if _, err := selectInstanceFields(ctx, tx, schema, nil, p.TenantID, anchor, filter, false); err != nil {
+				return err
+			}
 		}
 		var edges []c.LinkNeighborhoodEdge
-		edges, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, anchor, read, query)
-		if err != nil {
-			return err
+		for _, current := range relations {
+			if err := h.gate(ctx, tx, p, current); err != nil {
+				return err
+			}
+			part, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, read, query, maxTopologyEdges-len(edges))
+			if err != nil {
+				return err
+			}
+			if len(relations) > 1 {
+				for i := range part {
+					part[i].LinkID = current.Definition.ID
+				}
+			}
+			edges = append(edges, part...)
 		}
 		out = buildNeighborhood(edges, anchor, direction, depth, limit)
-		if err := h.recheckLink(ctx, p, "link.query", current.Definition.ID, relation); err != nil {
-			return err
+		for i, current := range relations {
+			if err := h.recheckLink(ctx, p, "link.query", current.Definition.ID, grants[i]); err != nil {
+				return err
+			}
 		}
 		if err := h.recheck(ctx, p, "instance.read", schema.ID, read); err != nil {
 			return err
@@ -85,13 +128,8 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 	return out, err
 }
 
-func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, anchor string, read, query c.Decision) ([]c.LinkNeighborhoodEdge, error) {
+func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, read, query c.Decision, remaining int) ([]c.LinkNeighborhoodEdge, error) {
 	filters := []*c.Expression{read.RowFilter, query.RowFilter}
-	for _, filter := range filters {
-		if _, err := selectInstanceFields(ctx, tx, schema, nil, link.TenantID, anchor, filter, false); err != nil {
-			return nil, err
-		}
-	}
 	table := quote(tableName(schema.ID))
 	statement := "SELECT e.source_id,e.target_id FROM " + quote(linkTableName(link.ID)) +
 		" e JOIN " + table + " s ON s.tenant_id=e.tenant_id AND s.id=e.source_id JOIN " + table +
@@ -110,7 +148,7 @@ func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Defini
 			args = append(args, values...)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, statement+" ORDER BY e.source_id,e.target_id LIMIT ?", append(args, maxTopologyEdges+1)...)
+	rows, err := tx.QueryContext(ctx, statement+" ORDER BY e.source_id,e.target_id LIMIT ?", append(args, remaining+1)...)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +161,7 @@ func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Defini
 		}
 		edges = append(edges, edge)
 	}
-	if len(edges) > maxTopologyEdges {
+	if len(edges) > remaining {
 		return nil, problem(422, "link_topology_budget", "关系拓扑超过查询预算")
 	}
 	return edges, rows.Err()

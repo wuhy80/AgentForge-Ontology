@@ -1,7 +1,9 @@
 package data
 
 import (
+	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -51,4 +53,45 @@ func TestMySQLManagedLinkNeighborhood(t *testing.T) {
 	}
 	get(hidden.ID, "in", "&depth=2&limit=10", 404)
 	get(anchor.ID, "out", "&depth=9&limit=10", 422)
+	alternative := f.addLinkDefinition(t, "1:N", "tree")
+	extra := "&depth=4&limit=10&additionalLinkId=" + alternative.Definition.ID
+	fresh := f.create("MORE")
+	more := c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: []c.TransactionLinkCreate{
+		{LinkID: alternative.Definition.ID, ClientKey: "follow", Source: c.TransactionEndpoint{ID: leaf.ID}, Target: c.TransactionEndpoint{ID: fresh.ID}},
+		{LinkID: alternative.Definition.ID, ClientKey: "parallel", Source: c.TransactionEndpoint{ID: anchor.ID}, Target: c.TransactionEndpoint{ID: alternate.ID}},
+		{LinkID: alternative.Definition.ID, ClientKey: "loop-back", Source: c.TransactionEndpoint{ID: fresh.ID}, Target: c.TransactionEndpoint{ID: anchor.ID}},
+	}}
+	if !f.transaction(more, false, 200).Committed {
+		t.Fatal("second hierarchy fixture failed")
+	}
+	out = get(anchor.ID, "out", extra, 200)
+	if len(out.Nodes) != 4 || out.Nodes[3].ID != fresh.ID || out.Nodes[3].Depth != 3 || len(out.Edges) != 5 {
+		t.Fatal("cross-link traversal lost a parallel edge, crossed a hidden node or repeated a node")
+	}
+	counts := map[string]int{}
+	for _, edge := range out.Edges {
+		counts[edge.LinkID]++
+	}
+	if counts[link.Definition.ID] != 2 || counts[alternative.Definition.ID] != 3 {
+		t.Fatal("incorrect relationship identity on merged edges")
+	}
+	get(anchor.ID, "out", extra+"&additionalLinkId="+alternative.Definition.ID, 422)
+	get(anchor.ID, "out", extra+strings.Repeat("&additionalLinkId="+c.NewID(), 3), 422)
+	previous := f.core.cfg.Authorizer
+	checks := 0
+	f.core.cfg.Authorizer = authorizerFunc(func(ctx context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+		if req.Operation == "link.query" && req.ResourceID == alternative.Definition.ID {
+			checks++
+			if checks >= 2 {
+				return c.Decision{Allow: false}, nil
+			}
+		}
+		return previous.Authorize(ctx, p, req)
+	})
+	f.handler = NewHandler(f.core.cfg)
+	get(anchor.ID, "out", extra, 403)
+	if checks != 2 {
+		t.Fatal("additional relationship permission was not checked before delivery")
+	}
+	get(anchor.ID, "out", extra, 403)
 }

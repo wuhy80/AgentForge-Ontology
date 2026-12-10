@@ -36,7 +36,8 @@ async function fixture(page: Page, hierarchy = false) {
       sourceSchemaId: 'notes', targetSchemaId: 'notes', forwardName: '子笔记', reverseName: '父笔记',
       cardinality: '1:N', onDelete: 'restrict', topology: 'tree', storageBinding: { mode: 'managed' },
     } } })
-    links.unshift({ linkRef: { id: 'hierarchy' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '子笔记', cardinality: '1:N' })
+    links.unshift({ linkRef: { id: 'hierarchy' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '子笔记', cardinality: '1:N', topology: 'tree' })
+    links.push({ linkRef: { id: 'outline' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '提纲分支', cardinality: 'N:M', topology: 'dag' })
   }
   const writes: string[] = []
   const unhandled: string[] = []
@@ -98,10 +99,11 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
     expect(params.get('instanceId')).toBe('note-1')
     expect(params.get('direction')).toBe('out')
     expect(params.get('depth')).toBe('4')
+    expect(params.getAll('additionalLinkId')).toEqual(['outline'])
     if (denied) return route.fulfill({ status: 403, json: { code: 'forbidden', message: '当前无权读取关系' } })
     return route.fulfill({ json: {
       nodes: [{ id: 'note-1', depth: 0 }, { id: 'note-child', depth: 1 }, { id: 'note-leaf', depth: 2 }],
-      edges: [{ sourceId: 'note-1', targetId: 'note-child' }, { sourceId: 'note-child', targetId: 'note-leaf' }], truncated: false,
+      edges: [{ sourceId: 'note-1', targetId: 'note-child', linkId: 'hierarchy' }, { sourceId: 'note-child', targetId: 'note-leaf', linkId: 'outline' }], truncated: false,
     } })
   })
   await page.goto('/#models/notes')
@@ -109,6 +111,10 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
   await page.getByRole('button', { name: '预览记录 note-1', exact: true }).click()
   const graph = page.getByRole('region', { name: '后代关系图', exact: true })
   await graph.getByRole('combobox', { name: '遍历层数' }).selectOption('4')
+  const include = graph.getByRole('checkbox', { name: '提纲分支' })
+  await include.focus()
+  await include.press('Space')
+  await expect(include).toBeChecked()
   const run = graph.getByRole('button', { name: '查看后代关系图' })
   await run.focus()
   await expect(run).toBeFocused()
@@ -117,6 +123,7 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
     await expect(graph.getByText('note-leaf', { exact: true })).toBeVisible()
+    await expect(graph.getByRole('listitem').filter({ hasText: '提纲分支' })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
   denied = true

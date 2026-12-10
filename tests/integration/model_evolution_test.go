@@ -395,6 +395,36 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		if len(graph.Nodes) != 2 || graph.Nodes[1].ID != parent.ID || graph.Nodes[1].Depth != 1 || len(graph.Edges) != 1 || graph.Edges[0].SourceID != parent.ID {
 			t.Fatalf("unexpected ancestor graph: %+v", graph)
 		}
+		extra := publish(c.Definition{Kind: c.KindLink, Name: "Topology outline", Link: &c.Link{
+			SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, Topology: "dag",
+			ForwardName: "Branches", ReverseName: "Origins", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+		}})
+		var directory struct {
+			Data []struct {
+				Direction string `json:"direction"`
+				Topology  string `json:"topology"`
+			} `json:"data"`
+		}
+		admin.request("GET", metaServer.URL+"/metadata/schemas/"+model.Definition.ID+"/links", nil, nil, 200, &directory)
+		kinds := map[string]int{}
+		for _, item := range directory.Data {
+			kinds[item.Direction+"/"+item.Topology]++
+		}
+		for _, key := range []string{"out/tree", "in/tree", "out/dag", "in/dag"} {
+			if kinds[key] != 1 {
+				t.Fatal("missing hierarchy type in the authorized relationship directory")
+			}
+		}
+		var leaf c.Instance
+		admin.request("POST", instances, c.WriteRequest{IdempotencyKey: c.NewID(),
+			Values: map[string]json.RawMessage{field: json.RawMessage(`"leaf"`)}}, nil, 201, &leaf)
+		admin.request("POST", dataServer.URL+"/data/links/"+extra.Definition.ID+"/instances", c.LinkWriteRequest{SourceID: child.ID, TargetID: leaf.ID}, nil, 201, nil)
+		merged := dataServer.URL + "/data/links/" + link.Definition.ID + "/neighborhood?direction=out&depth=2&limit=10&instanceId=" + parent.ID + "&additionalLinkId=" + extra.Definition.ID
+		admin.request("GET", merged, nil, nil, 200, &graph)
+		if len(graph.Nodes) != 3 || graph.Nodes[2].ID != leaf.ID || graph.Nodes[2].Depth != 2 ||
+			len(graph.Edges) != 2 || graph.Edges[0].LinkID != link.Definition.ID || graph.Edges[1].LinkID != extra.Definition.ID {
+			t.Fatal("missing visible path across the two published hierarchies")
+		}
 	})
 	var mysqlSource c.DataSource
 	if mappedSource != nil {

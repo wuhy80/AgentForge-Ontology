@@ -48,13 +48,14 @@ function LinkPreviewScope({ api, schemaId, instanceId }: { api: ApiClient; schem
     {loading && <p className="muted" role="status"><LoaderCircle size={15} className="model-spin" />正在读取关联关系…</p>}
     {error && <div className="notice notice-error" role="alert">{error}</div>}
     {!loading && !error && !links.length && <p className="model-inline-empty">当前对象没有可见的生效 Link。</p>}
-    {links.slice(0, visible).map((navigation) => <LinkPreviewCard key={`${navigation.linkRef.id}:${navigation.direction}:${refresh}`} api={api} schemaId={schemaId} navigation={navigation} instanceId={instanceId} />)}
+    {links.slice(0, visible).map((navigation) => <LinkPreviewCard key={`${navigation.linkRef.id}:${navigation.direction}:${refresh}`} api={api} schemaId={schemaId} navigation={navigation} instanceId={instanceId}
+      hierarchies={links.filter(item => item.topology && item.targetSchemaId === schemaId && item.direction === 'out')} />)}
     {visible < links.length && <button type="button" className="button" onClick={() => setVisible((count) => count + 4)}>显示更多关系（剩余 {links.length - visible} 项）</button>}
   </>
 }
 
-function LinkPreviewCard({ api, schemaId, navigation, instanceId }: {
-  api: ApiClient; schemaId: string; navigation: SchemaLink; instanceId: string
+function LinkPreviewCard({ api, schemaId, navigation, instanceId, hierarchies }: {
+  api: ApiClient; schemaId: string; navigation: SchemaLink; instanceId: string; hierarchies: SchemaLink[]
 }) {
   const [model, setModel] = useState<{ link: DefinitionRecord; target: DefinitionRecord }>()
   const [loading, setLoading] = useState(true)
@@ -85,7 +86,7 @@ function LinkPreviewCard({ api, schemaId, navigation, instanceId }: {
     {model && (!model.link.definition.link!.storageBinding ? <div className="notice"><strong>尚未配置关系数据映射</strong><p>此 Link 当前只有定义，配置并发布关联表或外键映射后才能预览真实关联数据。</p><a href={`#models/${encodeURIComponent(navigation.linkRef.id)}`}>配置“{model.link.definition.name}”</a></div>
       : <div key={`${model.link.etag}:${model.target.etag}`}>
         <LinkPreviewQuery api={api} navigation={navigation} instanceId={instanceId} target={model.target} />
-        {model.link.definition.link!.topology && <LinkNeighborhoodPreview api={api} linkId={navigation.linkRef.id} instanceId={instanceId} direction={navigation.direction} />}
+        {model.link.definition.link!.topology && <LinkNeighborhoodPreview api={api} linkId={navigation.linkRef.id} instanceId={instanceId} direction={navigation.direction} hierarchies={hierarchies} />}
       </div>)}
   </section>
 }

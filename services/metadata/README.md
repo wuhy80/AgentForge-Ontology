@@ -6,7 +6,7 @@
 
 2026-11-15：公开 `GET /metadata/schemas/{schemaId}/links` 在原方向/基数目录中增加逻辑 `storageMode`（managed/junction/foreign_key）。它不返回数据源凭据、物理映射或授予关系写权；OntoApp据此排除不支持事务维护的关系。创建/删除及两端行权限仍由Data独立校验，详见[数据读写](../../docs/数据读写.md#6-对象和-link-一起保存)。
 
-目录另提供 `hasStorageBinding`，用于区分已配置存储的托管 Link 与仅有定义的 Link。
+目录另提供 `hasStorageBinding`，用于区分已配置存储的托管 Link 与仅有定义的 Link。正向和反向条目的 `topology` 返回已生效的树或 DAG 类型，普通关系取空字符串。
 
 本批增加默认平台Schema安全追加准入与Enum使用闭环。能力响应 `definitionUpdates=display-and-safe-additions`、`schemaMigrations={addFields:true,addIndexes:true,destructive:false}`、`enumReferences=true`；`callableRuntimes` 声明可保存的三语言，实际执行就绪仍以Execution能力接口为准，Metadata自身 `invocation=false`。新增属性/索引的准入和Data物理编译共用[追加校验](../../contracts/schema_migration.go)；完整范围、默认值及恢复规则见所属主要说明。
 

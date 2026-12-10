@@ -276,6 +276,7 @@ export interface LinkStorageBinding {
 // sourceSchemaId is the navigation start and targetSchemaId its result,
 // including for the reverse direction returned by Metadata.
 export interface SchemaLink {
+  topology?: Link['topology'] | ''
   storageMode?: LinkStorageBinding['mode']
   hasStorageBinding?: boolean
   linkRef: { id: string }
@@ -288,7 +289,7 @@ export interface SchemaLink {
 export interface LinkInstance { id: string; linkId: string; sourceId: string; targetId: string; etag: string }
 export interface LinkNeighborhood {
   nodes: { id: string; depth: number }[]
-  edges: { sourceId: string; targetId: string }[]
+  edges: { sourceId: string; targetId: string; linkId?: string }[]
   truncated: boolean
 }
 export interface LinkTraversal { linkId: string; direction: 'out' | 'in'; instanceId: string }

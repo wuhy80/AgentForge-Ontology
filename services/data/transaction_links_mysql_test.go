@@ -17,6 +17,11 @@ func newTransactionLinkSQLFixture(t *testing.T, cardinality string) (*transactio
 func newTransactionLinkTopologyFixture(t *testing.T, cardinality, topology string) (*transactionFixture, c.CurrentDefinition) {
 	t.Helper()
 	f := newTransactionFixture(t)
+	return f, f.addLinkDefinition(t, cardinality, topology)
+}
+
+func (f *transactionFixture) addLinkDefinition(t *testing.T, cardinality, topology string) c.CurrentDefinition {
+	t.Helper()
 	d := c.Definition{ID: c.NewID(), TenantID: f.p.TenantID, Kind: c.KindLink, Name: "事务关系", Link: &c.Link{SourceSchemaID: f.current.Definition.ID, TargetSchemaID: f.second.Definition.ID, ForwardName: "明细", ReverseName: "主记录", Cardinality: cardinality, OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}
 	if topology != "" {
 		d.Link.Topology = topology
@@ -42,7 +47,7 @@ func newTransactionLinkTopologyFixture(t *testing.T, cardinality, topology strin
 		}
 	}
 	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TABLE IF EXISTS " + quote(linkTableName(d.ID))) })
-	return f, current
+	return current
 }
 
 func transactionLinkCounts(t *testing.T, f *transactionFixture, linkID string) [5]int {
