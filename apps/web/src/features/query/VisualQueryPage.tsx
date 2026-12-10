@@ -72,14 +72,14 @@ export function VisualQueryPage({ api, categoryId, schemas, categories = [], ini
           <button type="button" className="button subtle" onClick={onModel}>查看模型<ChevronRight size={16} /></button>
         </div>
         {pendingSchema && <div className="notice" role="status"><p>更换查询起点将清空当前关联路径、返回字段、条件和结果。</p><button type="button" className="button" onClick={() => { setSelectedId(pendingSchema); setPendingSchema(undefined); }}>确认更换起点</button><button type="button" className="button subtle" onClick={() => setPendingSchema(undefined)}>保留当前查询</button></div>}
-        {selected && supported ? <QueryWorkspace key={`${categoryId}:${clientKey(api)}:${selected.definition.id}:${selected.etag}`} api={api} schema={selected} categories={categories} createIntents={createIntents!} initialEditor={selected.definition.id === initialSchemaId ? initialEditor : undefined} initialRows={selected.definition.id === initialSchemaId ? initialRows : undefined} authorizationFailure={authorizationFailure} onDraftChange={rememberDraft} />
+        {selected && supported ? <QueryWorkspace key={`${categoryId}:${clientKey(api)}:${selected.definition.id}:${selected.etag}`} api={api} schema={selected} schemas={availableSchemas} categories={categories} createIntents={createIntents!} initialEditor={selected.definition.id === initialSchemaId ? initialEditor : undefined} initialRows={selected.definition.id === initialSchemaId ? initialRows : undefined} authorizationFailure={authorizationFailure} onDraftChange={rememberDraft} />
           : <div className="card empty-state"><Database size={30} /><h2>此模型暂不支持数据操作</h2><p className="muted">当前数据服务支持 schema_2_db 与 single 布局。请在模型管理中查看定义。</p><button type="button" className="button" onClick={onModel}>查看模型</button></div>}
       </>}
   </div>;
 }
 
 type Executed = { result: QueryResult; spec: QuerySpec; page: number };
-function QueryWorkspace({ api, schema, categories, createIntents, initialEditor, initialRows, authorizationFailure, onDraftChange }: { api: ApiClient; schema: DefinitionRecord; categories: Organization[]; createIntents: Map<string, string>; initialEditor?: QueryEditor; initialRows?: VisualRowsDraft; authorizationFailure?: { sequence: number; message: string }; onDraftChange?: (draft: VisualDraft) => void }) {
+function QueryWorkspace({ api, schema, schemas, categories, createIntents, initialEditor, initialRows, authorizationFailure, onDraftChange }: { api: ApiClient; schema: DefinitionRecord; schemas: DefinitionRecord[]; categories: Organization[]; createIntents: Map<string, string>; initialEditor?: QueryEditor; initialRows?: VisualRowsDraft; authorizationFailure?: { sequence: number; message: string }; onDraftChange?: (draft: VisualDraft) => void }) {
   const [association, setAssociation] = useState(initialRows);
   const [blocked, setBlocked] = useState(false);
   const [removePending, setRemovePending] = useState(false);
@@ -109,6 +109,7 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
   const [dialog, setDialog] = useState<{ id?: string }>();
   const [importOpen, setImportOpen] = useState(false);
   const [mappedCSVImports, setMappedCSVImports] = useState(false);
+  const [multiSourceCSV, setMultiSourceCSV] = useState(false);
   const supportsCSV = binding ? mappedCSVImports : schema.definition.schema!.mode === 'schema_2_db';
   const importIntents = useRef(new Map<string, string>());
   const [relatedId, setRelatedId] = useState<string>();
@@ -121,6 +122,7 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
     api.dataCapabilities(controller.signal).then((value) => {
       if (!controller.signal.aborted) {
         setMappedCSVImports(value.mappedCSVImports === true);
+        setMultiSourceCSV(value.multiSourceCSVImports === true);
         setAggregateAvailable(!!value.aggregates);
         setRowAggregateAvailable(value.rowAggregates === true);
         setLeftAvailable(value.leftRowQueries === true);
@@ -322,7 +324,7 @@ function QueryWorkspace({ api, schema, categories, createIntents, initialEditor,
         <button className="button" type="button" disabled={busy || stale || !executed.result.hasMore || !executed.result.nextCursor} onClick={nextPage}>下一页<ArrowRight size={15} /></button></div>}
     </section>
     {dialog && <InstanceDialog key={dialog.id ?? 'new'} api={api} schema={schema} instanceId={dialog.id} createIntents={createIntents} onClose={() => setDialog(undefined)} onChanged={changed} onForbidden={forbidden} />}
-    {importOpen && <CSVImportDialog api={api} schema={schema} allowCreate={writes.allowed('create')} intents={importIntents.current} onClose={() => setImportOpen(false)} />}
+    {importOpen && <CSVImportDialog api={api} schema={schema} schemas={multiSourceCSV ? schemas : []} allowCreate={writes.allowed('create')} intents={importIntents.current} onClose={() => setImportOpen(false)} />}
     {relatedId && <RelatedInstances key={relatedId} api={api} schema={schema} instanceId={relatedId} onClose={() => setRelatedId(undefined)} onForbidden={forbidden} />}
   </>;
 }

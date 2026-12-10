@@ -456,8 +456,8 @@ export class ApiClient {
   getCSVImport(id: string): Promise<{ id: string; skipped?: CSVImportSkippedRow[] }> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`)
   }
-  createCSVImport(schemaId: string, schemaEtag: string, chunks: CSVImportRow[][], idempotencyKey: string): Promise<unknown> {
-    return this.request('/api/data/csv-imports', { method: 'POST', body: { schemaId, schemaEtag, chunks }, idempotencyKey })
+  createCSVImport(schemaId: string, schemaEtag: string, chunks: CSVImportRow[][], idempotencyKey: string, multiSource = false): Promise<unknown> {
+    return this.request('/api/data/csv-imports', { method: 'POST', body: { schemaId, schemaEtag, chunks, ...(multiSource && { multiSource }) }, idempotencyKey })
   }
   cancelCSVImport(id: string): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`, { method: 'DELETE' })

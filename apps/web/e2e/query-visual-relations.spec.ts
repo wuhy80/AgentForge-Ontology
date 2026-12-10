@@ -72,7 +72,7 @@ async function fixture(page: Page, relationFilter = false, recordLifecycle = fal
     if (method === 'GET') {
       if (path === '/api/metadata/auth/session') return reply({ user: { id: 'reader', tenantId, username: 'reader', displayName: '查询用户', administrator: false, enabled: true, roleIds: [], etag: 'user' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture' })
       if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
-      if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, maxSortFields: 1, operations: ['query'], rowQueries: true, rowAggregates: true, leftRowQueries: true, maxRowJoins: 4, savedQueries: true, ...(mappedCSV ? { mappedCSVImports: true } : {}), ...(relationFilter ? { relationFilter: 'managed-one-hop' } : {}) })
+      if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, maxSortFields: 1, operations: ['query'], rowQueries: true, rowAggregates: true, leftRowQueries: true, maxRowJoins: 4, savedQueries: true, ...(mappedCSV ? { mappedCSVImports: true, multiSourceCSVImports: true } : {}), ...(relationFilter ? { relationFilter: 'managed-one-hop' } : {}) })
       if (relationFilter && path === '/api/metadata/schemas/orders/links') return reply({ data: [{ linkRef: { id: 'order-customer' }, direction: 'out', name: '客户', sourceSchemaId: 'orders', targetSchemaId: 'customers', storageMode: 'managed', hasStorageBinding: true }] })
       if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
       if (path === '/api/metadata/auth/connections') return reply({ data: [], hasMore: false })
@@ -226,6 +226,37 @@ async function addCustomer(page: Page, left = false) {
   await page.getByRole('button', { name: left ? '保留无匹配的主对象 · 路径 1' : '采用关联路径 1', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: '客户.名称', exact: true })).toBeVisible()
 }
+
+for (const width of [1440,390]) test(`多来源 CSV 在 ${width}px 选择第二个模型并顺序提交`, async ({page}) => {
+  await page.setViewportSize({width,height:844})
+  await fixture(page,false,false,true)
+  await page.route('**/api/data/schemas/orders/write-capabilities', route => route.fulfill({json:{schemaId:'orders',operations:[{name:'create',allowed:true,writeFields:['*']}]}}))
+  await page.route('**/api/data/csv-imports?schemaId=orders',route => route.fulfill({json:[]}))
+  await page.route('**/api/data/csv-imports',route => route.fulfill({status:202,json:{status:'queued'}}))
+  await page.goto('/#query')
+  await page.getByRole('tab',{name:'可视化查询',exact:true}).click()
+  for (const theme of ['深空蓝','精密白']) {
+    await page.getByRole('group',{name:'界面主题'}).getByRole('button',{name:theme,exact:true}).click()
+    await page.getByRole('button',{name:'CSV 导入任务'}).click()
+    const dialog=page.getByRole('dialog',{name:'CSV 导入任务'})
+    const add=dialog.getByRole('button',{name:'添加其他模型的 CSV'})
+    await add.focus()
+    await expect(add).toBeFocused()
+    await page.keyboard.press('Enter')
+    await dialog.getByLabel('目标模型').selectOption('customers')
+    await dialog.getByLabel('CSV 文件',{exact:true}).setInputFiles({name:'orders.csv',mimeType:'text/csv',buffer:Buffer.from('金额\n9007199254740993.125\n')})
+    const submit=dialog.getByRole('button',{name:'开始导入'})
+    await expect(submit).toBeDisabled()
+    await dialog.getByLabel('追加 CSV 文件').setInputFiles({name:'customers.csv',mimeType:'text/csv',buffer:Buffer.from('名称\n示例客户\n')})
+    const sent=page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/api/data/csv-imports'))
+    await submit.click()
+    expect((await sent).postDataJSON()).toMatchObject({schemaId:'orders',multiSource:true,chunks:[
+      [{schemaId:'orders',values:{amount:'9007199254740993.125'}}],[{schemaId:'customers',values:{name:'示例客户'}}],
+    ]})
+    await expect(dialog.getByLabel('追加 CSV 文件')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }
+})
 
 for (const width of [1440, 390]) test(`映射 CSV 在 ${width}px 上传并等待取消回执`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })

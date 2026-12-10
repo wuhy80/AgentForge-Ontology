@@ -144,6 +144,38 @@ def apply(client, path, identity, chunks, progress=print):
         progress(f"已确认 {index + 1}/{len(chunks)} 块")
 
 
+def read_limited(path, limit):
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ImportFailure(f"{path.name} 超过 {limit} 字节预算")
+    return data
+
+
+def prepare_manifest(path, client, tenant, chunk_size):
+    parts = json.loads(read_limited(path, 65536))
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 40:
+        raise ImportFailure("导入清单需要 1 至 40 组模型、CSV 和字段映射")
+    chunks = []
+    for part in parts:
+        if not isinstance(part, dict) or set(part) != {"schemaId", "csv", "mapping"}:
+            raise ImportFailure("清单每项须提供 schemaId、csv 和 mapping")
+        schema_id = part["schemaId"]
+        if not isinstance(schema_id, str) or not isinstance(part["csv"], str):
+            raise ImportFailure("模型 ID 与 CSV 路径须为文本")
+        record = client.request("GET", "/api/metadata/definitions/" + quote(schema_id, safe=""))
+        if record["definition"]["id"] != schema_id or record["definition"]["tenantId"] != tenant:
+            raise ImportFailure("清单中的模型与返回的租户或 ID 不一致")
+        content = read_limited(path.parent / part["csv"], 32 * 1024 * 1024)
+        batch = prepare(content, part["mapping"], record, chunk_size)
+        if not batch or len(chunks) + len(batch) > 40:
+            raise ImportFailure("各 CSV 至少需要一行，整个任务最多 40 块")
+        chunks.extend(batch)
+        if len(json_bytes(chunks)) > 8 * 1024 * 1024 - 1024:
+            raise ImportFailure("清单规范化后的数据超过请求预算")
+    return chunks
+
+
 def main():
     parser = argparse.ArgumentParser(description="预检或续跑 CSV 创建导入")
     parser.add_argument("--url", required=True)
@@ -152,6 +184,7 @@ def main():
     parser.add_argument("--schema")
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--mapping", type=Path)
+    parser.add_argument("--manifest", type=Path, help="按清单顺序预检、提交或修正多来源任务")
     parser.add_argument("--state", type=Path)
     parser.add_argument("--chunk-size", type=int, default=25, choices=range(1, 101), metavar="1..100")
     mode = parser.add_mutually_exclusive_group()
@@ -175,6 +208,8 @@ def main():
         elif args.revision is not None or args.row_key:
             raise ImportFailure("--revision 和 --row-key 仅用于 --skip-rows")
         job_id = args.status or args.cancel or args.pause or args.resume or args.skip_rows
+        if args.manifest and (args.apply or job_id or args.schema or args.csv or args.mapping or args.state):
+            raise ImportFailure("--manifest 用于预检、--submit 或 --correct，模型、CSV 和映射由清单指定")
         if job_id:
             client = Client(args.url)
             client.login(args.tenant, args.username, getpass.getpass("密码："))
@@ -192,38 +227,36 @@ def main():
                 result = client.request("GET" if args.status else "DELETE", path)
             print(json.dumps(result, ensure_ascii=False))
             return 0
-        if not all((args.schema, args.csv, args.mapping)):
+        if not args.manifest and not all((args.schema, args.csv, args.mapping)):
             raise ImportFailure("预检、提交和修正须提供 --schema、--csv 和 --mapping")
         if args.apply and not args.state:
             raise ImportFailure("执行导入须提供 --state")
         if args.state and args.state.resolve() in (args.csv.resolve(), args.mapping.resolve()):
             raise ImportFailure("状态文件不能覆盖输入文件")
-        with args.csv.open("rb") as stream:
-            content = stream.read(32 * 1024 * 1024 + 1)
-        if len(content) > 32 * 1024 * 1024:
-            raise ImportFailure("CSV 超过 32 MiB 预检预算")
-        with args.mapping.open("rb") as stream:
-            mapping_bytes = stream.read(65537)
-        if len(mapping_bytes) > 65536:
-            raise ImportFailure("字段映射超过 64 KiB")
-        mapping = json.loads(mapping_bytes)
         client = Client(args.url)
         session = client.login(args.tenant, args.username, getpass.getpass("密码："))
         user = session["user"]
-        record = client.request("GET", "/api/metadata/definitions/" + quote(args.schema, safe=""))
-        if record["definition"]["id"] != args.schema or record["definition"]["tenantId"] != user["tenantId"]:
-            raise ImportFailure("返回的 Schema 或租户与请求不一致")
         csv.field_size_limit(4 * 1024 * 1024)
-        if args.apply and (record["definition"].get("schema") or {}).get("storageBinding"):
-            raise ImportFailure("映射单表请使用 --submit 提交可恢复导入任务")
-        chunks = prepare(content, mapping, record, args.chunk_size)
+        if args.manifest:
+            chunks = prepare_manifest(args.manifest, client, user["tenantId"], args.chunk_size)
+        else:
+            content = read_limited(args.csv, 32 * 1024 * 1024)
+            mapping = json.loads(read_limited(args.mapping, 65536))
+            record = client.request("GET", "/api/metadata/definitions/" + quote(args.schema, safe=""))
+            if record["definition"]["id"] != args.schema or record["definition"]["tenantId"] != user["tenantId"]:
+                raise ImportFailure("返回的 Schema 或租户与请求不一致")
+            if args.apply and (record["definition"].get("schema") or {}).get("storageBinding"):
+                raise ImportFailure("映射单表请使用 --submit 提交可恢复导入任务")
+            chunks = prepare(content, mapping, record, args.chunk_size)
         print(f"预检通过，共 {sum(map(len, chunks))} 条记录，{len(chunks)} 块")
         if args.submit:
             print(f"任务 ID：{args.submit}", flush=True)
             keep_session = True  # A lost response may still have admitted the job.
-            result = client.request("POST", "/api/data/csv-imports",
-                                    {"schemaId": args.schema, "schemaEtag": record["etag"], "chunks": chunks},
-                                    idempotency_key=str(args.submit))
+            first = chunks[0][0]
+            body = {"schemaId": first["schemaId"], "schemaEtag": first["schemaEtag"], "chunks": chunks}
+            if args.manifest:
+                body["multiSource"] = True
+            result = client.request("POST", "/api/data/csv-imports", body, idempotency_key=str(args.submit))
             print(json.dumps(result, ensure_ascii=False))
         if args.correct:
             path = f"/api/data/csv-imports/{args.correct}"

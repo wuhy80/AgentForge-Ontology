@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -43,7 +42,11 @@ func (h *handler) pauseCSVImport(ctx context.Context, p c.Principal, id string, 
 				job.Status = "pausing"
 			}
 		case !input.Paused && job.Status == "paused":
-			if err := h.checkCSVImportContinuation(ctx, tx, p, schema, etag, fingerprint, target); err != nil {
+			selected, err := csvTargetAt(target, job.Completed, schema, etag)
+			if err != nil {
+				return err
+			}
+			if err := h.checkCSVImportContinuation(ctx, tx, p, selected, fingerprint); err != nil {
 				return err
 			}
 			job.Status = "queued"
@@ -68,16 +71,15 @@ func (h *handler) pauseCSVImport(ctx context.Context, p c.Principal, id string, 
 	return job, err
 }
 
-func (h *handler) checkCSVImportContinuation(ctx context.Context, tx *sql.Tx, p c.Principal, schema, etag, fingerprint string, targetJSON []byte) error {
+func (h *handler) checkCSVImportContinuation(ctx context.Context, tx *sql.Tx, p c.Principal, selected csvChunkTarget, fingerprint string) error {
 	if err := h.checkCSVImportSession(ctx, p, fingerprint); err != nil {
 		return err
 	}
-	target, err := h.checkCSVImportTarget(ctx, tx, p, schema, etag)
-	if err != nil || target == nil && len(targetJSON) == 0 {
+	target, err := h.checkCSVImportTarget(ctx, tx, p, selected.SchemaID, selected.ETag)
+	if err != nil || target == nil && selected.Mapped == nil {
 		return err
 	}
-	var original mappedCSVTarget
-	if target == nil || json.Unmarshal(targetJSON, &original) != nil || *target != original {
+	if target == nil || selected.Mapped == nil || *target != *selected.Mapped {
 		return problem(409, "source_changed", "导入来源身份已改变")
 	}
 	return nil

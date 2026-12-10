@@ -164,8 +164,8 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema string) ([]c.CSVImportSummary, error) {
 	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,control_revision,error_json,COALESCE(JSON_LENGTH(skipped_rows),0)
-		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND schema_id=?
-		ORDER BY status IN ('queued','failed','paused','pausing','canceling','expiring') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema)
+		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND (schema_id=? OR JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?)))
+		ORDER BY status IN ('queued','failed','paused','pausing','canceling','expiring') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -190,11 +190,11 @@ func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema stri
 func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string) (c.CSVImportRepair, error) {
 	var repair c.CSVImportRepair
 	var index int
-	var raw []byte
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT schema_id,schema_etag,revision,next_chunk,chunk_data
+	var raw, targetJSON []byte
+	err := h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT schema_id,schema_etag,revision,next_chunk,chunk_data,mapped_target
 		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=? AND status='failed' AND expires_at>UTC_TIMESTAMP(6)
 		AND revision<100 AND (JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.clientKey'))<>'' OR JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.code'))='constraint_conflict')`,
-		p.TenantID, p.Subject, id).Scan(&repair.SchemaID, &repair.ETag, &repair.Revision, &index, &raw)
+		p.TenantID, p.Subject, id).Scan(&repair.SchemaID, &repair.ETag, &repair.Revision, &index, &raw, &targetJSON)
 	if err != nil {
 		return repair, err
 	}
@@ -205,6 +205,11 @@ func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string)
 	if index < 0 || index >= len(chunks) {
 		return repair, errors.New("invalid stored CSV repair index")
 	}
+	target, err := csvTargetAt(targetJSON, index, repair.SchemaID, repair.ETag)
+	if err != nil {
+		return repair, err
+	}
+	repair.SchemaID, repair.ETag = target.SchemaID, target.ETag
 	for _, row := range chunks[index] {
 		repair.ClientKeys = append(repair.ClientKeys, row.ClientKey)
 	}
@@ -238,8 +243,15 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		len(input.Chunks) == 0 || len(input.Chunks) > maxCSVImportChunks {
 		return c.CSVImportStatus{}, problem(422, "invalid_csv_import", "导入需要 UUID 幂等键、当前 Schema 及 1 至 40 块")
 	}
-	for _, chunk := range input.Chunks {
-		if err := validateCSVChunk(input.SchemaID, input.ETag, chunk); err != nil {
+	for i, chunk := range input.Chunks {
+		schema, etag := input.SchemaID, input.ETag
+		if input.MultiSource && i > 0 && len(chunk) > 0 {
+			schema, etag = chunk[0].SchemaID, chunk[0].SchemaETag
+			if !uuidPattern.MatchString(schema) || etag == "" {
+				return c.CSVImportStatus{}, problem(422, "invalid_csv_import", "每个导入块都须指定当前目标模型和摘要")
+			}
+		}
+		if err := validateCSVChunk(schema, etag, chunk); err != nil {
 			return c.CSVImportStatus{}, err
 		}
 	}
@@ -279,16 +291,9 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		if pending >= 4 {
 			return problem(429, "csv_import_limit", "请处理或取消已有导入任务")
 		}
-		target, err := h.checkCSVImportTarget(ctx, tx, p, input.SchemaID, input.ETag)
+		mapped, err := h.bindCSVTargets(ctx, tx, p, input)
 		if err != nil {
 			return err
-		}
-		var mapped []byte
-		if target != nil {
-			mapped, err = json.Marshal(target)
-			if err != nil {
-				return err
-			}
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO af_data_csv_imports
  (tenant_id,subject_id,id,schema_id,schema_etag,request_hash,fingerprint,chunk_data,total_chunks,expires_at,mapped_target)
@@ -360,6 +365,10 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if index < 0 || index >= len(chunks) || len(chunks) != job.Total {
 			return errors.New("invalid stored CSV repair index")
 		}
+		target, err := csvTargetAt(targetJSON, index, schema, etag)
+		if err != nil {
+			return err
+		}
 		job.Status = "queued"
 		if correction.SkipClientKeys != nil {
 			if correction.Chunk != nil {
@@ -370,7 +379,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			if err != nil {
 				return err
 			}
-			if err := h.checkCSVImportContinuation(ctx, tx, p, schema, etag, fingerprint, targetJSON); err != nil {
+			if err := h.checkCSVImportContinuation(ctx, tx, p, target, fingerprint); err != nil {
 				return err
 			}
 			job.Skipped = append(job.Skipped, skipped...)
@@ -382,7 +391,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 				}
 			}
 		} else {
-			if err := validateCSVChunk(schema, etag, correction.Chunk); err != nil {
+			if err := validateCSVChunk(target.SchemaID, target.ETag, correction.Chunk); err != nil {
 				return err
 			}
 			if len(correction.Chunk) != len(chunks[index]) {
@@ -494,12 +503,21 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(target) != 0 {
-		return h.processMappedCSV(ctx, p, id, index, revision, target, raw)
+	selected, err := csvTargetAt(target, index, "", "")
+	if err != nil {
+		return err
+	}
+	if selected.Mapped != nil {
+		return h.processMappedCSV(ctx, p, id, index, revision, selected, raw)
 	}
 	var chunks [][]c.TransactionOperation
 	if err = json.Unmarshal(raw, &chunks); err != nil || len(chunks) != total || index < 0 || index >= total {
 		return errors.New("invalid stored CSV import")
+	}
+	if selected.SchemaID != "" {
+		if err := validateCSVChunk(selected.SchemaID, selected.ETag, chunks[index]); err != nil {
+			return err
+		}
 	}
 	const match = " WHERE tenant_id=? AND subject_id=? AND id=? AND status='queued' AND next_chunk=? AND revision=? AND expires_at>UTC_TIMESTAMP(6)"
 	key := []any{p.TenantID, p.Subject, id, index, revision}

@@ -507,6 +507,7 @@ export interface MetadataCapabilities {
 }
 export interface DataCapabilities {
   mappedCSVImports?: boolean
+  multiSourceCSVImports?: boolean
   leftRowQueries?: boolean
   relationFilter?: 'managed-one-hop'
   mappedRelationFilter?: boolean

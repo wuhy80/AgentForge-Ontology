@@ -352,6 +352,15 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		verifyMappedCSVImportSession(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish, tenant, *sharedCSVSource, sharedCSVDSN)
 	})
+	t.Run("MultiSourceCSVImport", func(t *testing.T) {
+		if csvSource == nil || sharedCSVSource == nil {
+			t.Skip("set both isolated CSV source DSNs")
+		}
+		first := publishCSVImportSource(t, ctx, dataConfig, admin, dataServer.URL, publish, tenant, *csvSource, csvDSN)
+		second := publishCSVImportSource(t, ctx, dataConfig, admin, dataServer.URL, publish, tenant, *sharedCSVSource, sharedCSVDSN)
+		managed := publish(c.Definition{Kind: c.KindSchema, Name: "CSV multi source fixture", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "Title", DataType: "string", Required: true}}}})
+		verifyMultiSourceCSV(t, ctx, dataConfig, admin, dataServer.URL, managed, first, second)
+	})
 	t.Run("SavedQueryEnumAdmission", func(t *testing.T) {
 		client := *admin
 		client.t = t

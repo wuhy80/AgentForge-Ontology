@@ -2,7 +2,9 @@ package integration_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"slices"
@@ -54,6 +56,13 @@ func csvImportSource(t *testing.T, dsn string) *c.DataSourceInput {
 func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Config, admin, revoked *publicSecurityHTTP,
 	metaURL, dataURL string, publish func(c.Definition) c.CurrentDefinition, tenant string, input c.DataSourceInput, dsn string) {
 	t.Helper()
+	schema := publishCSVImportSource(t, ctx, cfg, admin, dataURL, publish, tenant, input, dsn)
+	verifyCSVImportSession(t, ctx, cfg, admin, revoked, metaURL, dataURL, schema)
+}
+
+func publishCSVImportSource(t *testing.T, ctx context.Context, cfg data.Config, admin *publicSecurityHTTP,
+	dataURL string, publish func(c.Definition) c.CurrentDefinition, tenant string, input c.DataSourceInput, dsn string) c.CurrentDefinition {
+	t.Helper()
 	var source c.DataSource
 	admin.request("POST", dataURL+"/data/sources", input, nil, 201, &source)
 	db, err := sql.Open(map[string]string{"postgresql": "pgx", "mysql": "mysql"}[source.Driver], dsn)
@@ -73,7 +82,7 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 		}
 	})
 	title := c.NewID()
-	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import " + source.TenantIsolation, Schema: &c.Schema{
+	schema := publish(c.Definition{Kind: c.KindSchema, Name: "CSV mapped import " + table, Schema: &c.Schema{
 		Mode: "schema_2_db", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: table, IDColumn: "id"},
 		Properties: []c.Property{{ID: title, Name: "Title", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "title"}}},
 		Indexes:    []c.Index{{ID: c.NewID(), Name: "标题唯一", Unique: true, FieldIDs: []string{title}}},
@@ -92,7 +101,102 @@ func verifyMappedCSVImportSession(t *testing.T, ctx context.Context, cfg data.Co
 			}
 		}
 	})
-	verifyCSVImportSession(t, ctx, cfg, admin, revoked, metaURL, dataURL, schema)
+	return schema
+}
+
+func verifyMultiSourceCSV(t *testing.T, ctx context.Context, cfg data.Config, admin *publicSecurityHTTP, dataURL string,
+	managed, first, second c.CurrentDefinition) {
+	t.Helper()
+	row := func(d c.CurrentDefinition, value string) []c.TransactionOperation {
+		raw, _ := json.Marshal(value)
+		return []c.TransactionOperation{{SchemaID: d.Definition.ID, SchemaETag: d.ETag, Operation: "create", ClientKey: "1", Values: map[string]json.RawMessage{d.Definition.Schema.Properties[0].ID: raw}}}
+	}
+	input := c.CSVImportRequest{SchemaID: managed.Definition.ID, ETag: managed.ETag, MultiSource: true, Chunks: [][]c.TransactionOperation{row(managed, "platform"), row(first, "first"), row(second, "second"), row(second, "second")}}
+	id := c.NewID()
+	base := dataURL + "/data/csv-imports"
+	headers := map[string]string{"Idempotency-Key": id}
+	admin.request("POST", base, input, headers, 202, nil)
+	t.Cleanup(func() {
+		for _, table := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
+			_, err := cfg.Engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", managed.Definition.TenantID)
+			if err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for _, model := range []c.CurrentDefinition{managed, first, second} {
+		var list []c.CSVImportSummary
+		admin.request("GET", base+"?schemaId="+model.Definition.ID, nil, nil, 200, &list)
+		if len(list) != 1 || list[0].ID != id {
+			t.Fatal("missing multi-source job in model list")
+		}
+	}
+	var status c.CSVImportStatus
+	worker, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); data.RunCSVImportWorker(worker, cfg) }()
+	defer func() { stop(); <-done }()
+	wait := func(want string) {
+		for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline); {
+			admin.request("GET", base+"/"+id, nil, nil, 200, &status)
+			if status.Status == want {
+				return
+			}
+			if status.Status != "queued" {
+				t.Fatalf("wanted %s, got %+v", want, status)
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Fatalf("timeout waiting for %s", want)
+	}
+	wait("failed")
+	if status.Completed != 3 || status.Error == nil || status.Error.Code != "constraint_conflict" {
+		t.Fatalf("unexpected checkpoint: %+v", status)
+	}
+	// Rewind only the isolated platform checkpoint. The third block really
+	// committed on the second source. Pausing must find that source's receipt.
+	raw, err := json.Marshal(input.Chunks[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	_, err = cfg.Engine.DB().ExecContext(ctx, `UPDATE af_data_csv_imports SET next_chunk=2,status='pausing',error_json=NULL,mapped_pending=?
+ WHERE tenant_id=? AND id=? AND status='failed' AND next_chunk=3`, hex.EncodeToString(sum[:]), managed.Definition.TenantID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		admin.request("GET", base+"/"+id, nil, nil, 200, &status)
+		if status.Status == "paused" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if status.Status != "paused" || status.Completed != 3 {
+		t.Fatalf("wrong cross-source recovery: %+v", status)
+	}
+	admin.request("PUT", base+"/"+id+"/pause", c.CSVImportPause{ControlRevision: status.ControlRevision}, nil, 200, nil)
+	wait("failed")
+	repairPath := base + "/" + id + "/failed-chunk"
+	var repair c.CSVImportRepair
+	admin.request("GET", repairPath, nil, nil, 200, &repair)
+	if repair.SchemaID != second.Definition.ID || repair.ETag != second.ETag {
+		t.Fatal("repair points to wrong target")
+	}
+	admin.request("PUT", repairPath, c.CSVImportCorrection{Revision: repair.Revision, Chunk: row(first, "wrong")}, nil, 422, nil)
+	admin.request("PUT", repairPath, c.CSVImportCorrection{Revision: repair.Revision, Chunk: row(second, "repaired")}, nil, 200, nil)
+	wait("succeeded")
+	admin.request("POST", base, input, headers, 202, &status)
+	if status.Completed != 4 || status.Status != "succeeded" {
+		t.Fatal("multi-source replay did not preserve checkpoint")
+	}
+	for i, d := range []c.CurrentDefinition{managed, first, second} {
+		var result c.QueryResult
+		admin.request("POST", dataURL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: d.Definition.ID}, Select: []string{d.Definition.Schema.Properties[0].ID}, Page: c.Page{Limit: 10}}, nil, 200, &result)
+		if len(result.Data) != []int{1, 1, 2}[i] {
+			t.Fatalf("incorrect target %d row count", i)
+		}
+	}
 }
 
 func verifyCSVImportSession(t *testing.T, ctx context.Context, cfg data.Config, admin, revoked *publicSecurityHTTP, metaURL, dataURL string, schema c.CurrentDefinition) {

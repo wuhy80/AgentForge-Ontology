@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -8,6 +9,30 @@ from tools.knowledge_base.client import ImportFailure
 
 
 class CSVImportTests(unittest.TestCase):
+    def test_manifest_submits_distinct_models_in_file_order(self):
+        task = "12345678-1234-1234-1234-123456789abc"
+        client = Mock()
+        client.login.return_value = {"user": {"id": "owner", "tenantId": "tenant"}}
+        def respond(method, path, *args, **kwargs):
+            if method == "POST":
+                return {"status": "queued"}
+            schema = path.split("/")[-1]
+            return {**self.record, "etag": schema + "-etag", "definition": {**self.record["definition"], "id": schema, "tenantId": "tenant"}}
+        client.request.side_effect = respond
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "rows.csv").write_bytes(b"amount,count\n9007199254740993.01,2\n")
+            manifest = root / "sources.json"
+            manifest.write_text(json.dumps([{"schemaId": model, "csv": "rows.csv", "mapping": self.mapping} for model in ["a","b"]]),encoding="utf-8")
+            args = ["csv_import","--url","https://example.test","--tenant","tenant","--username","owner","--manifest",str(manifest),"--submit",task]
+            with patch("sys.argv",args), patch("tools.csv_import.Client",return_value=client), patch("tools.csv_import.getpass.getpass"), patch("builtins.print"):
+                self.assertEqual(main(),0)
+        body = client.request.call_args.args[2]
+        self.assertTrue(body["multiSource"])
+        self.assertEqual(body["schemaId"], "a")
+        self.assertEqual([(chunk[0]["schemaId"],chunk[0]["schemaEtag"]) for chunk in body["chunks"]],[("a","a-etag"),("b","b-etag")])
+        self.assertEqual(body["chunks"][1][0]["values"]["amount"],"9007199254740993.01")
+
     def test_pause_and_resume_use_server_control_revision(self):
         task = "12345678-1234-1234-1234-123456789abc"
         path = "/api/data/csv-imports/" + task

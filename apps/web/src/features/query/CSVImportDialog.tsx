@@ -7,9 +7,12 @@ import { errorMessage } from './query'
 
 const labels: Record<string, string> = { queued: '处理中', paused: '已暂停', pausing: '暂停中，正在核对来源回执', failed: '失败', canceling: '取消中，正在核对来源回执', expiring: '已到期，正在核对来源回执', canceled: '已取消', succeeded: '已完成', expired: '已过期' }
 
-export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: {
+type ImportFile = { key: number; schemaId: string; file?: File }
+
+export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, onClose }: {
   api: ApiClient
   schema: DefinitionRecord
+  schemas: DefinitionRecord[]
   allowCreate: boolean
   intents: Map<string, string>
   onClose: () => void
@@ -19,6 +22,9 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
   const [skipKeys, setSkipKeys] = useState<string[] | null>(null)
   const [history, setHistory] = useState<{ id: string; rows: CSVImportSkippedRow[]; chunk: number }>()
   const [file, setFile] = useState<File>()
+  const [extra, setExtra] = useState<ImportFile[]>([])
+  const nextFile = useRef(0)
+  const targets = schemas.filter((model) => model.definition.schema?.storageLayout === 'single')
   const [cancel, setCancel] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -63,29 +69,37 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
   function editRepair(info?: CSVImportRepair & { id: string }) {
     setRepair(info)
     setFile(undefined)
+    setExtra([])
     setSkipKeys(null)
   }
 
   async function submitFile() {
     if (!file) return
-    if (file.size > 8 * 1024 * 1024) throw new Error('CSV 文件不能超过 8 MiB')
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
-    const rows = readImportRows(text, schema.definition.schema!.properties)
-    const schemaEtag = repair?.schemaEtag ?? schema.etag
-    if (repair && rows.length !== repair.clientKeys.length) throw new Error(`修正文件须保留本块全部 ${repair.clientKeys.length} 行及其顺序`)
-    const operations: CSVImportRow[] = rows.map((values, index) => ({
-      schemaId, schemaEtag, operation: 'create', clientKey: repair?.clientKeys[index] ?? `row-${index + 1}`, values,
-    }))
-    if (repair) await api.repairCSVImport(repair.id, repair.revision, operations)
-    else {
-      const chunks: CSVImportRow[][] = []
+    const chunks: CSVImportRow[][] = []
+    for (const input of [{ schemaId, file }, ...extra]) {
+      const model = input.schemaId === schemaId ? schema : targets.find((item) => item.definition.id === input.schemaId)
+      if (!model || !input.file) throw new Error('请为每个文件选择目标模型和 CSV')
+      if (input.file.size > 8 * 1024 * 1024) throw new Error('CSV 文件不能超过 8 MiB')
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await input.file.arrayBuffer())
+      const rows = readImportRows(text, model.definition.schema!.properties)
+      if (repair && rows.length !== repair.clientKeys.length) throw new Error(`修正文件须保留本块全部 ${repair.clientKeys.length} 行及其顺序`)
+      const operations: CSVImportRow[] = rows.map((values, index) => ({
+        schemaId: input.schemaId, schemaEtag: repair?.schemaEtag ?? model.etag, operation: 'create',
+        clientKey: repair?.clientKeys[index] ?? `row-${index + 1}`, values,
+      }))
       for (let start = 0; start < operations.length; start += 100) chunks.push(operations.slice(start, start + 100))
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(chunks)))
+      if (chunks.length > 40) throw new Error('每个任务最多 40 块，每块至多 100 行')
+    }
+    if (repair) await api.repairCSVImport(repair.id, repair.revision, chunks[0])
+    else {
+      const encoded = new TextEncoder().encode(JSON.stringify(chunks))
+      if (encoded.length > 8 * 1024 * 1024 - 1024) throw new Error('导入任务的数据超过 8 MiB 请求预算')
+      const digest = await crypto.subtle.digest('SHA-256', encoded)
       const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
       const key = intents.get(signature) ?? crypto.randomUUID()
       if (intents.size >= 16 && !intents.has(signature)) throw new Error('请先核对已有未确认的导入请求')
       intents.set(signature, key)
-      await api.createCSVImport(schemaId, schemaEtag, chunks, key)
+      await api.createCSVImport(schemaId, schema.etag, chunks, key, extra.length > 0)
       intents.delete(signature)
     }
     editRepair()
@@ -135,7 +149,8 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
           {allowCreate && job.status === 'failed' && (job.error?.clientKey || job.error?.code === 'constraint_conflict') &&
             <button type="button" className="button subtle" disabled={busy} onClick={() => void run(async () => {
               const info = await api.getCSVImportRepair(job.id)
-              if (info.schemaId !== schemaId || info.schemaEtag !== schema.etag) throw new Error('模型已变更，请取消此任务后重新导入未提交的数据')
+              if (info.schemaId !== schemaId) throw new Error(`请在失败块的目标模型「${targets.find((model) => model.definition.id === info.schemaId)?.definition.name ?? info.schemaId}」中打开此任务并修正`)
+              if (info.schemaEtag !== schema.etag) throw new Error('模型已变更，请取消此任务后重新导入未提交的数据')
               editRepair({ ...info, id: job.id })
             })}>修正失败块</button>}
         </div>
@@ -169,12 +184,24 @@ export function CSVImportDialog({ api, schema, allowCreate, intents, onClose }: 
         <p className="muted">使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。</p>
         {repair && <p>上传失败块中剩余的 {repair.clientKeys.length} 行，保留原有顺序。</p>}
         <label className="field">CSV 文件<input key={repair ? `${repair.id}-${repair.revision}` : 'new'} type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => setFile(event.target.files?.[0])} /></label>
+        {!repair && extra.map((entry, index) => <fieldset key={entry.key} className="query-aggregate-groups" disabled={busy}>
+          <legend>文件 {index + 2}</legend>
+          <label className="field">目标模型<select value={entry.schemaId} onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, schemaId: event.target.value } : item))}>
+            {targets.map((model) => <option key={model.definition.id} value={model.definition.id}>{model.definition.name}</option>)}
+          </select></label>
+          <label className="field">追加 CSV 文件<input type="file" accept=".csv,text/csv" onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, file: event.target.files?.[0] } : item))} /></label>
+          <button type="button" className="button subtle" onClick={() => setExtra(extra.filter((item) => item.key !== entry.key))}>移除此文件</button>
+        </fieldset>)}
+        {!repair && targets.length > 1 && <button type="button" className="button subtle" disabled={busy || extra.length >= 39} onClick={() => {
+          const other = targets.find((item) => item.definition.id !== schemaId)!
+          setExtra([...extra, { key: nextFile.current++, schemaId: other.definition.id }])
+        }}>添加其他模型的 CSV</button>}
       </>}
       <div className="query-dialog-footer">
         {repair && <button type="button" className="button subtle" disabled={busy} onClick={() => editRepair()}>返回新建</button>}
         {skipKeys !== null
           ? <button type="button" className="button primary" disabled={!skipKeys.length || busy} onClick={() => void run(skipRows)}>跳过所选行并继续</button>
-          : <button type="button" className="button primary" disabled={!file || busy} onClick={() => void run(submitFile)}>{repair ? '提交修正并继续' : '开始导入'}</button>}
+          : <button type="button" className="button primary" disabled={!file || extra.some((item) => !item.file) || busy} onClick={() => void run(submitFile)}>{repair ? '提交修正并继续' : '开始导入'}</button>}
       </div>
     </section>}
   </Dialog>

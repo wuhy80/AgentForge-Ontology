@@ -85,13 +85,10 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 	return err == nil, err
 }
 
-func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, targetJSON, raw []byte) error {
+func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, target csvChunkTarget, raw []byte) error {
 	args := []any{p.TenantID, p.Subject, id, index, revision}
-	chunk := mappedCSVChunk{key: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision)}
+	chunk := mappedCSVChunk{key: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision), target: *target.Mapped, schema: target.SchemaID, etag: target.ETag}
 	process := func(ctx context.Context) error {
-		if err := json.Unmarshal(targetJSON, &chunk.target); err != nil {
-			return err
-		}
 		if len(raw) != 0 {
 			var chunks [][]c.TransactionOperation
 			if err := json.Unmarshal(raw, &chunks); err != nil {
@@ -130,13 +127,17 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 	var status, fingerprint, pending string
 	var total int
 	var expired bool
+	var primarySchema, primaryETag string
 	err := tx.QueryRowContext(ctx, "SELECT status,schema_id,schema_etag,fingerprint,mapped_pending,total_chunks,expires_at<=UTC_TIMESTAMP(6) FROM af_data_csv_imports"+csvStepMatch+" FOR UPDATE", args...).
-		Scan(&status, &chunk.schema, &chunk.etag, &fingerprint, &pending, &total, &expired)
+		Scan(&status, &primarySchema, &primaryETag, &fingerprint, &pending, &total, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if chunk.schema == "" {
+		chunk.schema, chunk.etag = primarySchema, primaryETag
 	}
 	if pending == "" || status != "queued" && status != "pausing" && status != "canceling" && status != "expiring" {
 		return nil

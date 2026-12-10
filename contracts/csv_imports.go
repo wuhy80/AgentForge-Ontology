@@ -3,9 +3,10 @@ package contracts
 // CSVImportRequest contains CSV rows already converted to stable-ID create operations.
 // Each chunk commits independently. The request header carries the job UUID.
 type CSVImportRequest struct {
-	SchemaID string                   `json:"schemaId"`
-	ETag     string                   `json:"schemaEtag"`
-	Chunks   [][]TransactionOperation `json:"chunks"`
+	SchemaID    string                   `json:"schemaId"`
+	ETag        string                   `json:"schemaEtag"`
+	Chunks      [][]TransactionOperation `json:"chunks"`
+	MultiSource bool                     `json:"multiSource,omitempty"`
 }
 
 type CSVImportCorrection struct {
