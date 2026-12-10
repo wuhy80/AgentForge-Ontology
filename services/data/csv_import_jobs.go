@@ -524,6 +524,7 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 		IdempotencyKey: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision),
 		Operations:     chunks[index],
 	}
+	ctx = context.WithValue(ctx, mutationFingerprintKey{}, fingerprint)
 	result, err := h.executeWriteTransactionWithProgress(ctx, p, body, false, guard, progress)
 	if err == nil && result.Committed {
 		return nil

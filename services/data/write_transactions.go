@@ -51,7 +51,7 @@ func (h *handler) writeTransactionHTTP(lookup bool) http.HandlerFunc {
 			writeError(w, problem(422, "invalid_transaction", "该幂等键前缀保留给导入任务"))
 			return
 		}
-		result, err := h.executeWriteTransaction(r.Context(), p, body, lookup)
+		result, err := h.executeWriteTransaction(mutationContext(r), p, body, lookup)
 		if err != nil {
 			writeError(w, err)
 			return

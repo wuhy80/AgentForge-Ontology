@@ -14,6 +14,7 @@ import (
 )
 
 type lifecycleJob struct {
+	EventType      string            `json:"eventType,omitempty"`
 	ComputeInputs  map[string]string `json:"computeInputs,omitempty"`
 	SnapshotDigest string            `json:"snapshotDigest,omitempty"`
 	SchemaID       string            `json:"schemaId"`
@@ -76,7 +77,7 @@ func (h *handler) admitLifecycleCompute(ctx context.Context, tenant string, deli
 		return Record{}, problem(409, "job_history_expired", "阶段计算记录已超过保留期限")
 	}
 	now := time.Now().UTC()
-	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry, ComputeInputs: event.ComputeInputs}
+	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry, ComputeInputs: event.ComputeInputs, EventType: event.EventType}
 	record := Record{TenantID: tenant, SubjectID: event.ActorID, RequestKey: key, RequestHash: digest(event),
 		DeadlineAt: now, Input: map[string]json.RawMessage{},
 		Job: &jobAdmission{SessionFingerprint: delivery.SessionFingerprint, ExpiresAt: delivery.ExpiresAt, Lifecycle: &binding}}
@@ -165,7 +166,7 @@ func (h *handler) checkLifecycleBinding(ctx context.Context, p c.Principal, func
 	d := current.Definition
 	if current.Status == "active" && d.ID == binding.SchemaID && d.TenantID == p.TenantID && d.Schema != nil && d.Schema.Lifecycle != nil {
 		for _, stage := range d.Schema.Lifecycle.Stages {
-			if stage.ID == binding.StageID && stage.ComputeFunctionID == functionID && maps.Equal(stage.ComputeInputs, binding.ComputeInputs) {
+			if stage.ID == binding.StageID && stage.ComputesOn(binding.EventType) && stage.ComputeFunctionID == functionID && maps.Equal(stage.ComputeInputs, binding.ComputeInputs) {
 				return nil
 			}
 		}

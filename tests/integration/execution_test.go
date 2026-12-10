@@ -551,6 +551,74 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		submitter, _ := login(tenant, "admin")
 		verifyCalendarScheduleHTTP(t, ee.DB(), submitter, admin, other, tenant, execServer.URL, metaServer.URL, fn.Definition, jobIdentityUnavailable.Store)
 	})
+	t.Run("RecordMutationCompute", func(t *testing.T) {
+		browser := *admin
+		browser.t = t
+		title, stage := c.NewID(), c.NewID()
+		schema := publish(c.Definition{Kind: c.KindSchema, Name: "记录变更计算", Schema: &c.Schema{
+			Mode: "schema_2_db", Properties: []c.Property{{ID: title, Name: "标题", DataType: "string", Required: true}},
+			Lifecycle: &c.SchemaLifecycle{InitialStageID: stage, Stages: []c.LifecycleStage{{
+				ID: stage, Name: "处理中", ComputeFunctionID: fn.Definition.ID, ComputeOnCreate: true, ComputeOnUpdate: true,
+				ComputeInputs: map[string]string{fn.Definition.Function.Input[0].ID: title},
+			}}},
+		}})
+		workers, stop := context.WithCancel(ctx)
+		defer stop()
+		config := dataConfig
+		config.WorkerContext = workers
+		data.NewHandler(config)
+		data.NewHandler(config)
+		path := dataServer.URL + "/data/schemas/" + schema.Definition.ID + "/instances"
+		create := c.WriteRequest{Values: map[string]json.RawMessage{title: raw("初次")}, IdempotencyKey: c.NewID()}
+		var row c.Instance
+		headers := browser.request("POST", path, create, nil, 201, &row)
+		browser.request("POST", path, create, nil, 200, nil)
+		path += "/" + row.ID
+		waitEvent := func(kind, output string, expectedCount int) string {
+			t.Helper()
+			for deadline := time.Now().Add(35 * time.Second); time.Now().Before(deadline); {
+				var view c.RecordLifecycle
+				_, status := browser.requestStatus("GET", path+"/lifecycle", nil, nil, &view, 200, 429)
+				if status == http.StatusTooManyRequests {
+					time.Sleep(time.Second)
+					continue
+				}
+				if view.StageID != stage || len(view.History) != expectedCount {
+					t.Fatal("unexpected stage or number of committed events")
+				}
+				run := view.History[0]
+				if run.EventType != kind || run.TransitionID != "" || run.To != stage || run.Compute == nil {
+					t.Fatal("missing mutation computation in history")
+				}
+				if run.Compute.Status == "succeeded" {
+					var invocation c.Invocation
+					browser.request("GET", execServer.URL+"/execution/invocations/"+run.ID, nil, nil, 200, &invocation)
+					if run.Compute.InvocationID != run.ID || invocation.ID != run.ID || invocation.Status != "succeeded" || string(invocation.Output[fn.Definition.Function.Output[0].ID]) != string(raw(output)) {
+						t.Fatal("mutation event produced an unexpected task or result")
+					}
+					return run.ID
+				}
+				if run.Compute.Status == "failed" {
+					t.Fatalf("mutation computation failed: %s", run.Compute.FailureCode)
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			t.Fatal("mutation event timed out")
+			return ""
+		}
+		created := waitEvent(c.LifecycleCreated, "2", 1)
+		change := c.WriteRequest{Values: map[string]json.RawMessage{title: raw("修改后的值")}}
+		match := map[string]string{"If-Match": headers.Get("ETag")}
+		browser.request("PATCH", path, change, match, 200, nil)
+		browser.request("PATCH", path, change, match, 412, nil)
+		updated := waitEvent(c.LifecycleUpdated, "5", 2)
+		browser.request("GET", execServer.URL+"/execution/invocations/"+created, nil, nil, 409, nil)
+		schema.Definition.Schema.Lifecycle.Stages[0].ComputeOnUpdate = false
+		defPath := metaServer.URL + "/metadata/definitions/" + schema.Definition.ID
+		headers = browser.request("PUT", defPath+"/draft", schema.Definition, map[string]string{"If-Match": `"` + schema.ETag + `"`}, 200, nil)
+		browser.request("POST", defPath+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
+		browser.request("GET", execServer.URL+"/execution/invocations/"+updated, nil, nil, 409, nil)
+	})
 	verifyActionRecordReadHTTP(t, admin, other, session.User, execServer.URL, dataServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
 	stopWorker()
 	t.Run("SplitExecutionProcesses", func(t *testing.T) {

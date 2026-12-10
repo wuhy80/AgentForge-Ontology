@@ -22,15 +22,27 @@ const invalidLifecycleEvent = "invalid_lifecycle_event"
 
 func computeFingerprint(r *http.Request) string {
 	check, err := platform.SessionRequest(r)
-	if err != nil || check.Token == "" {
+	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(check.Token))
+	return sessionFingerprint(check.Token)
+}
+
+func sessionFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
-func saveLifecycleCompute(ctx context.Context, tx *sql.Tx, r *http.Request, id string) error {
-	fingerprint := computeFingerprint(r)
+type mutationFingerprintKey struct{}
+
+func mutationContext(r *http.Request) context.Context {
+	return context.WithValue(r.Context(), mutationFingerprintKey{}, computeFingerprint(r))
+}
+
+func saveLifecycleCompute(ctx context.Context, tx *sql.Tx, fingerprint, id string) error {
 	status, code := "pending", ""
 	if fingerprint == "" {
 		status, code = "failed", "browser_session_required"
@@ -65,18 +77,18 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	attemptCtx, stopAttempt := context.WithTimeout(ctx, 10*time.Second)
 	defer stopAttempt()
 	var delivery c.LifecycleComputeDelivery
-	var id, tenant, payload, invocationID string
+	var id, tenant, eventType, payload, invocationID string
 	var revision int
-	err := db.QueryRowContext(attemptCtx, `SELECT q.id,o.tenant_id,o.schema_id,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
+	err := db.QueryRowContext(attemptCtx, `SELECT q.id,o.tenant_id,o.schema_id,o.event_type,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
 		FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON o.id=q.id
 		WHERE q.status IN ('pending','queued','running') AND q.retry_at<=UTC_TIMESTAMP(6)
-		ORDER BY q.retry_at,q.id LIMIT 1`).Scan(&id, &tenant, &delivery.SchemaID, &payload, &delivery.SessionFingerprint,
+		ORDER BY q.retry_at,q.id LIMIT 1`).Scan(&id, &tenant, &delivery.SchemaID, &eventType, &payload, &delivery.SessionFingerprint,
 		&delivery.ExpiresAt, &revision, &invocationID, &delivery.Retry)
 	if err != nil {
 		return err
 	}
 	var result c.LifecycleComputeStatus
-	if json.Unmarshal([]byte(payload), &delivery.Event) != nil || delivery.Event.RunID != id {
+	if json.Unmarshal([]byte(payload), &delivery.Event) != nil || delivery.Event.RunID != id || !matchesLifecycleEventType(eventType, delivery.Event.EventType) {
 		// The stored event is immutable. Re-reading it would starve the
 		// shared queue or send a different run under this delivery's identity.
 		result = c.LifecycleComputeStatus{Status: "failed", FailureCode: invalidLifecycleEvent}

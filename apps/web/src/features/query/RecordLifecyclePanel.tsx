@@ -116,10 +116,12 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
           </div>
         </> : <p className="muted">等待办理人处理</p>}
       </div>)}
-      <h4>流转历史</h4>
-      {view.history.length === 0 && <p className="muted">暂无流转记录</p>}
+      <h4>流程历史</h4>
+      {view.history.length === 0 && <p className="muted">暂无流程记录</p>}
       {view.history.map((run) => <div className="query-instance-field" key={run.id}>
-        <p>{run.name ?? '阶段流转'} · {stageName(run.from)} → {stageName(run.to)}</p>
+        <p>{run.eventType === 'record.lifecycle.created' ? `创建记录 · ${stageName(run.to)}`
+          : run.eventType === 'record.lifecycle.updated' ? `更新记录 · ${stageName(run.to)}`
+          : `${run.name ?? '阶段流转'} · ${stageName(run.from)} → ${stageName(run.to)}`}</p>
         <time className="muted" dateTime={run.at}>{new Date(run.at).toLocaleString()}</time>
         {run.note && <p>{run.note}</p>}
         {run.compute && <div>
@@ -138,7 +140,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
           {result?.id === run.compute.invocationId && result?.output && <pre className="query-value query-lifecycle-result">{JSON.stringify(result.output, null, 2)}</pre>}
         </div>}
       </div>)}
-      {view.truncated && <p className="muted">仅显示最近的流转记录</p>}
+      {view.truncated && <p className="muted">仅显示最近的流程记录</p>}
     </>}
   </section>
 }

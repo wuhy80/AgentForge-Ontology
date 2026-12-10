@@ -63,21 +63,21 @@ func (h *handler) readLifecycleRecord(ctx context.Context, request c.LifecycleRe
 		if err := h.gate(ctx, tx, p, schema); err != nil {
 			return err
 		}
-		var entityID, payload string
-		err := tx.QueryRowContext(ctx, `SELECT entity_id,payload FROM af_data_outbox
-			WHERE id=? AND tenant_id=? AND schema_id=? AND event_type='record.lifecycle.transitioned'`,
-			request.RunID, p.TenantID, d.ID).Scan(&entityID, &payload)
+		var entityID, eventType, payload string
+		err := tx.QueryRowContext(ctx, `SELECT entity_id,event_type,payload FROM af_data_outbox
+			WHERE id=? AND tenant_id=? AND schema_id=?`,
+			request.RunID, p.TenantID, d.ID).Scan(&entityID, &eventType, &payload)
 		if err != nil {
 			return err
 		}
 		var event c.RecordTransitionEvent
 		if json.Unmarshal([]byte(payload), &event) != nil || event.RunID != request.RunID ||
-			event.ActorID != p.Subject || len(event.ComputeInputs) == 0 {
+			event.ActorID != p.Subject || len(event.ComputeInputs) == 0 || !matchesLifecycleEventType(eventType, event.EventType) {
 			return problem(403, "invalid_lifecycle_inputs", "原流转不可读取")
 		}
 		var bound bool
 		for _, stage := range d.Schema.Lifecycle.Stages {
-			if stage.ID == event.ToStageID && stage.ComputeFunctionID == event.ComputeFunctionID &&
+			if stage.ID == event.ToStageID && stage.ComputesOn(event.EventType) && stage.ComputeFunctionID == event.ComputeFunctionID &&
 				maps.Equal(stage.ComputeInputs, event.ComputeInputs) {
 				bound = true
 				break

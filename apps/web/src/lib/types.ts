@@ -78,6 +78,8 @@ export interface StageApproval {
 
 export interface LifecycleStage {
   approval?: StageApproval
+  computeOnCreate?: boolean
+  computeOnUpdate?: boolean
   computeFunctionId?: string
   computeInputs?: Record<string, string>
   notifyAccountIds?: string[]
@@ -109,6 +111,7 @@ export interface RecordLifecycle {
   available?: string[]
   truncated?: boolean
   history: {
+    eventType?: 'record.lifecycle.created' | 'record.lifecycle.updated'
     id: string
     name?: string
     from: string

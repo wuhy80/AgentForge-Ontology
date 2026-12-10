@@ -57,6 +57,24 @@ func TestLifecycleComputeDeclaration(t *testing.T) {
 	}
 }
 
+func TestLifecycleMutationComputeDeclaration(t *testing.T) {
+	d := lifecycleSchema()
+	stages := d.Schema.Lifecycle.Stages
+	stages[0].ComputeOnCreate = true
+	if canonicalLifecycle(d.Schema) == nil {
+		t.Fatal("creation trigger accepted without a function")
+	}
+	stages[0].ComputeFunctionID = lifecycleDone
+	stages[1].ComputeFunctionID, stages[1].ComputeOnUpdate = lifecycleDone, true
+	if err := canonicalLifecycle(d.Schema); err != nil {
+		t.Fatal(err)
+	}
+	stages[1].ComputeOnCreate = true
+	if canonicalLifecycle(d.Schema) == nil {
+		t.Fatal("creation trigger accepted outside the initial stage")
+	}
+}
+
 func TestPublishedStageApprovalKeepsItsRouting(t *testing.T) {
 	old := lifecycleSchema()
 	returnID := contracts.NewID()

@@ -142,11 +142,6 @@ func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *h
 		return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
 	}
 	runID := c.NewID()
-	_, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycle_runs (tenant_id,schema_id,entity_id,id,transition_id,from_stage_id,to_stage_id,actor,note,created_at) VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))",
-		p.TenantID, schemaID, recordID, runID, move.ID, move.From, move.To, p.Subject, note)
-	if err != nil {
-		return err
-	}
 	event := c.RecordTransitionEvent{
 		RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject,
 	}
@@ -157,18 +152,8 @@ func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *h
 			break
 		}
 	}
-	payload, err := json.Marshal(event)
-	if err != nil {
+	if err := saveLifecycleRun(ctx, tx, p.TenantID, schemaID, recordID, event, note, computeFingerprint(r)); err != nil {
 		return err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
-		runID, p.TenantID, schemaID, recordID, "record.lifecycle.transitioned", string(payload)); err != nil {
-		return err
-	}
-	if event.ComputeFunctionID != "" {
-		if err := saveLifecycleCompute(ctx, tx, r, runID); err != nil {
-			return err
-		}
 	}
 	if approval := lifecycleApprovalFor(l, move.To); approval != nil {
 		if err := h.createStageApproval(ctx, tx, p, d, recordID, move.To, *approval); err != nil {
@@ -177,6 +162,41 @@ func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *h
 	}
 	_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
 	return err
+}
+
+func matchesLifecycleEventType(stored, payload string) bool {
+	switch stored {
+	case c.LifecycleTransitioned:
+		return payload == "" || payload == stored
+	case c.LifecycleCreated, c.LifecycleUpdated:
+		return payload == stored
+	}
+	return false
+}
+
+func saveLifecycleRun(ctx context.Context, tx *sql.Tx, tenant, schema, record string, event c.RecordTransitionEvent, note, fingerprint string) error {
+	eventType := event.EventType
+	if eventType == "" {
+		eventType = c.LifecycleTransitioned
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_record_lifecycle_runs
+		(tenant_id,schema_id,entity_id,id,event_type,transition_id,from_stage_id,to_stage_id,actor,note,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`, tenant, schema, record, event.RunID, eventType, event.TransitionID, event.FromStageID, event.ToStageID, event.ActorID, note)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
+		event.RunID, tenant, schema, record, eventType, string(payload)); err != nil {
+		return err
+	}
+	if event.ComputeFunctionID != "" {
+		return saveLifecycleCompute(ctx, tx, fingerprint, event.RunID)
+	}
+	return nil
 }
 
 func (h *handler) notifyLifecycleRecipients(ctx context.Context, tx *sql.Tx, actor c.Principal, d c.Definition, record, run, stageID string) error {
@@ -387,7 +407,7 @@ func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record 
 }
 
 func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, administrator bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,
 		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
 		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
 		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
@@ -401,11 +421,14 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, admini
 		var at time.Time
 		var actor string
 		var compute c.LifecycleComputeStatus
-		if err := rows.Scan(&run.ID, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.NotificationFailed, &run.NotificationFailureCode, &actor,
+		if err := rows.Scan(&run.ID, &run.EventType, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.NotificationFailed, &run.NotificationFailureCode, &actor,
 			&compute.Status, &compute.InvocationID, &compute.FailureCode); err != nil {
 			return err
 		}
 		run.At = at.UTC().Format(time.RFC3339Nano)
+		if run.EventType == c.LifecycleTransitioned {
+			run.EventType = ""
+		}
 		run.NotificationRetryAllowed = run.NotificationFailed && actor == p.Subject && view.Available != nil
 		if compute.Status != "" {
 			compute.RetryAllowed = (compute.Status == "failed" || compute.Status == "timed_out" || compute.Status == "canceled" ||

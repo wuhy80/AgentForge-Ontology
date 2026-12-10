@@ -427,7 +427,7 @@ func (h *handler) upsertHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req := mutationRequest{Operation: "upsert", ReceiptOp: "upsert", IdempotencyKey: body.IdempotencyKey, Hash: digest([]any{body, ifMatch}), ConflictPolicy: policy, Commands: []mutationCommand{{Match: match, Values: values, IfMatch: ifMatch}}}
-	result, err := h.executeMutations(r.Context(), p, current, req, decisions)
+	result, err := h.executeMutations(mutationContext(r), p, current, req, decisions)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -526,7 +526,7 @@ func (h *handler) singleMutationHTTP(w http.ResponseWriter, r *http.Request, ope
 		return
 	}
 	req := mutationRequest{Operation: operation, ReceiptOp: operation, IdempotencyKey: body.IdempotencyKey, Hash: digest(body.Values), Commands: []mutationCommand{command}}
-	result, err := h.executeMutations(r.Context(), p, current, req, decisions)
+	result, err := h.executeMutations(mutationContext(r), p, current, req, decisions)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -601,7 +601,7 @@ func (h *handler) bulkWriteHTTP(operation string) http.HandlerFunc {
 			targets[key] = true
 			req.Commands = append(req.Commands, command)
 		}
-		result, err := h.executeMutations(r.Context(), p, current, req, decisions)
+		result, err := h.executeMutations(mutationContext(r), p, current, req, decisions)
 		if err != nil {
 			writeError(w, err)
 			return

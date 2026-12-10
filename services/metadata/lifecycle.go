@@ -38,6 +38,12 @@ func canonicalLifecycle(s *contracts.Schema) error {
 			return problem(400, "invalid_lifecycle", "阶段标识为空、格式不合法或重复")
 		}
 		stageIDs[stage.ID] = true
+		if (stage.ComputeOnCreate || stage.ComputeOnUpdate) && stage.ComputeFunctionID == "" {
+			return problem(422, "invalid_lifecycle_function", "创建或更新记录时执行计算需要绑定函数")
+		}
+		if stage.ComputeOnCreate && stage.ID != l.InitialStageID {
+			return problem(422, "invalid_lifecycle_function", "创建记录时执行计算只能配置在初始阶段")
+		}
 		if stage.ComputeFunctionID != "" {
 			stage.ComputeFunctionID = strings.ToLower(stage.ComputeFunctionID)
 			if !lifecycleID.MatchString(stage.ComputeFunctionID) {

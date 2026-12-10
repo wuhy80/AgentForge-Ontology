@@ -144,7 +144,7 @@ func (h *handler) readPropertyFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) writePropertyFile(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := mutationContext(r)
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)

@@ -77,7 +77,8 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
         aria-label={`阶段${index + 1}名称`} onChange={(event) => updateStage(index, { name: event.target.value })} /></label>
       <label className="model-lifecycle-initial"><input type="radio" name={`lifecycle-initial-${schema.mode}`} disabled={disabled}
         aria-label={`设为初始阶段${index + 1}`} checked={stage.id === lifecycle.initialStageId}
-        onChange={() => apply({ ...lifecycle, initialStageId: stage.id })} />初始阶段</label>
+        onChange={() => apply({ ...lifecycle, initialStageId: stage.id, stages: stages.map((item) =>
+          item.computeOnCreate ? { ...item, computeOnCreate: undefined } : item) })} />初始阶段</label>
       <button type="button" className="button subtle model-icon-button" aria-label={`删除阶段${index + 1}`}
         disabled={disabled || stages.length <= 1 || stage.id === lifecycle.initialStageId || referenced.has(stage.id)}
         title={referenced.has(stage.id) ? '该阶段仍有流转引用，请先删除相关流转' : stage.id === lifecycle.initialStageId ? '初始阶段不能删除，请先切换初始阶段' : undefined}
@@ -85,13 +86,20 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
     </div>
       <label className="field">进入阶段后计算
         <select aria-label={`阶段${index + 1}计算函数`} value={stage.computeFunctionId ?? ''} disabled={disabled}
-          onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined, computeInputs: undefined })}>
+          onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined, computeInputs: undefined,
+            ...(!event.target.value ? { computeOnCreate: undefined, computeOnUpdate: undefined } : {}) })}>
           <option value="">不执行计算</option>
           {stage.computeFunctionId && !computeFunctions.some(({ definition }) => definition.id === stage.computeFunctionId) &&
             <option value={stage.computeFunctionId}>当前函数不可选</option>}
           {computeFunctions.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
         </select>
       </label>
+      {stage.computeFunctionId && <div className="model-inline-actions">
+        {stage.id === lifecycle.initialStageId && <label className="model-lifecycle-initial"><input type="checkbox"
+          checked={!!stage.computeOnCreate} disabled={disabled} onChange={(event) => updateStage(index, { computeOnCreate: event.target.checked || undefined })} />创建记录时也计算</label>}
+        <label className="model-lifecycle-initial"><input type="checkbox" checked={!!stage.computeOnUpdate} disabled={disabled}
+          onChange={(event) => updateStage(index, { computeOnUpdate: event.target.checked || undefined })} />在此阶段更新记录时也计算</label>
+      </div>}
       {computeFunctions.find(({ definition }) => definition.id === stage.computeFunctionId)?.definition.function?.input?.map((parameter) => {
         const fields = schema.properties.filter((field) => matchesParameter(field, parameter))
         const bound = stage.computeInputs?.[parameter.id] ?? ''

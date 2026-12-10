@@ -344,6 +344,8 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 
 ### 阶段计算
 
+托管记录详情的 `history` 同时显示流转、已配置计算的创建及更新，最多 50 条。创建和更新使用可选 `eventType`，查看结果与重试计算沿用原任务入口。启用前须显式迁移 Data 至 `034_data_lifecycle_run_event`。字段和部署顺序见[托管记录的创建与更新触发](../../docs/执行与调度.md#托管记录的创建与更新触发)。
+
 当目标阶段绑定计算函数时，流转历史的可选 `compute` 返回 `status`、`failureCode` 和 `retryAllowed`。原操作者可得到已入队任务的 `invocationId`。实例读权限控制历史访问，结果由 Execution 独立授权。状态包括 `pending`、`queued`、`running`、`succeeded`、`failed`、`timed_out`、`canceled` 和 `interrupted`。
 
 失败码 `invalid_lifecycle_event` 表示持久流转事件损坏，此项无法手动重试，其他任务继续投递。

@@ -42,11 +42,33 @@ type LifecycleApproval struct {
 // LifecycleStage is one named stage, ordered for display.
 type LifecycleStage struct {
 	Approval          *LifecycleApproval `json:"approval,omitempty"`
+	ComputeOnCreate   bool               `json:"computeOnCreate,omitempty"`
+	ComputeOnUpdate   bool               `json:"computeOnUpdate,omitempty"`
 	ComputeInputs     map[string]string  `json:"computeInputs,omitempty"`
 	ComputeFunctionID string             `json:"computeFunctionId,omitempty"`
 	NotifyAccountIDs  []string           `json:"notifyAccountIds,omitempty"`
 	ID                string             `json:"id"`
 	Name              string             `json:"name"`
+}
+
+const (
+	LifecycleTransitioned = "record.lifecycle.transitioned"
+	LifecycleCreated      = "record.lifecycle.created"
+	LifecycleUpdated      = "record.lifecycle.updated"
+)
+
+// ComputesOn checks the event against this stage's current computation settings.
+// Transition deliveries can omit their event type.
+func (stage LifecycleStage) ComputesOn(eventType string) bool {
+	switch eventType {
+	case "", LifecycleTransitioned:
+		return stage.ComputeFunctionID != ""
+	case LifecycleCreated:
+		return stage.ComputeFunctionID != "" && stage.ComputeOnCreate
+	case LifecycleUpdated:
+		return stage.ComputeFunctionID != "" && stage.ComputeOnUpdate
+	}
+	return false
 }
 
 // LifecycleTransition is one directed, named transition between two stages.
@@ -57,9 +79,10 @@ type LifecycleTransition struct {
 	To   string `json:"to"`
 }
 
-// RecordTransitionEvent is stored with the transition, without record values,
-// free-form notes or session credentials.
+// RecordTransitionEvent identifies a committed lifecycle event and its bindings.
+// It carries no record values, free-form notes or session credentials.
 type RecordTransitionEvent struct {
+	EventType         string            `json:"eventType,omitempty"`
 	ComputeInputs     map[string]string `json:"computeInputs,omitempty"`
 	ComputeFunctionID string            `json:"computeFunctionId,omitempty"`
 	RunID             string            `json:"runId"`
@@ -69,7 +92,7 @@ type RecordTransitionEvent struct {
 	ActorID           string            `json:"actorId"`
 }
 
-// LifecycleRecordInputRequest identifies a committed transition and its original session.
+// LifecycleRecordInputRequest identifies a committed lifecycle event and its original session.
 type LifecycleRecordInputRequest struct {
 	SchemaID           string `json:"schemaId"`
 	RunID              string `json:"runId"`
@@ -115,6 +138,7 @@ type StageApprovalTask struct {
 // LifecycleRun is one committed transition. Name and note are display text; the
 // IDs remain authoritative even after the definition changes.
 type LifecycleRun struct {
+	EventType                string                  `json:"eventType,omitempty"`
 	Compute                  *LifecycleComputeStatus `json:"compute,omitempty"`
 	ID                       string                  `json:"id"`
 	TransitionID             string                  `json:"transitionId"`

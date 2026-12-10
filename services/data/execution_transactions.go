@@ -64,7 +64,15 @@ func (h *handler) executionTransactionHTTP(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
-	result, err := h.executeGuardedWriteTransaction(r.Context(), p, body.Transaction, body.Lookup, guard)
+	fingerprint := body.JobSessionFingerprint
+	if fingerprint == "" {
+		fingerprint = body.Session.SessionFingerprint
+	}
+	if fingerprint == "" {
+		fingerprint = sessionFingerprint(body.Session.Token)
+	}
+	ctx := context.WithValue(r.Context(), mutationFingerprintKey{}, fingerprint)
+	result, err := h.executeGuardedWriteTransaction(ctx, p, body.Transaction, body.Lookup, guard)
 	if err != nil {
 		writeError(w, err)
 		return

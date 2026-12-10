@@ -37,6 +37,43 @@ func lifecycleFixture(t *testing.T) *mutationFixture {
 	return newMutationFixture(t, func(d *c.Definition) { d.Schema.Lifecycle = lifecycleDeclaration() })
 }
 
+func TestMySQLMutationComputationsFollowCommittedStage(t *testing.T) {
+	f := newMutationFixture(t, func(d *c.Definition) {
+		l := lifecycleDeclaration()
+		l.Stages[0].ComputeFunctionID, l.Stages[0].ComputeOnCreate, l.Stages[0].ComputeOnUpdate = c.NewID(), true, true
+		d.Schema.Lifecycle = l
+	})
+	row := f.create("EXISTING")
+	bulk := c.BulkWriteRequest{IdempotencyKey: c.NewID(), Items: []c.BulkWriteItem{
+		{ClientKey: "new", Values: mutationValues("ROLLED-BACK")}, {ClientKey: "conflict", Values: mutationValues("EXISTING")},
+	}}
+	f.call("POST", "/instances/bulk-create", bulk, "", 409)
+	var events int
+	if err := f.engine.DB().QueryRow(`SELECT COUNT(*) FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON q.id=o.id
+		WHERE tenant_id=? AND schema_id=?`, f.p.TenantID, row.SchemaID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("rolled back batch left a computation: count=%d err=%v", events, err)
+	}
+	// A sessionless write records a failure. It cannot authorize a background task.
+	run := f.lifecycle(row.ID, 200).History[0]
+	if run.EventType != c.LifecycleCreated || run.Compute == nil || run.Compute.FailureCode != "browser_session_required" {
+		t.Fatal("unexpected sessionless creation event")
+	}
+	if _, err := f.engine.DB().Exec("DELETE FROM af_data_record_lifecycles WHERE "+lifecycleStageScope, f.p.TenantID, row.SchemaID, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/instances/" + row.ID
+	patch := c.WriteRequest{Values: map[string]json.RawMessage{testFieldDept: raw("D2")}}
+	row = mutationDecode[c.Instance](t, f.call("PATCH", path, patch, row.ETag, 200))
+	if view := f.lifecycle(row.ID, 200); len(view.History) != 2 || view.History[0].EventType != c.LifecycleUpdated || view.History[0].To != lifecycleDraftStage {
+		t.Fatal("legacy record did not use the initial stage")
+	}
+	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
+	f.call("PATCH", path, patch, row.ETag, 200)
+	if view := f.lifecycle(row.ID, 200); len(view.History) != 3 || view.History[0].TransitionID != lifecycleSubmitMove || view.History[0].Compute != nil {
+		t.Fatal("another stage's configuration triggered an update")
+	}
+}
+
 func TestMySQLStageApprovalMovesRecord(t *testing.T) {
 	assignee := c.NewID()
 	returnMove := c.NewID()
