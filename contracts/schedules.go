@@ -33,6 +33,14 @@ type ScheduleSummary struct {
 	DefinitionID string `json:"definitionId,omitempty"`
 	Invalid      bool   `json:"invalid,omitempty"`
 	ScheduleTiming
-	NextAt    int64 `json:"nextAt"`
-	ExpiresAt int64 `json:"expiresAt"`
+	NextAt      int64            `json:"nextAt"`
+	ExpiresAt   int64            `json:"expiresAt"`
+	LastTrigger *ScheduleTrigger `json:"lastTrigger,omitempty"`
+}
+
+type ScheduleTrigger struct {
+	DueAt   int64  `json:"dueAt"`
+	Outcome string `json:"outcome"`
+	JobID   string `json:"jobId,omitempty"`
+	RetryAt int64  `json:"retryAt,omitempty"`
 }

@@ -306,18 +306,95 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		if changed := call("POST", "/execution/schedules", "schedule-request", strings.Replace(scheduleBody, ":60}", ":120}", 1), tenant); changed.Code != 409 {
 			t.Fatalf("changed schedule request: %d %s", changed.Code, changed.Body)
 		}
-		if _, err := engine.DB().Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-180 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+		past := time.Now().Unix() - 180
+		if _, err := engine.DB().Exec("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?", past, tenant, rule.ID); err != nil {
 			t.Fatal(err)
 		}
 		worker := newExecutionHandler(config)
+		last := func(outcome string) c.ScheduleTrigger {
+			t.Helper()
+			var page struct{ Data []c.ScheduleSummary }
+			w := call("GET", "/execution/schedules", "", "", tenant)
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Data) != 1 || page.Data[0].LastTrigger == nil || page.Data[0].LastTrigger.Outcome != outcome {
+				t.Fatalf("expected trigger outcome %s, got %s", outcome, w.Body)
+			}
+			return *page.Data[0].LastTrigger
+		}
+		unavailable.Store(true)
+		worker.scheduleTick(ctx, store)
+		unavailable.Store(false)
+		retry := last("retrying")
+		if retry.DueAt != past || retry.RetryAt <= time.Now().Unix() || retry.JobID != "" {
+			t.Fatal("failed slot was not preserved for retry")
+		}
+		// A restarted replica must respect the retry time even though next_at
+		// remains in the past. Advance only the test clock for the next claim.
+		worker = newExecutionHandler(config)
+		worker.scheduleTick(ctx, store)
+		if last("retrying") != retry {
+			t.Fatal("restart consumed an occurrence during backoff")
+		}
+		var other c.ScheduleSummary
+		w := call("POST", "/execution/schedules", "during-backoff", scheduleBody, tenant)
+		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &other) != nil {
+			t.Fatal("could not register another rule during backoff")
+		}
+		if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?", tenant, other.ID); err != nil {
+			t.Fatal(err)
+		}
+		worker.scheduleTick(ctx, store)
+		var otherJob string
+		if err := store.DB.QueryRow("SELECT last_job_id FROM af_execution_schedules WHERE tenant_id=? AND id=? AND last_outcome='queued'", tenant, other.ID).Scan(&otherJob); err != nil || otherJob == "" {
+			t.Fatalf("one retry starved another rule: %v", err)
+		}
+		if call("DELETE", "/execution/schedules/"+other.ID, "", "", tenant).Code != 204 {
+			t.Fatal("could not stop comparison rule")
+		}
+		if _, err := store.cancelJob(ctx, tenant, "user", otherJob); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE af_execution_schedules SET retry_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+			t.Fatal(err)
+		}
 		var group sync.WaitGroup
 		for range 2 {
 			group.Go(func() { worker.scheduleTick(ctx, store) })
 		}
 		group.Wait()
 		var count int
-		if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant).Scan(&count); err != nil || count != 1 {
+		if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+rule.ID+":%").Scan(&count); err != nil || count != 1 {
 			t.Fatalf("expected one task after concurrent ticks: count=%d err=%v", count, err)
+		}
+		queued := last("queued")
+		if queued.DueAt != past || queued.RetryAt != 0 || queued.JobID == "" {
+			t.Fatal("recovered admission did not keep the original slot")
+		}
+		triggerAgain := func() {
+			t.Helper()
+			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+				t.Fatal(err)
+			}
+			worker.scheduleTick(ctx, store)
+		}
+		triggerAgain()
+		if last("overlap").JobID != "" {
+			t.Fatal("overlap reported a new task")
+		}
+		if _, err := store.cancelJob(ctx, tenant, "user", queued.JobID); err != nil {
+			t.Fatal(err)
+		}
+		defer store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'fill-schedule-%'", tenant)
+		for range 32 {
+			now := time.Now().UTC()
+			load := Record{TenantID: tenant, SubjectID: "user", RequestKey: "fill-schedule-" + c.NewID(), DeadlineAt: now,
+				Job: &jobAdmission{ExpiresAt: now.Add(time.Minute)}, Invocation: c.Invocation{ID: c.NewID(), Status: "queued", CreatedAt: now.Format(jobTimeLayout)}}
+			if ok, err := store.admitJob(ctx, load); !ok || err != nil {
+				t.Fatalf("fill schedule tenant: %v", err)
+			}
+		}
+		triggerAgain()
+		if last("queue_full").JobID != "" {
+			t.Fatal("full queue reported a new task")
 		}
 		list := call("GET", "/execution/schedules", "", "", tenant+"-other")
 		if list.Code != 401 || strings.Contains(list.Body.String(), rule.ID) {

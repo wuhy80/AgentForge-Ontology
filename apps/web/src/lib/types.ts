@@ -334,7 +334,11 @@ export type ScheduleTiming =
   | { calendar: { at: string; timeZone: string; weekday?: number }; everySeconds?: never; cron?: never }
   | { cron: { expression: string; timeZone: string }; everySeconds?: never; calendar?: never }
 export type ScheduleRequest = ScheduleTiming & { definitionId: string; input: Values }
-export type ScheduleSummary = { id: string; nextAt: number; expiresAt: number } & (
+export type ScheduleTrigger =
+  | { outcome: 'queued'; dueAt: number; jobId: string }
+  | { outcome: 'retrying'; dueAt: number; retryAt: number }
+  | { outcome: 'overlap' | 'queue_full' | 'rejected'; dueAt: number }
+export type ScheduleSummary = { id: string; nextAt: number; expiresAt: number; lastTrigger?: ScheduleTrigger } & (
   (ScheduleTiming & { definitionId: string; invalid?: false }) |
   { invalid: true; definitionId?: never; everySeconds?: never; calendar?: never; cron?: never }
 )

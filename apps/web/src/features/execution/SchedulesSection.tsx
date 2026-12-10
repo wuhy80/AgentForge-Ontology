@@ -2,11 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import type { ApiClient } from '../../lib/api'
-import type { ScheduleSummary } from '../../lib/types'
+import type { ScheduleSummary, ScheduleTrigger } from '../../lib/types'
 import { errorMessage } from '../query/query'
 import { scheduleTimingText } from './ScheduleDialog'
 
-export function SchedulesSection({ api }: { api: ApiClient }) {
+const triggerLabels: Record<ScheduleTrigger['outcome'], string> = {
+  queued: '任务已入队', overlap: '上次任务仍在运行，本次已跳过', queue_full: '队列已满，本次已跳过',
+  rejected: '会话、调用权限或定义不再满足触发条件', retrying: '暂时无法核对会话、权限或定义',
+}
+
+export function SchedulesSection({ api, onOpenJob }: { api: ApiClient; onOpenJob: (id: string) => void }) {
   const [rules, setRules] = useState<ScheduleSummary[]>()
   const [supported, setSupported] = useState(false)
   const [revision, refresh] = useState(0)
@@ -59,10 +64,21 @@ export function SchedulesSection({ api }: { api: ApiClient }) {
       <div className="connections-item-title"><strong>{scheduleTimingText(rule)}</strong></div>
       <div className="connections-item-detail">{rule.definitionId && <span>定义标识 {rule.definitionId}</span>}<span>规则标识 {rule.id}</span></div>
       <div className="connections-item-detail">
-        {!rule.invalid && <span>{rule.nextAt < rule.expiresAt ? `下次触发 ${new Date(rule.nextAt * 1000).toLocaleString()}` : '有效期内无后续触发'}</span>}
+        {!rule.invalid && rule.lastTrigger?.outcome !== 'retrying' && <span>{rule.nextAt < rule.expiresAt ? `下次触发 ${new Date(rule.nextAt * 1000).toLocaleString()}` : '有效期内无后续触发'}</span>}
         <span>到期时间 {new Date(rule.expiresAt * 1000).toLocaleString()}</span>
       </div>
-      <button className="button subtle" type="button" disabled={busy} onClick={() => { setError(''); setSelected(rule) }}>停止规则</button>
+      {rule.lastTrigger && <div className="connections-item-detail">
+        <span>最近触发 {new Date(rule.lastTrigger.dueAt * 1000).toLocaleString()}</span>
+        <span>{triggerLabels[rule.lastTrigger.outcome]}</span>
+        {rule.lastTrigger.outcome === 'retrying' && <span>{rule.lastTrigger.retryAt < rule.expiresAt
+          ? `下次重试 ${new Date(rule.lastTrigger.retryAt * 1000).toLocaleString()}` : '到期前无重试机会'}</span>}
+      </div>}
+      <div className="connections-inline">
+        {rule.lastTrigger?.outcome === 'queued' && <button className="button subtle" type="button" onClick={() => {
+          if (rule.lastTrigger?.outcome === 'queued') onOpenJob(rule.lastTrigger.jobId)
+        }}>查看本次任务</button>}
+        <button className="button subtle" type="button" disabled={busy} onClick={() => { setError(''); setSelected(rule) }}>停止规则</button>
+      </div>
     </li>)}</ul>
     {selected && <Dialog title="停止周期规则" description={scheduleTimingText(selected)} onClose={() => setSelected(undefined)} closeDisabled={busy}>
       <p>停止后不再触发新任务，已进入队列的任务可在任务记录中管理。</p>

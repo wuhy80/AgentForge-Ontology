@@ -165,7 +165,7 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 		return err
 	}
 	now := time.Now().Unix()
-	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL)
+	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),last_due_at,last_outcome,last_job_id,retry_at
  FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 32`,
 		maxStoredScheduleBytes, p.TenantID, p.Subject, now)
 	if err != nil {
@@ -175,13 +175,17 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 	items := []c.ScheduleSummary{}
 	for rows.Next() {
 		var item c.ScheduleSummary
+		var trigger c.ScheduleTrigger
 		var raw []byte
-		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &raw); err != nil {
+		if err := rows.Scan(&item.ID, &item.NextAt, &item.ExpiresAt, &raw, &trigger.DueAt, &trigger.Outcome, &trigger.JobID, &trigger.RetryAt); err != nil {
 			return err
 		}
 		saved, _, valid := readStoredSchedule(raw, item.ID, now, now)
 		if valid {
 			item.DefinitionID, item.ScheduleTiming = saved.DefinitionID, saved.ScheduleTiming
+			if trigger.Outcome != "" {
+				item.LastTrigger = &trigger
+			}
 		} else {
 			item.Invalid = true
 		}
@@ -230,7 +234,7 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 	var raw []byte
 	var due, expires int64
 	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL)
- FROM af_execution_schedules WHERE next_at<=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 1`, maxStoredScheduleBytes, now.Unix(), now.Unix()).
+ FROM af_execution_schedules WHERE ready_at<=? AND expires_at>? AND stopped=FALSE ORDER BY ready_at,id LIMIT 1`, maxStoredScheduleBytes, now.Unix(), now.Unix()).
 		Scan(&tenant, &subject, &id, &due, &expires, &raw)
 	if err != nil {
 		return
@@ -259,7 +263,38 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 				CodeDigest: sourceDigest(definitionCallable(current.implementation).Runtime.Source)}
 		}
 	}
+	// Only an authoritative rejection consumes the occurrence. A transport or
+	// authority outage must retain the original due time and idempotency key.
+	if err != nil && !scheduleRejected(err) {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+		// The authority call may have consumed this tick's whole deadline.
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = store.DB.ExecContext(save, `UPDATE af_execution_schedules
+ SET last_due_at=?,last_outcome='retrying',last_job_id='',retry_at=LEAST(expires_at,UNIX_TIMESTAMP()+15)
+ WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND ready_at<=UNIX_TIMESTAMP()
+ AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`, due, tenant, subject, id, due)
+		return
+	}
 	_ = store.advanceSchedule(ctx, record, id, due, next)
+}
+
+func scheduleRejected(err error) bool {
+	var api *apiError
+	var access *platform.AccessError
+	var status int
+	if errors.As(err, &api) {
+		status = api.status
+	} else if errors.As(err, &access) {
+		status = access.Status
+	}
+	switch status {
+	case 400, 401, 403, 404, 409, 422:
+		return true
+	}
+	return false
 }
 
 func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string, due, next int64) error {
@@ -268,8 +303,8 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?
- WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE`, next, record.TenantID, record.SubjectID, id, due)
+	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?,retry_at=0,last_due_at=?,last_outcome='rejected',last_job_id=''
+ WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE`, next, due, record.TenantID, record.SubjectID, id, due)
 	if err != nil {
 		return err
 	}
@@ -278,20 +313,38 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 		return err
 	}
 	if record.Invocation.ID != "" {
-		var active bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
- WHERE tenant_id=? AND subject_id=? AND request_key LIKE ? AND status IN ('queued','job_running','committing'))`,
-			record.TenantID, record.SubjectID, "schedule:"+id+":%").Scan(&active); err != nil {
+		outcome, jobID, err := admitScheduledJob(ctx, tx, record, id)
+		if err != nil {
 			return err
 		}
-		if !active {
-			if _, err := admitJobTx(ctx, tx, record); err != nil {
-				var failure *apiError
-				if !errors.As(err, &failure) || failure.code != "job_queue_full" {
-					return err
-				}
-			}
+		if _, err := tx.ExecContext(ctx, "UPDATE af_execution_schedules SET last_outcome=?,last_job_id=? WHERE tenant_id=? AND subject_id=? AND id=?", outcome, jobID, record.TenantID, record.SubjectID, id); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func admitScheduledJob(ctx context.Context, tx *sql.Tx, record Record, scheduleID string) (string, string, error) {
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
+ WHERE tenant_id=? AND subject_id=? AND request_key LIKE ? AND status IN ('queued','job_running','committing'))`,
+		record.TenantID, record.SubjectID, "schedule:"+scheduleID+":%").Scan(&active); err != nil {
+		return "", "", err
+	}
+	if active {
+		return "overlap", "", nil
+	}
+	created, err := admitJobTx(ctx, tx, record)
+	if err != nil {
+		var failure *apiError
+		if errors.As(err, &failure) && failure.code == "job_queue_full" {
+			return "queue_full", "", nil
+		}
+		return "", "", err
+	}
+	jobID := record.Invocation.ID
+	if !created {
+		err = tx.QueryRowContext(ctx, "SELECT id FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=?", record.TenantID, record.SubjectID, record.RequestKey).Scan(&jobID)
+	}
+	return "queued", jobID, err
 }

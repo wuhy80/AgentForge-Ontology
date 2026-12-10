@@ -68,6 +68,13 @@ var Migrations = []storage.Migration{
 		` + impactColumn009("pending_implementation", "$.function.id", `COALESCE(JSON_EXTRACT(record_json,'$.root.action.functionId'),JSON_EXTRACT(record_json,'$.root.id'))`) + `,
 		ADD KEY impact_target (tenant_id,pending_target),
 		ADD KEY impact_implementation (tenant_id,pending_implementation)`},
+	{ID: "010_execution_schedule_triggers", SQL: `ALTER TABLE af_execution_schedules
+		ADD COLUMN last_due_at BIGINT NOT NULL DEFAULT 0,
+		ADD COLUMN last_outcome VARCHAR(16) CHARACTER SET ascii NOT NULL DEFAULT '',
+		ADD COLUMN last_job_id CHAR(36) CHARACTER SET ascii NOT NULL DEFAULT '',
+		ADD COLUMN retry_at BIGINT NOT NULL DEFAULT 0,
+		ADD COLUMN ready_at BIGINT GENERATED ALWAYS AS (GREATEST(next_at,retry_at)) VIRTUAL,
+		ADD KEY schedule_ready (stopped,ready_at,id)`},
 }
 
 // Freeze the two projections with the migration. NULL marks a terminal row

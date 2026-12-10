@@ -134,7 +134,7 @@ export function JobsPage({ api }: { api: ApiClient }) {
       </li>)}</ul>
       {cursor && <button type="button" className="button" disabled={busy} onClick={() => void perform((signal) => list(signal, cursor))}>加载更多</button>}
     </section>
-    <SchedulesSection api={api} />
+    <SchedulesSection api={api} onOpenJob={load} />
     {selected && <Dialog title={selected.definitionName} description={labels[selected.status]} onClose={() => setSelected(undefined)}>
       <p>尝试 {selected.attempt ?? 0} 次</p>
       <p>提交时间 <time dateTime={selected.createdAt}>{new Date(selected.createdAt).toLocaleString()}</time></p>

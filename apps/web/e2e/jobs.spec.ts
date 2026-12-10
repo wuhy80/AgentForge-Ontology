@@ -14,6 +14,9 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
   const created = new Map<string, { body: ScheduleRequest; id: string }>()
   const requests: { body: ScheduleRequest; key: string }[] = []
   await page.route('**/api/execution/invocations', (route) => route.fulfill({ json: { data: [] } }))
+  await page.route('**/api/execution/invocations/cron-job', (route) => route.fulfill({ json: {
+    id: 'cron-job', definitionName: '周期任务样例', status: 'succeeded', attempt: 1, createdAt: '2030-03-17T18:00:00Z', output: { result: true },
+  } }))
   await page.route('**/api/execution/schedules', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: rules } })
     const body: ScheduleRequest = route.request().postDataJSON()
@@ -92,9 +95,24 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await dialog.getByRole('button', { name: '保存周期规则' }).click()
     await expect(dialog).toBeHidden()
     expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, cron: { expression: '0,30 9-17 * * 1-5', timeZone: 'Asia/Shanghai' } })
+    const cronRule = rules.find(rule => !!rule.cron)!
+    cronRule.lastTrigger = { outcome: 'retrying', dueAt: 1900000000, retryAt: 1900000015 }
     rules.push({ id: 'invalid-rule', invalid: true, nextAt: 1900000000, expiresAt: 1900003600 })
     await page.goto('/#jobs')
     const section = page.getByRole('region', { name: '周期规则' })
+    const cron = section.getByRole('listitem').filter({ hasText: 'CRON 0,30 9-17 * * 1-5（Asia/Shanghai）' })
+    await expect(cron).toContainText('下次重试')
+    await expect(cron).not.toContainText('下次触发')
+    await expect(cron.getByRole('button', { name: '查看本次任务' })).toHaveCount(0)
+    cronRule.lastTrigger = { outcome: 'queued', dueAt: 1900000000, jobId: 'cron-job' }
+    await section.getByRole('button', { name: '刷新规则' }).click()
+    const openJob = cron.getByRole('button', { name: '查看本次任务' })
+    await openJob.focus()
+    await openJob.press('Enter')
+    const detail = page.getByRole('dialog', { name: '周期任务样例' })
+    await expect(detail).toContainText('"result": true')
+    await detail.press('Escape')
+    await expect(openJob).toBeFocused()
     const invalid = section.getByRole('listitem').filter({ hasText: '规则配置损坏' })
     await expect(invalid).toContainText('invalid-rule')
     await expect(invalid).not.toContainText('下次触发')
@@ -118,7 +136,6 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await second.getByRole('button', { name: '停止规则' }).click()
     await stop.getByRole('button', { name: '确认停止规则' }).click()
     await expect(second).toHaveCount(0)
-    const cron = section.getByRole('listitem').filter({ hasText: 'CRON 0,30 9-17 * * 1-5（Asia/Shanghai）' })
     await expect(cron).toContainText('下次触发')
     await cron.getByRole('button', { name: '停止规则' }).click()
     await expect(stop).toContainText('CRON 0,30')

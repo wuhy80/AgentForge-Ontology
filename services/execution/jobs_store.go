@@ -43,7 +43,7 @@ func (s *SQLStore) jobActive(ctx context.Context, record Record) (bool, error) {
 }
 
 func (s *SQLStore) CheckJobs(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, "SELECT job_attempt,job_created,job_purge_at,draft_deadline,pending_target,pending_implementation,request_identity,stopped FROM af_execution_invocations, af_execution_job_admissions, af_execution_schedules LIMIT 0")
+	rows, err := s.DB.QueryContext(ctx, "SELECT job_attempt,job_created,job_purge_at,draft_deadline,pending_target,pending_implementation,request_identity,stopped,last_due_at,last_outcome,last_job_id,retry_at,ready_at FROM af_execution_invocations, af_execution_job_admissions, af_execution_schedules LIMIT 0")
 	if err != nil {
 		return err
 	}

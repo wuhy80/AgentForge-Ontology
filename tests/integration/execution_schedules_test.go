@@ -12,7 +12,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, foreign *executionHTTP, tenant, execURL, metaURL string, fn c.Definition) {
+func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, foreign *executionHTTP, tenant, execURL, metaURL string, fn c.Definition, setIdentityUnavailable func(bool)) {
 	t.Helper()
 	owner, observer, other := *submitter, *admin, *foreign
 	owner.t, observer.t, other.t = t, t, t
@@ -97,41 +97,51 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 			t.Fatal(err)
 		}
 	}
+	waitTrigger := func(id, outcome string) c.ScheduleSummary {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+			var current struct{ Data []c.ScheduleSummary }
+			observer.request("GET", path, nil, nil, 200, &current)
+			for _, item := range current.Data {
+				if item.ID == id && item.LastTrigger != nil && item.LastTrigger.Outcome == outcome {
+					return item
+				}
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		t.Fatalf("schedule never reported %s", outcome)
+		return c.ScheduleSummary{}
+	}
+	defer setIdentityUnavailable(false)
 	for _, id := range []string{rule.ID, cronRule.ID} {
+		var missed int64
+		if id == cronRule.ID {
+			setIdentityUnavailable(true)
+		}
 		due(id)
-		var jobID string
-		for deadline := time.Now().Add(15 * time.Second); jobID == "" && time.Now().Before(deadline); {
-			err := db.QueryRow("SELECT id FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+id+":%").Scan(&jobID)
-			if err == sql.ErrNoRows {
-				time.Sleep(100 * time.Millisecond)
-				continue
+		if id == cronRule.ID {
+			pending := waitTrigger(id, "retrying")
+			missed = pending.NextAt
+			if pending.LastTrigger.DueAt != missed || pending.LastTrigger.RetryAt <= time.Now().Unix() || pending.LastTrigger.JobID != "" {
+				t.Fatal("temporary identity outage consumed the slot")
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			setIdentityUnavailable(false)
 		}
-		if jobID == "" {
-			t.Fatal("calendar rule did not enqueue a task")
+		queued := waitTrigger(id, "queued").LastTrigger
+		if queued.JobID == "" || queued.RetryAt != 0 || missed != 0 && queued.DueAt != missed {
+			t.Fatal("successful trigger did not preserve its scheduled occurrence")
 		}
-		done := waitForJobHTTP(t, &observer, execURL+"/execution/invocations/"+jobID)
+		done := waitForJobHTTP(t, &observer, execURL+"/execution/invocations/"+queued.JobID)
+		other.request("GET", execURL+"/execution/invocations/"+queued.JobID, nil, nil, 404, nil)
 		if done.Attempt != 1 || done.Status != "succeeded" || string(done.Output[fn.Function.Output[0].ID]) != `"4"` {
 			t.Fatal("unexpected scheduled task output")
 		}
 	}
 	owner.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
 	due(denied.ID)
-	for deadline := time.Now().Add(15 * time.Second); ; {
-		var next int64
-		if err := db.QueryRow("SELECT next_at FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, denied.ID).Scan(&next); err != nil {
-			t.Fatal(err)
-		}
-		if next >= target.Unix() {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("worker did not process revoked calendar slot")
-		}
-		time.Sleep(100 * time.Millisecond)
+	rejected := waitTrigger(denied.ID, "rejected")
+	if rejected.NextAt < target.Unix() || rejected.LastTrigger.RetryAt != 0 || rejected.LastTrigger.JobID != "" {
+		t.Fatal("revoked session did not produce a final skip")
 	}
 	var count int
 	for _, id := range []string{rule.ID, cronRule.ID} {

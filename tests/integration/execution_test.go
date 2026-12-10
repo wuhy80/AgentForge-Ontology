@@ -195,10 +195,15 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	defer dataServer.Close()
 	metaMux.Handle("/metadata/auth/", accounts.NewHandler())
 	metaMux.Handle("/metadata/admin/", accounts.NewHandler())
+	var jobIdentityUnavailable atomic.Bool
 	metaMux.Handle("POST /internal/identity/session", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
 		var check c.SessionCheck
 		if json.NewDecoder(r.Body).Decode(&check) != nil {
 			platform.WriteError(w, 400, "invalid_json", "无效请求")
+			return
+		}
+		if check.SessionFingerprint != "" && jobIdentityUnavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		result, err := accounts.CheckSession(r.Context(), check)
@@ -544,7 +549,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	t.Run("CalendarSchedule", func(t *testing.T) {
 		submitter, _ := login(tenant, "admin")
-		verifyCalendarScheduleHTTP(t, ee.DB(), submitter, admin, other, tenant, execServer.URL, metaServer.URL, fn.Definition)
+		verifyCalendarScheduleHTTP(t, ee.DB(), submitter, admin, other, tenant, execServer.URL, metaServer.URL, fn.Definition, jobIdentityUnavailable.Store)
 	})
 	verifyActionRecordReadHTTP(t, admin, other, session.User, execServer.URL, dataServer.URL, publish, savePolicy, policy.Current.Rules, roleID)
 	stopWorker()
