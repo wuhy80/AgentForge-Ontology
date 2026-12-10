@@ -22,11 +22,13 @@ type crossRowRole struct {
 	values map[string][]json.RawMessage
 }
 
+const maxCrossSourceAggregatePaths = 4096
+
 func crossRowBudgetError() error {
 	return problem(422, "cross_source_row_budget", "跨源关联的中间行数或字节数超过预算")
 }
 
-func crossRowEdges(ctx context.Context, tenant string, edge rowQueryEdge) (*crossSourceEdges, error) {
+func crossRowEdges(ctx context.Context, tenant string, edge rowQueryEdge, rootKeys []any) (*crossSourceEdges, error) {
 	plan := edge.plan
 	b := edge.current.Definition.Link.StorageBinding
 	from, to := plan.sourceTables[0], plan.targetTables[0]
@@ -53,7 +55,7 @@ func crossRowEdges(ctx context.Context, tenant string, edge rowQueryEdge) (*cros
 			return nil, problem(422, "incompatible_link_key", "跨源路径的每一跳均须使用匹配的 int64 或 UUID 端点键")
 		}
 	}
-	return readCrossSourceEdges(ctx, tenant, table, from, to, fromColumn, toColumn)
+	return readCrossSourceEdges(ctx, tenant, table, from, to, fromColumn, toColumn, rootKeys)
 }
 
 func readCrossRowRole(ctx context.Context, node rowQueryNode, tenant string, keys []any, needed map[string]bool, budget *jsonBudget) (crossRowRole, error) {
@@ -136,7 +138,7 @@ func readCrossRowRole(ctx context.Context, node rowQueryNode, tenant string, key
 	return out, nil
 }
 
-func expandCrossRows(paths [][]string, from int, edges *crossSourceEdges, target crossRowRole, left bool) ([][]string, error) {
+func expandCrossRows(paths [][]string, from int, edges *crossSourceEdges, target crossRowRole, left bool, limit int) ([][]string, error) {
 	byRoot := map[string][]string{}
 	for id := range target.values {
 		for _, root := range edges.byNeighbor[id] {
@@ -149,7 +151,7 @@ func expandCrossRows(paths [][]string, from int, edges *crossSourceEdges, target
 		if len(targets) == 0 && left {
 			targets = []string{""}
 		}
-		if len(next)+len(targets) > crossSourceLinkKeyLimit {
+		if len(next)+len(targets) > limit {
 			return nil, crossRowBudgetError()
 		}
 		for _, id := range targets {
@@ -178,13 +180,31 @@ func crossRowNeighborKeys(paths [][]string, from int, edges *crossSourceEdges) [
 	return keys
 }
 
-func crossRowInput(ctx context.Context, plan *rowQueryPlan, tenant string, needed map[string]bool) (string, string, error) {
+func crossRowInput(ctx context.Context, plan *rowQueryPlan, tenant string, needed map[string]bool, pathLimit int) (string, string, error) {
 	roles := make([]crossRowRole, len(plan.nodes))
 	positions := map[string]int{plan.nodes[0].node.ID: 0}
 	var paths [][]string
 	budget := &jsonBudget{remaining: c.MaxDataResponseBytes}
 	for i, edge := range plan.edges {
-		keys, err := crossRowEdges(ctx, tenant, edge)
+		from := positions[edge.join.From]
+		// Later joins only need edges from a surviving non-null role. An
+		// empty slice selects no edges, whereas nil leaves the first hop unfiltered.
+		var rootKeys []any
+		if i > 0 {
+			roots := make(map[string]any)
+			for _, path := range paths {
+				id := path[from]
+				if id != "" && roots[id] == nil {
+					key, err := crossSourceEdgeKey(plan.nodes[from].table, id)
+					if err != nil {
+						return "", "", err
+					}
+					roots[id] = key
+				}
+			}
+			rootKeys = slices.AppendSeq([]any{}, maps.Values(roots))
+		}
+		keys, err := crossRowEdges(ctx, tenant, edge, rootKeys)
 		if err != nil {
 			return "", "", err
 		}
@@ -201,12 +221,11 @@ func crossRowInput(ctx context.Context, plan *rowQueryPlan, tenant string, neede
 				paths = append(paths, []string{id})
 			}
 		}
-		from := positions[edge.join.From]
 		roles[i+1], err = readCrossRowRole(ctx, plan.nodes[i+1], tenant, crossRowNeighborKeys(paths, from, keys), needed, budget)
 		if err != nil {
 			return "", "", err
 		}
-		paths, err = expandCrossRows(paths, from, keys, roles[i+1], edge.join.Type == "left")
+		paths, err = expandCrossRows(paths, from, keys, roles[i+1], edge.join.Type == "left", pathLimit)
 		if err != nil {
 			return "", "", err
 		}
@@ -264,7 +283,11 @@ func compileCrossSourceRows(ctx context.Context, plan *rowQueryPlan, p c.Princip
 	if err != nil {
 		return compiled, err
 	}
-	prefix, payload, err := crossRowInput(ctx, plan, p.TenantID, compiled.needed)
+	pathLimit := crossSourceLinkKeyLimit
+	if q.Aggregate != nil {
+		pathLimit = maxCrossSourceAggregatePaths
+	}
+	prefix, payload, err := crossRowInput(ctx, plan, p.TenantID, compiled.needed, pathLimit)
 	if err != nil {
 		return compiled, err
 	}

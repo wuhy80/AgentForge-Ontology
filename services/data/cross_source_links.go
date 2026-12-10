@@ -40,11 +40,15 @@ func crossSourceTenantPredicate(table *mappedTable, tenant string) sqlPredicate 
 }
 
 func crossSourceKeyPredicate(table *mappedTable, keys []any) sqlPredicate {
+	return crossSourceColumnKeys(table, table.keyColumn, mappedKeyProperty(table).DataType, keys)
+}
+
+func crossSourceColumnKeys(table *mappedTable, name, kind string, keys []any) sqlPredicate {
 	if len(keys) == 0 {
 		return sqlPredicate{SQL: "1=0"}
 	}
-	column := table.quoted(table.keyColumn)
-	mark := crossSourceKeyParameter(table.source.Driver, mappedKeyProperty(table).DataType)
+	column := table.quoted(name)
+	mark := crossSourceKeyParameter(table.source.Driver, kind)
 	marks := strings.TrimSuffix(strings.Repeat(mark+",", len(keys)), ",")
 	return sqlPredicate{SQL: column + " IN (" + marks + ")", Args: keys}
 }

@@ -81,10 +81,11 @@ func TestCrossSourceRowCapacity(t *testing.T) {
 			})
 		})
 	}
+	totals := &c.AggregateQuery{Measures: []c.AggregateMeasure{{ID: "mCount", Op: "count"}, {ID: "mRoots", Op: "countDistinct", Field: "n2"}, {ID: "mSum", Op: "sum", Field: field}}}
 	t.Run("aggregate", func(t *testing.T) {
 		spec := q
 		spec.Select = nil
-		spec.Aggregate = &c.AggregateQuery{Measures: []c.AggregateMeasure{{ID: "mCount", Op: "count"}, {ID: "mRoots", Op: "countDistinct", Field: "n2"}, {ID: "mSum", Op: "sum", Field: field}}}
+		spec.Aggregate = totals
 		measureDataCapacity(t, 3, 30, func() {
 			page := f.query(spec, 200)
 			if !page.AggregateMode || len(page.AggregateRows) != 1 {
@@ -96,12 +97,71 @@ func TestCrossSourceRowCapacity(t *testing.T) {
 			}
 		})
 	})
+	t.Run("large_second_relation", func(t *testing.T) {
+		const size = 100000
+		secondName := "cap_catalog_" + suffix
+		f.createTable(1, secondName, "tenant VARCHAR(128) NOT NULL,l BIGINT NOT NULL,r BIGINT NOT NULL,PRIMARY KEY(tenant,l,r)")
+		second := f.qualified(1, secondName)
+		f.exec(1, "CREATE INDEX cap_back_"+suffix+" ON "+second+" (tenant,r,l)")
+		f.exec(1, "INSERT INTO "+f.qualified(1, names[1])+" SELECT ?,i,1.00 FROM generate_series(CAST(? AS integer),CAST(? AS integer)) AS i", f.tenant, fanout+1, size)
+		f.exec(1, "INSERT INTO "+second+" SELECT ?,1,i FROM generate_series(1,?) AS i", f.tenant, size)
+		f.exec(1, "ANALYZE "+second)
+		catalog := link
+		specification := *link.Link
+		binding := *specification.StorageBinding
+		binding.Table = secondName
+		specification.StorageBinding = &binding
+		catalog.ID, catalog.Name, catalog.Link = c.NewID(), secondName, &specification
+		publishRowDefinition(t, f, catalog)
+
+		plan := *q.Rows
+		plan.Joins = append([]c.RowQueryJoin(nil), plan.Joins...)
+		plan.Joins[1].LinkID = catalog.ID
+		spec := q
+		spec.Rows = &plan
+		spec.Select = nil
+		spec.Aggregate = totals
+		measureDataCapacity(t, 2, 20, func() {
+			page := f.query(spec, 200)
+			if len(page.AggregateRows) != 1 {
+				t.Fatal("missing aggregate from large relation")
+			}
+			values := page.AggregateRows[0].Values
+			if string(values["mCount"]) != `"1000"` || string(values["mRoots"]) != `"1"` || string(values["mSum"]) != `"9007199254740993010.00"` {
+				t.Fatal("large relation changed the matched paths")
+			}
+		})
+		f.exec(1, "INSERT INTO "+second+" VALUES (?,2,1)", f.tenant)
+		requireBudgetError(t, f.request("POST", "/data/query", spec, false), 422, "cross_source_link_budget")
+	})
 	t.Run("edge_budget", func(t *testing.T) {
 		f.exec(1, "INSERT INTO "+edges+" VALUES (?,1,?)", f.tenant, fanout+1)
 		measureDataCapacity(t, 3, 30, func() {
 			response := f.request("POST", "/data/query", q, false)
 			requireBudgetError(t, response, 422, "cross_source_link_budget")
 		})
+	})
+	t.Run("aggregate_path_limit", func(t *testing.T) {
+		f.exec(1, "DELETE FROM "+edges+" WHERE tenant=? AND r>64", f.tenant)
+		chain := *q.Rows
+		chain.Nodes = append(append([]c.RowQueryNode(nil), chain.Nodes...), c.RowQueryNode{ID: "n3", Alias: "末端", SchemaID: models[1].ID})
+		chain.Joins = append(append([]c.RowQueryJoin(nil), chain.Joins...), c.RowQueryJoin{From: "n2", To: "n3", LinkID: link.ID, Direction: "out"})
+		spec := q
+		spec.Rows = &chain
+		requireBudgetError(t, f.request("POST", "/data/query", spec, false), 422, "cross_source_row_budget")
+		spec.Select, spec.Aggregate = nil, totals
+		measureDataCapacity(t, 2, 20, func() {
+			page := f.query(spec, 200)
+			if len(page.AggregateRows) != 1 {
+				t.Fatal("missing aggregate of 4096 paths")
+			}
+			values := page.AggregateRows[0].Values
+			if string(values["mCount"]) != `"4096"` || string(values["mRoots"]) != `"1"` || string(values["mSum"]) != `"36893488147419107368.96"` {
+				t.Fatal("path count, distinct roots or decimal sum changed")
+			}
+		})
+		f.exec(1, "INSERT INTO "+edges+" VALUES (?,1,65)", f.tenant)
+		requireBudgetError(t, f.request("POST", "/data/query", spec, false), 422, "cross_source_row_budget")
 	})
 	afterConnections, afterWaits := counters()
 	t.Logf("mysql new connections=%d row lock waits=%d", afterConnections-beforeConnections, afterWaits-beforeWaits)

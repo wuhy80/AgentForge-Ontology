@@ -22,7 +22,7 @@ func crossSourceRelationPredicate(ctx context.Context, plan *relationFilterPlan,
 	}
 	root, neighbor, edge := rootTables[0], neighbors[0], physical.junction
 	tenant := physical.definition.TenantID
-	edges, err := readCrossSourceEdges(ctx, tenant, edge, root, neighbor, rootColumn, neighborColumn)
+	edges, err := readCrossSourceEdges(ctx, tenant, edge, root, neighbor, rootColumn, neighborColumn, nil)
 	if err != nil {
 		return sqlPredicate{}, err
 	}
@@ -71,8 +71,13 @@ type crossSourceEdges struct {
 	rootArgs     map[string]any
 }
 
-func readCrossSourceEdges(ctx context.Context, tenant string, edge, root, neighbor *mappedTable, rootColumn, neighborColumn string) (*crossSourceEdges, error) {
+func readCrossSourceEdges(ctx context.Context, tenant string, edge, root, neighbor *mappedTable, rootColumn, neighborColumn string, rootKeys []any) (*crossSourceEdges, error) {
 	scope := crossSourceTenantPredicate(edge, tenant)
+	if rootKeys != nil {
+		selected := crossSourceColumnKeys(edge, rootColumn, mappedKeyProperty(root).DataType, rootKeys)
+		scope.SQL += " AND " + selected.SQL
+		scope.Args = append(scope.Args, selected.Args...)
+	}
 	// A nullable foreign key represents absence, and consumes no edge budget.
 	for _, name := range []string{rootColumn, neighborColumn} {
 		if col, _ := edge.column(name); col.Nullable {
@@ -89,7 +94,7 @@ func readCrossSourceEdges(ctx context.Context, tenant string, edge, root, neighb
 	out := &crossSourceEdges{byNeighbor: map[string][]string{}, neighborArgs: map[string]any{}, rootArgs: map[string]any{}}
 	for count := 0; rows.Next(); count++ {
 		if count == crossSourceLinkKeyLimit {
-			return nil, problem(422, "cross_source_link_budget", "租户关系数超过跨源查询预算")
+			return nil, problem(422, "cross_source_link_budget", "匹配关系数超过跨源查询预算")
 		}
 		var rootID, neighborID string
 		if err := rows.Scan(&rootID, &neighborID); err != nil {
