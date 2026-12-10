@@ -275,12 +275,21 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	call(f.p, "POST", path, id, input, 202)
 	process()
 	cfg.SessionChecker = csvTestSessionChecker(func(ctx context.Context, check c.SessionCheck) (c.Session, error) {
-		var micros int64
-		err := f.engine.DB().QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,UTC_TIMESTAMP(6),expires_at) FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, id).Scan(&micros)
-		if err != nil {
-			return c.Session{}, err
+		// The database enforces expiry. Observe its clock on a separate
+		// connection rather than assuming the host and database clocks advance together.
+		wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		for {
+			var expired bool
+			err := f.engine.DB().QueryRowContext(wait, "SELECT expires_at<=UTC_TIMESTAMP(6) FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", f.p.TenantID, f.p.Subject, id).Scan(&expired)
+			if err != nil {
+				return c.Session{}, err
+			}
+			if expired {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
 		}
-		time.Sleep(time.Duration(micros)*time.Microsecond + 20*time.Millisecond)
 		return checker.CheckSession(ctx, check)
 	})
 	api = NewHandler(cfg)
