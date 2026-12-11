@@ -41,20 +41,24 @@ type LifecycleApproval struct {
 
 // LifecycleStage is one named stage, ordered for display.
 type LifecycleStage struct {
-	Approval          *LifecycleApproval `json:"approval,omitempty"`
-	ComputeOnCreate   bool               `json:"computeOnCreate,omitempty"`
-	ComputeOnUpdate   bool               `json:"computeOnUpdate,omitempty"`
-	ComputeInputs     map[string]string  `json:"computeInputs,omitempty"`
-	ComputeFunctionID string             `json:"computeFunctionId,omitempty"`
-	NotifyAccountIDs  []string           `json:"notifyAccountIds,omitempty"`
-	ID                string             `json:"id"`
-	Name              string             `json:"name"`
+	Approval            *LifecycleApproval `json:"approval,omitempty"`
+	ComputeOnCreate     bool               `json:"computeOnCreate,omitempty"`
+	ComputeOnLinkCreate bool               `json:"computeOnLinkCreate,omitempty"`
+	ComputeOnLinkDelete bool               `json:"computeOnLinkDelete,omitempty"`
+	ComputeOnUpdate     bool               `json:"computeOnUpdate,omitempty"`
+	ComputeInputs       map[string]string  `json:"computeInputs,omitempty"`
+	ComputeFunctionID   string             `json:"computeFunctionId,omitempty"`
+	NotifyAccountIDs    []string           `json:"notifyAccountIds,omitempty"`
+	ID                  string             `json:"id"`
+	Name                string             `json:"name"`
 }
 
 const (
 	LifecycleTransitioned = "record.lifecycle.transitioned"
 	LifecycleCreated      = "record.lifecycle.created"
 	LifecycleUpdated      = "record.lifecycle.updated"
+	LifecycleLinkCreated  = "record.lifecycle.link_created"
+	LifecycleLinkDeleted  = "record.lifecycle.link_deleted"
 )
 
 // ComputesOn checks the event against this stage's current computation settings.
@@ -65,6 +69,10 @@ func (stage LifecycleStage) ComputesOn(eventType string) bool {
 		return stage.ComputeFunctionID != ""
 	case LifecycleCreated:
 		return stage.ComputeFunctionID != "" && stage.ComputeOnCreate
+	case LifecycleLinkCreated:
+		return stage.ComputeFunctionID != "" && stage.ComputeOnLinkCreate
+	case LifecycleLinkDeleted:
+		return stage.ComputeFunctionID != "" && stage.ComputeOnLinkDelete
 	case LifecycleUpdated:
 		return stage.ComputeFunctionID != "" && stage.ComputeOnUpdate
 	}
@@ -82,6 +90,7 @@ type LifecycleTransition struct {
 // RecordTransitionEvent identifies a committed lifecycle event and its bindings.
 // It carries no record values, free-form notes or session credentials.
 type RecordTransitionEvent struct {
+	LinkID            string            `json:"linkId,omitempty"`
 	EventType         string            `json:"eventType,omitempty"`
 	ComputeInputs     map[string]string `json:"computeInputs,omitempty"`
 	ComputeFunctionID string            `json:"computeFunctionId,omitempty"`

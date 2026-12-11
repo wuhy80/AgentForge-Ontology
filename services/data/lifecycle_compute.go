@@ -181,6 +181,30 @@ func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) 
 	user, _ := platform.SessionUser(r)
 	administrator := user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject
 	err = h.withLifecycleTarget(r.Context(), p, schema, record, true, func(tx *sql.Tx, _ c.Decision, _ c.Definition, _ *c.SchemaLifecycle) error {
+		var linkEvent []byte
+		err := tx.QueryRowContext(r.Context(), `SELECT o.payload FROM af_data_record_lifecycle_runs r
+ JOIN af_data_outbox o ON o.id=r.id WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=?
+ AND r.id=? AND r.actor=? AND r.event_type IN (?,?)`, p.TenantID, schema, record, run, p.Subject,
+			c.LifecycleLinkCreated, c.LifecycleLinkDeleted).Scan(&linkEvent)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			var event c.RecordTransitionEvent
+			if json.Unmarshal(linkEvent, &event) != nil || !uuidPattern.MatchString(event.LinkID) {
+				return problem(409, "compute_retry_unavailable", "无法核对原关系")
+			}
+			// The endpoint gate is already held, in the same order as edge writes.
+			// Hold the Link gate until the requeued delivery is durable.
+			var status string
+			err = tx.QueryRowContext(r.Context(), "SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", p.TenantID, event.LinkID).Scan(&status)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && status != "ready" {
+				return problem(409, "compute_retry_unavailable", "触发计算的关系当前不可用")
+			}
+			if err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(r.Context(), `UPDATE af_data_lifecycle_computations q
 			JOIN af_data_outbox o ON q.id=o.id
 			JOIN af_data_record_lifecycle_runs r ON r.id=q.id AND r.tenant_id=o.tenant_id AND r.schema_id=o.schema_id AND r.entity_id=o.entity_id
@@ -189,8 +213,8 @@ func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) 
 			q.retry_generation=q.retry_generation+IF(q.invocation_id='',0,1)
 			WHERE q.id=? AND o.tenant_id=? AND o.schema_id=? AND o.entity_id=? AND q.status IN ('failed','timed_out','canceled','interrupted')
 			AND o.created_at>UTC_TIMESTAMP(6)-INTERVAL 29 DAY
-			AND q.failure_code<>? AND (r.actor=? OR (? AND q.fingerprint<>''))`,
-			p.Subject, fingerprint, run, p.TenantID, schema, record, invalidLifecycleEvent, p.Subject, administrator)
+			AND q.failure_code<>? AND (r.actor=? OR (? AND q.fingerprint<>'' AND r.event_type NOT IN (?,?)))`,
+			p.Subject, fingerprint, run, p.TenantID, schema, record, invalidLifecycleEvent, p.Subject, administrator, c.LifecycleLinkCreated, c.LifecycleLinkDeleted)
 		if err != nil {
 			return err
 		}

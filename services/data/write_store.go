@@ -210,8 +210,17 @@ func (s *platformMutationStore) Emit(ctx context.Context, event string, instance
 	if err := emit(ctx, s.tx, s.p.TenantID, event, instance); err != nil {
 		return err
 	}
-	if err := s.emitLifecycleMutation(ctx, event, instance); err != nil {
-		return err
+	var eventType string
+	switch event {
+	case "instance.created":
+		eventType = c.LifecycleCreated
+	case "instance.updated":
+		eventType = c.LifecycleUpdated
+	}
+	if eventType != "" {
+		if err := emitLifecycleMutation(ctx, s.tx, s.p, s.current, instance.ID, eventType, ""); err != nil {
+			return err
+		}
 	}
 	if event != "instance.updated" {
 		return nil
@@ -219,38 +228,32 @@ func (s *platformMutationStore) Emit(ctx context.Context, event string, instance
 	return notifyRecordFollowers(ctx, s.tx, s.p, instance.SchemaID, instance.ID, c.NewID(), recordUpdateNoticeKind)
 }
 
-func (s *platformMutationStore) emitLifecycleMutation(ctx context.Context, mutation string, instance c.Instance) error {
-	l := s.current.Definition.Schema.Lifecycle
+func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model c.CurrentDefinition, recordID, eventType, linkID string) error {
+	l := model.Definition.Schema.Lifecycle
 	if l == nil {
 		return nil
 	}
 	stageID := l.InitialStageID
-	event := c.RecordTransitionEvent{ActorID: s.p.Subject}
-	switch mutation {
-	case "instance.created":
-		event.EventType = c.LifecycleCreated
-	case "instance.updated":
-		event.EventType = c.LifecycleUpdated
-		if !slices.ContainsFunc(l.Stages, func(stage c.LifecycleStage) bool { return stage.ComputeOnUpdate }) {
+	event := c.RecordTransitionEvent{ActorID: p.Subject, EventType: eventType, LinkID: linkID}
+	if eventType != c.LifecycleCreated {
+		if !slices.ContainsFunc(l.Stages, func(stage c.LifecycleStage) bool { return stage.ComputesOn(eventType) }) {
 			return nil
 		}
 		// The writer holds the object lock. Read the latest stage, including
 		// for records created before this lifecycle was published.
-		err := s.tx.QueryRowContext(ctx, "SELECT stage_id FROM af_data_record_lifecycles WHERE "+lifecycleStageScope+" FOR UPDATE",
-			s.p.TenantID, instance.SchemaID, instance.ID).Scan(&stageID)
+		err := tx.QueryRowContext(ctx, "SELECT stage_id FROM af_data_record_lifecycles WHERE "+lifecycleStageScope+" FOR UPDATE",
+			p.TenantID, model.Definition.ID, recordID).Scan(&stageID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		event.FromStageID = stageID
-	default:
-		return nil
 	}
 	for _, stage := range l.Stages {
 		if stage.ID == stageID && stage.ComputesOn(event.EventType) {
 			event.RunID, event.ToStageID = c.NewID(), stage.ID
 			event.ComputeFunctionID, event.ComputeInputs = stage.ComputeFunctionID, stage.ComputeInputs
 			fingerprint, _ := ctx.Value(mutationFingerprintKey{}).(string)
-			return saveLifecycleRun(ctx, s.tx, s.p.TenantID, instance.SchemaID, instance.ID, event, "", fingerprint)
+			return saveLifecycleRun(ctx, tx, p.TenantID, model.Definition.ID, recordID, event, "", fingerprint)
 		}
 	}
 	return nil

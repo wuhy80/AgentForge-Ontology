@@ -121,6 +121,8 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       {view.history.map((run) => <div className="query-instance-field" key={run.id}>
         <p>{run.eventType === 'record.lifecycle.created' ? `创建记录 · ${stageName(run.to)}`
           : run.eventType === 'record.lifecycle.updated' ? `更新记录 · ${stageName(run.to)}`
+          : run.eventType === 'record.lifecycle.link_created' ? `建立关系 · ${stageName(run.to)}`
+          : run.eventType === 'record.lifecycle.link_deleted' ? `移除关系 · ${stageName(run.to)}`
           : `${run.name ?? '阶段流转'} · ${stageName(run.from)} → ${stageName(run.to)}`}</p>
         <time className="muted" dateTime={run.at}>{new Date(run.at).toLocaleString()}</time>
         {run.note && <p>{run.note}</p>}

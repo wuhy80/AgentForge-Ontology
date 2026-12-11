@@ -14,6 +14,7 @@ import (
 )
 
 type lifecycleJob struct {
+	LinkID         string            `json:"linkId,omitempty"`
 	EventType      string            `json:"eventType,omitempty"`
 	ComputeInputs  map[string]string `json:"computeInputs,omitempty"`
 	SnapshotDigest string            `json:"snapshotDigest,omitempty"`
@@ -77,7 +78,7 @@ func (h *handler) admitLifecycleCompute(ctx context.Context, tenant string, deli
 		return Record{}, problem(409, "job_history_expired", "阶段计算记录已超过保留期限")
 	}
 	now := time.Now().UTC()
-	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry, ComputeInputs: event.ComputeInputs, EventType: event.EventType}
+	binding := lifecycleJob{SchemaID: delivery.SchemaID, StageID: event.ToStageID, Retry: delivery.Retry, ComputeInputs: event.ComputeInputs, EventType: event.EventType, LinkID: event.LinkID}
 	record := Record{TenantID: tenant, SubjectID: event.ActorID, RequestKey: key, RequestHash: digest(event),
 		DeadlineAt: now, Input: map[string]json.RawMessage{},
 		Job: &jobAdmission{SessionFingerprint: delivery.SessionFingerprint, ExpiresAt: delivery.ExpiresAt, Lifecycle: &binding}}
@@ -158,6 +159,32 @@ func matchesLifecycleDelivery(record Record, delivery c.LifecycleComputeDelivery
 func (h *handler) checkLifecycleBinding(ctx context.Context, p c.Principal, functionID string, binding lifecycleJob) error {
 	if h.cfg.Metadata == nil {
 		return problem(503, "metadata_unavailable", "定义服务未配置")
+	}
+	operation := ""
+	switch binding.EventType {
+	case c.LifecycleLinkCreated:
+		operation = "link.create"
+	case c.LifecycleLinkDeleted:
+		operation = "link.delete"
+	}
+	if operation != "" {
+		if !validID(binding.LinkID) {
+			return problem(409, "lifecycle_binding_changed", "无法核对触发计算的关系")
+		}
+		link, err := h.cfg.Metadata.Current(ctx, p.TenantID, binding.LinkID)
+		if err != nil {
+			return err
+		}
+		d := link.Definition
+		if link.Status != "active" || d.Kind != c.KindLink || d.ID != binding.LinkID || d.TenantID != p.TenantID || d.Link == nil ||
+			(d.Link.SourceSchemaID != binding.SchemaID && d.Link.TargetSchemaID != binding.SchemaID) || d.Link.StorageBinding == nil || d.Link.StorageBinding.Mode != "managed" {
+			return problem(409, "lifecycle_binding_changed", "触发计算的关系已改变")
+		}
+		if err := h.authorizeOperation(ctx, p, operation, c.KindLink, binding.LinkID); err != nil {
+			return err
+		}
+	} else if binding.LinkID != "" {
+		return problem(409, "lifecycle_binding_changed", "计算事件的关系绑定无效")
 	}
 	current, err := h.cfg.Metadata.Current(ctx, p.TenantID, binding.SchemaID)
 	if err != nil {

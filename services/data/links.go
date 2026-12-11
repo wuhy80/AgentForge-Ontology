@@ -463,7 +463,7 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(r.Context(), "INSERT INTO "+quote(linkTableName(current.Definition.ID))+" (tenant_id,id,source_id,target_id,etag) VALUES (?,?,?,?,?)", p.TenantID, out.ID, out.SourceID, out.TargetID, out.ETag); err != nil {
 			return err
 		}
-		if err := emitLink(r.Context(), tx, p.TenantID, "link.created", out); err != nil {
+		if err := emitLink(mutationContext(r), tx, p, plan, "link.created", out); err != nil {
 			return err
 		}
 		if err := h.recheckLink(r.Context(), p, "link.create", current.Definition.ID, decision); err != nil {
@@ -552,7 +552,7 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, etag); err != nil {
 			return err
 		}
-		if err := emitLink(r.Context(), tx, p.TenantID, "link.deleted", out); err != nil {
+		if err := emitLink(mutationContext(r), tx, p, plan, "link.deleted", out); err != nil {
 			return err
 		}
 		if err := h.recheckLink(r.Context(), p, "link.delete", current.Definition.ID, decision); err != nil {
@@ -570,10 +570,23 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-func emitLink(ctx context.Context, tx *sql.Tx, tenant, event string, instance c.LinkInstance) error {
+func emitLink(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, event string, instance c.LinkInstance) error {
 	payload, _ := json.Marshal(instance)
-	_, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", c.NewID(), tenant, instance.LinkID, instance.ID, event, string(payload))
-	return err
+	_, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", c.NewID(), p.TenantID, instance.LinkID, instance.ID, event, string(payload))
+	if err != nil {
+		return err
+	}
+	kind := c.LifecycleLinkCreated
+	if event == "link.deleted" {
+		kind = c.LifecycleLinkDeleted
+	}
+	if err := emitLifecycleMutation(ctx, tx, p, plan.source, instance.SourceID, kind, instance.LinkID); err != nil {
+		return err
+	}
+	if plan.target.Definition.ID == plan.source.Definition.ID && instance.TargetID == instance.SourceID {
+		return nil
+	}
+	return emitLifecycleMutation(ctx, tx, p, plan.target, instance.TargetID, kind, instance.LinkID)
 }
 
 func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {

@@ -168,7 +168,7 @@ func matchesLifecycleEventType(stored, payload string) bool {
 	switch stored {
 	case c.LifecycleTransitioned:
 		return payload == "" || payload == stored
-	case c.LifecycleCreated, c.LifecycleUpdated:
+	case c.LifecycleCreated, c.LifecycleUpdated, c.LifecycleLinkCreated, c.LifecycleLinkDeleted:
 		return payload == stored
 	}
 	return false
@@ -410,8 +410,8 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, admini
 	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,
 		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
 		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
-		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
-		p.TenantID, schema, record, c.MaxLifecycleHistory+1)
+		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? AND (r.actor=? OR r.event_type NOT IN (?,?)) ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
+		p.TenantID, schema, record, p.Subject, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, c.MaxLifecycleHistory+1)
 	if err != nil {
 		return err
 	}

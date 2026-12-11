@@ -570,7 +570,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		schema := publish(c.Definition{Kind: c.KindSchema, Name: "记录变更计算", Schema: &c.Schema{
 			Mode: "schema_2_db", Properties: []c.Property{{ID: title, Name: "标题", DataType: "string", Required: true}},
 			Lifecycle: &c.SchemaLifecycle{InitialStageID: stage, Stages: []c.LifecycleStage{{
-				ID: stage, Name: "处理中", ComputeFunctionID: fn.Definition.ID, ComputeOnCreate: true, ComputeOnUpdate: true,
+				ID: stage, Name: "处理中", ComputeFunctionID: fn.Definition.ID, ComputeOnCreate: true, ComputeOnUpdate: true, ComputeOnLinkCreate: true, ComputeOnLinkDelete: true,
 				ComputeInputs: map[string]string{fn.Definition.Function.Input[0].ID: title},
 			}}},
 		}})
@@ -586,11 +586,11 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		headers := browser.request("POST", path, create, nil, 201, &row)
 		browser.request("POST", path, create, nil, 200, nil)
 		path += "/" + row.ID
-		waitEvent := func(kind, output string, expectedCount int) string {
+		waitEvent := func(recordPath, kind, output string, expectedCount int) string {
 			t.Helper()
 			for deadline := time.Now().Add(35 * time.Second); time.Now().Before(deadline); {
 				var view c.RecordLifecycle
-				_, status := browser.requestStatus("GET", path+"/lifecycle", nil, nil, &view, 200, 429)
+				_, status := browser.requestStatus("GET", recordPath+"/lifecycle", nil, nil, &view, 200, 429)
 				if status == http.StatusTooManyRequests {
 					time.Sleep(time.Second)
 					continue
@@ -618,13 +618,76 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatal("mutation event timed out")
 			return ""
 		}
-		created := waitEvent(c.LifecycleCreated, "2", 1)
+		created := waitEvent(path, c.LifecycleCreated, "2", 1)
 		change := c.WriteRequest{Values: map[string]json.RawMessage{title: raw("修改后的值")}}
 		match := map[string]string{"If-Match": headers.Get("ETag")}
 		browser.request("PATCH", path, change, match, 200, nil)
 		browser.request("PATCH", path, change, match, 412, nil)
-		updated := waitEvent(c.LifecycleUpdated, "5", 2)
+		updated := waitEvent(path, c.LifecycleUpdated, "5", 2)
 		browser.request("GET", execServer.URL+"/execution/invocations/"+created, nil, nil, 409, nil)
+		link := publish(c.Definition{Kind: c.KindLink, Name: "记录关系事件", Link: &c.Link{SourceSchemaID: schema.Definition.ID, TargetSchemaID: schema.Definition.ID,
+			ForwardName: "关联", ReverseName: "被关联", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}})
+		edgePath := dataServer.URL + "/data/links/" + link.Definition.ID + "/instances"
+		var edge c.LinkInstance
+		eh := browser.request("POST", edgePath, c.LinkWriteRequest{SourceID: row.ID, TargetID: row.ID}, nil, 201, &edge)
+		linked := waitEvent(path, c.LifecycleLinkCreated, "5", 3)
+		browser.request("DELETE", edgePath+"/"+edge.ID, nil, map[string]string{"If-Match": eh.Get("ETag")}, 204, nil)
+		waitEvent(path, c.LifecycleLinkDeleted, "5", 4)
+		transaction := c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: []c.TransactionLinkCreate{{LinkID: link.Definition.ID, ClientKey: "edge", Source: c.TransactionEndpoint{ID: row.ID}, Target: c.TransactionEndpoint{ID: row.ID}}}}
+		var written c.WriteTransactionResult
+		txPath := dataServer.URL + "/data/transactions"
+		browser.request("POST", txPath, transaction, nil, 200, &written)
+		if !written.Committed || len(written.LinkResults) != 1 {
+			t.Fatal("missing committed relation")
+		}
+		browser.request("POST", txPath, transaction, nil, 200, &written)
+		if !written.Replayed {
+			t.Fatal("missing replayed relation")
+		}
+		waitEvent(path, c.LifecycleLinkCreated, "5", 5)
+		edge = written.LinkResults[0].Instance
+		transaction = c.WriteTransactionRequest{IdempotencyKey: c.NewID(), LinkDeletes: []c.TransactionLinkDelete{{LinkID: link.Definition.ID, ClientKey: "remove", ID: edge.ID, IfMatch: `"` + edge.ETag + `"`}}}
+		pauseLifecycleDelivery.Store(true)
+		defer pauseLifecycleDelivery.Store(false)
+		browser.request("POST", txPath, transaction, nil, 200, &written)
+		linkDef := metaServer.URL + "/metadata/definitions/" + link.Definition.ID
+		linkMatch := map[string]string{"If-Match": `"` + link.ETag + `"`}
+		for _, op := range []struct{ method, route string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
+			var blocked c.Error
+			browser.request(op.method, linkDef+op.route, nil, linkMatch, 409, &blocked)
+			if blocked.Code != "definition_stage_compute_in_use" {
+				t.Fatalf("unexpected pending relation impact: %s", blocked.Code)
+			}
+		}
+		pauseLifecycleDelivery.Store(false)
+		waitEvent(path, c.LifecycleLinkDeleted, "5", 6)
+		browser.request("GET", linkDef+"/disable-preview", nil, linkMatch, 200, nil)
+		browser.request("POST", metaServer.URL+"/metadata/admin/users", c.UserInput{Username: "link-observer", DisplayName: "流程查看者", Password: password, Enabled: true, RoleIDs: []string{roleID}}, nil, 201, nil)
+		observer, _ := login(tenant, "link-observer")
+		var visible c.RecordLifecycle
+		observer.request("GET", path+"/lifecycle", nil, nil, 200, &visible)
+		if len(visible.History) != 2 || visible.History[0].ID != updated || visible.History[1].ID != created {
+			t.Fatal("observer should see only the two record mutations")
+		}
+		var neighbor c.Instance
+		collection := dataServer.URL + "/data/schemas/" + schema.Definition.ID + "/instances"
+		create.IdempotencyKey = c.NewID()
+		browser.request("POST", collection, create, nil, 201, &neighbor)
+		pair := c.TransactionLinkCreate{LinkID: link.Definition.ID, ClientKey: "pair", Source: c.TransactionEndpoint{ID: row.ID}, Target: c.TransactionEndpoint{ID: neighbor.ID}}
+		missing := pair
+		missing.ClientKey, missing.Target.ID = "missing", c.NewID()
+		var rolledBack c.WriteTransactionResult
+		browser.request("POST", txPath, c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: []c.TransactionLinkCreate{pair, missing}}, nil, 200, &rolledBack)
+		if rolledBack.Committed || rolledBack.Error == nil || rolledBack.Error.Code != "not_found" {
+			t.Fatal("missing second endpoint must roll back both links and their events")
+		}
+		browser.request("POST", txPath, c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: []c.TransactionLinkCreate{pair}}, nil, 200, nil)
+		waitEvent(path, c.LifecycleLinkCreated, "5", 7)
+		waitEvent(collection+"/"+neighbor.ID, c.LifecycleLinkCreated, "2", 2)
+		rules := append([]c.PermissionRule{}, policy.Current.Rules...)
+		savePolicy(append(rules, c.PermissionRule{ID: c.NewID(), RoleID: roleID, Effect: "deny", Operation: "link.create", ResourceID: link.Definition.ID}))
+		browser.request("GET", execServer.URL+"/execution/invocations/"+linked, nil, nil, 403, nil)
+		savePolicy(policy.Current.Rules)
 		schema.Definition.Schema.Lifecycle.Stages[0].ComputeOnUpdate = false
 		defPath := metaServer.URL + "/metadata/definitions/" + schema.Definition.ID
 		headers = browser.request("PUT", defPath+"/draft", schema.Definition, map[string]string{"If-Match": `"` + schema.ETag + `"`}, 200, nil)

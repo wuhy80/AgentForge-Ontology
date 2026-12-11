@@ -317,7 +317,7 @@ func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route
 			case "definition_csv_import_in_use":
 				return "", problem(409, conflict.Code, "模型仍有未处理的 CSV 导入任务")
 			case "definition_stage_compute_in_use":
-				return "", problem(409, conflict.Code, "模型仍有未结束的记录阶段计算")
+				return "", problem(409, conflict.Code, "定义仍有未结束的记录阶段计算")
 			case "mapping_unavailable":
 				return "", problem(409, conflict.Code, "定义存储未就绪或已改变")
 			}

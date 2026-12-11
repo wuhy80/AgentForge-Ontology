@@ -178,6 +178,12 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   await onUpdate.focus()
   await onUpdate.press('Space')
   await expect(onUpdate).toBeChecked()
+  for (const name of ['建立与此记录的关系时计算', '移除与此记录的关系时计算']) {
+    const control = page.getByRole('checkbox', { name })
+    await control.focus()
+    await control.press('Space')
+    await expect(control).toBeChecked()
+  }
   await expect(page.getByLabel('创建记录时也计算')).toHaveCount(0)
   const inputField = page.getByRole('combobox', { name: '参数「标题」读取字段' })
   await inputField.focus()
@@ -227,6 +233,8 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   expect(lifecycle.stages[1].computeFunctionId).toBe('normalize')
   expect(lifecycle.stages[1].computeInputs).toEqual({ 'input-title': 'draft-only-title' })
   expect(lifecycle.stages[1].computeOnUpdate).toBe(true)
+  expect(lifecycle.stages[1].computeOnLinkCreate).toBe(true)
+  expect(lifecycle.stages[1].computeOnLinkDelete).toBe(true)
   expect(lifecycle.stages[0].computeOnCreate).toBe(true)
   expect(lifecycle.initialStageId).toBe(lifecycle.stages[0].id)
   expect(lifecycle.transitions).toHaveLength(3)

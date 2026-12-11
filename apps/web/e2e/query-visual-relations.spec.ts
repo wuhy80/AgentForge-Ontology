@@ -141,6 +141,8 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下查看阶�
     history: [{ id: 'run', name: '完成办理', from: 'ready', to: 'done', at: '2026-11-29T00:00:00Z',
       compute: { status, invocationId: 'run', ...(status === 'failed' ? { failureCode: 'python_error', retryAllowed: true } : {}) } },
     { id: 'created', eventType: 'record.lifecycle.created', from: '', to: 'ready', at: '2026-11-28T00:00:00Z' },
+    { id: 'linked', eventType: 'record.lifecycle.link_created', from: 'done', to: 'done', at: '2026-11-28T00:00:00Z' },
+    { id: 'removed', eventType: 'record.lifecycle.link_deleted', from: 'done', to: 'done', at: '2026-11-28T00:00:00Z' },
     { id: 'damaged', eventType: 'record.lifecycle.updated', from: 'done', to: 'done', at: '2026-11-28T00:00:00Z',
       compute: { status: 'failed', failureCode: 'invalid_lifecycle_event' } }],
   } }))
@@ -167,6 +169,8 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下查看阶�
     await expect(dialog.getByText(/流转事件损坏，无法重试/)).toBeVisible()
     await expect(dialog.getByText('创建记录 · 待办')).toBeVisible()
     await expect(dialog.getByText('更新记录 · 完成')).toBeVisible()
+    await expect(dialog.getByText('建立关系 · 完成')).toBeVisible()
+    await expect(dialog.getByText('移除关系 · 完成')).toBeVisible()
     await expect(retry).toHaveCount(1)
     await page.keyboard.press('Enter')
     await dialog.getByRole('button', { name: '查看结果' }).click()

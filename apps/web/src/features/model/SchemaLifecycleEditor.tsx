@@ -87,7 +87,7 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
       <label className="field">进入阶段后计算
         <select aria-label={`阶段${index + 1}计算函数`} value={stage.computeFunctionId ?? ''} disabled={disabled}
           onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined, computeInputs: undefined,
-            ...(!event.target.value ? { computeOnCreate: undefined, computeOnUpdate: undefined } : {}) })}>
+            ...(!event.target.value ? { computeOnCreate: undefined, computeOnUpdate: undefined, computeOnLinkCreate: undefined, computeOnLinkDelete: undefined } : {}) })}>
           <option value="">不执行计算</option>
           {stage.computeFunctionId && !computeFunctions.some(({ definition }) => definition.id === stage.computeFunctionId) &&
             <option value={stage.computeFunctionId}>当前函数不可选</option>}
@@ -99,6 +99,10 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
           checked={!!stage.computeOnCreate} disabled={disabled} onChange={(event) => updateStage(index, { computeOnCreate: event.target.checked || undefined })} />创建记录时也计算</label>}
         <label className="model-lifecycle-initial"><input type="checkbox" checked={!!stage.computeOnUpdate} disabled={disabled}
           onChange={(event) => updateStage(index, { computeOnUpdate: event.target.checked || undefined })} />在此阶段更新记录时也计算</label>
+        <label className="model-lifecycle-initial"><input type="checkbox" checked={!!stage.computeOnLinkCreate} disabled={disabled}
+          onChange={(event) => updateStage(index, { computeOnLinkCreate: event.target.checked || undefined })} />建立与此记录的关系时计算</label>
+        <label className="model-lifecycle-initial"><input type="checkbox" checked={!!stage.computeOnLinkDelete} disabled={disabled}
+          onChange={(event) => updateStage(index, { computeOnLinkDelete: event.target.checked || undefined })} />移除与此记录的关系时计算</label>
       </div>}
       {computeFunctions.find(({ definition }) => definition.id === stage.computeFunctionId)?.definition.function?.input?.map((parameter) => {
         const fields = schema.properties.filter((field) => matchesParameter(field, parameter))

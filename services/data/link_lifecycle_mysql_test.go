@@ -307,6 +307,34 @@ func TestMySQLManagedLinkLifecycleFencesWrites(t *testing.T) {
 		t.Fatalf("preview HTTP %d: %s", w.Code, w.Body)
 	}
 	ctx := context.Background()
+	t.Run("EndpointDelivery", func(t *testing.T) {
+		db, run := f.engine.DB(), c.NewID()
+		if _, err := db.ExecContext(ctx, "INSERT INTO af_data_outbox(id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
+			run, f.p.TenantID, link.Definition.Link.TargetSchemaID, c.NewID(), c.LifecycleLinkDeleted, "{"); err != nil {
+			t.Fatal(err)
+		}
+		defer db.ExecContext(ctx, "DELETE FROM af_data_outbox WHERE id=?", run)
+		if _, err := db.ExecContext(ctx, "INSERT INTO af_data_lifecycle_computations(id,fingerprint,expires_at,status) VALUES (?,'',UTC_TIMESTAMP(6),'pending')", run); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			kind, schema, payload string
+			want                  int
+		}{
+			{c.LifecycleLinkDeleted, link.Definition.Link.TargetSchemaID, "{", 409},
+			{c.LifecycleLinkCreated, link.Definition.Link.SourceSchemaID, "{}", 409},
+			{c.LifecycleUpdated, link.Definition.Link.TargetSchemaID, "{", 204},
+			{c.LifecycleLinkDeleted, c.NewID(), "{", 204},
+			{c.LifecycleLinkDeleted, link.Definition.Link.TargetSchemaID, `{"linkId":"` + c.NewID() + `"}`, 204},
+		} {
+			if _, err := db.ExecContext(ctx, "UPDATE af_data_outbox SET event_type=?,schema_id=?,payload=? WHERE id=?", tc.kind, tc.schema, tc.payload, run); err != nil {
+				t.Fatal(err)
+			}
+			if w := invoke(preview); w.Code != tc.want {
+				t.Fatalf("preview %s: HTTP %d %s", tc.kind, w.Code, w.Body)
+			}
+		}
+	})
 	// A saved row join has a direct Link dependency even while the table is empty.
 	queryID := c.NewID()
 	template := mustMutationJSON(t, c.SavedQueryInput{Query: c.QuerySpec{

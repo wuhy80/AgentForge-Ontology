@@ -252,7 +252,7 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if _, err = tx.ExecContext(ctx, "INSERT INTO "+quote(linkTableName(out.LinkID))+" (tenant_id,id,source_id,target_id,etag) VALUES (?,?,?,?,?)", p.TenantID, out.ID, out.SourceID, out.TargetID, out.ETag); err != nil {
 			return nil, err
 		}
-		if err = emitLink(ctx, tx, p.TenantID, "link.created", out); err != nil {
+		if err = emitLink(ctx, tx, p, link.plan, "link.created", out); err != nil {
 			return nil, err
 		}
 		result := c.TransactionLinkResult{ClientKey: link.request.ClientKey, Instance: out}

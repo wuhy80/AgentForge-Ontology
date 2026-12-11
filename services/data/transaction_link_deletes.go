@@ -42,7 +42,7 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+quote(linkTableName(out.LinkID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, out.ETag); err != nil {
 			return nil, err
 		}
-		if err = emitLink(ctx, tx, p.TenantID, "link.deleted", out); err != nil {
+		if err = emitLink(ctx, tx, p, link.plan, "link.deleted", out); err != nil {
 			return nil, err
 		}
 		result := c.TransactionLinkResult{ClientKey: link.request.ClientKey, Instance: out}

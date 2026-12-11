@@ -129,17 +129,26 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 					return problem(409, "definition_csv_import_in_use", "模型仍有未处理的 CSV 导入任务")
 				}
 			}
-			if schema {
+			if schema || link {
 				var pending bool
-				// Record deletion clears its transition history, but the outbox
-				// owns delivery until the stage computation reaches a terminal state.
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON o.id=q.id
- WHERE o.tenant_id=? AND o.schema_id=? AND q.status NOT IN ('succeeded','failed','timed_out','canceled','interrupted'))`, tenant, id).Scan(&pending); err != nil {
+				scope := "o.schema_id=?"
+				args := []any{tenant, id}
+				if link {
+					// A damaged relation event cannot identify which Link it occupies.
+					// Restrict that uncertainty to events on this Link's endpoint models.
+					scope = `o.schema_id IN (?,?) AND o.event_type IN (?,?) AND
+ CASE WHEN JSON_VALID(o.payload) THEN
+ COALESCE(JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.linkId')) NOT REGEXP ?
+ OR JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.linkId'))=?,TRUE) ELSE TRUE END`
+					args = []any{tenant, definition.Link.SourceSchemaID, definition.Link.TargetSchemaID, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, uuidPattern.String(), id}
+				}
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_data_lifecycle_computations q
+ JOIN af_data_outbox o ON o.id=q.id WHERE o.tenant_id=? AND q.status NOT IN ('succeeded','failed','timed_out','canceled','interrupted')
+ AND `+scope+")", args...).Scan(&pending); err != nil {
 					return err
 				}
 				if pending {
-					return problem(409, "definition_stage_compute_in_use", "模型仍有未结束的记录阶段计算")
+					return problem(409, "definition_stage_compute_in_use", "定义仍有未结束的记录阶段计算")
 				}
 			}
 			if deletionCheck && (schema || mappedSchema) {
