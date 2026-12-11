@@ -448,7 +448,7 @@ export class ApiClient {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances/${encodeURIComponent(id)}`, { method: 'DELETE', etag })
   }
   getRecordLifecycle(schemaId: string, id: string, signal?: AbortSignal): Promise<RecordLifecycle> {
-    return this.request(this.recordLifecyclePath(schemaId, id), { signal })
+    return this.request(this.recordLifecyclePath(schemaId, id) + '?includeLinkEvents=true', { signal })
   }
   listCSVImports(schemaId: string, signal?: AbortSignal): Promise<CSVImportSummary[]> {
     return this.request(`/api/data/csv-imports?schemaId=${encodeURIComponent(schemaId)}`, { signal })

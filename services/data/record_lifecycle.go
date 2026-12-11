@@ -81,7 +81,7 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
-			return readLifecycleHistory(ctx, tx, p, user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, schemaID, recordID, l, &view)
+			return readLifecycleHistory(ctx, tx, p, r.URL.Query().Get("includeLinkEvents") == "true", user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, schemaID, recordID, l, &view)
 		}
 		move, ok := lifecycleTransition(l, input.TransitionID)
 		if !ok {
@@ -406,12 +406,12 @@ func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record 
 	return stageID, at.UTC().Format(time.RFC3339Nano), true, nil
 }
 
-func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, administrator bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
+func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includeLinkEvents, administrator bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
 	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,
 		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
 		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
-		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? AND (r.actor=? OR r.event_type NOT IN (?,?)) ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
-		p.TenantID, schema, record, p.Subject, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, c.MaxLifecycleHistory+1)
+		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? AND ((? AND r.actor=?) OR r.event_type NOT IN (?,?)) ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
+		p.TenantID, schema, record, includeLinkEvents, p.Subject, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, c.MaxLifecycleHistory+1)
 	if err != nil {
 		return err
 	}

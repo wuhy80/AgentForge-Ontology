@@ -136,7 +136,7 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下查看阶�
   const base = '**/api/data/schemas/orders/instances/root'
   let status = 'failed'
   await page.route(base, (route) => route.fulfill({ json: { id: 'root', schemaId: 'orders', etag: 'instance', values: { amount: '10.00' } } }))
-  await page.route(base + '/lifecycle', (route) => route.fulfill({ json: {
+  await page.route(base + '/lifecycle?includeLinkEvents=true', (route) => route.fulfill({ json: {
     stageId: 'done', stages: [{ id: 'ready', name: '待办' }, { id: 'done', name: '完成' }],
     history: [{ id: 'run', name: '完成办理', from: 'ready', to: 'done', at: '2026-11-29T00:00:00Z',
       compute: { status, invocationId: 'run', ...(status === 'failed' ? { failureCode: 'python_error', retryAllowed: true } : {}) } },
@@ -186,7 +186,7 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下办理阶�
   const base = '**/api/data/schemas/orders/instances/root'
   let returned = false
   await page.route(base, (route) => route.fulfill({ json: { id: 'root', schemaId: 'orders', etag: 'instance', values: { amount: '10.00' } } }))
-  await page.route(base + '/lifecycle', (route) => route.fulfill({ json: {
+  await page.route(base + '/lifecycle?includeLinkEvents=true', (route) => route.fulfill({ json: {
     stageId: returned ? 'draft' : 'review', stages: [{ id: 'draft', name: '草稿' }, { id: 'review', name: '审核中' }],
     history: [], approvals: returned ? [] : [{ id: 'task', canDecide: true }],
   } }))

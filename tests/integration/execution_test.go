@@ -590,7 +590,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Helper()
 			for deadline := time.Now().Add(35 * time.Second); time.Now().Before(deadline); {
 				var view c.RecordLifecycle
-				_, status := browser.requestStatus("GET", recordPath+"/lifecycle", nil, nil, &view, 200, 429)
+				_, status := browser.requestStatus("GET", recordPath+"/lifecycle?includeLinkEvents=true", nil, nil, &view, 200, 429)
 				if status == http.StatusTooManyRequests {
 					time.Sleep(time.Second)
 					continue
@@ -665,7 +665,11 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		browser.request("POST", metaServer.URL+"/metadata/admin/users", c.UserInput{Username: "link-observer", DisplayName: "流程查看者", Password: password, Enabled: true, RoleIDs: []string{roleID}}, nil, 201, nil)
 		observer, _ := login(tenant, "link-observer")
 		var visible c.RecordLifecycle
-		observer.request("GET", path+"/lifecycle", nil, nil, 200, &visible)
+		browser.request("GET", path+"/lifecycle", nil, nil, 200, &visible)
+		if len(visible.History) != 2 || visible.History[0].ID != updated || visible.History[1].ID != created {
+			t.Fatal("legacy clients must retain their original history types")
+		}
+		observer.request("GET", path+"/lifecycle?includeLinkEvents=true", nil, nil, 200, &visible)
 		if len(visible.History) != 2 || visible.History[0].ID != updated || visible.History[1].ID != created {
 			t.Fatal("observer should see only the two record mutations")
 		}
