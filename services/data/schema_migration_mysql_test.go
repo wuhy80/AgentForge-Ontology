@@ -76,6 +76,66 @@ func newPlatformMigrationFixture(t *testing.T) *platformMigrationFixture {
 	return f
 }
 
+func TestMySQLFieldRetirementPendingImport(t *testing.T) {
+	f := newPlatformMigrationFixture(t)
+	next := cloneMigrationDefinition(f.d)
+	next.Schema.Properties[1].Deprecated = true
+	req := c.PrepareRequest{OperationID: c.NewID(), Definition: next, PreviousDigest: digest(f.d), Digest: digest(next)}
+	check := func(csv, index bool) {
+		t.Helper()
+		res := f.call("POST", "/internal/publications/preview", req, "")
+		f.expect(res, 200)
+		var plan c.PrepareResult
+		if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || !reflect.DeepEqual(plan.FieldRetirement, []c.FieldRetirementImpact{{FieldID: testFieldPrice, CSVImport: csv, Index: index}}) {
+			t.Fatalf("unexpected import/index impact: %s", res.Body)
+		}
+	}
+	check(false, false)
+	next.Schema.Indexes = append(next.Schema.Indexes, c.Index{ID: c.NewID(), Name: "价格索引", FieldIDs: []string{testFieldPrice}})
+	req.Digest = digest(next)
+	check(false, true)
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 422)
+	next.Schema.Indexes = f.d.Schema.Indexes
+	req.Digest = digest(next)
+	other, job := c.NewID(), c.NewID()
+	row := c.TransactionOperation{SchemaID: other, SchemaETag: "other", Operation: "create", Values: map[string]json.RawMessage{testFieldPrice: raw("1.000")}}
+	chunks := [][]c.TransactionOperation{{row}, {row}, {row}}
+	chunks[1][0].SchemaID, chunks[1][0].SchemaETag = f.d.ID, req.PreviousDigest
+	targets := csvTargetPlan{Chunks: []csvChunkTarget{{SchemaID: other, ETag: "other"}, {SchemaID: f.d.ID, ETag: req.PreviousDigest}, {SchemaID: other, ETag: "other"}}}
+	db := f.engine.DB()
+	_, err := db.ExecContext(f.ctx, `INSERT INTO af_data_csv_imports(tenant_id,subject_id,id,schema_id,schema_etag,request_hash,fingerprint,
+ status,next_chunk,total_chunks,chunk_data,mapped_target,expires_at) VALUES (?,'owner',?,?,'other','','','paused',1,3,?,?,UTC_TIMESTAMP()+INTERVAL 1 DAY)`,
+		f.d.TenantID, job, other, mustMutationJSON(t, chunks), mustMutationJSON(t, targets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.ExecContext(f.ctx, "DELETE FROM af_data_csv_imports WHERE tenant_id=? AND id=?", f.d.TenantID, job)
+	check(true, false)
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 422)
+	setBody := func(data []byte) {
+		t.Helper()
+		if _, err := db.ExecContext(f.ctx, "UPDATE af_data_csv_imports SET chunk_data=? WHERE tenant_id=? AND id=?", data, f.d.TenantID, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setBody([]byte("{"))
+	res := f.call("POST", "/internal/publications/preview", req, "")
+	f.expect(res, 200)
+	var uncertain c.PrepareResult
+	if err := json.Unmarshal(res.Body.Bytes(), &uncertain); err != nil || len(uncertain.FieldRetirement) != 1 || !uncertain.FieldRetirement[0].ScanIncomplete {
+		t.Fatal("unreadable import must leave the field check incomplete")
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 422)
+	chunks[1][0].Values = map[string]json.RawMessage{f.d.Schema.Properties[1].Name: raw("1.000")}
+	setBody(mustMutationJSON(t, chunks))
+	check(true, false)
+	if _, err := db.ExecContext(f.ctx, "UPDATE af_data_csv_imports SET next_chunk=2 WHERE tenant_id=? AND id=?", f.d.TenantID, job); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+	f.expect(f.call("POST", "/internal/publications/prepare", req, ""), 200)
+}
+
 func TestMySQLFieldRetirementRechecksDependencies(t *testing.T) {
 	f := newPlatformMigrationFixture(t)
 	next := cloneMigrationDefinition(f.d)

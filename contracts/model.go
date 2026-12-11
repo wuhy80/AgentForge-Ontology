@@ -204,6 +204,8 @@ type FieldRetirementImpact struct {
 	SavedQuery         bool   `json:"savedQuery"`
 	Calculation        bool   `json:"calculation"`
 	StageCalculation   bool   `json:"stageCalculation,omitempty"`
+	CSVImport          bool   `json:"csvImport,omitempty"`
+	Index              bool   `json:"index,omitempty"`
 	ActionRecordRead   bool   `json:"actionRecordRead,omitempty"`
 	FunctionRecordRead bool   `json:"functionRecordRead,omitempty"`
 	PermissionPolicy   bool   `json:"permissionPolicy,omitempty"`

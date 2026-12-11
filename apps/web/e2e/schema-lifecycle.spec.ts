@@ -9,7 +9,7 @@ for (const width of [1440, 390]) test(`字段退役影响在 ${width}px 下可�
   record.definition.schema!.properties.push({ id: 'old-price', name: '旧价格', dataType: 'int64', deprecated: true })
   await page.route('**/api/metadata/definitions/tags/preview', route => route.fulfill({ json: {
     status: 'preview', operationId: 'preview', fieldRetirement: [
-      { fieldId: 'old-price', savedQuery: false, calculation: false, permissionPolicy: true, scanIncomplete: false },
+      { fieldId: 'old-price', savedQuery: false, calculation: false, permissionPolicy: true, csvImport: true, index: true, scanIncomplete: false },
     ],
   } }))
   await page.goto('/#models/tags')
@@ -23,6 +23,8 @@ for (const width of [1440, 390]) test(`字段退役影响在 ${width}px 下可�
     await impact.scrollIntoViewIfNeeded()
     await expect(impact.getByText('旧价格')).toBeVisible()
     await expect(impact.getByText('仍有权限策略引用此字段。')).toBeVisible()
+    await expect(impact.getByText('未完成的 CSV 导入仍将写入此字段。')).toBeVisible()
+    await expect(impact.getByText('候选模型的索引仍使用此字段。')).toBeVisible()
     await expect(impact.getByText('本次检查未发现阻断。')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }

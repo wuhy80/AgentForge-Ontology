@@ -379,9 +379,6 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			if err != nil {
 				return err
 			}
-			if err := h.checkCSVImportContinuation(ctx, tx, p, target, fingerprint); err != nil {
-				return err
-			}
 			job.Skipped = append(job.Skipped, skipped...)
 			job.SkippedRows = len(job.Skipped)
 			if len(chunks[index]) == 0 {
@@ -403,6 +400,9 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 				}
 			}
 			chunks[index] = correction.Chunk
+		}
+		if err := h.checkCSVImportContinuation(ctx, tx, p, target, fingerprint); err != nil {
+			return err
 		}
 		raw, err = json.Marshal(chunks)
 		if err != nil {
