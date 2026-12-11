@@ -2,6 +2,40 @@ import { test, expect } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 import type { Definition } from '../src/lib/types'
 
+for (const width of [1440, 390]) test(`字段扩型与物理删除在 ${width}px 下保存到草稿`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const fixture = await ontologyFixture(page)
+  const record = fixture.current.find((entry) => entry.definition.id === 'tags')!
+  record.definition.schema!.properties.push({ id: 'old', name: '旧说明', deprecated: true, dataType: 'string', nullable: true })
+  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: { schemaMigrations: { addFields: true, fieldAlteration: true } } }))
+  let saved: Definition | undefined
+  await page.route('**/api/metadata/definitions/tags/draft', async route => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ...record, definition: saved, status: 'draft', hasCurrent: true } })
+  })
+  await page.goto('/#models/tags')
+  await page.getByRole('tab', { name: '属性配置' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑属性' })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '编辑对象属性第1项' }).click()
+    const type = dialog.getByRole('combobox', { name: '对象属性第1项类型' })
+    await type.selectOption('longtext')
+    await dialog.getByRole('button', { name: theme === '精密白' ? '取消' : '应用修改', exact: true }).click()
+    await page.getByRole('button', { name: '编辑对象属性第2项' }).click()
+    const drop = dialog.getByRole('button', { name: '将此字段加入删除计划' })
+    await drop.focus()
+    await expect(drop).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    if (theme === '精密白') await dialog.getByRole('button', { name: '取消', exact: true }).click()
+    else await page.keyboard.press('Enter')
+  }
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await expect.poll(() => saved?.schema?.droppedFieldIds).toEqual(['old'])
+  expect(saved?.schema?.properties.map(field => field.dataType)).toEqual(['longtext'])
+})
+
 for (const width of [1440, 390]) test(`字段退役影响在 ${width}px 下可查看`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const fixture = await ontologyFixture(page)

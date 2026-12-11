@@ -394,6 +394,50 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected calculated result: %s", row.Values[total])
 		}
 	})
+	t.Run("FieldAlteration", func(t *testing.T) {
+		browser := *admin
+		browser.t = t
+		note, old := c.NewID(), c.NewID()
+		model := publish(c.Definition{Kind: c.KindSchema, Name: "字段迁移联调", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single",
+			Properties: []c.Property{{ID: note, Name: "说明", DataType: "string"}, {ID: old, Name: "旧编码", DataType: "string", Nullable: true}}}})
+		def := definitionURL(model.Definition.ID)
+		collection := dataServer.URL + "/data/schemas/" + model.Definition.ID + "/instances"
+		var row c.Instance
+		browser.request("POST", collection, c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{note: json.RawMessage(`"保留"`), old: json.RawMessage(`"旧值"`)}}, nil, 201, &row)
+		path := collection + "/" + row.ID
+		priorTag := row.ETag
+		apply := func() {
+			t.Helper()
+			draft := browser.request("PUT", def+"/draft", model.Definition, map[string]string{"If-Match": `"` + model.ETag + `"`}, 200, nil)
+			match := map[string]string{"If-Match": draft.Get("ETag")}
+			browser.request("POST", def+"/preview", nil, match, 200, nil)
+			if len(model.Definition.Schema.DroppedFieldIDs) > 0 {
+				// A consumer can still bind the retired field after preview.
+				queries := dataServer.URL + "/data/saved-queries"
+				var saved c.SavedQuery
+				browser.request("POST", queries, c.SavedQueryInput{Name: "暂存旧字段", Source: c.SavedQuerySource{Kind: "visual"}, Query: c.QuerySpec{
+					From: c.Source{SchemaID: model.Definition.ID}, Select: []string{old}, Page: c.Page{Limit: 1}}}, nil, 201, &saved)
+				browser.request("POST", def+"/publish", nil, match, 422, nil)
+				browser.request("DELETE", queries+"/"+saved.ID, nil, map[string]string{"If-Match": `"` + saved.ETag + `"`}, 204, nil)
+			}
+			browser.request("POST", def+"/publish", nil, match, 200, nil)
+			model = c.CurrentDefinition{}
+			browser.request("GET", def, nil, nil, 200, &model)
+		}
+		model.Definition.Schema.Properties[1].Deprecated = true
+		apply()
+		model.Definition.Schema.Properties = model.Definition.Schema.Properties[:1]
+		model.Definition.Schema.DroppedFieldIDs = []string{old}
+		model.Definition.Schema.Properties[0].DataType = "text"
+		apply()
+		row = c.Instance{}
+		browser.request("GET", path, nil, nil, 200, &row)
+		if row.ETag == priorTag || len(row.Values) != 1 || string(row.Values[note]) != `"保留"` || model.Definition.Schema.Properties[0].DataType != "text" {
+			t.Fatal("published migration lost value, ID or concurrency boundary")
+		}
+		browser.request("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{note: json.RawMessage(`"过期"`)}}, map[string]string{"If-Match": `"` + priorTag + `"`}, 412, nil)
+		browser.request("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{old: json.RawMessage(`"过期"`)}}, map[string]string{"If-Match": `"` + row.ETag + `"`}, 422, nil)
+	})
 	t.Run("ManagedLinkTopology", func(t *testing.T) {
 		field := c.NewID()
 		model := publish(c.Definition{Kind: c.KindSchema, Name: "Topology nodes", Schema: &c.Schema{

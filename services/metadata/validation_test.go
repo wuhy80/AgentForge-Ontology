@@ -163,8 +163,12 @@ func TestPublicationCompatibilityDoesNotHideMigration(t *testing.T) {
 		t.Fatal("compatibility comparison mutated current definition")
 	}
 	renamed.Schema.Properties[0].DataType = "text"
+	if err := compatibleUpdate(old, renamed); err != nil {
+		t.Fatalf("lossless text widening requires the platform migration path: %v", err)
+	}
+	renamed.Schema.Properties[0].DataType = "int64"
 	if err := compatibleUpdate(old, renamed); err == nil {
-		t.Fatal("structural change accepted without migration")
+		t.Fatal("unverified conversion from arbitrary text to integer accepted")
 	}
 }
 

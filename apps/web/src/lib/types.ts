@@ -60,6 +60,7 @@ export interface Index {
   fieldIds: string[]
 }
 export interface Schema {
+  droppedFieldIds?: string[]
   tags?: string[]
   panoramaLayer?: 'L1' | 'L2' | 'L3'
   mode: string
@@ -399,7 +400,7 @@ export interface Preview {
   operationId: string
   status: string
   statements?: string[]
-  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; csvImport?: boolean; index?: boolean; actionRecordRead?: boolean; functionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
+  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; csvImport?: boolean; index?: boolean; callableWrite?: boolean; actionRecordRead?: boolean; functionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
 }
 export interface PermissionValueRef {
   source: 'user' | 'object'
@@ -504,7 +505,7 @@ export interface MetadataCapabilities {
   disable: boolean
   schemaInheritance: boolean
   dbToSchema: boolean
-  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; destructive: boolean }
+  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; fieldAlteration?: boolean; destructive: boolean }
   enumReferences?: boolean
 }
 export interface DataCapabilities {

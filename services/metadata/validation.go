@@ -438,6 +438,9 @@ func compatibleUpdate(old, next contracts.Definition) error {
 		if _, err := contracts.ValidateSchemaAddition(a, b); err == nil {
 			return nil
 		}
+		if _, err := contracts.ValidateSchemaAlteration(old, next); err == nil {
+			return nil
+		}
 		if compatibleLinkBindingAddition(a, b) {
 			return nil
 		}

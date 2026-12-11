@@ -4,21 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"slices"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func hasDeprecatedField(schema *c.Schema) bool {
-	return schema != nil && slices.ContainsFunc(schema.Properties, func(field c.Property) bool { return field.Deprecated })
-}
-
 func platformFieldRetirement(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, raw, previous string, next c.Definition) ([]c.FieldRetirementImpact, error) {
-	if !hasDeprecatedField(next.Schema) {
-		return nil, nil
-	}
 	var old c.Definition
 	if json.Unmarshal([]byte(raw), &old) != nil || old.Schema == nil || digest(old) != previous {
 		return nil, problem(500, "mapping_corrupt", "无法核对原定义")
@@ -139,10 +131,6 @@ func checkCSVFieldImpact(ctx context.Context, db interface {
 }
 
 func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
-	active := make(map[string]bool, len(old.Properties))
-	for _, field := range old.Properties {
-		active[field.ID] = !field.Deprecated
-	}
 	inputs := make(map[string]bool)
 	for _, field := range next.Properties {
 		if field.Calculation != nil {
@@ -154,6 +142,10 @@ func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
 	var impact []c.FieldRetirementImpact
 	stageInputs := make(map[string]bool)
 	indexFields := make(map[string]bool)
+	deprecated := make(map[string]bool)
+	for _, field := range next.Properties {
+		deprecated[field.ID] = field.Deprecated
+	}
 	for _, index := range next.Indexes {
 		for _, id := range index.FieldIDs {
 			indexFields[id] = true
@@ -166,12 +158,10 @@ func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
 			}
 		}
 	}
-	for _, field := range next.Properties {
-		if field.Deprecated && active[field.ID] {
-			impact = append(impact, c.FieldRetirementImpact{
-				FieldID: field.ID, Calculation: inputs[field.ID], StageCalculation: stageInputs[field.ID], Index: indexFields[field.ID],
-			})
-		}
+	for _, field := range c.AffectedSchemaFields(old, next) {
+		impact = append(impact, c.FieldRetirementImpact{
+			FieldID: field.ID, Calculation: inputs[field.ID], StageCalculation: stageInputs[field.ID], Index: indexFields[field.ID] && deprecated[field.ID],
+		})
 	}
 	return impact
 }

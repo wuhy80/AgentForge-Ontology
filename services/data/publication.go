@@ -74,14 +74,14 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 				writeError(w, problem(500, "mapping_corrupt", "无法核对原定义"))
 				return
 			}
-			addition, statements, err := platformAdditionPlan(old, req.Definition)
+			plan, statements, err := planPlatformMigration(old, req.Definition)
 			if err == nil {
 				if verifyTable(r.Context(), h.cfg.Engine.DB(), old) != nil {
 					err = problem(422, "physical_schema_changed", "当前物理结构与原定义不符，不能预览迁移")
 				}
 			}
 			if err == nil {
-				err = preflightPlatformIndexes(r.Context(), h.cfg.Engine.DB(), old, addition)
+				err = plan.preflight(r.Context(), h.cfg.Engine.DB(), old)
 			}
 			if err != nil {
 				writeError(w, err)

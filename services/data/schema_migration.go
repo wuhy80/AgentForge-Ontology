@@ -215,7 +215,7 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 			if json.Unmarshal([]byte(raw), &old) != nil || digest(old) != oldDigest {
 				return problem(500, "mapping_corrupt", "无法核对原定义")
 			}
-			addition, _, err := platformAdditionPlan(old, req.Definition)
+			plan, _, err := planPlatformMigration(old, req.Definition)
 			if err != nil {
 				return err
 			}
@@ -224,7 +224,7 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 			if err = verifyTable(ctx, tx, old); err != nil {
 				return problem(422, "physical_schema_changed", "当前物理结构与原定义不符，不能开始迁移")
 			}
-			if err = preflightPlatformIndexes(ctx, tx, old, addition); err != nil {
+			if err = plan.preflight(ctx, tx, old); err != nil {
 				return err
 			}
 			_, err = tx.ExecContext(ctx, "INSERT INTO af_data_schema_migrations (tenant_id,operation_id,definition_id,previous_definition,target_digest,backfilled,status) VALUES (?,?,?,?,?,0,'preparing')", req.Definition.TenantID, req.OperationID, req.Definition.ID, raw, req.Digest)
@@ -311,11 +311,18 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 	if json.Unmarshal([]byte(raw), &old) != nil || digest(old) != req.PreviousDigest {
 		return nil, fmt.Errorf("migration origin does not match")
 	}
-	addition, statements, err := platformAdditionPlan(old, req.Definition)
+	plan, statements, err := planPlatformMigration(old, req.Definition)
 	if err != nil {
 		return nil, err
 	}
-	columns, indexes, err := platformMigrationShape(ctx, conn, old, addition)
+	addition := plan.SchemaAddition
+	var columns map[string]string
+	var indexes map[string]bool
+	if plan.alterStatement != "" {
+		err = plan.prepareAlteration(ctx, conn, old, req.Definition)
+	} else {
+		columns, indexes, err = platformMigrationShape(ctx, conn, old, addition)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +362,7 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 			}
 			args = append(args, value)
 		}
-		if len(addition.Properties) > 0 {
+		if plan.refreshETags {
 			sets = append(sets, "`etag`=UUID()")
 			args = append(args, old.TenantID)
 			if _, err = tx.ExecContext(ctx, "UPDATE "+table+" SET "+strings.Join(sets, ",")+" WHERE `tenant_id`=?", args...); err != nil {

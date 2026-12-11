@@ -34,14 +34,15 @@ type Definition struct {
 }
 
 type Schema struct {
-	Tags           []string         `json:"tags,omitempty"`
-	PanoramaLayer  string           `json:"panoramaLayer,omitempty"`
-	Mode           string           `json:"mode"`
-	StorageLayout  string           `json:"storageLayout"`
-	StorageBinding *StorageBinding  `json:"storageBinding,omitempty"`
-	Properties     []Property       `json:"properties"`
-	Indexes        []Index          `json:"indexes,omitempty"`
-	Lifecycle      *SchemaLifecycle `json:"lifecycle,omitempty"`
+	DroppedFieldIDs []string         `json:"droppedFieldIds,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
+	PanoramaLayer   string           `json:"panoramaLayer,omitempty"`
+	Mode            string           `json:"mode"`
+	StorageLayout   string           `json:"storageLayout"`
+	StorageBinding  *StorageBinding  `json:"storageBinding,omitempty"`
+	Properties      []Property       `json:"properties"`
+	Indexes         []Index          `json:"indexes,omitempty"`
+	Lifecycle       *SchemaLifecycle `json:"lifecycle,omitempty"`
 }
 
 // StorageBinding identifies the primary table that determines entity identity.
@@ -206,6 +207,7 @@ type FieldRetirementImpact struct {
 	StageCalculation   bool   `json:"stageCalculation,omitempty"`
 	CSVImport          bool   `json:"csvImport,omitempty"`
 	Index              bool   `json:"index,omitempty"`
+	CallableWrite      bool   `json:"callableWrite,omitempty"`
 	ActionRecordRead   bool   `json:"actionRecordRead,omitempty"`
 	FunctionRecordRead bool   `json:"functionRecordRead,omitempty"`
 	PermissionPolicy   bool   `json:"permissionPolicy,omitempty"`

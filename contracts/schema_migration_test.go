@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+func TestDropRequiresRetirementAndExplicitStableID(t *testing.T) {
+	id, other := NewID(), NewID()
+	old := Definition{ID: NewID(), TenantID: "tenant", Kind: KindSchema, Schema: &Schema{Mode: "schema_2_db", StorageLayout: "single",
+		Properties: []Property{{ID: id, DataType: "string"}, {ID: other, DataType: "string"}}}}
+	copy := *old.Schema
+	next := old
+	next.Schema = &copy
+	next.Schema.Properties = []Property{{ID: other, DataType: "string"}}
+	next.Schema.DroppedFieldIDs = []string{id}
+	if _, err := ValidateSchemaAlteration(old, next); err == nil {
+		t.Fatal("dropped live field")
+	}
+	old.Schema.Properties[0].Deprecated = true
+	next.Schema.DroppedFieldIDs = nil
+	if _, err := ValidateSchemaAlteration(old, next); err == nil {
+		t.Fatal("implicit omission dropped retired field")
+	}
+	next.Schema.DroppedFieldIDs = []string{id}
+	if _, err := ValidateSchemaAlteration(old, next); err != nil {
+		t.Fatal(err)
+	}
+	next.Schema.Properties = append(next.Schema.Properties, old.Schema.Properties[0])
+	if err := ValidateSchemaCopies(next.Schema, false); err == nil {
+		t.Fatal("reused physically removed identity")
+	}
+}
+
 func TestSchemaAdditionPreservesExistingIdentitiesAndConstraints(t *testing.T) {
 	old := Definition{ID: "schema", TenantID: "tenant", CategoryID: "category", GroupID: "group", Kind: KindSchema, Schema: &Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []Property{{ID: "old", Name: "原属性", DataType: "string", Required: true}}, Indexes: []Index{{ID: "old-index", Name: "原索引", FieldIDs: []string{"old"}}}}}
 	clone := func() Definition {

@@ -9,7 +9,7 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, virtualOperandSwitch, storedCalculation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
@@ -17,6 +17,8 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   allowAppend: boolean
   copyBackfill?: boolean
   fieldDeprecation?: boolean
+  fieldAlteration?: boolean
+  publishedFields?: Property[]
   storedCalculation?: boolean
   virtualOperandSwitch?: boolean
   disabled: boolean
@@ -36,6 +38,10 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   const isCurrent = (property: Property) => currentPropertyIds ? currentPropertyIds.includes(property.id) : !!property.id
   const propertyLocked = !!editing && locked && (!allowAppend || !editing.adding && isCurrent(schema.properties[editing.index]))
   const nullableAppendOnly = allowAppend && !!binding
+  const published = publishedFields?.find((field) => field.id === editing?.property.id)
+  const ordinary = !!fieldAlteration && propertyLocked && published && !published.calculation && !published.mapping && !['file', 'image'].includes(published.dataType)
+  const widen = ordinary && !published.enumId && !published.backfillFromFieldId
+  const textTypes = widen && published.dataType === 'string' ? ['string', 'text', 'longtext'] : widen && published.dataType === 'text' ? ['text', 'longtext'] : undefined
   const calculation = editing?.property.calculation
   const operands = schema.properties.filter((field) => field.id && field.id !== editing?.property.id &&
     !field.calculation && (field.dataType === 'int64' || field.dataType === 'decimal'))
@@ -124,12 +130,13 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         <fieldset className="model-property-dialog-fields" disabled={disabled}>
           <section><h3>基本信息</h3><div className="form-grid">
             <label>业务名称<input className="field" aria-label={`对象属性第${editing.index + 1}项名称`} value={editing.property.name} maxLength={128} placeholder="例如：设备名称" onChange={(event) => update({ name: event.target.value })} /></label>
-            <label>数据类型<select className="field" aria-label={`对象属性第${editing.index + 1}项类型`} disabled={propertyLocked || !!calculation} value={editing.property.dataType} onChange={(event) => {
+            <label>数据类型<select className="field" aria-label={`对象属性第${editing.index + 1}项类型`} disabled={propertyLocked && !textTypes || !!calculation} value={editing.property.dataType} onChange={(event) => {
               const dataType = event.target.value as DataType
+              if (textTypes) { update({ dataType }); return }
               update({ dataType, precision: dataType === 'decimal' ? 18 : undefined, scale: dataType === 'decimal' ? 2 : undefined, enumId: undefined, default: undefined })
-            }}>{Object.entries(typeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            }}>{Object.entries(typeLabels).filter(([value]) => !textTypes || textTypes.includes(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             {editing.property.dataType === 'decimal' && <>
-              <label>总位数<input className="field" type="number" aria-label={`对象属性第${editing.index + 1}项总位数`} disabled={propertyLocked} min={1} max={38} value={editing.property.precision ?? 18} onChange={(event) => update({ precision: Number(event.target.value) })} /></label>
+              <label>总位数<input className="field" type="number" aria-label={`对象属性第${editing.index + 1}项总位数`} disabled={propertyLocked && !widen} min={widen ? published.precision ?? 1 : 1} max={38} value={editing.property.precision ?? 18} onChange={(event) => update({ precision: Number(event.target.value) })} /></label>
               <label>小数位<input className="field" type="number" aria-label={`对象属性第${editing.index + 1}项小数位`} disabled={propertyLocked} min={0} max={Math.min(editing.property.precision ?? 18, calculation ? 30 : 38)} value={editing.property.scale ?? 0} onChange={(event) => update({ scale: Number(event.target.value) })} /></label>
             </>}
           </div>
@@ -160,6 +167,14 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
               {enums.map(({ definition }) => <option key={definition.id} value={definition.id}>{definition.name}</option>)}
             </select></label>}
           </div>
+          {ordinary && published.deprecated && <section><h3>物理删除</h3>
+            <p className="muted">保存并发布这份草稿后，数据库将永久移除此列及其历史值。</p>
+            <button type="button" className="button danger" disabled={schema.properties.length <= 1 || schema.indexes?.some((index) => index.fieldIds.includes(published.id))}
+              onClick={() => {
+                onChange({ ...schema, properties: schema.properties.filter((field) => field.id !== published.id), droppedFieldIds: [...schema.droppedFieldIds ?? [], published.id] })
+                setEditing(undefined)
+              }}>将此字段加入删除计划</button>
+          </section>}
           {fieldDeprecation && propertyLocked && !binding && schema.mode === 'schema_2_db' && <label className="model-checkbox">
             <input type="checkbox" checked={!!editing.property.deprecated}
               onChange={(event) => update({ deprecated: event.target.checked || undefined })} />标记为退役

@@ -15,24 +15,14 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 	if next.Schema == nil || !current.Valid {
 		return nil, nil
 	}
-	marked := make(map[string]bool)
-	for _, field := range next.Schema.Properties {
-		if field.Deprecated {
-			marked[field.ID] = true
-		}
-	}
-	if len(marked) == 0 {
-		return nil, nil
-	}
 	old, err := parseDefinition(current)
 	if err != nil {
 		return nil, err
 	}
 	retiring := make(map[string]bool)
-	for _, field := range old.Schema.Properties {
-		if !field.Deprecated && marked[field.ID] {
-			retiring[field.ID] = true
-		}
+	affected := c.AffectedSchemaFields(old.Schema, next.Schema)
+	for _, field := range affected {
+		retiring[field.ID] = true
 	}
 	if len(retiring) == 0 {
 		return nil, nil
@@ -58,11 +48,20 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 		return nil, err
 	}
 	actionFields, functionFields := recordRetirementReferences(next.ID, retiring, definitions)
+	writeTarget := false
+	for _, entry := range definitions {
+		call := callableBody(entry.d)
+		if call != nil && (call.AllowsDataWrite(next.ID, "", "create") ||
+			call.AllowsDataWrite(next.ID, "", "update") || call.AllowsDataWrite(next.ID, "", "upsert")) {
+			writeTarget = true
+			break
+		}
+	}
 	var result []c.FieldRetirementImpact
-	for _, field := range next.Schema.Properties {
-		if actionFields[field.ID] || functionFields[field.ID] || policyFields[field.ID] {
+	for _, field := range affected {
+		if actionFields[field.ID] || functionFields[field.ID] || policyFields[field.ID] || writeTarget {
 			result = append(result, c.FieldRetirementImpact{
-				FieldID: field.ID, ActionRecordRead: actionFields[field.ID], FunctionRecordRead: functionFields[field.ID], PermissionPolicy: policyFields[field.ID],
+				FieldID: field.ID, ActionRecordRead: actionFields[field.ID], FunctionRecordRead: functionFields[field.ID], PermissionPolicy: policyFields[field.ID], CallableWrite: writeTarget,
 			})
 		}
 	}

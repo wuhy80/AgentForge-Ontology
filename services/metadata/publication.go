@@ -154,7 +154,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 			if err := tx.QueryRowContext(ctx, "SELECT category_id,current_json FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, id).Scan(&category, &currentJSON); err != nil {
 				return err
 			}
-			if err := h.authorizeSchemaCopy(ctx, p, currentJSON, pub.candidate); err != nil {
+			if err := h.authorizeSchemaDataChange(ctx, p, currentJSON, pub.candidate); err != nil {
 				return err
 			}
 			if category != pub.candidate.CategoryID {
@@ -209,7 +209,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		if err := validateReferences(ctx, tx, candidate); err != nil {
 			return err
 		}
-		if err := h.authorizeSchemaCopy(ctx, p, row.current, candidate); err != nil {
+		if err := h.authorizeSchemaDataChange(ctx, p, row.current, candidate); err != nil {
 			return err
 		}
 		blocked, err := h.metadataFieldRetirement(ctx, tx, row.current, candidate)
@@ -252,9 +252,33 @@ func completedPublication(ctx context.Context, tx *sql.Tx, tenant, id, digest st
 	return scanPublication(tx.QueryRowContext(ctx, "SELECT "+publicationColumns+" FROM af_meta_publications WHERE tenant_id=? AND definition_id=? AND candidate_digest=? AND status='succeeded' ORDER BY (SELECT created_at FROM af_meta_outbox WHERE af_meta_outbox.id=af_meta_publications.id) DESC,id DESC LIMIT 1", tenant, id, digest))
 }
 
-func (h *handler) authorizeSchemaCopy(ctx context.Context, p contracts.Principal, currentJSON sql.NullString, candidate contracts.Definition) error {
+func (h *handler) authorizeSchemaDataChange(ctx context.Context, p contracts.Principal, currentJSON sql.NullString, candidate contracts.Definition) error {
 	if candidate.Schema == nil {
 		return nil
+	}
+	if len(candidate.Schema.DroppedFieldIDs) > 0 {
+		if !currentJSON.Valid {
+			return problem(422, "invalid_schema_drop", "首次发布不能移除字段")
+		}
+		current, err := parseDefinition(currentJSON)
+		if err != nil {
+			return err
+		}
+		previous := len(current.Schema.DroppedFieldIDs)
+		if previous < len(candidate.Schema.DroppedFieldIDs) {
+			decision, err := h.cfg.Authorizer.Authorize(ctx, p, contracts.AuthorizationRequest{Operation: "instance.patch", ResourceID: candidate.ID, Kind: contracts.KindSchema})
+			if err != nil {
+				return problem(503, "authorization_unavailable", "无法确认物理删除字段的修改权限")
+			}
+			if !decision.Allow || decision.RowFilter != nil || decision.NewRowFilter != nil {
+				return problem(403, "field_drop_forbidden", "物理删除需要该字段的全记录修改权限")
+			}
+			for _, id := range candidate.Schema.DroppedFieldIDs[previous:] {
+				if !slices.Contains(decision.WriteFields, "*") && !slices.Contains(decision.WriteFields, id) {
+					return problem(403, "field_drop_forbidden", "物理删除需要该字段的全记录修改权限")
+				}
+			}
+		}
 	}
 	if !slices.ContainsFunc(candidate.Schema.Properties, func(field contracts.Property) bool { return field.BackfillFromFieldID != "" }) {
 		return nil
@@ -615,7 +639,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	if err := canonicalDefinition(&d, false); err != nil {
 		return err
 	}
-	if err := h.authorizeSchemaCopy(r.Context(), p, row.current, d); err != nil {
+	if err := h.authorizeSchemaDataChange(r.Context(), p, row.current, d); err != nil {
 		return err
 	}
 	blocked, err := h.metadataFieldRetirement(r.Context(), nil, row.current, d)
@@ -651,6 +675,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 			result.FieldRetirement[index].ActionRecordRead = impact.ActionRecordRead
 			result.FieldRetirement[index].FunctionRecordRead = impact.FunctionRecordRead
 			result.FieldRetirement[index].PermissionPolicy = impact.PermissionPolicy
+			result.FieldRetirement[index].CallableWrite = impact.CallableWrite
 		}
 	}
 	writeJSON(w, 200, result)

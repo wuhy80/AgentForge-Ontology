@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"slices"
 )
 
 // SchemaAddition is the first, deliberately additive platform migration. It
@@ -24,6 +25,9 @@ func ValidateSchemaAddition(old, next Definition) (SchemaAddition, error) {
 		return bad()
 	}
 	a, b := old.Schema, next.Schema
+	if !slices.Equal(a.DroppedFieldIDs, b.DroppedFieldIDs) {
+		return bad()
+	}
 	if a.StorageBinding != nil || b.StorageBinding != nil || a.Mode != "schema_2_db" || b.Mode != a.Mode || a.StorageLayout != "single" || b.StorageLayout != a.StorageLayout {
 		return bad()
 	}
@@ -98,6 +102,9 @@ func CanCopySchemaField(source, target Property) bool {
 }
 
 func ValidateSchemaCopies(schema *Schema, initial bool) error {
+	if err := validateDroppedFields(schema, initial); err != nil {
+		return err
+	}
 	var fields map[string]Property
 	for _, field := range schema.Properties {
 		if field.Deprecated && (schema.StorageBinding != nil || schema.Mode != "schema_2_db" || schema.StorageLayout != "single") {
@@ -112,8 +119,12 @@ func ValidateSchemaCopies(schema *Schema, initial bool) error {
 				fields[source.ID] = source
 			}
 		}
+		// A completed copy retains the identity of its source after an explicit
+		// physical drop. ValidateSchemaAddition still requires a live source
+		// when admitting a new backfill.
+		historical := slices.Contains(schema.DroppedFieldIDs, field.BackfillFromFieldID)
 		if initial || schema.StorageBinding != nil || schema.Mode != "schema_2_db" ||
-			schema.StorageLayout != "single" || !CanCopySchemaField(fields[field.BackfillFromFieldID], field) {
+			schema.StorageLayout != "single" || !historical && !CanCopySchemaField(fields[field.BackfillFromFieldID], field) {
 			return fmt.Errorf("复制回填仅适用于已生效托管单表追加的兼容属性")
 		}
 	}
