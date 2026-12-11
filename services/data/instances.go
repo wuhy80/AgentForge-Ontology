@@ -259,8 +259,19 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out c.Instance
+	var projected []c.Property
+	for _, f := range current.Definition.Schema.Properties {
+		if isRelationCalculation(f) && fieldAllowed(dec.ReadFields, f.ID) {
+			projected = append(projected, f)
+		}
+	}
+	rollups, err := h.planRelationCalculations(r.Context(), p, current, projected, true)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
-		if err := h.gate(r.Context(), tx, p, current); err != nil {
+		if err := h.gateRollups(r.Context(), tx, p, current, rollups); err != nil {
 			return err
 		}
 		var e error
@@ -274,6 +285,12 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
+		if err := applyRelationCalculations(r.Context(), tx, []c.Instance{out}, rollups); err != nil {
+			return err
+		}
+		if err := h.recheckRollups(r.Context(), p, rollups); err != nil {
+			return err
+		}
 		if err := h.recheck(r.Context(), p, "instance.read", current.Definition.ID, dec); err != nil {
 			return err
 		}
@@ -285,7 +302,7 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := projectInstance(out, dec.ReadFields)
 	for _, field := range current.Definition.Schema.Properties {
-		if field.Calculation != nil && !storedCalculation(field) && readableCalculation(field, dec.ReadFields) {
+		if field.Calculation != nil && !storedCalculation(field) && !isRelationCalculation(field) && readableCalculation(field, dec.ReadFields) {
 			value, err := calculateProperty(field, out.Values)
 			if err != nil {
 				writeError(w, err)
@@ -373,7 +390,24 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 	if current.Definition.Schema != nil && current.Definition.Schema.StorageBinding != nil {
 		return h.queryMapped(ctx, p, current, dec, req, "", "instance.query")
 	}
-	compiled, err := compileQuery(current.Definition, current.ETag, p, dec, req, h.cfg.CursorSecret)
+	var projected []c.Property
+	for _, key := range req.Select {
+		if field, ok := findProjectionProperty(current.Definition.Schema, key); ok && isRelationCalculation(field) {
+			if !fieldAllowed(dec.ReadFields, field.ID) {
+				return c.QueryResult{}, problem(403, "forbidden_field", "无权读取该属性")
+			}
+			projected = append(projected, field)
+		}
+	}
+	if len(projected) > 8 {
+		return c.QueryResult{}, problem(422, "calculation_relation_budget", "单次查询最多投影8个关系汇总")
+	}
+	rollups, err := h.planRelationCalculations(ctx, p, current, projected, false)
+	if err != nil {
+		return c.QueryResult{}, err
+	}
+	bound := rollupDecision(dec, rollups)
+	compiled, err := compileQuery(current.Definition, current.ETag, p, bound, req, h.cfg.CursorSecret)
 	if err != nil {
 		return c.QueryResult{}, err
 	}
@@ -384,7 +418,7 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 	}
 	var lastValue json.RawMessage
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.gate(ctx, tx, p, current); err != nil {
+		if err := h.gateRollups(ctx, tx, p, current, rollups); err != nil {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, compiled.SQL, compiled.Args...)
@@ -421,6 +455,9 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 				scanned[f.ID] = raw
 			}
 			for _, selected := range compiled.Projection {
+				if isRelationCalculation(selected) {
+					continue
+				}
 				if selected.Calculation == nil || storedCalculation(selected) {
 					item.Values[selected.ID] = scanned[selected.ID]
 					continue
@@ -442,6 +479,12 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 		if err = rows.Close(); err != nil {
 			return err
 		}
+		if err := applyRelationCalculations(ctx, tx, result.Data, rollups); err != nil {
+			return err
+		}
+		if err := h.recheckRollups(ctx, p, rollups); err != nil {
+			return err
+		}
 		if err := h.recheck(ctx, p, "instance.query", current.Definition.ID, dec); err != nil {
 			return err
 		}
@@ -451,7 +494,7 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 		return c.QueryResult{}, err
 	}
 	if result.HasMore && len(result.Data) > 0 {
-		result.NextCursor, err = signCursor(h.cfg.CursorSecret, pageCursor{Fingerprint: compiled.Fingerprint, TenantID: p.TenantID, Subject: p.Subject, SchemaID: current.Definition.ID, Digest: current.ETag, Authorization: digest(dec), LastID: result.Data[len(result.Data)-1].ID, LastValue: lastValue, Expires: time.Now().Add(time.Hour).Unix()})
+		result.NextCursor, err = signCursor(h.cfg.CursorSecret, pageCursor{Fingerprint: compiled.Fingerprint, TenantID: p.TenantID, Subject: p.Subject, SchemaID: current.Definition.ID, Digest: current.ETag, Authorization: digest(bound), LastID: result.Data[len(result.Data)-1].ID, LastValue: lastValue, Expires: time.Now().Add(time.Hour).Unix()})
 		if err != nil {
 			return c.QueryResult{}, err
 		}

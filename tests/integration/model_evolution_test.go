@@ -340,6 +340,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("RelationCalculation", func(t *testing.T) {
+		verifyRelationCalculation(t, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("SavedQuerySnapshot", func(t *testing.T) {
 		verifyTeamSnapshot(t, ctx, dataConfig, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})

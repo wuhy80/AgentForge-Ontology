@@ -1,24 +1,38 @@
 package contracts
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+)
+
+var calculationID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
 type Calculation struct {
 	Strategy   string                `json:"strategy"`
 	Expression CalculationExpression `json:"expression"`
 }
 
+type CalculationRelation struct {
+	LinkID           string `json:"linkId"`
+	Direction        string `json:"direction"`
+	NeighborSchemaID string `json:"neighborSchemaId"`
+	FieldID          string `json:"fieldId,omitempty"`
+}
+
 type CalculationExpression struct {
-	Op   string             `json:"op"`
-	Args []CalculationField `json:"args"`
+	Relation *CalculationRelation `json:"relation,omitempty"`
+	Op       string               `json:"op"`
+	Args     []CalculationField   `json:"args"`
 }
 
 type CalculationField struct {
 	FieldID string `json:"fieldId"`
 }
 
-// ValidateCalculations admits bounded arithmetic over two stored numeric fields.
+// ValidateCalculations checks local arithmetic and single-hop aggregate declarations.
 func ValidateCalculations(s *Schema) error {
 	var fields map[string]Property
+	relations := 0
 	for _, p := range s.Properties {
 		if p.Calculation == nil {
 			continue
@@ -35,6 +49,16 @@ func ValidateCalculations(s *Schema) error {
 			p.Precision < 1 || p.Precision > 38 || p.Scale < 0 || p.Scale > 30 || p.Scale > p.Precision ||
 			len(p.Default) != 0 || p.EnumID != "" || p.FileKind != "" || p.Mapping != nil {
 			return fmt.Errorf("计算属性仅支持平台托管单表的可空只读 decimal 字段")
+		}
+		if relation := f.Expression.Relation; relation != nil {
+			relations++
+			if relations > 8 || f.Strategy != "virtual" || len(f.Expression.Args) != 0 ||
+				!calculationID.MatchString(relation.LinkID) || !calculationID.MatchString(relation.NeighborSchemaID) ||
+				(relation.Direction != "out" && relation.Direction != "in") ||
+				!(f.Expression.Op == "count" && relation.FieldID == "" || f.Expression.Op == "sum" && relation.FieldID != "" && len(relation.FieldID) <= 128) {
+				return fmt.Errorf("每个模型最多8个单跳虚拟汇总，需要有效关系、方向和对端模型，求和还需要数值字段")
+			}
+			continue
 		}
 		if len(f.Expression.Args) != 2 || (f.Expression.Op != "add" && f.Expression.Op != "subtract" && f.Expression.Op != "multiply") {
 			return fmt.Errorf("计算属性须选择两个字段和加、减或乘")

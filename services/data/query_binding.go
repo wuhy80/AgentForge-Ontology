@@ -15,6 +15,7 @@ type logicalQueryBinding struct {
 	decision c.Decision
 	rows     *rowQueryPlan
 	relation *relationFilterPlan
+	rollups  []relationCalculation
 }
 
 func (h *handler) bindQueryHTTP(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +79,9 @@ func (h *handler) bindQuery(ctx context.Context, p c.Principal, q c.QuerySpec) (
 	if err = h.recheck(ctx, p, "instance.query", bound.current.Definition.ID, bound.decision); err != nil {
 		return c.QueryBinding{}, err
 	}
+	if err := h.recheckRollups(ctx, p, bound.rollups); err != nil {
+		return c.QueryBinding{}, err
+	}
 	if bound.relation != nil {
 		if err := h.recheckRelationFilter(ctx, p, bound.relation); err != nil {
 			return c.QueryBinding{}, err
@@ -139,6 +143,10 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 			return out, err
 		}
 		fields = compiled.Projection
+		out.rollups, err = h.planRelationCalculations(ctx, p, current, fields, false)
+		if err != nil {
+			return out, err
+		}
 		q.From = c.Source{SchemaID: current.Definition.ID}
 		for i, key := range q.Select {
 			property, _ := findProjectionProperty(current.Definition.Schema, key)

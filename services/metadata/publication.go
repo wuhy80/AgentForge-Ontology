@@ -217,7 +217,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 			return err
 		}
 		if len(blocked) > 0 {
-			return problem(422, "field_retirement_blocked", "仍有动作、函数或权限策略引用待退役字段，请重新预览存储计划")
+			return problem(422, "field_retirement_blocked", "待退役字段仍有模型计算、调用方或权限引用，请重新预览存储计划")
 		}
 		_, nameKey, _ := normalizeName(candidate.Name)
 		var duplicate int
@@ -344,6 +344,11 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 		}
 		refs[id] = ref
 	}
+	if d.Schema != nil {
+		if err := validateCalculationLinks(ctx, tx, d, refs); err != nil {
+			return err
+		}
+	}
 	if d.Schema != nil && d.Schema.Lifecycle != nil {
 		for _, stage := range d.Schema.Lifecycle.Stages {
 			if id := stage.ComputeFunctionID; id != "" {
@@ -431,7 +436,12 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 	// traversal runs under the tenant write guard so concurrent edits cannot
 	// invalidate the checked graph before current is replaced.
 	seen := map[string]bool{}
-	queue := dependencyIDs(d)
+	var queue []string
+	for id, ref := range refs {
+		if d.Schema == nil || ref.Link == nil {
+			queue = append(queue, id)
+		}
+	}
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
@@ -445,7 +455,12 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 		if len(seen) > 4096 {
 			return problem(422, "dependency_budget", "依赖图超过当前检查预算")
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT target_id FROM af_meta_dependencies WHERE tenant_id=? AND source_id=?", d.TenantID, id)
+		// A virtual rollup reads only ordinary neighbor fields. Its structural
+		// Schema-to-Link reference guards lifecycle but cannot recurse into a formula.
+		rows, err := tx.QueryContext(ctx, `SELECT e.target_id FROM af_meta_dependencies e
+ JOIN af_meta_definitions src ON src.tenant_id=e.tenant_id AND src.id=e.source_id
+ JOIN af_meta_definitions dst ON dst.tenant_id=e.tenant_id AND dst.id=e.target_id
+ WHERE e.tenant_id=? AND e.source_id=? AND NOT (src.kind='schema' AND dst.kind='link')`, d.TenantID, id)
 		if err != nil {
 			return err
 		}
@@ -672,6 +687,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 		if index < 0 {
 			result.FieldRetirement = append(result.FieldRetirement, impact)
 		} else {
+			result.FieldRetirement[index].Calculation = result.FieldRetirement[index].Calculation || impact.Calculation
 			result.FieldRetirement[index].ActionRecordRead = impact.ActionRecordRead
 			result.FieldRetirement[index].FunctionRecordRead = impact.FunctionRecordRead
 			result.FieldRetirement[index].PermissionPolicy = impact.PermissionPolicy

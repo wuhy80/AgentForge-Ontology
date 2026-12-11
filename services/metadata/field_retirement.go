@@ -48,6 +48,28 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 		return nil, err
 	}
 	actionFields, functionFields := recordRetirementReferences(next.ID, retiring, definitions)
+	relationInputs := map[string]bool{}
+	for _, entry := range definitions {
+		if entry.d.Schema == nil || entry.d.ID == next.ID {
+			continue
+		}
+		for _, property := range entry.d.Schema.Properties {
+			if property.Calculation == nil {
+				continue
+			}
+			ref := property.Calculation.Expression.Relation
+			if ref != nil && ref.NeighborSchemaID == next.ID {
+				relationInputs[ref.FieldID] = true
+			}
+		}
+	}
+	for _, property := range next.Schema.Properties {
+		if property.Calculation != nil {
+			if ref := property.Calculation.Expression.Relation; ref != nil && ref.NeighborSchemaID == next.ID {
+				relationInputs[ref.FieldID] = true
+			}
+		}
+	}
 	writeTarget := false
 	for _, entry := range definitions {
 		call := callableBody(entry.d)
@@ -59,9 +81,9 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 	}
 	var result []c.FieldRetirementImpact
 	for _, field := range affected {
-		if actionFields[field.ID] || functionFields[field.ID] || policyFields[field.ID] || writeTarget {
+		if relationInputs[field.ID] || actionFields[field.ID] || functionFields[field.ID] || policyFields[field.ID] || writeTarget {
 			result = append(result, c.FieldRetirementImpact{
-				FieldID: field.ID, ActionRecordRead: actionFields[field.ID], FunctionRecordRead: functionFields[field.ID], PermissionPolicy: policyFields[field.ID], CallableWrite: writeTarget,
+				FieldID: field.ID, Calculation: relationInputs[field.ID], ActionRecordRead: actionFields[field.ID], FunctionRecordRead: functionFields[field.ID], PermissionPolicy: policyFields[field.ID], CallableWrite: writeTarget,
 			})
 		}
 	}

@@ -373,6 +373,9 @@ func (h *handler) validateBoundQuery(ctx context.Context, p c.Principal, q c.Que
 	if err = h.recheckEnums(ctx, bound.current); err != nil {
 		return bound.Query, err
 	}
+	if err := h.recheckRollups(ctx, p, bound.rollups); err != nil {
+		return bound.Query, err
+	}
 	if bound.relation != nil {
 		return bound.Query, h.recheckRelationFilter(ctx, p, bound.relation)
 	}

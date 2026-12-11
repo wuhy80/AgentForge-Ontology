@@ -103,3 +103,40 @@ for (const width of [1440, 390]) {
     expect(state.unexpected).toEqual([])
   })
 }
+
+for (const width of [1440, 390]) test(`配置跨关系汇总属性 ${width}px`, async ({ page }) => {
+  const state = await fixture(page)
+  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: {
+    definitions: ['schema', 'link'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'],
+    schemaMigrations: { addFields: true, addIndexes: true, storedCalculation: true, relationCalculation: true, destructive: false },
+  } }))
+  await page.route('**/api/metadata/schemas/model/links', route => route.fulfill({ json: { data: [
+    { linkRef: { id: 'membership' }, direction: 'in', name: '项目明细', sourceSchemaId: 'model', targetSchemaId: 'line', cardinality: '1:N', storageMode: 'managed', hasStorageBinding: true },
+  ] } }))
+  await page.route('**/api/metadata/definitions/line', route => route.fulfill({ json: { etag: 'line', status: 'active', definition: {
+    id: 'line', kind: 'schema', name: '明细', schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'amount', name: '金额', dataType: 'decimal', precision: 20, scale: 2 }] },
+  } } }))
+  await page.setViewportSize({ width, height: 900 })
+  await page.goto('/#models/model')
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: '添加属性', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('对象属性第2项名称').fill('明细合计')
+    await dialog.getByLabel('计算属性', { exact: true }).check()
+    await dialog.getByLabel('计算方式').selectOption('relation')
+    const link = dialog.getByLabel('汇总关系')
+    await link.focus()
+    await expect(link).toBeFocused()
+    await link.selectOption('membership:in')
+    await dialog.getByLabel('汇总运算').selectOption('sum')
+    await dialog.getByLabel('对端数值属性').selectOption('amount')
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await dialog.getByRole('button', { name: theme === '精密白' ? '取消' : '添加属性', exact: true }).click()
+  }
+  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect.poll(() => state.saves[0]?.schema?.properties[1].calculation).toEqual({
+    strategy: 'virtual', expression: { op: 'sum', args: [], relation: { linkId: 'membership', neighborSchemaId: 'line', direction: 'in', fieldId: 'amount' } },
+  })
+  expect(state.errors).toEqual([])
+})

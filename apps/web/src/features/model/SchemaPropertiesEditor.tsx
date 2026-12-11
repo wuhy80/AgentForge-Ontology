@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { RelationCalculationEditor } from './RelationCalculationEditor'
 import { Dialog } from '../../components/Dialog'
 import type { ApiClient } from '../../lib/api'
 import type { DataSource, DataType, DefinitionRecord, Property, Schema, StoragePropertyMapping } from '../../lib/types'
@@ -9,7 +10,7 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, relationCalculation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
@@ -19,6 +20,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   fieldDeprecation?: boolean
   fieldAlteration?: boolean
   publishedFields?: Property[]
+  relationCalculation?: boolean
   storedCalculation?: boolean
   virtualOperandSwitch?: boolean
   disabled: boolean
@@ -141,21 +143,27 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
             </>}
           </div>
           {!binding && schema.mode === 'schema_2_db' && <label className="model-checkbox">
-            <input type="checkbox" checked={!!calculation} disabled={propertyLocked || (!calculation && operands.length === 0)} onChange={(event) => update(event.target.checked
+            <input type="checkbox" checked={!!calculation} disabled={propertyLocked || (!calculation && operands.length === 0 && !(relationCalculation && currentId))} onChange={(event) => update(event.target.checked
               ? { calculation: { strategy: 'virtual', expression: { op: 'add', args: [{ fieldId: '' }, { fieldId: '' }] } },
                   dataType: 'decimal', readOnly: true, nullable: true, required: false, precision: 18, scale: 2, enumId: undefined, default: undefined, backfillFromFieldId: undefined }
               : { calculation: undefined, readOnly: false })} />{storedCalculation || calculation?.strategy === 'stored_sync' ? '计算属性' : '虚拟计算'}
           </label>}
           {calculation && <div className="form-grid">
-            {(storedCalculation || calculation.strategy === 'stored_sync') && <label>计算方式<select className="field" disabled={propertyLocked} value={calculation.strategy} onChange={(event) => update({
-              calculation: { ...calculation, strategy: event.target.value as typeof calculation.strategy },
-            })}><option value="virtual">读取时计算</option><option value="stored_sync">写入时同步存储</option></select></label>}
-            <label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
+            {(storedCalculation || relationCalculation || calculation.strategy === 'stored_sync') && <label>计算方式<select className="field" disabled={propertyLocked} value={calculation.expression.relation ? 'relation' : calculation.strategy} onChange={(event) => {
+              const strategy = event.target.value
+              update({ calculation: strategy === 'relation'
+                ? { strategy: 'virtual', expression: { op: 'count', args: [], relation: { linkId: '', direction: 'out', neighborSchemaId: '' } } }
+                : { strategy: strategy as typeof calculation.strategy, expression: calculation.expression.relation
+                  ? { op: 'add', args: [{ fieldId: '' }, { fieldId: '' }] } : calculation.expression } })
+            }}><option value="virtual">读取时计算</option>{(storedCalculation || calculation.strategy === 'stored_sync') && <option value="stored_sync">写入时同步存储</option>}
+              {(relationCalculation && currentId || calculation.expression.relation) && <option value="relation">跨关系汇总</option>}</select></label>}
+            {calculation.expression.relation ? <RelationCalculationEditor api={api} schemaId={currentId} calculation={calculation}
+              locked={propertyLocked} onChange={value => update({ calculation: value })} /> : <><label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, op: event.target.value as typeof calculation.expression.op } },
             })}><option value="add">加</option><option value="subtract">减</option><option value="multiply">乘</option></select></label>
             {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked && (!virtualOperandSwitch || calculation.strategy !== 'virtual')} value={arg.fieldId} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, args: calculation.expression.args.map((item, position) => position === index ? { fieldId: event.target.value } : item) } },
-            })}><option value="">选择数值属性</option>{operands.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}</select></label>)}
+            })}><option value="">选择数值属性</option>{operands.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}</select></label>)}</>}
           </div>}
           <div className="model-property-options model-property-dialog-options">
             <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly || !!calculation} checked={!!editing.property.required} onChange={(event) => update({ required: event.target.checked })} />必须提供</label>

@@ -121,6 +121,11 @@ export function validateDefinition(definition: Definition): string | undefined {
     if (propertyError) return propertyError
     for (const field of schema.properties) {
       if (!field.calculation) continue
+      const rel = field.calculation.expression.relation
+      if (rel) {
+        if (!rel.linkId || !rel.neighborSchemaId || (field.calculation.expression.op === 'sum' && !rel.fieldId)) return `请为“${field.name}”选择关系及汇总输入。`
+        continue
+      }
       if (binding || schema.mode !== 'schema_2_db' || field.calculation.expression.args.length !== 2 ||
         field.calculation.expression.args.some(({ fieldId }) => !fieldId || !schema.properties.some((arg) =>
           arg.id === fieldId && !arg.calculation && (arg.dataType === 'int64' || arg.dataType === 'decimal')))) {

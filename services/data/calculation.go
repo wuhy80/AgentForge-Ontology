@@ -103,6 +103,9 @@ func readableCalculation(field c.Property, allowed []string) bool {
 
 func calculateProperty(field c.Property, values map[string]json.RawMessage) (json.RawMessage, error) {
 	f := field.Calculation.Expression
+	if f.Relation != nil || len(f.Args) != 2 {
+		return nil, problem(422, "unsupported_calculation", "关联计算需要经过授权的汇总计划")
+	}
 	var args [2]big.Rat
 	for i, input := range f.Args {
 		raw := values[input.FieldID]

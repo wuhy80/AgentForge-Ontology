@@ -146,6 +146,7 @@ func WithoutVirtualOperands(p Property) Property {
 	if p.Calculation != nil && p.Calculation.Strategy == "virtual" {
 		calculation := *p.Calculation
 		calculation.Expression.Args = nil
+		calculation.Expression.Relation = nil
 		p.Calculation = &calculation
 	}
 	return p
