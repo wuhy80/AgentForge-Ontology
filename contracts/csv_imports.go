@@ -22,6 +22,17 @@ type CSVImportPause struct {
 	ControlRevision int  `json:"controlRevision"`
 }
 
+// CSVImportFieldReplacement rewrites only remaining chunks of a paused import.
+// Source values stay inside Data; the owner selects stable field IDs.
+type CSVImportFieldReplacement struct {
+	SchemaID        string `json:"schemaId"`
+	SchemaETag      string `json:"schemaEtag"`
+	FromFieldID     string `json:"fromFieldId"`
+	ToFieldID       string `json:"toFieldId"`
+	Revision        *int   `json:"revision"`
+	ControlRevision *int   `json:"controlRevision"`
+}
+
 type CSVImportSkippedRow struct {
 	Chunk     int    `json:"chunk"` // One-based original chunk number.
 	ClientKey string `json:"clientKey"`

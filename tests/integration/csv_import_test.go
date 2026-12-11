@@ -30,6 +30,86 @@ func verifyModelEvolutionCSVImport(t *testing.T, ctx context.Context, cfg data.C
 	verifyCSVImportSession(t, ctx, cfg, admin, revoked, metaURL, dataURL, schema)
 }
 
+func verifyCSVFieldReplacement(t *testing.T, ctx context.Context, cfg data.Config, admin, foreign *publicSecurityHTTP, metaURL, dataURL string, publish func(c.Definition) c.CurrentDefinition) {
+	source, dest := c.NewID(), c.NewID()
+	model := publish(c.Definition{Kind: c.KindSchema, Name: "导入绑定迁移", Schema: &c.Schema{Mode: "schema_2_db", Properties: []c.Property{{ID: source, Name: "旧备注", DataType: "string", Nullable: true}}}})
+	other := publish(c.Definition{Kind: c.KindSchema, Name: "导入绑定旁路", Schema: &c.Schema{Mode: "schema_2_db", Properties: []c.Property{{ID: source, Name: "原值", DataType: "string", Nullable: true}}}})
+	row := func(m c.CurrentDefinition, v string) []c.TransactionOperation {
+		val, _ := json.Marshal(v)
+		return []c.TransactionOperation{{Operation: "create", ClientKey: "1", SchemaID: m.Definition.ID, SchemaETag: m.ETag, Values: map[string]json.RawMessage{source: val}}}
+	}
+	id := c.NewID()
+	base := dataURL + "/data/csv-imports"
+	path := base + "/" + id
+	input := c.CSVImportRequest{SchemaID: model.Definition.ID, ETag: model.ETag, MultiSource: true, Chunks: [][]c.TransactionOperation{row(model, "已提交"), row(model, "待迁移"), row(other, "保留")}}
+	admin.request("POST", base, input, map[string]string{"Idempotency-Key": id}, 202, nil)
+	t.Cleanup(func() {
+		for _, table := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
+			if _, err := cfg.Engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", model.Definition.TenantID); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	workers, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); data.RunCSVImportWorker(workers, cfg) }()
+	defer func() { stop(); <-done }()
+	wait := func(count int) {
+		t.Helper()
+		for deadline := time.Now().Add(18 * time.Second); time.Now().Before(deadline); {
+			var state c.CSVImportStatus
+			admin.request("GET", path, nil, nil, 200, &state)
+			if state.Completed == count {
+				return
+			}
+			if state.Status != "queued" {
+				t.Fatalf("unexpected checkpoint: %+v", state)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal("CSV worker did not reach the requested checkpoint")
+	}
+	wait(1)
+	var paused c.CSVImportStatus
+	admin.request("PUT", path+"/pause", c.CSVImportPause{Paused: true}, nil, 200, &paused)
+	if paused.Completed != 1 {
+		t.Fatal("missed target checkpoint")
+	}
+	def := metaURL + "/metadata/definitions/" + model.Definition.ID
+	model.Definition.Schema.Properties = append(model.Definition.Schema.Properties, c.Property{ID: dest, Name: "新备注", DataType: "string", Nullable: true})
+	draft := admin.request("PUT", def+"/draft", model.Definition, map[string]string{"If-Match": `"` + model.ETag + `"`}, 200, nil)
+	admin.request("POST", def+"/publish", nil, map[string]string{"If-Match": draft.Get("ETag")}, 200, nil)
+	admin.request("GET", def, nil, nil, 200, &model)
+	change := c.CSVImportFieldReplacement{SchemaID: model.Definition.ID, SchemaETag: model.ETag, FromFieldID: source, ToFieldID: dest, Revision: &paused.Revision, ControlRevision: &paused.ControlRevision}
+	foreign.request("PUT", path+"/field-binding", change, nil, 404, nil)
+	var rebound c.CSVImportStatus
+	admin.request("PUT", path+"/field-binding", change, nil, 200, &rebound)
+	if rebound.Status != "paused" || rebound.Completed != 1 || rebound.Revision != 1 || rebound.ControlRevision != 2 {
+		t.Fatal("unexpected state after changing pending bindings")
+	}
+	admin.request("PUT", path+"/field-binding", change, nil, 409, nil)
+	admin.request("PUT", path+"/pause", c.CSVImportPause{ControlRevision: rebound.ControlRevision}, nil, 200, nil)
+	wait(3)
+	query := func(id string, fields []string) []c.Instance {
+		var result c.QueryResult
+		admin.request("POST", dataURL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: id}, Select: fields, Page: c.Page{Limit: 10}}, nil, 200, &result)
+		return result.Data
+	}
+	dataRows := query(model.Definition.ID, []string{source, dest})
+	if len(dataRows) != 2 || !slices.ContainsFunc(dataRows, func(r c.Instance) bool {
+		return string(r.Values[source]) == `"已提交"` && string(r.Values[dest]) == "null"
+	}) ||
+		!slices.ContainsFunc(dataRows, func(r c.Instance) bool {
+			return string(r.Values[source]) == "null" && string(r.Values[dest]) == `"待迁移"`
+		}) {
+		t.Fatal("field migration changed committed values or lost a pending row")
+	}
+	otherRows := query(other.Definition.ID, []string{source})
+	if len(otherRows) != 1 || string(otherRows[0].Values[source]) != `"保留"` {
+		t.Fatal("changed unrelated target")
+	}
+}
+
 func csvImportSource(t *testing.T, dsn string) *c.DataSourceInput {
 	t.Helper()
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {

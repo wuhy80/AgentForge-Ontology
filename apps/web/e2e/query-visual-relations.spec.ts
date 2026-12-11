@@ -52,9 +52,13 @@ function resultFor(query: QuerySpec) {
   }
   return query.rows ? { data: [], fields, rowMode: true, rows: [1, 2].map((index) => ({ id: `row-${index}`, values: values(index), entities: query.rows!.nodes.map((node) => ({ nodeId: node.id, schemaId: node.schemaId, instanceId: node.id === 'n0' ? 'same-root' : `${node.id}-${index}` })) })), hasMore: !query.page.cursor, ...(!query.page.cursor ? { nextCursor: 'row-cursor' } : {}) } : { data: [{ id: 'root', schemaId: query.from.schemaId, values: values(1), etag: 'instance' }], fields, hasMore: false }
 }
-async function fixture(page: Page, relationFilter = false, recordLifecycle = false, mappedCSV = false) {
+async function fixture(page: Page, relationFilter = false, recordLifecycle = false, mappedCSV = false, csvReplacement = false) {
   const definitions: DefinitionRecord[] = models.map((model) => ({ etag: model.schemaId, status: 'active', definition: { id: model.schemaId, tenantId, categoryId, groupId: 'group', kind: 'schema', name: model.name, schema: { mode: 'schema_2_db', storageLayout: 'single', properties: model.fields } } }))
   const records = new Map<string, SavedQuery>()
+  if (csvReplacement) {
+    const schema = definitions[0].definition.schema!
+    schema.properties = [...schema.properties, { ...schema.properties[0], id: 'new-amount', name: '新金额' }]
+  }
   if (mappedCSV) {
     const schema = definitions[0].definition.schema!
     schema.mode = 'db_2_schema'
@@ -260,6 +264,42 @@ for (const width of [1440,390]) test(`多来源 CSV 在 ${width}px 选择第二�
     await expect(dialog.getByLabel('追加 CSV 文件')).toHaveCount(0)
     await page.keyboard.press('Escape')
   }
+})
+
+for (const width of [1440, 390]) test(`暂停的 CSV 在 ${width}px 切换未提交字段`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 })
+  const state = await fixture(page, false, false, false, true)
+  const base = '**/api/data/csv-imports'
+  let changed = 0
+  await page.route('**/api/data/schemas/orders/write-capabilities', route => route.fulfill({ json: {
+    schemaId: 'orders', operations: [{ name: 'create', allowed: true, writeFields: ['*'] }],
+  } }))
+  await page.route(base + '?schemaId=orders', route => route.fulfill({ json: [{ id: 'job', schemaId: 'orders', status: 'paused', completedChunks: 1, totalChunks: 2, revision: changed, controlRevision: 1 + changed }] }))
+  await page.route(base + '/job/field-binding', route => {
+    expect(route.request().method()).toBe('PUT')
+    expect(route.request().postDataJSON()).toEqual({ schemaId: 'orders', schemaEtag: 'orders', fromFieldId: 'amount', toFieldId: 'new-amount', revision: changed, controlRevision: 1 + changed })
+    changed++
+    return route.fulfill({ json: { status: 'paused' } })
+  })
+  await page.goto('/#query')
+  await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByRole('button', { name: 'CSV 导入任务' }).click()
+    const dialog = page.getByRole('dialog', { name: 'CSV 导入任务' })
+    await dialog.getByRole('button', { name: '切换导入字段' }).click()
+    await dialog.getByLabel('来源字段').selectOption('amount')
+    await dialog.getByLabel('目标字段').selectOption('new-amount')
+    const apply = dialog.getByRole('button', { name: '确认切换字段' })
+    await apply.focus()
+    await expect(apply).toBeFocused()
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await page.keyboard.press('Enter')
+    await expect(apply).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }
+  expect(changed).toBe(2)
+  isolated(state)
 })
 
 for (const width of [1440, 390]) test(`映射 CSV 在 ${width}px 上传并等待取消回执`, async ({ page }) => {

@@ -340,6 +340,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("CSVFieldReplacement", func(t *testing.T) {
+		browser := *admin
+		browser.t = t
+		verifyCSVFieldReplacement(t, ctx, dataConfig, &browser, outsider, metaServer.URL, dataServer.URL, publish)
+	})
 	t.Run("MappedCSVImport", func(t *testing.T) {
 		if csvSource == nil {
 			t.Skip("set isolated ONTOLOGY_TEST_CSV_SOURCE_DSN")

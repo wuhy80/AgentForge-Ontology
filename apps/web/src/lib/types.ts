@@ -36,6 +36,7 @@ export interface PropertyMapping {
   tenantColumn?: string
 }
 export interface Property {
+  fileKind?: 'attachment' | 'image' | 'attachment-list' | 'image-list'
   deprecated?: boolean
   backfillFromFieldId?: string
   id: string
@@ -91,6 +92,7 @@ export interface LifecycleStage {
 }
 
 export interface CSVImportSummary {
+  revision?: number
   id: string
   schemaId: string
   status: string
@@ -458,7 +460,6 @@ export interface OntologySQLFormat { requestId: string; textHash: string; text: 
 export interface OntologySQLResult extends QueryResult { query: QuerySpec; requestId: string; textHash: string }
 export interface QueryContextField extends Property {
   calculated?: boolean
-  fileKind?: 'attachment' | 'image' | 'attachment-list' | 'image-list'
   filterable: boolean
   sortable: boolean
 }

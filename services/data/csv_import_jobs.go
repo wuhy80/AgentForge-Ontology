@@ -51,6 +51,7 @@ func (h *handler) registerCSVImports(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /data/csv-imports/{job}/failed-chunk", h.csvImportHTTP)
 	mux.HandleFunc("GET /data/csv-imports/{job}/failed-chunk", h.csvImportHTTP)
 	mux.HandleFunc("PUT /data/csv-imports/{job}/pause", h.csvImportHTTP)
+	mux.HandleFunc("PUT /data/csv-imports/{job}/field-binding", h.csvImportHTTP)
 }
 
 func validateCSVChunk(schema, etag string, chunk []c.TransactionOperation) error {
@@ -115,6 +116,11 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 		err = sql.ErrNoRows
 	case r.Method == http.MethodDelete:
 		job, err = h.changeCSVImport(ctx, p, id, nil, true)
+	case strings.HasSuffix(r.URL.Path, "/field-binding"):
+		var input c.CSVImportFieldReplacement
+		if err = decode(w, r, &input); err == nil {
+			job, err = h.replaceCSVImportField(ctx, p, id, input)
+		}
 	case strings.HasSuffix(r.URL.Path, "/pause"):
 		var input struct {
 			Paused          *bool `json:"paused"`

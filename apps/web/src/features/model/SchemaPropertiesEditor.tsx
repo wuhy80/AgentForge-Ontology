@@ -39,7 +39,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   const propertyLocked = !!editing && locked && (!allowAppend || !editing.adding && isCurrent(schema.properties[editing.index]))
   const nullableAppendOnly = allowAppend && !!binding
   const published = publishedFields?.find((field) => field.id === editing?.property.id)
-  const ordinary = !!fieldAlteration && propertyLocked && published && !published.calculation && !published.mapping && !['file', 'image'].includes(published.dataType)
+  const ordinary = !!fieldAlteration && propertyLocked && published && !published.calculation && !published.mapping && !published.fileKind
   const widen = ordinary && !published.enumId && !published.backfillFromFieldId
   const textTypes = widen && published.dataType === 'string' ? ['string', 'text', 'longtext'] : widen && published.dataType === 'text' ? ['text', 'longtext'] : undefined
   const calculation = editing?.property.calculation
@@ -49,7 +49,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   const copySources = editing && editing.property.nullable && editing.property.default === undefined && !calculation &&
     !editing.property.enumId ? schema.properties.filter((field) =>
       field.id && isCurrent(field) && field.id !== editing.property.id && !field.calculation && !field.enumId &&
-      !['file', 'image'].includes(field.dataType) && field.dataType === editing.property.dataType &&
+      !field.fileKind && field.dataType === editing.property.dataType &&
       (field.precision ?? 0) === (editing.property.precision ?? 0) && (field.scale ?? 0) === (editing.property.scale ?? 0)) : []
   const editCopy = !!copyBackfill && allowAppend && !binding && !propertyLocked && !calculation
 

@@ -26,11 +26,17 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   const nextFile = useRef(0)
   const targets = schemas.filter((model) => model.definition.schema?.storageLayout === 'single')
   const [cancel, setCancel] = useState('')
+  const [binding, setBinding] = useState<{ job: string; from: string; to: string; revision: number; controlRevision: number }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [revision, refresh] = useState(0)
   const active = useRef(false)
   const schemaId = schema.definition.id
+  const writable = schema.definition.schema?.storageBinding ? [] : (schema.definition.schema?.properties ?? [])
+    .filter(field => !field.readOnly && !field.calculation && !field.fileKind)
+  const sourceField = writable.find(field => field.id === binding?.from)
+  const destinations = writable.filter(field => !field.deprecated && field.id !== sourceField?.id && field.dataType === sourceField?.dataType
+    && field.precision === sourceField?.precision && field.scale === sourceField?.scale && field.enumId === sourceField?.enumId)
   const visible = jobs
   useEffect(() => {
     const controller = new AbortController()
@@ -138,6 +144,9 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
               try { await api.setCSVImportPaused(job.id, job.status === 'queued', job.controlRevision!) }
               finally { refresh((value) => value + 1) }
             })}>{job.status === 'queued' ? '暂停导入' : '继续导入'}</button>}
+          {allowCreate && job.status === 'paused' && job.revision !== undefined && job.controlRevision !== undefined && writable.length > 1 &&
+            <button type="button" className="button subtle" disabled={busy} aria-expanded={binding?.job === job.id}
+              onClick={() => setBinding(binding?.job === job.id ? undefined : { job: job.id, from: '', to: '', revision: job.revision!, controlRevision: job.controlRevision! })}>切换导入字段</button>}
           {['queued', 'failed', 'pausing', 'paused'].includes(job.status) && (cancel === job.id
             ? <><button type="button" className="button query-danger" disabled={busy} onClick={() => void run(async () => {
               await api.cancelCSVImport(job.id)
@@ -154,6 +163,20 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
               editRepair({ ...info, id: job.id })
             })}>修正失败块</button>}
         </div>
+        {binding?.job === job.id && job.status === 'paused' && <fieldset className="query-aggregate-groups" disabled={busy}>
+          <legend>未提交块的字段绑定</legend>
+          <p className="muted">将此模型剩余导入行中的值移到目标字段，按当前模型重新核对。任务保持暂停。</p>
+          <label className="field">来源字段<select value={binding.from} onChange={event => setBinding({ ...binding, from: event.target.value, to: '' })}>
+            <option value="">选择字段</option>{writable.map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
+          </select></label>
+          <label className="field">目标字段<select value={binding.to} onChange={event => setBinding({ ...binding, to: event.target.value })}>
+            <option value="">选择兼容字段</option>{destinations.map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
+          </select></label>
+          <button type="button" className="button" disabled={!allowCreate || !binding.to} onClick={() => void run(async () => {
+            try { await api.replaceCSVImportField(job.id, schemaId, schema.etag, binding.from, binding.to, binding.revision, binding.controlRevision) }
+            finally { setBinding(undefined); refresh(value => value + 1) }
+          })}>确认切换字段</button>
+        </fieldset>}
         {history?.id === job.id && <section aria-label="跳过记录">
           <label className="field">原始块号<select value={history.chunk} onChange={(event) => setHistory({ ...history, chunk: Number(event.target.value) })}>
             {[...new Set(history.rows.map((row) => row.chunk))].map((chunk) => <option value={chunk} key={chunk}>第 {chunk} 块</option>)}

@@ -465,6 +465,11 @@ export class ApiClient {
   setCSVImportPaused(id: string, paused: boolean, controlRevision: number): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/pause`, { method: 'PUT', body: { paused, controlRevision } })
   }
+  replaceCSVImportField(id: string, schemaId: string, schemaEtag: string, fromFieldId: string, toFieldId: string, revision: number, controlRevision: number): Promise<unknown> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/field-binding`, {
+      method: 'PUT', body: { schemaId, schemaEtag, fromFieldId, toFieldId, revision, controlRevision },
+    })
+  }
   getCSVImportRepair(id: string): Promise<CSVImportRepair> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`)
   }

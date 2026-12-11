@@ -138,6 +138,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 | `GET /data/csv-imports?schemaId={id}` | 按模型列出本人任务状态，待处理任务在前，最多 50 条。 |
 | `GET /data/csv-imports/{id}` | 查看本人任务状态与分块进度。 |
 | `DELETE /data/csv-imports/{id}` | 取消排队、暂停中、已暂停或失败的任务，保留此前已提交的块。 |
+| `PUT /data/csv-imports/{id}/field-binding` | 本人凭当前 `revision`、`controlRevision`、`schemaId`、`schemaEtag`、`fromFieldId` 和 `toFieldId`，切换已暂停导入中的托管字段。只处理本模型剩余块，成功后两个修订号各加一，任务保持暂停。 |
 | `PUT /data/csv-imports/{id}/pause` | 提交 `{"paused":true,"controlRevision":0}` 暂停，使用最新控制修订号及 `paused:false` 继续。返回本人任务状态。 |
 | `PUT /data/csv-imports/{id}/failed-chunk` | 修正已确认回滚且可修正的当前块。传 `chunk` 替换剩余行时保留记录键和次序。传 `skipClientKeys` 跳过一个或多个不同的记录键时必须显式提供 `revision`。两种方式互斥。 |
 | `GET /data/csv-imports/{id}/failed-chunk` | 获取可修正块的模型、修订号和剩余的有序记录键。支持按行跳过时返回 `canSkipRows: true`。 |
