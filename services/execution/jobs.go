@@ -40,9 +40,10 @@ func (h *handler) runWorkers(ctx context.Context) {
 }
 
 type jobAdmission struct {
-	Lifecycle          *lifecycleJob `json:"lifecycle,omitempty"`
-	SessionFingerprint string        `json:"sessionFingerprint"`
-	ExpiresAt          time.Time     `json:"expiresAt"`
+	DelegatedScheduleID string        `json:"delegatedScheduleId,omitempty"`
+	Lifecycle           *lifecycleJob `json:"lifecycle,omitempty"`
+	SessionFingerprint  string        `json:"sessionFingerprint"`
+	ExpiresAt           time.Time     `json:"expiresAt"`
 }
 
 func (h *handler) enqueueJob(w http.ResponseWriter, r *http.Request, p c.Principal, key, hash string, initial plan, input map[string]json.RawMessage) error {
@@ -117,6 +118,9 @@ func (h *handler) jobActionRecord(ctx context.Context, record Record) (c.ActionR
 }
 
 func (h *handler) jobPrincipal(ctx context.Context, record Record) (c.Principal, error) {
+	if record.Job.DelegatedScheduleID != "" {
+		return h.delegatedSchedulePrincipal(ctx, record)
+	}
 	session, err := h.cfg.SessionChecker.CheckSession(ctx, c.SessionCheck{Method: http.MethodGet, SessionFingerprint: record.Job.SessionFingerprint})
 	if err != nil {
 		return c.Principal{}, err

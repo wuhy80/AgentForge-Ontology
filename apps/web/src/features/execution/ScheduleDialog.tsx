@@ -12,7 +12,7 @@ export const backlogLabels: Record<ScheduleBacklogPolicy, string> = {
 const backlogDescriptions: Record<ScheduleBacklogPolicy, string> = {
   coalesce: '多个周期同时到期时只执行一次。上次任务未结束或队列已满时跳过本次。',
   skip_missed: '两个或更多周期同时到期时全部跳过，从下个未来时刻恢复。单期到期时如遇任务重叠或队列已满也会跳过。',
-  catch_up: '按原计划时刻依次执行。上次任务未结束或队列已满时，保留该期并在 15 秒后重试，直至规则停止或会话到期。',
+  catch_up: '按原计划时刻依次执行。上次任务未结束或队列已满时，保留该期并在 15 秒后重试，直至规则停止或到期。',
 }
 
 export function scheduleTimingText(rule: ScheduleSummary) {
@@ -23,13 +23,15 @@ export function scheduleTimingText(rule: ScheduleSummary) {
   return `${weekday ? '每周' + weekdays[weekday - 1].slice(2) : '每天'} ${at}（${timeZone}）`
 }
 
-export function ScheduleDialog({ api, definitionId, name, input, modes, backlogPolicies, onClose, onCreated }: {
+export function ScheduleDialog({ api, definitionId, name, input, modes, backlogPolicies, maxDelegationDays = 0, onClose, onCreated }: {
   api: ApiClient; definitionId: string; name: string; input: Values; modes: ScheduleMode[]
-  backlogPolicies: ScheduleBacklogPolicy[]
+  backlogPolicies: ScheduleBacklogPolicy[]; maxDelegationDays?: number
   onClose: () => void; onCreated: (rule: ScheduleSummary) => void
 }) {
   const [mode, setMode] = useState(modes[0])
   const [backlogPolicy, setBacklogPolicy] = useState<ScheduleBacklogPolicy>(backlogPolicies[0] ?? 'coalesce')
+  const [delegated, setDelegated] = useState(false)
+  const [days, setDays] = useState('30')
   const [interval, setIntervalValue] = useState('300')
   const [at, setAt] = useState('09:00')
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
@@ -46,6 +48,7 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, backlogP
       : mode === 'cron' ? { cron: { expression: expression.trim(), timeZone: timeZone.trim() } }
       : { calendar: { at, timeZone: timeZone.trim(), ...(mode === 'weekly' ? { weekday } : {}) } }
     const body: ScheduleRequest = { definitionId, input, ...timing }
+    if (delegated) body.delegationDays = Number(days)
     if (backlogPolicy !== 'coalesce') body.backlogPolicy = backlogPolicy
     const signature = JSON.stringify(body)
     if (intent.current?.signature !== signature) intent.current = { signature, key: crypto.randomUUID() }
@@ -64,7 +67,7 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, backlogP
   }
   return <Dialog title="创建周期规则" description={name} onClose={onClose} closeDisabled={busy}>
     <form onSubmit={(event) => { event.preventDefault(); void create() }}>
-      <p className="muted">每次使用本次填写的运行参数。首次触发须早于当前会话到期时间，注销或会话到期后停止触发。</p>
+      <p className="muted">{delegated ? '注销后仍按本人当前权限执行。可在「我的任务」停止委托，停止后运行中的任务也不能交付结果。' : '每次使用本次填写的运行参数。首次触发须早于当前会话到期时间，注销或会话到期后停止触发。'}</p>
       <fieldset className="model-fieldset" disabled={busy}>
         <label className="field">重复方式<select value={mode} onChange={(event) => setMode(event.target.value as ScheduleMode)}>
           {modes.map((value) => <option key={value} value={value}>{labels[value]}</option>)}
@@ -86,6 +89,10 @@ export function ScheduleDialog({ api, definitionId, name, input, modes, backlogP
             {backlogPolicies.map((value) => <option key={value} value={value}>{backlogLabels[value]}</option>)}
           </select></label>
           <p id="schedule-backlog-description" className="muted">{backlogDescriptions[backlogPolicy]}</p>
+        </>}
+        {maxDelegationDays > 0 && <>
+          <label className="model-checkbox"><input type="checkbox" checked={delegated} onChange={(event) => setDelegated(event.target.checked)} />委托到期前持续执行</label>
+          {delegated && <label className="field">委托天数<input type="number" required min={1} max={maxDelegationDays} step={1} value={days} onChange={(event) => setDays(event.target.value)} /></label>}
         </>}
       </fieldset>
       {error && <p className="notice notice-error" role="alert">{error}</p>}

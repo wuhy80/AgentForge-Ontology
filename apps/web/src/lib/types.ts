@@ -311,7 +311,7 @@ export interface SourceDiagnostic { code: string; message: string; line: number;
 export type ScriptLanguage = 'python' | 'javascript' | 'go'
 export interface ScriptRuntime { language: ScriptLanguage; source: string; entrypoint: string; timeoutSeconds: number }
 export interface SourceToolResult { source: string; diagnostics: SourceDiagnostic[] }
-export interface ExecutionCapabilities { scheduleModes?: ScheduleMode[]; scheduleBacklogPolicies?: ScheduleBacklogPolicy[]; invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; boundActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; asyncLinkWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
+export interface ExecutionCapabilities { scheduleModes?: ScheduleMode[]; maxScheduleDelegationDays?: number; scheduleBacklogPolicies?: ScheduleBacklogPolicy[]; invocation: boolean; runtimes: string[]; synchronous: boolean; async?: boolean; asyncActionRecordRead?: boolean; boundActionRecordRead?: boolean; asyncActionRecordWrite?: boolean; asyncWriteActions?: boolean; asyncLinkWriteActions?: boolean; actionInlineSource?: boolean; draftInvocation?: boolean; dataWriteTransactions?: boolean; dataWriteDraftInvocation?: boolean; maxTransactionItems?: number; sideEffects?: string[]; reason?: string }
 export interface Invocation {
   id: string
   definitionId: string
@@ -338,13 +338,13 @@ export type ScheduleTiming =
   | { everySeconds: number; calendar?: never; cron?: never }
   | { calendar: { at: string; timeZone: string; weekday?: number }; everySeconds?: never; cron?: never }
   | { cron: { expression: string; timeZone: string }; everySeconds?: never; calendar?: never }
-export type ScheduleRequest = ScheduleTiming & { definitionId: string; input: Values; backlogPolicy?: ScheduleBacklogPolicy }
+export type ScheduleRequest = ScheduleTiming & { definitionId: string; input: Values; delegationDays?: number; backlogPolicy?: ScheduleBacklogPolicy }
 export type ScheduleTrigger =
   | { outcome: 'queued'; dueAt: number; jobId: string }
   | { outcome: 'retrying' | 'waiting_overlap' | 'waiting_queue'; dueAt: number; retryAt: number }
   | { outcome: 'overlap' | 'queue_full' | 'rejected' | 'missed'; dueAt: number }
 export type ScheduleSummary = { id: string; nextAt: number; expiresAt: number; lastTrigger?: ScheduleTrigger } & (
-  (ScheduleTiming & { definitionId: string; invalid?: false; backlogPolicy?: ScheduleBacklogPolicy }) |
+  (ScheduleTiming & { definitionId: string; invalid?: false; delegationDays?: number; backlogPolicy?: ScheduleBacklogPolicy }) |
   { invalid: true; definitionId?: never; everySeconds?: never; calendar?: never; cron?: never }
 )
 export interface Definition {

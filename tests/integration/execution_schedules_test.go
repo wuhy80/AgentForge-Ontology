@@ -13,6 +13,76 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func verifyDelegatedScheduleHTTP(t *testing.T, db *sql.DB, creator, owner, foreign *executionHTTP, tenant, execURL, metaURL string, fn c.Definition, revoke func()) {
+	t.Helper()
+	path := execURL + "/execution/schedules"
+	interval := int64(86400)
+	req := c.ScheduleRequest{DefinitionID: fn.ID, Input: map[string]json.RawMessage{fn.Function.Input[0].ID: raw("委托")},
+		ScheduleTiming: c.ScheduleTiming{EverySeconds: &interval}}
+	for _, days := range []int{-1, 91} {
+		req.DelegationDays = days
+		creator.request("POST", path, req, nil, 422, nil)
+	}
+	req.DelegationDays = 30
+	key := map[string]string{"Idempotency-Key": c.NewID()}
+	var rule, replay c.ScheduleSummary
+	creator.request("POST", path, req, key, 201, &rule)
+	owner.request("POST", path, req, key, 200, &replay)
+	if !reflect.DeepEqual(replay, rule) || rule.DelegationDays != 30 || rule.ExpiresAt < time.Now().Add(29*24*time.Hour).Unix() {
+		t.Fatal("delegation expiry or cross-session replay incorrect")
+	}
+	var hasFingerprint bool
+	if err := db.QueryRow("SELECT JSON_CONTAINS_PATH(schedule_json,'one','$.sessionFingerprint') FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, rule.ID).Scan(&hasFingerprint); err != nil || hasFingerprint {
+		t.Fatal("delegated rule retained a browser credential reference")
+	}
+	req.DelegationDays = 31
+	owner.request("POST", path, req, key, 409, nil)
+	req.DelegationDays = 0
+	creator.request("POST", path, req, key, 409, nil)
+	req.DelegationDays = 31
+	creator.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
+	trigger := func(id string) {
+		t.Helper()
+		if _, err := db.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-2 WHERE tenant_id=? AND id=?", tenant, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await := func(id, outcome string) string {
+		t.Helper()
+		for end := time.Now().Add(35 * time.Second); time.Now().Before(end); {
+			var list struct{ Data []c.ScheduleSummary }
+			owner.request("GET", path, nil, nil, 200, &list)
+			for _, r := range list.Data {
+				if r.ID == id && r.LastTrigger != nil && r.LastTrigger.Outcome == outcome {
+					return r.LastTrigger.JobID
+				}
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		t.Fatalf("delegated trigger never reported %s", outcome)
+		return ""
+	}
+	foreign.request("DELETE", path+"/"+rule.ID, nil, nil, 204, nil)
+	trigger(rule.ID)
+	jobPath := execURL + "/execution/invocations/" + await(rule.ID, "queued")
+	result := waitForJobHTTP(t, owner, jobPath)
+	if result.Status != "succeeded" || string(result.Output[fn.Function.Output[0].ID]) != `"2"` {
+		t.Fatal("delegated pure computation failed after creator logout")
+	}
+	foreign.request("GET", jobPath, nil, nil, 404, nil)
+	// A second active rule still exists when the user's invoke grant is withdrawn.
+	var denied c.ScheduleSummary
+	owner.request("POST", path, req, nil, 201, &denied)
+	owner.request("DELETE", path+"/"+rule.ID, nil, nil, 204, nil)
+	owner.request("GET", jobPath, nil, nil, 403, nil)
+	revoke()
+	trigger(denied.ID)
+	if await(denied.ID, "rejected") != "" {
+		t.Fatal("revoked permission queued a delegated job")
+	}
+	owner.request("DELETE", path+"/"+denied.ID, nil, nil, 204, nil)
+}
+
 func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, foreign *executionHTTP, tenant, execURL, metaURL string, fn c.Definition, setIdentityUnavailable func(bool)) {
 	t.Helper()
 	owner, observer, other := *submitter, *admin, *foreign

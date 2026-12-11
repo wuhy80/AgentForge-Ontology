@@ -65,6 +65,7 @@ export function SchedulesSection({ api, onOpenJob }: { api: ApiClient; onOpenJob
       <div className="connections-item-title"><strong>{scheduleTimingText(rule)}</strong></div>
       <div className="connections-item-detail">{rule.definitionId && <span>定义标识 {rule.definitionId}</span>}<span>规则标识 {rule.id}</span></div>
       <div className="connections-item-detail">
+        {!rule.invalid && !!rule.delegationDays && <span>本人委托 · {rule.delegationDays} 天</span>}
         {!rule.invalid && <span>积压处理 · {backlogLabels[rule.backlogPolicy ?? 'coalesce']}</span>}
         {!rule.invalid && !(rule.lastTrigger && 'retryAt' in rule.lastTrigger) && <span>{rule.nextAt < rule.expiresAt ? `下次触发 ${new Date(rule.nextAt * 1000).toLocaleString()}` : '有效期内无后续触发'}</span>}
         <span>到期时间 {new Date(rule.expiresAt * 1000).toLocaleString()}</span>
@@ -83,7 +84,9 @@ export function SchedulesSection({ api, onOpenJob }: { api: ApiClient; onOpenJob
       </div>
     </li>)}</ul>
     {selected && <Dialog title="停止周期规则" description={scheduleTimingText(selected)} onClose={() => setSelected(undefined)} closeDisabled={busy}>
-      <p>停止后不再触发新任务，已进入队列的任务可在任务记录中管理。</p>
+      <p>{!selected.invalid && selected.delegationDays
+        ? '停止后撤销本规则的委托。排队任务无法开始，执行结果也将停止提供。'
+        : '停止后不再触发新任务，已进入队列的任务可在任务记录中管理。'}</p>
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button type="button" className="button" disabled={busy} onClick={() => setSelected(undefined)}>返回</button>

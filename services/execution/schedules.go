@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -17,7 +18,7 @@ import (
 type schedule struct {
 	c.ScheduleRequest
 	ID          string `json:"id"`
-	Fingerprint string `json:"sessionFingerprint"`
+	Fingerprint string `json:"sessionFingerprint,omitempty"`
 }
 
 // JSON marshaling can expand a single input byte to a six-byte escape.
@@ -40,11 +41,20 @@ func normalizeBacklogPolicy(input *c.ScheduleRequest) error {
 // request cannot be decoded. Never expose its inputs or session fingerprint.
 func readStoredSchedule(raw []byte, id string, anchor, now int64) (schedule, int64, bool) {
 	var item schedule
-	if json.Unmarshal(raw, &item) != nil || item.ID != id || !validID(item.DefinitionID) || !draftETagPattern.MatchString(item.Fingerprint) || normalizeBacklogPolicy(&item.ScheduleRequest) != nil {
+	if json.Unmarshal(raw, &item) != nil || item.ID != id || !validID(item.DefinitionID) || !validScheduleIdentity(item) || normalizeBacklogPolicy(&item.ScheduleRequest) != nil {
 		return schedule{}, 0, false
 	}
 	next, err := nextScheduleTime(item.ScheduleTiming, anchor, now)
 	return item, next, err == nil
+}
+
+const maxScheduleDelegationDays = 90
+
+func validScheduleIdentity(item schedule) bool {
+	if item.DelegationDays == 0 {
+		return draftETagPattern.MatchString(item.Fingerprint)
+	}
+	return item.DelegationDays > 0 && item.DelegationDays <= maxScheduleDelegationDays && item.Fingerprint == ""
 }
 
 func (h *handler) scheduleStore(r *http.Request) (*SQLStore, error) {
@@ -102,12 +112,24 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		return problem(403, "connection_scope_denied", "周期调度仅支持浏览器会话")
 	}
 	item := schedule{ScheduleRequest: input, ID: c.NewID(), Fingerprint: sourceDigest(check.Token)}
-	var identity []byte
-	if key != "" {
-		hash := sha256.Sum256([]byte(item.Fingerprint + ":" + key))
-		identity = hash[:]
+	expires := p.ExpiresAt
+	if input.DelegationDays != 0 {
+		if input.DelegationDays < 1 || input.DelegationDays > maxScheduleDelegationDays {
+			return problem(422, "invalid_schedule", "委托期限须为 1 至 90 天")
+		}
+		expires = now + int64(input.DelegationDays)*86400
+		item.Fingerprint = ""
 	}
-	out := c.ScheduleSummary{ID: item.ID, DefinitionID: input.DefinitionID, ScheduleTiming: input.ScheduleTiming, BacklogPolicy: input.BacklogPolicy, NextAt: next, ExpiresAt: p.ExpiresAt}
+	var identity, alternate []byte
+	if key != "" {
+		browser := sha256.Sum256([]byte(sourceDigest(check.Token) + ":" + key))
+		delegated := sha256.Sum256([]byte("delegated:" + key))
+		identity, alternate = browser[:], delegated[:]
+		if input.DelegationDays > 0 {
+			identity, alternate = delegated[:], browser[:]
+		}
+	}
+	out := c.ScheduleSummary{ID: item.ID, DefinitionID: input.DefinitionID, ScheduleTiming: input.ScheduleTiming, BacklogPolicy: input.BacklogPolicy, NextAt: next, ExpiresAt: expires, DelegationDays: input.DelegationDays}
 	raw, err := json.Marshal(item)
 	if err != nil {
 		return err
@@ -132,7 +154,7 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		var raw []byte
 		var stopped bool
 		err := tx.QueryRowContext(r.Context(), `SELECT id,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),next_at,expires_at,stopped FROM af_execution_schedules
- WHERE tenant_id=? AND subject_id=? AND request_identity=?`, maxStoredScheduleBytes, p.TenantID, p.Subject, identity).Scan(&storedID, &raw, &out.NextAt, &out.ExpiresAt, &stopped)
+ WHERE tenant_id=? AND subject_id=? AND request_identity IN (?,?)`, maxStoredScheduleBytes, p.TenantID, p.Subject, identity, alternate).Scan(&storedID, &raw, &out.NextAt, &out.ExpiresAt, &stopped)
 		if err == nil {
 			previous, _, valid := readStoredSchedule(raw, storedID, now, now)
 			if !valid {
@@ -152,8 +174,8 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 			return err
 		}
 	}
-	if p.ExpiresAt <= out.NextAt {
-		return problem(422, "invalid_schedule", "首次触发须在当前会话有效期内")
+	if expires <= out.NextAt {
+		return problem(422, "invalid_schedule", "首次触发须在规则有效期内")
 	}
 	var count int
 	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM af_execution_schedules WHERE tenant_id=? AND expires_at>?`, p.TenantID, now).Scan(&count); err != nil {
@@ -161,6 +183,11 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	}
 	if count >= 32 {
 		return problem(429, "schedule_limit", "当前租户的周期规则已达上限")
+	}
+	if input.DelegationDays > 0 {
+		if err := h.session(r.Context(), r, p); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_schedules
  (tenant_id,subject_id,id,next_at,expires_at,schedule_json,request_identity) VALUES (?,?,?,?,?,?,?)`,
@@ -199,6 +226,7 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 		if valid {
 			item.DefinitionID, item.ScheduleTiming = saved.DefinitionID, saved.ScheduleTiming
 			item.BacklogPolicy = saved.BacklogPolicy
+			item.DelegationDays = saved.DelegationDays
 			if trigger.Outcome != "" {
 				item.LastTrigger = &trigger
 			}
@@ -244,18 +272,18 @@ func (h *handler) runSchedules(ctx context.Context, store *SQLStore) {
 }
 
 func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
-	now := time.Now().UTC()
-	_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE expires_at<=? LIMIT 32", now.Unix())
+	_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE expires_at<=UNIX_TIMESTAMP() LIMIT 32")
 	var tenant, subject, id string
 	var raw []byte
-	var due, expires int64
-	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL)
- FROM af_execution_schedules WHERE ready_at<=? AND expires_at>? AND stopped=FALSE ORDER BY ready_at,id LIMIT 1`, maxStoredScheduleBytes, now.Unix(), now.Unix()).
-		Scan(&tenant, &subject, &id, &due, &expires, &raw)
+	var due, expires, claimTime int64
+	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),UNIX_TIMESTAMP()
+ FROM af_execution_schedules WHERE ready_at<=UNIX_TIMESTAMP() AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE ORDER BY ready_at,id LIMIT 1`, maxStoredScheduleBytes).
+		Scan(&tenant, &subject, &id, &due, &expires, &raw, &claimTime)
 	if err != nil {
 		return
 	}
-	item, next, valid := readStoredSchedule(raw, id, due, now.Unix())
+	now := time.Unix(claimTime, 0).UTC()
+	item, next, valid := readStoredSchedule(raw, id, due, claimTime)
 	if !valid {
 		// Keep the idempotency identity for an unprocessable stored rule.
 		_, _ = store.DB.ExecContext(ctx, "UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=?", tenant, subject, id, due)
@@ -268,7 +296,13 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 	if end := time.Unix(expires, 0); end.Before(record.Job.ExpiresAt) {
 		record.Job.ExpiresAt = end
 	}
-	p, err := h.jobPrincipal(ctx, record)
+	var p c.Principal
+	if item.DelegationDays > 0 {
+		record.Job.DelegatedScheduleID = id
+		p = c.Principal{TenantID: tenant, Subject: subject, ExpiresAt: expires}
+	} else {
+		p, err = h.jobPrincipal(ctx, record)
+	}
 	if err == nil {
 		var current plan
 		current, record.Input, err = h.schedulePlan(ctx, p, item.ScheduleRequest)
@@ -310,6 +344,35 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 		}
 	}
 	_ = store.advanceSchedule(ctx, record, id, due, next, outcome, item.BacklogPolicy == "catch_up")
+}
+
+// The schedule row is the owner's revocable grant. Job execution and result
+// delivery re-read it, then run the ordinary current-user authorization plan.
+func (h *handler) delegatedSchedulePrincipal(ctx context.Context, record Record) (c.Principal, error) {
+	denied := problem(403, "schedule_delegation_unavailable", "周期委托已停止、到期或与任务不匹配")
+	id := record.Job.DelegatedScheduleID
+	store, ok := h.cfg.Store.(*SQLStore)
+	if !ok || !validID(id) || record.Job.SessionFingerprint != "" || record.Job.Lifecycle != nil ||
+		record.Invocation.Mode != c.InvocationModeCurrent || !pureJobCallable(record.Root) || !pureJobCallable(record.Implementation) ||
+		!strings.HasPrefix(record.RequestKey, "schedule:"+id+":") {
+		return c.Principal{}, denied
+	}
+	var raw []byte
+	var expires int64
+	err := store.DB.QueryRowContext(ctx, `SELECT IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),expires_at FROM af_execution_schedules
+ WHERE tenant_id=? AND subject_id=? AND id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`, maxStoredScheduleBytes, record.TenantID, record.SubjectID, id).Scan(&raw, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c.Principal{}, denied
+	}
+	if err != nil {
+		return c.Principal{}, problem(503, "schedule_authority_unavailable", "暂时无法核对周期委托")
+	}
+	var item schedule
+	if json.Unmarshal(raw, &item) != nil || item.ID != id || item.DelegationDays == 0 || !validScheduleIdentity(item) ||
+		item.DefinitionID != record.Root.ID || digest(item.ScheduleRequest) != record.RequestHash {
+		return c.Principal{}, denied
+	}
+	return c.Principal{TenantID: record.TenantID, Subject: record.SubjectID, ExpiresAt: expires}, nil
 }
 
 func scheduleRejected(err error) bool {

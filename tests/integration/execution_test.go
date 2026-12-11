@@ -551,6 +551,18 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		submitter, _ := login(tenant, "admin")
 		verifyCalendarScheduleHTTP(t, ee.DB(), submitter, admin, other, tenant, execServer.URL, metaServer.URL, fn.Definition, jobIdentityUnavailable.Store)
 	})
+	t.Run("DelegatedSchedule", func(t *testing.T) {
+		submitter, _ := login(tenant, "admin")
+		submitter.t = t
+		existing := *admin
+		existing.t = t
+		revoke := func() {
+			rules := append([]c.PermissionRule{}, policy.Current.Rules...)
+			savePolicy(append(rules, c.PermissionRule{ID: c.NewID(), RoleID: roleID, Operation: "function.invoke", ResourceID: fn.Definition.ID, Effect: "deny"}))
+			t.Cleanup(func() { savePolicy(policy.Current.Rules) })
+		}
+		verifyDelegatedScheduleHTTP(t, ee.DB(), submitter, &existing, other, tenant, execServer.URL, metaServer.URL, fn.Definition, revoke)
+	})
 	t.Run("RecordMutationCompute", func(t *testing.T) {
 		browser := *admin
 		browser.t = t

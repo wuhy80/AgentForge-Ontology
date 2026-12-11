@@ -9,7 +9,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
   record.definition.function!.input = [{ id: 'title-input', name: '标题', dataType: 'string' }]
   await page.route('**/api/execution/capabilities', (route) => route.fulfill({ json: {
     invocation: true, async: true, synchronous: true, runtimes: ['javascript'], scheduleModes: ['interval', 'daily', 'weekly', 'cron'],
-    scheduleBacklogPolicies: ['coalesce', 'skip_missed', 'catch_up'],
+    scheduleBacklogPolicies: ['coalesce', 'skip_missed', 'catch_up'], maxScheduleDelegationDays: 90,
   } }))
   const rules: ScheduleSummary[] = []
   const created = new Map<string, { body: ScheduleRequest; id: string }>()
@@ -31,7 +31,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     }
     const id = crypto.randomUUID()
     const timing = body.cron ? { cron: body.cron } : body.calendar ? { calendar: body.calendar } : { everySeconds: body.everySeconds! }
-    const rule = { ...timing, definitionId: body.definitionId, backlogPolicy: body.backlogPolicy, id, nextAt: 1900000000, expiresAt: 1900003600 }
+    const rule = { ...timing, definitionId: body.definitionId, backlogPolicy: body.backlogPolicy, delegationDays: body.delegationDays, id, nextAt: 1900000000, expiresAt: 1900003600 }
     rules.push(rule)
     created.set(key, { body, id })
     if (body.calendar?.weekday) return route.fulfill({ status: 503, json: { code: 'unavailable', message: '请用原请求重试' } })
@@ -99,11 +99,14 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await dialog.getByLabel('时区').press('Tab')
     await expect(backlog).toBeFocused()
     await backlog.selectOption('catch_up')
+    await dialog.getByRole('checkbox', { name: '委托到期前持续执行' }).focus()
+    await page.keyboard.press('Space')
+    await dialog.getByLabel('委托天数').fill('45')
     await expect(backlog).toHaveAccessibleDescription(/保留该期/)
     expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     await dialog.getByRole('button', { name: '保存周期规则' }).click()
     await expect(dialog).toBeHidden()
-    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, backlogPolicy: 'catch_up', cron: { expression: '0,30 9-17 * * 1-5', timeZone: 'Asia/Shanghai' } })
+    expect(requests.at(-1)?.body).toEqual({ definitionId: 'normalize', input, delegationDays: 45, backlogPolicy: 'catch_up', cron: { expression: '0,30 9-17 * * 1-5', timeZone: 'Asia/Shanghai' } })
     const cronRule = rules.find(rule => !!rule.cron)!
     cronRule.lastTrigger = { outcome: theme === '精密白' ? 'waiting_queue' : 'waiting_overlap', dueAt: 1900000000, retryAt: 1900000015 }
     rules.find(rule => !rule.invalid && rule.backlogPolicy === 'skip_missed')!.lastTrigger = { outcome: 'missed', dueAt: 1899999000 }
@@ -113,6 +116,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     const section = page.getByRole('region', { name: '周期规则' })
     const cron = section.getByRole('listitem').filter({ hasText: 'CRON 0,30 9-17 * * 1-5（Asia/Shanghai）' })
     await expect(cron).toContainText('按计划逐期补跑')
+    await expect(cron).toContainText('本人委托 · 45 天')
     await expect(cron).toContainText(theme === '精密白' ? '等待队列空位' : '等待上次任务结束')
     await expect(section.getByRole('listitem').filter({ hasText: '跳过积压批次' })).toContainText('已跳过积压的所有周期')
     await expect(cron).toContainText('下次重试')
@@ -155,6 +159,7 @@ for (const width of [1440, 390]) test(`周期规则在 ${width}px 可创建、�
     await expect(cron).toContainText('下次触发')
     await cron.getByRole('button', { name: '停止规则' }).click()
     await expect(stop).toContainText('CRON 0,30')
+    await expect(stop).toContainText('撤销本规则的委托')
     await stop.getByRole('button', { name: '确认停止规则' }).click()
     await expect(cron).toHaveCount(0)
     await page.reload()

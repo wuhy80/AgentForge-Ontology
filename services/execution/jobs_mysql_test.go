@@ -500,6 +500,56 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatalf("stopped catch-up rule created extra jobs: %d, %v", count, err)
 		}
 	})
+	t.Run("DelegatedJobRevocation", func(t *testing.T) {
+		config := cfg
+		config.Store, config.ExternalWorkers = store, true
+		previous := app
+		app = NewHandler(config)
+		defer func() {
+			app = previous
+			_, _ = engine.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
+			_, _ = engine.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant)
+		}()
+		worker := newExecutionHandler(config)
+		for _, stop := range []bool{true, false} {
+			body := strings.TrimSuffix(validBody, "}") + `,"everySeconds":86400,"delegationDays":60}`
+			w := call("POST", "/execution/schedules", "", body, tenant)
+			var rule c.ScheduleSummary
+			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &rule) != nil {
+				t.Fatalf("create delegated schedule: %s", w.Body)
+			}
+			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+				t.Fatal(err)
+			}
+			worker.scheduleTick(ctx, store)
+			var id string
+			if err := store.DB.QueryRow("SELECT last_job_id FROM af_execution_schedules WHERE tenant_id=? AND id=? AND last_outcome='queued'", tenant, rule.ID).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			record, err := store.FindID(ctx, tenant, "user", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Job.DelegatedScheduleID != rule.ID || worker.checkJobAccess(ctx, record) != nil {
+				t.Fatal("task not bound to active delegation")
+			}
+			if stop {
+				if call("DELETE", "/execution/schedules/"+rule.ID, "", "", tenant).Code != 204 {
+					t.Fatal("cannot revoke delegation")
+				}
+			} else if _, err = store.DB.Exec("UPDATE af_execution_schedules SET expires_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+				t.Fatal(err)
+			}
+			record.Invocation.Attempt = 1
+			worker.computeJob(ctx, &record)
+			if record.Invocation.Status != "failed" || len(record.Invocation.Output) != 0 {
+				t.Fatal("revoked or expired delegation still ran queued work")
+			}
+			if _, err := store.cancelJob(ctx, tenant, "user", id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	t.Run("DamagedScheduleRecovery", func(t *testing.T) {
 		config := cfg
 		config.Store, config.ExternalWorkers = store, true
