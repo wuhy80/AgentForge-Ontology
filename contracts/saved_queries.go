@@ -1,6 +1,9 @@
 package contracts
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 const MaxSavedQueries = 100
 const MaxSavedQueryBytes = 128 << 10
@@ -90,6 +93,20 @@ type SavedQueryPage struct {
 type SavedQueryExecuteRequest struct {
 	Parameters map[string]json.RawMessage `json:"parameters,omitempty"`
 	Cursor     string                     `json:"cursor,omitempty"`
+}
+
+type SavedQuerySnapshotInput struct {
+	Parameters      map[string]json.RawMessage `json:"parameters,omitempty"`
+	IntervalMinutes int                        `json:"intervalMinutes"`
+}
+
+type SavedQuerySnapshot struct {
+	ID              string    `json:"id"`
+	IntervalMinutes int       `json:"intervalMinutes"`
+	ResultRevision  int64     `json:"resultRevision"`
+	CheckedAt       time.Time `json:"checkedAt"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	Failed          bool      `json:"failed"`
 }
 
 // Compile accepts no execution argument values. Recompiling is an explicit

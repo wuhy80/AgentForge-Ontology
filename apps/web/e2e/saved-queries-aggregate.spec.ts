@@ -344,3 +344,51 @@ for (const width of [1440, 390]) {
     expect(state.errors).toEqual([]); expect(state.unexpected).toEqual([]);
   });
 }
+
+for (const width of [1440, 390]) test(`团队快照订阅与撤销 ${width}px`, async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width, height: 900 });
+  const record = { id: 'team', etag: 'tpl', groupId: 'review', shared: true, name: '每日报告',
+    query: { from: { schemaId: 'orders' }, select: ['state'], page: { limit: 1 } }, parameters: [], source: { kind: 'visual' } };
+  let subscribed = false;
+  const info = { id: 'config', resultRevision: 1, intervalMinutes: 15, expiresAt: '2026-12-13T00:00:00Z', checkedAt: '2026-12-12T00:00:00Z', failed: false };
+  await page.route('**/api/data/capabilities', route => route.fulfill({ json: { backend: 'mysql', operations: ['query'], savedQueries: true, savedQuerySharing: true, savedQuerySnapshots: true } }));
+  await page.route('**/api/data/saved-queries?*', route => route.fulfill({ json: { data: [record], hasMore: false } }));
+  await page.route('**/api/data/saved-queries/team', route => route.fulfill({ json: record }));
+  await page.route('**/api/data/saved-queries/team/snapshot', route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().headers()['if-match']).toBe('"tpl"');
+      expect(route.request().postDataJSON()).toEqual({ parameters: {}, intervalMinutes: 15 });
+      subscribed = true;
+    }
+    if (route.request().method() === 'DELETE') {
+      expect(route.request().headers()['if-match']).toBe('"config"');
+      subscribed = false;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(subscribed ? info : null) });
+  });
+  await page.route('**/api/data/saved-queries/team/snapshot/result', route => route.fulfill({ json: {
+    data: [{ id: 'row', values: { state: '已复核' } }], fields: [{ id: 'state', name: '状态', dataType: 'string' }], hasMore: false,
+  } }));
+  await page.goto('/#query');
+  await page.getByRole('button', { name: '我的查询', exact: true }).click();
+  await page.getByRole('button', { name: '共享给我的' }).click();
+  await page.getByRole('button', { name: '每日报告', exact: true }).click();
+  const panel = page.getByRole('region', { name: '我的查询快照' });
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click();
+    const select = panel.getByLabel('快照刷新');
+    await select.focus();
+    await expect(select).toBeFocused();
+    await select.selectOption('15');
+    await panel.getByRole('button', { name: '订阅查询变更' }).press('Enter');
+    await expect(panel.getByRole('status')).toContainText('结果修订 1');
+    await panel.getByRole('button', { name: '查看快照结果' }).click();
+    await expect(panel.getByRole('cell', { name: '已复核' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await panel.getByRole('button', { name: '取消订阅并删除快照' }).click();
+    await expect(panel.getByRole('table')).toHaveCount(0);
+  }
+  expect(subscribed).toBe(false);
+});

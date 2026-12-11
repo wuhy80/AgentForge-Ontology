@@ -23,6 +23,10 @@ func (h *handler) registerSavedQueries(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /data/saved-queries/{id}", h.savedQueriesDeleteHTTP)
 	mux.HandleFunc("POST /data/saved-queries/{id}/execute", h.savedQueriesExecuteHTTP)
 	mux.HandleFunc("PUT /data/saved-queries/{id}/sharing", h.savedQuerySharingHTTP)
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		mux.HandleFunc(method+" /data/saved-queries/{id}/snapshot", h.savedSnapshotHTTP)
+	}
+	mux.HandleFunc("GET /data/saved-queries/{id}/snapshot/result", h.savedSnapshotResultHTTP)
 	mux.HandleFunc("POST /data/saved-queries/{id}/replace-field-preview", h.savedQueryReplacePreviewHTTP)
 	mux.HandleFunc("POST /data/saved-queries/replace-fields/preview", h.savedQueryReplaceBatchHTTP(true))
 	mux.HandleFunc("POST /data/saved-queries/replace-fields", h.savedQueryReplaceBatchHTTP(false))
@@ -414,16 +418,7 @@ func (h *handler) savedQueriesExecuteHTTP(w http.ResponseWriter, r *http.Request
 		writeError(w, problem(422, "saved_query_budget", "运行游标超过预算"))
 		return
 	}
-	input, schema, err := h.validateSavedInput(r.Context(), p, savedQueryInput(saved))
-	var neighbor *c.Schema
-	if err == nil && input.Query.Relation != nil && input.Query.Relation.Where != nil {
-		var current c.CurrentDefinition
-		current, err = h.current(r.Context(), p.TenantID, input.Query.Relation.NeighborSchemaID)
-		neighbor = current.Definition.Schema
-	}
-	if err == nil {
-		_, err = savedParameterFields(&input.Query, schema, input.Parameters, request.Parameters, false, neighbor)
-	}
+	query, err := h.savedExecutionQuery(r.Context(), p, saved, request.Parameters)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -441,8 +436,8 @@ func (h *handler) savedQueriesExecuteHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	input.Query.Page.Cursor = request.Cursor
-	result, err := h.executeQuery(r.Context(), p, input.Query)
+	query.Page.Cursor = request.Cursor
+	result, err := h.executeQuery(r.Context(), p, query)
 	if err != nil {
 		writeError(w, err)
 		return

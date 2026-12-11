@@ -83,6 +83,11 @@ func run() error {
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	importDone := make(chan struct{})
+	snapshotDone := make(chan struct{})
+	go func() {
+		defer close(snapshotDone)
+		data.RunSavedSnapshotWorker(workerCtx, config)
+	}()
 	go func() {
 		defer close(workerDone)
 		data.RunLifecycleNoticeWorker(workerCtx, config)
@@ -95,6 +100,7 @@ func run() error {
 		stopWorker()
 		<-workerDone
 		<-importDone
+		<-snapshotDone
 	}()
 	return platform.Serve(ctx, addr, protected)
 }

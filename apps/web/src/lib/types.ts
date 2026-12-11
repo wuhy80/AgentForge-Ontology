@@ -509,6 +509,15 @@ export interface MetadataCapabilities {
   schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; fieldAlteration?: boolean; destructive: boolean }
   enumReferences?: boolean
 }
+export interface SavedQuerySnapshot {
+  id: string
+  intervalMinutes: number
+  resultRevision: number
+  checkedAt: string
+  expiresAt: string
+  failed: boolean
+}
+
 export interface DataCapabilities {
   mappedCSVImports?: boolean
   multiSourceCSVImports?: boolean
@@ -540,6 +549,7 @@ export interface DataCapabilities {
   maxAggregateMeasures?: number
   savedQueries?: boolean
   savedQuerySharing?: boolean
+  savedQuerySnapshots?: boolean
   savedQueryFieldReplacement?: boolean
   savedQueryBatchReplacement?: boolean
   savedQueryFieldFilter?: boolean

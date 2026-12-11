@@ -7,7 +7,7 @@ import type {
   SchemaLink, LinkInstance, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
-  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
+  SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -391,6 +391,18 @@ export class ApiClient {
   }
   shareSavedQuery(id: string, groupId: string, etag: string, signal?: AbortSignal): Promise<void> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/sharing`, { method: 'PUT', body: { groupId }, etag, signal })
+  }
+  savedQuerySnapshot(id: string, signal?: AbortSignal): Promise<SavedQuerySnapshot | null> {
+    return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/snapshot`, { signal })
+  }
+  createSavedQuerySnapshot(id: string, parameters: Values, intervalMinutes: number, etag: string, signal?: AbortSignal): Promise<SavedQuerySnapshot> {
+    return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/snapshot`, { method: 'POST', body: { parameters, intervalMinutes }, etag, signal })
+  }
+  deleteSavedQuerySnapshot(id: string, configId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/snapshot`, { method: 'DELETE', etag: configId, signal })
+  }
+  savedQuerySnapshotResult(id: string, signal?: AbortSignal): Promise<QueryResult> {
+    return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}/snapshot/result`, { signal })
   }
   deleteSavedQuery(id: string, etag: string, signal?: AbortSignal): Promise<void> {
     return this.request(`/api/data/saved-queries/${encodeURIComponent(id)}`, { method: 'DELETE', etag, signal })

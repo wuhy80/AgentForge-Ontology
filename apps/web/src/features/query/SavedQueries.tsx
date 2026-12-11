@@ -3,6 +3,7 @@ import { ArrowRight, FolderOpen, LoaderCircle, Pencil, Play, RefreshCw, Save, Tr
 import { Dialog } from '../../components/Dialog';
 import { ApiClient, ApiError } from '../../lib/api';
 import type { DefinitionRecord, Property, QueryResult, SavedQuery, SavedQueryInput, SavedQuerySummary, Values } from '../../lib/types';
+import { SavedQuerySnapshotPanel } from './SavedQuerySnapshotPanel';
 import { SavedQueryPlan } from './SavedQueryPlan';
 import { SavedQueryFieldReplacement } from './SavedQueryFieldReplacement';
 import { AggregateResults } from './AggregateResults';
@@ -27,6 +28,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
   const [batchOpen, setBatchOpen] = useState(false);
   const [replacementAvailable, setReplacementAvailable] = useState(false);
   const [replacing, setReplacing] = useState<SavedQuerySummary>();
+  const [snapshotAvailable, setSnapshotAvailable] = useState(false);
   const [sharingAvailable, setSharingAvailable] = useState(false);
   const [shared, setShared] = useState(false);
   const [sharing, setSharing] = useState<SavedQuerySummary>();
@@ -53,7 +55,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
   useEffect(() => {
     const capability = new AbortController();
     if (typeof api.dataCapabilities !== 'function') return;
-    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); setReplacementAvailable(!!value.savedQueryFieldReplacement); setBatchAvailable(!!value.savedQueryBatchReplacement); setFieldFilterAvailable(!!value.savedQueryFieldFilter); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
+    api.dataCapabilities(capability.signal).then((value) => { if (!capability.signal.aborted) { setAvailable(!!value.savedQueries); setSharingAvailable(!!value.savedQuerySharing); setSnapshotAvailable(!!value.savedQuerySnapshots); setReplacementAvailable(!!value.savedQueryFieldReplacement); setBatchAvailable(!!value.savedQueryBatchReplacement); setFieldFilterAvailable(!!value.savedQueryFieldFilter); } }).catch(() => { /* Missing capability keeps the feature closed. */ });
     return () => { capability.abort(); sequence.current++; listSequence.current++; controller.current?.abort(); listController.current?.abort(); };
   }, [api]);
 
@@ -191,7 +193,7 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
       {uncertain && <div className="notice" role="status">请核对目录是否已保存此查询。<button type="button" className="button subtle" onClick={() => { setOpen(true); setShared(false); setFilterField(''); setItems([]); setCursor(undefined); void list(false, false, ''); }}>刷新并核对</button><button type="button" className="button subtle" onClick={() => { setUncertain(false); setError(''); }}>已核对，允许重新创建</button></div>}
     </section>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status">{notice}</div>}
-    {selected && <SavedQueryRunner key={`${selected.id}:${selected.etag}`} api={api} record={selected} onDenied={authorizationChanged} />}
+    {selected && <SavedQueryRunner key={`${selected.id}:${selected.etag}`} api={api} record={selected} snapshots={snapshotAvailable} onDenied={authorizationChanged} />}
     <div hidden={!!selected} inert={busy || !!selected}>{children}</div>
     {batchOpen && checked.length > 0 && <SavedQueryFieldReplacement api={api} item={checked[0]} batch={checked}
       onClose={() => setBatchOpen(false)}
@@ -212,7 +214,19 @@ export function SavedQueries({ api, schemas = [], capture, onDenied, children }:
   </>;
 }
 
-function SavedQueryRunner({ api, record, onDenied }: { api: ApiClient; record: SavedQuery; onDenied: (message: string) => void }) {
+function SavedResultTable({ result, record }: { result: QueryResult; record: SavedQuery }) {
+  const count = result.rowMode ? result.rows?.length : result.aggregateMode ? result.aggregateRows?.length : result.data.length;
+  if (!count) return <p className="muted">没有匹配的数据。</p>;
+  if (result.rowMode) return <RowResults result={result} query={record.query} />;
+  if (result.aggregateMode) return <AggregateResults result={result} />;
+  return <div className="table-wrap"><table className="query-data-table">
+    <thead><tr>{result.fields.map(field => <th key={field.id}>{field.name}</th>)}</tr></thead>
+    <tbody>{result.data.map(row => <tr key={row.id}>{result.fields.map(field =>
+      <td key={field.id}>{propertyValueText(field, row.values[field.id])}</td>)}</tr>)}</tbody>
+  </table></div>;
+}
+
+function SavedQueryRunner({ api, record, snapshots, onDenied }: { api: ApiClient; record: SavedQuery; snapshots: boolean; onDenied: (message: string) => void }) {
   const [fields, setFields] = useState<Property[]>([]);
   const [drafts, setDrafts] = useState<Record<string, { mode: 'missing' | 'value' | 'null'; text: string }>>({});
   const [result, setResult] = useState<QueryResult>();
@@ -238,17 +252,20 @@ function SavedQueryRunner({ api, record, onDenied }: { api: ApiClient; record: S
     sequence.current++; controller.current?.abort(); setBusy(false); setStale(!!result); setError('');
     setDrafts((previous) => ({ ...previous, [name]: { ...(previous[name] ?? { mode: 'missing', text: '' }), ...patch } }));
   }
-  async function run(next = false) {
-    if (!ready || busy) return;
-    try {
+  function parameterValues(): Values {
       const values: Values = {};
-      if (next) Object.assign(values, executed?.values);
-      else for (const parameter of record.parameters) {
+      for (const parameter of record.parameters) {
         const draft = drafts[parameter.name];
         if (!draft || draft.mode === 'missing') throw new Error(`请填写参数 ${parameter.name}`);
         if (draft.mode === 'null') { if (!parameter.nullable) throw new Error(`${parameter.name} 不允许 NULL`); values[parameter.name] = null; }
         else values[parameter.name] = savedParameterValue({ ...parameter, id: parameter.name }, draft.text);
       }
+      return values;
+  }
+  async function run(next = false) {
+    if (!ready || busy) return;
+    try {
+      const values = next ? executed?.values ?? {} : parameterValues();
       controller.current?.abort(); const request = new AbortController(); controller.current = request; const current = ++sequence.current;
       setBusy(true); setError(''); if (result) setStale(true);
       try {
@@ -265,5 +282,5 @@ function SavedQueryRunner({ api, record, onDenied }: { api: ApiClient; record: S
     const draft = drafts[parameter.name] ?? { mode: 'missing' as const, text: '' };
     const source = fields.find((field) => field.enumId && field.enumId === parameter.enumId);
     return <div className="ontology-parameter" key={parameter.name}><label htmlFor={`saved-${parameter.name}`}>{parameter.name}<small className="muted">{parameter.dataType}{parameter.array ? ' 集合' : ''}</small></label><select aria-label={`${parameter.name}参数方式`} value={draft.mode} onChange={(event) => change(parameter.name, { mode: event.target.value as typeof draft.mode })}><option value="missing">待填写</option><option value="value">填写值</option>{parameter.nullable && !parameter.array && <option value="null">显式 NULL</option>}</select><div className="ontology-parameter-value">{parameter.array ? <textarea aria-label={`${parameter.name}参数值，每行一个`} id={`saved-${parameter.name}`} disabled={draft.mode !== 'value'} value={draft.text} onChange={(event) => change(parameter.name, { text: event.target.value })} placeholder="每行一个稳定业务值，最多 100 个" /> : <ValueInput property={{ ...parameter, id: parameter.name, ...(source ? { enumValues: source.enumValues } : {}) }} allowDeprecated id={`saved-${parameter.name}`} disabled={draft.mode !== 'value'} value={draft.text} onChange={(text) => change(parameter.name, { text })} />}</div></div>;
-  })}{!record.parameters.length && <p className="muted">此查询没有运行参数。</p>}</div><div className="query-run-bar"><span className="muted">每次运行按当前权限校验</span><div className="query-actions">{busy && <button type="button" className="button" onClick={() => { sequence.current++; controller.current?.abort(); setBusy(false); }}>取消查询</button>}<button type="button" className="button primary" disabled={busy || !ready} onClick={() => void run()}>{busy ? <LoaderCircle size={15} className="query-spin" /> : <Play size={15} />}运行保存查询</button></div></div>{error && <div className="notice notice-error" role="alert">{error}</div>}{stale && result && <div className="query-stale" role="status">参数已改变或查询待确认，请重新运行。续页已停用。</div>}{result && <section className="query-saved-results" aria-label="保存查询结果"><p className="muted">本页 {count} 条</p>{!count ? <p className="muted">没有匹配的数据。</p> : result.rowMode ? <RowResults result={result} query={record.query} /> : result.aggregateMode ? <AggregateResults result={result} /> : <div className="table-wrap"><table className="query-data-table"><thead><tr>{result.fields.map((field) => <th key={field.id}>{field.name}</th>)}</tr></thead><tbody>{result.data.map((row) => <tr key={row.id}>{result.fields.map((field) => <td key={field.id}>{propertyValueText(field, row.values[field.id])}</td>)}</tr>)}</tbody></table></div>}<div className="query-result-footer"><span className="muted">第 {executed?.page} 页</span><button type="button" className="button" disabled={busy || !ready || stale || !result.hasMore || !result.nextCursor} onClick={() => void run(true)}>保存查询下一页<ArrowRight size={14} /></button></div></section>}</section>;
+  })}{!record.parameters.length && <p className="muted">此查询没有运行参数。</p>}</div><div className="query-run-bar"><span className="muted">每次运行按当前权限校验</span><div className="query-actions">{busy && <button type="button" className="button" onClick={() => { sequence.current++; controller.current?.abort(); setBusy(false); }}>取消查询</button>}<button type="button" className="button primary" disabled={busy || !ready} onClick={() => void run()}>{busy ? <LoaderCircle size={15} className="query-spin" /> : <Play size={15} />}运行保存查询</button></div></div>{snapshots && record.groupId && ready && <SavedQuerySnapshotPanel api={api} record={record} values={parameterValues} onDenied={onDenied} renderResult={snapshot => <SavedResultTable result={snapshot} record={record} />} />}{error && <div className="notice notice-error" role="alert">{error}</div>}{stale && result && <div className="query-stale" role="status">参数已改变或查询待确认，请重新运行。续页已停用。</div>}{result && <section className="query-saved-results" aria-label="保存查询结果"><p className="muted">本页 {count} 条</p>{<SavedResultTable result={result} record={record} />}<div className="query-result-footer"><span className="muted">第 {executed?.page} 页</span><button type="button" className="button" disabled={busy || !ready || stale || !result.hasMore || !result.nextCursor} onClick={() => void run(true)}>保存查询下一页<ArrowRight size={14} /></button></div></section>}</section>;
 }
