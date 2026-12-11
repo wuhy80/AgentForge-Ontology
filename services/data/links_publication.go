@@ -16,6 +16,9 @@ import (
 // relying on a check performed outside the transaction.
 func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, link *c.CurrentDefinition) error {
 	endpoints := []c.CurrentDefinition{plan.source, plan.target}
+	if plan.contextModel != nil {
+		endpoints = append(endpoints, *plan.contextModel)
+	}
 	sort.Slice(endpoints, func(i, j int) bool { return endpoints[i].Definition.ID < endpoints[j].Definition.ID })
 	previous := ""
 	for _, current := range endpoints {

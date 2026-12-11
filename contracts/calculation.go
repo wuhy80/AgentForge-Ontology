@@ -5,7 +5,7 @@ import (
 	"regexp"
 )
 
-var calculationID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+var definitionUUID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
 type Calculation struct {
 	Strategy   string                `json:"strategy"`
@@ -53,7 +53,7 @@ func ValidateCalculations(s *Schema) error {
 		if relation := f.Expression.Relation; relation != nil {
 			relations++
 			if relations > 8 || f.Strategy != "virtual" || len(f.Expression.Args) != 0 ||
-				!calculationID.MatchString(relation.LinkID) || !calculationID.MatchString(relation.NeighborSchemaID) ||
+				!definitionUUID.MatchString(relation.LinkID) || !definitionUUID.MatchString(relation.NeighborSchemaID) ||
 				(relation.Direction != "out" && relation.Direction != "in") ||
 				!(f.Expression.Op == "count" && relation.FieldID == "" || f.Expression.Op == "sum" && relation.FieldID != "" && len(relation.FieldID) <= 128) {
 				return fmt.Errorf("每个模型最多8个单跳虚拟汇总，需要有效关系、方向和对端模型，求和还需要数值字段")

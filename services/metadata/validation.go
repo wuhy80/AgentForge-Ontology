@@ -373,6 +373,9 @@ func dependencyIDs(d contracts.Definition) []string {
 	if d.Link != nil {
 		seen[d.Link.SourceSchemaID] = true
 		seen[d.Link.TargetSchemaID] = true
+		if d.Link.ContextSchemaID != "" {
+			seen[d.Link.ContextSchemaID] = true
+		}
 	}
 	for _, c := range []*contracts.Callable{d.Action, d.Function} {
 		if c != nil {

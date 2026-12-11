@@ -136,3 +136,5 @@ Function与Action的`testCases`随定义草稿保存，最多10项、总JSON最�
 内部服务调用 `POST /internal/identity/mention-targets`，提交 `actor` 和最多 20 个去重的 `targetIds`。接口使用服务凭据，调用方从可信会话取得 actor。成功返回 204，目标不可提及时整批返回 403。校验复用账号提及目录的同租户、启用状态和共享组规则。该接口只确认账号范围，记录读取权限由 Data 单独校验。
 
 隔离 MySQL 验证管理员、共享组成员、未启用共享目录、停用组及跨租户拒绝。Metadata 测试及构建通过。
+
+端点关系目录通过 `includeContexts=true` 包含具备上下文模型读取权限的拓扑关系。定义约束见[Link](../../docs/模块/Link.md#业务上下文内的拓扑)。

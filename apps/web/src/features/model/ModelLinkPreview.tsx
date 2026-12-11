@@ -3,6 +3,7 @@ import { ArrowRight, Link2, LoaderCircle, RefreshCw } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, Property, QueryResult, QuerySpec, SchemaLink } from '../../lib/types'
 import { errorMessage, propertyValueText } from '../query/query'
+import { LinkContextSelector } from '../query/LinkContextSelector'
 import { LinkNeighborhoodPreview } from './LinkNeighborhoodPreview'
 
 function previewFields(properties: Property[]) {
@@ -37,7 +38,7 @@ function LinkPreviewScope({ api, schemaId, instanceId }: { api: ApiClient; schem
   useEffect(() => {
     const controller = new AbortController()
     setLinks([]); setError(''); setLoading(true); setVisible(4)
-    api.schemaLinks(schemaId, controller.signal).then((items) => {
+    api.schemaLinks(schemaId, controller.signal, true).then((items) => {
       if (!controller.signal.aborted) setLinks(items.filter((item) => item.sourceSchemaId === schemaId))
     }).catch((cause: unknown) => { if (!controller.signal.aborted) setError(failureText(cause)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
@@ -49,7 +50,7 @@ function LinkPreviewScope({ api, schemaId, instanceId }: { api: ApiClient; schem
     {error && <div className="notice notice-error" role="alert">{error}</div>}
     {!loading && !error && !links.length && <p className="model-inline-empty">当前对象没有可见的生效 Link。</p>}
     {links.slice(0, visible).map((navigation) => <LinkPreviewCard key={`${navigation.linkRef.id}:${navigation.direction}:${refresh}`} api={api} schemaId={schemaId} navigation={navigation} instanceId={instanceId}
-      hierarchies={links.filter(item => item.topology && item.targetSchemaId === schemaId && item.direction === 'out')} />)}
+      hierarchies={links.filter(item => item.topology && item.contextSchemaId === navigation.contextSchemaId && item.targetSchemaId === schemaId && item.direction === 'out')} />)}
     {visible < links.length && <button type="button" className="button" onClick={() => setVisible((count) => count + 4)}>显示更多关系（剩余 {links.length - visible} 项）</button>}
   </>
 }
@@ -85,13 +86,16 @@ function LinkPreviewCard({ api, schemaId, navigation, instanceId, hierarchies }:
     {error && <div className="notice notice-error" role="alert">{error}<button type="button" className="button subtle" onClick={() => setRefresh((value) => value + 1)}>重新读取关系</button></div>}
     {model && (!model.link.definition.link!.storageBinding ? <div className="notice"><strong>尚未配置关系数据映射</strong><p>此 Link 当前只有定义，配置并发布关联表或外键映射后才能预览真实关联数据。</p><a href={`#models/${encodeURIComponent(navigation.linkRef.id)}`}>配置“{model.link.definition.name}”</a></div>
       : <div key={`${model.link.etag}:${model.target.etag}`}>
-        <LinkPreviewQuery api={api} navigation={navigation} instanceId={instanceId} target={model.target} />
-        {model.link.definition.link!.topology && <LinkNeighborhoodPreview api={api} linkId={navigation.linkRef.id} instanceId={instanceId} direction={navigation.direction} hierarchies={hierarchies} />}
+        <LinkContextSelector api={api} schemaId={model.link.definition.link!.contextSchemaId}>{contextId => <>
+          <LinkPreviewQuery api={api} navigation={navigation} instanceId={instanceId} target={model.target} contextId={contextId} />
+          {model.link.definition.link!.topology && <LinkNeighborhoodPreview api={api} linkId={navigation.linkRef.id} instanceId={instanceId} direction={navigation.direction} hierarchies={hierarchies} contextId={contextId} />}
+        </>}</LinkContextSelector>
       </div>)}
   </section>
 }
 
-function LinkPreviewQuery({ api, navigation, instanceId, target }: {
+function LinkPreviewQuery({ api, navigation, instanceId, target, contextId }: {
+  contextId?: string
   api: ApiClient; navigation: SchemaLink; instanceId: string; target: DefinitionRecord
 }) {
   const properties = target.definition.schema!.properties
@@ -108,7 +112,7 @@ function LinkPreviewQuery({ api, navigation, instanceId, target }: {
     const controller = new AbortController(); request.current = controller
     setBusy(true); setError('')
     if (!cursor) { setResult(undefined); setPage(1) }
-    const spec: QuerySpec = { from: { schemaId: target.definition.id }, via: { linkId: navigation.linkRef.id, direction: navigation.direction, instanceId }, select: [...selected], page: { limit: 5, ...(cursor ? { cursor } : {}) } }
+    const spec: QuerySpec = { from: { schemaId: target.definition.id }, via: { linkId: navigation.linkRef.id, direction: navigation.direction, instanceId, ...(contextId ? { contextId } : {}) }, select: [...selected], page: { limit: 5, ...(cursor ? { cursor } : {}) } }
     try {
       const data = await api.query(spec, controller.signal)
       if (!controller.signal.aborted) { setResult(data); setPage((value) => cursor ? value + 1 : 1); setStale(false) }

@@ -16,14 +16,36 @@ type topologyEdge struct{ source, target string }
 func checkLinkTopology(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, d c.Definition, proposed *topologyEdge, locking bool) error {
+	return checkContextTopology(ctx, db, d, "", proposed, locking)
+}
+
+func checkContextTopology(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, d c.Definition, contextID string, proposed *topologyEdge, locking bool) error {
 	if d.Link.Topology == "" {
 		return nil
 	}
-	statement := "SELECT source_id,target_id FROM " + quote(linkTableName(d.ID)) + " WHERE tenant_id=? LIMIT ?"
+	columns := "source_id,target_id"
+	where := "tenant_id=?"
+	args := []any{d.TenantID}
+	if d.Link.ContextSchemaID != "" {
+		if contextID != "" {
+			where += " AND context_id=?"
+			args = append(args, contextID)
+		} else {
+			if proposed != nil {
+				return problem(422, "invalid_link_context", "写入需要上下文实例")
+			}
+			// During publication the same business node in two contexts
+			// represents two independent topology nodes. UUIDs are fixed width.
+			columns = "CONCAT(context_id,source_id),CONCAT(context_id,target_id)"
+		}
+	}
+	statement := "SELECT " + columns + " FROM " + quote(linkTableName(d.ID)) + " WHERE " + where + " LIMIT ?"
 	if locking {
 		statement += " FOR SHARE"
 	}
-	rows, err := db.QueryContext(ctx, statement, d.TenantID, maxTopologyEdges+1)
+	rows, err := db.QueryContext(ctx, statement, append(args, maxTopologyEdges+1)...)
 	if err != nil {
 		return err
 	}

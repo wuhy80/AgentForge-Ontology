@@ -3,6 +3,9 @@ package contracts
 import "fmt"
 
 func ValidateLinkTopology(link *Link) error {
+	if link.ContextSchemaID != "" && (link.Topology == "" || !definitionUUID.MatchString(link.ContextSchemaID)) {
+		return fmt.Errorf("上下文必须绑定树或 DAG 的稳定模型标识")
+	}
 	switch link.Topology {
 	case "":
 		return nil

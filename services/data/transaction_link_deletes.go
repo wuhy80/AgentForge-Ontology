@@ -9,7 +9,11 @@ import (
 )
 
 func transactionLinkAuthorization(link preparedTransactionLink) map[string]string {
-	return map[string]string{"link": digest(link.decision), "source": digest(link.sourceDecision), "target": digest(link.targetDecision)}
+	out := map[string]string{"link": digest(link.decision), "source": digest(link.sourceDecision), "target": digest(link.targetDecision)}
+	if link.plan.contextModel != nil {
+		out["context"] = digest(link.plan.contextDecision)
+	}
+	return out
 }
 
 // Deletes precede all object mutations and creates, so restrict FKs and 1:1
@@ -20,11 +24,7 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 		if link.deletion == nil {
 			continue
 		}
-		out := c.LinkInstance{LinkID: link.current.Definition.ID}
-		err := tx.QueryRowContext(ctx, "SELECT id,source_id,target_id,etag FROM "+quote(linkTableName(out.LinkID))+" WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, link.deletion.ID).Scan(&out.ID, &out.SourceID, &out.TargetID, &out.ETag)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, problem(404, "not_found", "关系实例不存在或不可访问")
-		}
+		out, err := lockedManagedEdge(ctx, tx, p, link.current.Definition.ID, link.deletion.ID, link.request.ContextID)
 		if err != nil {
 			return nil, err
 		}
@@ -70,7 +70,7 @@ func replayTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal
 	for i, link := range deletes {
 		history := saved.LinkDeletes[i]
 		out := history.Result.Instance
-		if out.ID != link.deletion.ID || out.ETag != bareETag(link.deletion.IfMatch) || out.LinkID != link.current.Definition.ID || history.Result.ClientKey != link.request.ClientKey || !uuidPattern.MatchString(out.SourceID) || !uuidPattern.MatchString(out.TargetID) || history.Source.ID != out.SourceID || history.Target.ID != out.TargetID || history.Source.SchemaID != link.plan.source.Definition.ID || history.Target.SchemaID != link.plan.target.Definition.ID {
+		if out.ContextID != link.request.ContextID || out.ID != link.deletion.ID || out.ETag != bareETag(link.deletion.IfMatch) || out.LinkID != link.current.Definition.ID || history.Result.ClientKey != link.request.ClientKey || !uuidPattern.MatchString(out.SourceID) || !uuidPattern.MatchString(out.TargetID) || history.Source.ID != out.SourceID || history.Target.ID != out.TargetID || history.Source.SchemaID != link.plan.source.Definition.ID || history.Target.SchemaID != link.plan.target.Definition.ID {
 			return nil, problem(500, "idempotency_corrupt", "无法核对原事务关系删除结果")
 		}
 		// As with object-delete receipts, a deleted row cannot be re-read. A

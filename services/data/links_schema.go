@@ -53,6 +53,9 @@ func validateLinkDefinition(d c.Definition) error {
 }
 
 type linkPlan struct {
+	contextModel               *c.CurrentDefinition
+	contextID                  string
+	contextDecision            c.Decision
 	definition                 c.Definition
 	source, target             c.CurrentDefinition
 	sourceTables, targetTables []*mappedTable
@@ -74,6 +77,16 @@ func (h *handler) logicalLinkPlan(ctx context.Context, definition c.Definition) 
 		return nil, err
 	}
 	p := &linkPlan{definition: definition}
+	if id := definition.Link.ContextSchemaID; id != "" {
+		model, err := h.current(ctx, definition.TenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		if model.Definition.Schema == nil || model.Definition.Schema.StorageBinding != nil {
+			return nil, problem(422, "invalid_context_schema", "拓扑上下文必须使用平台托管模型")
+		}
+		p.contextModel = &model
+	}
 	var err error
 	p.source, err = h.current(ctx, definition.TenantID, definition.Link.SourceSchemaID)
 	if err != nil {
@@ -287,12 +300,25 @@ func linkDDL(d c.Definition) (string, error) {
 	if d.Link.StorageBinding.Mode != "managed" {
 		return "", problem(422, "unsupported_link_mapping", "外部关系映射不会创建或修改来源表")
 	}
-	fields := []string{"`tenant_id` varbinary(128) NOT NULL", "`id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`source_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`target_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`etag` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "PRIMARY KEY (`tenant_id`,`id`)", "UNIQUE KEY `edge_pair` (`tenant_id`,`source_id`,`target_id`)", "KEY `edge_reverse` (`tenant_id`,`target_id`,`source_id`)"}
-	if d.Link.Cardinality == "1:1" || d.Link.Cardinality == "N:1" {
-		fields = append(fields, "UNIQUE KEY `edge_source` (`tenant_id`,`source_id`)")
+	fields := []string{"`tenant_id` varbinary(128) NOT NULL", "`id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`source_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`target_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`etag` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL"}
+	if d.Link.ContextSchemaID != "" {
+		fields = append(fields, "`context_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL")
 	}
-	if d.Link.Cardinality == "1:1" || d.Link.Cardinality == "1:N" {
-		fields = append(fields, "UNIQUE KEY `edge_target` (`tenant_id`,`target_id`)")
+	for _, index := range managedEdgeIndexes(d.Link) {
+		prefix := "KEY " + quote(index.name)
+		if index.name == "PRIMARY" {
+			prefix = "PRIMARY KEY"
+		} else if index.unique {
+			prefix = "UNIQUE " + prefix
+		}
+		columns := make([]string, 0, len(index.columns))
+		for _, col := range index.columns {
+			columns = append(columns, quote(col))
+		}
+		fields = append(fields, prefix+" ("+strings.Join(columns, ",")+")")
+	}
+	if d.Link.ContextSchemaID != "" {
+		fields = append(fields, "CONSTRAINT "+quote(physical("fk_lc_", d.ID))+" FOREIGN KEY (`tenant_id`,`context_id`) REFERENCES "+quote(tableName(d.Link.ContextSchemaID))+" (`tenant_id`,`id`) ON DELETE RESTRICT ON UPDATE RESTRICT")
 	}
 	fields = append(fields, "CONSTRAINT "+quote(physical("fk_ls_", d.ID))+" FOREIGN KEY (`tenant_id`,`source_id`) REFERENCES "+quote(tableName(d.Link.SourceSchemaID))+" (`tenant_id`,`id`) ON DELETE RESTRICT ON UPDATE RESTRICT", "CONSTRAINT "+quote(physical("fk_lt_", d.ID))+" FOREIGN KEY (`tenant_id`,`target_id`) REFERENCES "+quote(tableName(d.Link.TargetSchemaID))+" (`tenant_id`,`id`) ON DELETE RESTRICT ON UPDATE RESTRICT")
 	return "CREATE TABLE " + quote(linkTableName(d.ID)) + " (" + strings.Join(fields, ",") + ") ENGINE=InnoDB ROW_FORMAT=DYNAMIC", nil
@@ -326,7 +352,7 @@ func verifyLinkTable(ctx context.Context, db interface {
 				rows.Close()
 				return fmt.Errorf("link tenant column differs")
 			}
-		} else if (name != "id" && name != "source_id" && name != "target_id" && name != "etag") || kind != "char(36)" || collation.String != "ascii_bin" || nullable != "NO" {
+		} else if (name != "id" && name != "source_id" && name != "target_id" && name != "etag" && !(name == "context_id" && d.Link.ContextSchemaID != "")) || kind != "char(36)" || collation.String != "ascii_bin" || nullable != "NO" {
 			rows.Close()
 			return fmt.Errorf("link column differs")
 		}
@@ -337,7 +363,12 @@ func verifyLinkTable(ctx context.Context, db interface {
 		return err
 	}
 	rows.Close()
-	if len(seen) != 5 {
+	expectedCols, expectedRefs := 5, 4
+	if d.Link.ContextSchemaID != "" {
+		expectedCols++
+		expectedRefs += 2
+	}
+	if len(seen) != expectedCols {
 		return fmt.Errorf("link columns incomplete")
 	}
 	indexes, err := db.QueryContext(ctx, "SELECT index_name,non_unique,column_name FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? ORDER BY index_name,seq_in_index", linkTableName(d.ID))
@@ -361,18 +392,12 @@ func verifyLinkTable(ctx context.Context, db interface {
 		return err
 	}
 	indexes.Close()
-	expected := map[string][]string{"PRIMARY": {"tenant_id", "id"}, "edge_pair": {"tenant_id", "source_id", "target_id"}, "edge_reverse": {"tenant_id", "target_id", "source_id"}}
-	if d.Link.Cardinality == "1:1" || d.Link.Cardinality == "N:1" {
-		expected["edge_source"] = []string{"tenant_id", "source_id"}
-	}
-	if d.Link.Cardinality == "1:1" || d.Link.Cardinality == "1:N" {
-		expected["edge_target"] = []string{"tenant_id", "target_id"}
-	}
+	expected := managedEdgeIndexes(d.Link)
 	if len(actual) != len(expected) {
 		return fmt.Errorf("link indexes differ")
 	}
-	for name, cols := range expected {
-		if strings.Join(actual[name], ",") != strings.Join(cols, ",") || unique[name] != (name != "edge_reverse") {
+	for _, index := range expected {
+		if strings.Join(actual[index.name], ",") != strings.Join(index.columns, ",") || unique[index.name] != index.unique {
 			return fmt.Errorf("link unique constraints differ")
 		}
 	}
@@ -392,6 +417,9 @@ func verifyLinkTable(ctx context.Context, db interface {
 		if name == physical("fk_lt_", d.ID) {
 			side = "target"
 			schemaID = d.Link.TargetSchemaID
+		} else if d.Link.ContextSchemaID != "" && name == physical("fk_lc_", d.ID) {
+			side = "context"
+			schemaID = d.Link.ContextSchemaID
 		} else if name != physical("fk_ls_", d.ID) {
 			return fmt.Errorf("unexpected link foreign key")
 		}
@@ -403,7 +431,7 @@ func verifyLinkTable(ctx context.Context, db interface {
 	if err = refs.Err(); err != nil {
 		return err
 	}
-	if count != 4 {
+	if count != expectedRefs {
 		return fmt.Errorf("link endpoint foreign keys incomplete")
 	}
 	return nil

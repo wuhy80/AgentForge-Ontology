@@ -108,13 +108,14 @@ type EnumValue struct {
 }
 
 type Link struct {
-	SourceSchemaID string `json:"sourceSchemaId"`
-	TargetSchemaID string `json:"targetSchemaId"`
-	ForwardName    string `json:"forwardName"`
-	ReverseName    string `json:"reverseName"`
-	Cardinality    string `json:"cardinality"`
-	OnDelete       string `json:"onDelete"`
-	Topology       string `json:"topology,omitempty"`
+	ContextSchemaID string `json:"contextSchemaId,omitempty"`
+	SourceSchemaID  string `json:"sourceSchemaId"`
+	TargetSchemaID  string `json:"targetSchemaId"`
+	ForwardName     string `json:"forwardName"`
+	ReverseName     string `json:"reverseName"`
+	Cardinality     string `json:"cardinality"`
+	OnDelete        string `json:"onDelete"`
+	Topology        string `json:"topology,omitempty"`
 	// An omitted binding preserves definition-only Links. Runtime traversal
 	// requires an explicit binding and a successful Data publication.
 	StorageBinding *LinkStorageBinding `json:"storageBinding,omitempty"`
@@ -136,16 +137,18 @@ type LinkStorageBinding struct {
 }
 
 type LinkWriteRequest struct {
-	SourceID string `json:"sourceId"`
-	TargetID string `json:"targetId"`
+	ContextID string `json:"contextId,omitempty"`
+	SourceID  string `json:"sourceId"`
+	TargetID  string `json:"targetId"`
 }
 
 type LinkInstance struct {
-	ID       string `json:"id"`
-	LinkID   string `json:"linkId"`
-	SourceID string `json:"sourceId"`
-	TargetID string `json:"targetId"`
-	ETag     string `json:"etag"`
+	ContextID string `json:"contextId,omitempty"`
+	ID        string `json:"id"`
+	LinkID    string `json:"linkId"`
+	SourceID  string `json:"sourceId"`
+	TargetID  string `json:"targetId"`
+	ETag      string `json:"etag"`
 }
 
 // Callable definitions are discoverable metadata in the first increment;
@@ -264,6 +267,7 @@ type RelationFilter struct {
 // Direction is relative to the Link definition. From, projection, predicates,
 // ordering and pagination describe the result endpoint, not the starting one.
 type LinkTraversal struct {
+	ContextID  string `json:"contextId,omitempty"`
 	LinkID     string `json:"linkId"`
 	Direction  string `json:"direction"`
 	InstanceID string `json:"instanceId"`

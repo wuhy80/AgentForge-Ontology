@@ -29,9 +29,13 @@ for (const width of [1440, 390]) test(`托管关系拓扑在 ${width}px 可配�
     await topology.focus()
     await expect(topology).toBeFocused()
     await topology.selectOption(theme === '精密白' ? 'dag' : 'tree')
+    const scope = page.getByRole('combobox', { name: '业务上下文模型' })
+    await scope.selectOption('notes')
+    await scope.focus()
+    await expect(scope).toBeFocused()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
   await page.getByRole('button', { name: '保存草稿' }).click()
   await expect.poll(() => saved?.link).toMatchObject({ sourceSchemaId: 'notes', targetSchemaId: 'notes',
-    topology: 'tree', cardinality: '1:N', storageBinding: { mode: 'managed' } })
+    topology: 'tree', contextSchemaId: 'notes', cardinality: '1:N', storageBinding: { mode: 'managed' } })
 })

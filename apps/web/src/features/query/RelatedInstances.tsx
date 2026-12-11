@@ -5,6 +5,7 @@ import { ApiClient, ApiError } from '../../lib/api'
 import type { DefinitionRecord, Instance, LinkInstance, Page, QueryResult, QuerySpec, SchemaLink } from '../../lib/types'
 import { availableOperators, compileQuery, errorMessage, newCondition, newGroup, propertyValueText } from './query'
 import type { QueryEditor } from './query'
+import { LinkContextSelector } from './LinkContextSelector'
 import { ValueInput } from './InstanceDialog'
 
 function permissionMessage(message: string) {
@@ -26,7 +27,7 @@ export function RelatedInstances({ api, schema, instanceId, onClose, onForbidden
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true); setLinks([]); setError('')
-    api.schemaLinks(schema.definition.id, controller.signal).then((items) => {
+    api.schemaLinks(schema.definition.id, controller.signal, true).then((items) => {
       if (!controller.signal.aborted) { setLinks(items); setSelected(items[0] ? `${items[0].linkRef.id}:${items[0].direction}` : '') }
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) {
@@ -44,13 +45,16 @@ export function RelatedInstances({ api, schema, instanceId, onClose, onForbidden
         : error ? <div className="notice notice-error" role="alert">{error}</div>
           : !links.length ? <div className="empty-state"><Link2 size={28} /><h3>此对象暂无可见的生效关系</h3><p className="muted">在模型管理中配置并发布 Link 后，再从这里查询。</p></div>
             : <><label className="field">查询关系<select aria-label="查询关系" value={selected} disabled={writing} onChange={(event) => setSelected(event.target.value)}>{links.map((item) => <option key={`${item.linkRef.id}:${item.direction}`} value={`${item.linkRef.id}:${item.direction}`}>{item.name} · {item.direction === 'out' ? '正向' : '反向'} · {item.cardinality}</option>)}</select></label>
-              {navigation && <RelationshipWorkspace key={selected} api={api} navigation={navigation} instanceId={instanceId} onForbidden={onForbidden} onWriting={setWriting} />}</>}
+              {navigation && <LinkContextSelector key={selected} api={api} schemaId={navigation.contextSchemaId} disabled={writing}>
+                {contextId => <RelationshipWorkspace api={api} navigation={navigation} instanceId={instanceId} contextId={contextId} onForbidden={onForbidden} onWriting={setWriting} />}
+              </LinkContextSelector>}</>}
     </div>
   </Dialog>
 }
 
-function RelationshipWorkspace({ api, navigation, instanceId, onForbidden, onWriting }: {
+function RelationshipWorkspace({ api, navigation, instanceId, contextId, onForbidden, onWriting }: {
   api: ApiClient
+  contextId?: string
   navigation: SchemaLink
   instanceId: string
   onForbidden: (message: string) => void
@@ -76,11 +80,12 @@ function RelationshipWorkspace({ api, navigation, instanceId, onForbidden, onWri
   if (error) return <div className="notice notice-error" role="alert">{error}</div>
   if (!model?.link.definition.link || !model.target.definition.schema) return <div className="notice notice-error" role="alert">关系或对象定义不完整，请重新读取。</div>
   if (!model.link.definition.link.storageBinding) return <div className="notice"><strong>此关系尚未连接关系数据</strong><p>当前只有关系定义。请在关系编辑页选择平台关联表、已有数据库关联表或外键映射，保存并发布后再查询。</p><a href={`#models/${encodeURIComponent(navigation.linkRef.id)}`}>配置“{model.link.definition.name}”</a></div>
-  return <RelationshipQuery api={api} model={model} navigation={navigation} instanceId={instanceId} onForbidden={onForbidden} onWriting={onWriting} />
+  return <RelationshipQuery contextId={contextId} api={api} model={model} navigation={navigation} instanceId={instanceId} onForbidden={onForbidden} onWriting={onWriting} />
 }
 
-function RelationshipQuery({ api, model, navigation, instanceId, onForbidden, onWriting }: {
+function RelationshipQuery({ api, model, navigation, instanceId, contextId, onForbidden, onWriting }: {
   api: ApiClient
+  contextId?: string
   model: { link: DefinitionRecord; target: DefinitionRecord }
   navigation: SchemaLink
   instanceId: string
@@ -115,7 +120,7 @@ function RelationshipQuery({ api, model, navigation, instanceId, onForbidden, on
       if (cursor && executed) spec = { ...executed.spec, page: { ...executed.spec.page, cursor } }
       else {
         const editor: QueryEditor = { select, limit, sort: '', direction: 'asc', filter: { ...newGroup(), children: filterField ? [{ ...newCondition(filterProperties), field: filterField, op, raw }] : [] } }
-        spec = { ...compileQuery(navigation.targetSchemaId, properties, editor), via: { linkId: navigation.linkRef.id, direction: navigation.direction, instanceId } }
+        spec = { ...compileQuery(navigation.targetSchemaId, properties, editor), via: { linkId: navigation.linkRef.id, direction: navigation.direction, instanceId, ...(contextId ? { contextId } : {}) } }
       }
     } catch (cause) { setError(errorMessage(cause)); return }
     request.current?.abort()
@@ -153,11 +158,12 @@ function RelationshipQuery({ api, model, navigation, instanceId, onForbidden, on
     {notice && <div className="notice" role="status">{notice}</div>}
     {stale && result && <div className="notice" role="status">关联查询配置或数据已改变，请重新查询；续页已停用。</div>}
     {result && <section aria-label="关联查询结果" className="query-related-results"><div className="table-wrap"><table><thead><tr><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}</th>)}</tr></thead><tbody>{result.data.map((instance) => <tr key={instance.id}><td><code>{instance.id}</code></td>{result.fields.map((field) => <td key={field.id}>{propertyValueText(field, instance.values[field.id])}</td>)}</tr>)}</tbody></table></div>{!result.data.length && <p className="muted">没有匹配的关联对象。</p>}<div className="query-related-toolbar"><span className="muted">第 {executed!.page} 页 · 本页 {result.data.length} 条</span><button type="button" className="button" disabled={busy || stale || !result.hasMore || !result.nextCursor} onClick={() => void run(result.nextCursor)}>关联下一页<ArrowRight size={14} /></button></div></section>}
-    {managed && managing && <ManagedRelations api={api} navigation={navigation} instanceId={instanceId} target={model.target} fields={select} onChanged={changed} onForbidden={onForbidden} onWriting={writingChanged} />}
+    {managed && managing && <ManagedRelations contextId={contextId} api={api} navigation={navigation} instanceId={instanceId} target={model.target} fields={select} onChanged={changed} onForbidden={onForbidden} onWriting={writingChanged} />}
   </>
 }
 
-function ManagedRelations({ api, navigation, instanceId, target, fields, onChanged, onForbidden, onWriting }: {
+function ManagedRelations({ api, navigation, instanceId, contextId, target, fields, onChanged, onForbidden, onWriting }: {
+  contextId?: string
   api: ApiClient; navigation: SchemaLink; instanceId: string; target: DefinitionRecord; fields: string[]
   onChanged: (message: string) => void; onForbidden: (message: string) => void; onWriting: (busy: boolean) => void
 }) {
@@ -182,7 +188,7 @@ function ManagedRelations({ api, navigation, instanceId, target, fields, onChang
     const controller = new AbortController(); request.current = controller
     setLoading(true); setError(''); setConfirmRemove(undefined)
     try {
-      const result = await api.listLinkInstances(navigation.linkRef.id, navigation.direction, instanceId, cursor, controller.signal)
+      const result = await api.listLinkInstances(navigation.linkRef.id, navigation.direction, instanceId, cursor, controller.signal, ...(contextId ? [contextId] : []))
       if (!controller.signal.aborted) setEdges(result)
     } catch (cause) { if (!controller.signal.aborted) report(cause) }
     finally { if (!controller.signal.aborted) setLoading(false) }
@@ -203,8 +209,8 @@ function ManagedRelations({ api, navigation, instanceId, target, fields, onChang
     if (writing || !edge && !selected) return
     setWriting(true); onWriting(true); setError(''); setNotice('')
     try {
-      if (edge) await api.deleteLinkInstance(navigation.linkRef.id, edge.id, edge.etag)
-      else await api.createLinkInstance(navigation.linkRef.id, navigation.direction === 'out' ? instanceId : selected, navigation.direction === 'out' ? selected : instanceId)
+      if (edge) await api.deleteLinkInstance(navigation.linkRef.id, edge.id, edge.etag, ...(contextId ? [contextId] : []))
+      else await api.createLinkInstance(navigation.linkRef.id, navigation.direction === 'out' ? instanceId : selected, navigation.direction === 'out' ? selected : instanceId, ...(contextId ? [contextId] : []))
       if (!alive.current) return
       setConfirmRemove(undefined); setSelected(''); setEdges(undefined)
       const message = edge ? '关系已移除' : '关系已添加'

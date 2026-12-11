@@ -449,6 +449,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		browser.request("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{note: json.RawMessage(`"过期"`)}}, map[string]string{"If-Match": `"` + priorTag + `"`}, 412, nil)
 		browser.request("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{old: json.RawMessage(`"过期"`)}}, map[string]string{"If-Match": `"` + row.ETag + `"`}, 422, nil)
 	})
+	t.Run("ContextTopology", func(t *testing.T) {
+		verifyContextTopology(t, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("ManagedLinkTopology", func(t *testing.T) {
 		field := c.NewID()
 		model := publish(c.Definition{Kind: c.KindSchema, Name: "Topology nodes", Schema: &c.Schema{

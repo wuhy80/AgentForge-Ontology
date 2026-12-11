@@ -402,6 +402,12 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 		}
 	}
 	if d.Link != nil {
+		if id := d.Link.ContextSchemaID; id != "" {
+			model := refs[id]
+			if model.Schema == nil || model.Schema.StorageBinding != nil || model.Schema.Mode != "schema_2_db" {
+				return problem(422, "invalid_context_schema", "拓扑上下文须引用同租户的生效托管模型")
+			}
+		}
 		if err := validateLinkEndpoints(d.Link, refs[d.Link.SourceSchemaID], refs[d.Link.TargetSchemaID], d.TenantID); err != nil {
 			return err
 		}

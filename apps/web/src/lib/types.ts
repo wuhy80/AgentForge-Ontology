@@ -258,6 +258,7 @@ export interface SchemaStorageMapping {
 export interface EnumValue { code: string; label: string; deprecated?: boolean }
 export interface Enum { values: EnumValue[] }
 export interface Link {
+  contextSchemaId?: string
   topology?: 'tree' | 'dag'
   sourceSchemaId: string
   targetSchemaId: string
@@ -281,6 +282,7 @@ export interface LinkStorageBinding {
 // sourceSchemaId is the navigation start and targetSchemaId its result,
 // including for the reverse direction returned by Metadata.
 export interface SchemaLink {
+  contextSchemaId?: string
   topology?: Link['topology'] | ''
   storageMode?: LinkStorageBinding['mode']
   hasStorageBinding?: boolean
@@ -291,13 +293,13 @@ export interface SchemaLink {
   targetSchemaId: string
   cardinality: Link['cardinality']
 }
-export interface LinkInstance { id: string; linkId: string; sourceId: string; targetId: string; etag: string }
+export interface LinkInstance { contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
 export interface LinkNeighborhood {
   nodes: { id: string; depth: number }[]
   edges: { sourceId: string; targetId: string; linkId?: string }[]
   truncated: boolean
 }
-export interface LinkTraversal { linkId: string; direction: 'out' | 'in'; instanceId: string }
+export interface LinkTraversal { contextId?: string; linkId: string; direction: 'out' | 'in'; instanceId: string }
 export interface Callable {
   input?: Property[]
   output?: Property[]

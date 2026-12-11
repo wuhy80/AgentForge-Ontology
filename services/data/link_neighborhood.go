@@ -36,7 +36,7 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		if key == "additionalLinkId" && len(values) < c.MaxNeighborhoodLinks {
 			continue
 		}
-		if (key != "direction" && key != "instanceId" && key != "depth" && key != "limit") || len(values) != 1 {
+		if (key != "direction" && key != "instanceId" && key != "depth" && key != "limit" && key != "contextId") || len(values) != 1 {
 			return out, problem(422, "invalid_link_query", "层级查询包含未知或重复参数")
 		}
 	}
@@ -52,11 +52,13 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 	relations := make([]c.CurrentDefinition, 0, len(ids))
 	grants := make([]c.Decision, 0, len(ids))
 	var model c.CurrentDefinition
+	var firstPlan *linkPlan
+	contextID := parameters.Get("contextId")
 	for i, id := range ids {
 		if !uuidPattern.MatchString(id) || (i > 0 && id == ids[i-1]) {
 			return out, problem(422, "invalid_link_query", "层级查询需要互不重复的关系 UUID")
 		}
-		current, err := h.currentLink(ctx, p, id)
+		current, err := h.currentScopedLink(ctx, p, id, contextID)
 		if err != nil {
 			return out, err
 		}
@@ -69,12 +71,14 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 			return out, problem(422, "unsupported_link_topology", "层级查询需要已生效的同模型托管树或 DAG")
 		}
 		if i == 0 {
-			plan, err := h.logicalLinkPlan(ctx, current.Definition)
+			plan, err := h.scopedLinkPlan(ctx, p, current, contextID)
 			if err != nil {
 				return out, err
 			}
 			model = plan.source
-		} else if link.SourceSchemaID != model.Definition.ID {
+			firstPlan = plan
+			defer plan.close()
+		} else if link.SourceSchemaID != model.Definition.ID || link.ContextSchemaID != firstPlan.definition.Link.ContextSchemaID {
 			return out, problem(422, "unsupported_link_topology", "合并遍历的关系必须属于同一对象模型")
 		}
 		relations = append(relations, current)
@@ -90,7 +94,10 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		return out, err
 	}
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.gate(ctx, tx, p, model); err != nil {
+		if err := h.linkGates(ctx, tx, p, firstPlan, nil); err != nil {
+			return err
+		}
+		if err := firstPlan.checkContextRow(ctx, tx, p); err != nil {
 			return err
 		}
 		for _, filter := range []*c.Expression{read.RowFilter, query.RowFilter} {
@@ -103,7 +110,7 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 			if err := h.gate(ctx, tx, p, current); err != nil {
 				return err
 			}
-			part, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, read, query, maxTopologyEdges-len(edges))
+			part, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, read, query, maxTopologyEdges-len(edges), contextID)
 			if err != nil {
 				return err
 			}
@@ -123,18 +130,25 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		if err := h.recheck(ctx, p, "instance.read", schema.ID, read); err != nil {
 			return err
 		}
+		if err := h.recheckLinkContext(ctx, p, firstPlan); err != nil {
+			return err
+		}
 		return h.recheck(ctx, p, "instance.query", schema.ID, query)
 	})
 	return out, err
 }
 
-func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, read, query c.Decision, remaining int) ([]c.LinkNeighborhoodEdge, error) {
+func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, read, query c.Decision, remaining int, contextID string) ([]c.LinkNeighborhoodEdge, error) {
 	filters := []*c.Expression{read.RowFilter, query.RowFilter}
 	table := quote(tableName(schema.ID))
 	statement := "SELECT e.source_id,e.target_id FROM " + quote(linkTableName(link.ID)) +
 		" e JOIN " + table + " s ON s.tenant_id=e.tenant_id AND s.id=e.source_id JOIN " + table +
 		" t ON t.tenant_id=e.tenant_id AND t.id=e.target_id WHERE e.tenant_id=?"
 	args := []any{link.TenantID}
+	if contextID != "" {
+		statement += " AND e.context_id=?"
+		args = append(args, contextID)
+	}
 	for _, alias := range []string{"s", "t"} {
 		for _, filter := range filters {
 			compiler := expressionCompiler{schema: schema.Schema, allowed: []string{"*"}, column: func(field c.Property) (string, error) {

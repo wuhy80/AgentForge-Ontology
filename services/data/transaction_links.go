@@ -65,7 +65,7 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 	}
 	requests := append([]c.TransactionLinkCreate(nil), body.Links...)
 	for _, deletion := range body.LinkDeletes {
-		requests = append(requests, c.TransactionLinkCreate{LinkID: deletion.LinkID, ClientKey: deletion.ClientKey})
+		requests = append(requests, c.TransactionLinkCreate{LinkID: deletion.LinkID, ClientKey: deletion.ClientKey, ContextID: deletion.ContextID})
 	}
 	deleted := map[string]bool{}
 	links := make([]preparedTransactionLink, 0, len(requests))
@@ -93,7 +93,7 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 		if !uuidPattern.MatchString(request.LinkID) {
 			return nil, nil, problem(422, "invalid_transaction_link", "关系事务须使用稳定 Link ID")
 		}
-		current, err := h.currentLink(ctx, p, request.LinkID)
+		current, err := h.currentScopedLink(ctx, p, request.LinkID, request.ContextID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -107,7 +107,7 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 		if current.Definition.Link.StorageBinding.Mode != "managed" {
 			return nil, nil, problem(422, "transaction_link_storage_unsupported", "关系事务仅支持默认平台 managed Link")
 		}
-		plan, err := h.planLink(ctx, current.Definition)
+		plan, err := h.scopedLinkPlan(ctx, p, current, request.ContextID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -119,7 +119,18 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, d := range []c.Decision{decision, sourceDecision, targetDecision} {
+		decisions := []c.Decision{decision, sourceDecision, targetDecision}
+		if model := plan.contextModel; model != nil {
+			decisions = append(decisions, plan.contextDecision)
+			if previous, found := definitions[model.Definition.ID]; found && previous.ETag != model.ETag {
+				return nil, nil, problem(409, "definition_changed", "上下文模型已改变")
+			}
+			definitions[model.Definition.ID] = *model
+			if err := validateWriteContext(*model, []c.Decision{plan.contextDecision}, targets); err != nil {
+				return nil, nil, err
+			}
+		}
+		for _, d := range decisions {
 			if state != "" && state != d.State {
 				return nil, nil, problem(409, "authorization_changed", "事务授权状态已改变")
 			}
@@ -189,7 +200,14 @@ func (h *handler) recheckTransactionLinks(ctx context.Context, p c.Principal, li
 				return err
 			}
 		}
-		for _, before := range []c.CurrentDefinition{link.current, link.plan.source, link.plan.target} {
+		models := []c.CurrentDefinition{link.current, link.plan.source, link.plan.target}
+		if link.plan.contextModel != nil {
+			models = append(models, *link.plan.contextModel)
+			if err := h.recheckLinkContext(ctx, p, link.plan); err != nil {
+				return err
+			}
+		}
+		for _, before := range models {
 			if checked[before.Definition.ID] {
 				continue
 			}
@@ -245,11 +263,11 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if err != nil {
 			return nil, err
 		}
-		out := c.LinkInstance{ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ETag: c.NewID()}
-		if err = checkLinkTopology(ctx, tx, link.current.Definition, &topologyEdge{sourceID, targetID}, true); err != nil {
+		out := c.LinkInstance{ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ContextID: link.request.ContextID, ETag: c.NewID()}
+		if err = checkContextTopology(ctx, tx, link.current.Definition, link.request.ContextID, &topologyEdge{sourceID, targetID}, true); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO "+quote(linkTableName(out.LinkID))+" (tenant_id,id,source_id,target_id,etag) VALUES (?,?,?,?,?)", p.TenantID, out.ID, out.SourceID, out.TargetID, out.ETag); err != nil {
+		if err = insertManagedEdge(ctx, tx, p, out); err != nil {
 			return nil, err
 		}
 		if err = emitLink(ctx, tx, p, link.plan, "link.created", out); err != nil {
@@ -288,7 +306,7 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 		out := history.Result.Instance
 		sourceID, sourceErr := resolveTransactionEndpoint(link.request.Source, link.plan.source.Definition.ID, completed)
 		targetID, targetErr := resolveTransactionEndpoint(link.request.Target, link.plan.target.Definition.ID, completed)
-		if sourceErr != nil || targetErr != nil || !uuidPattern.MatchString(out.ID) || !uuidPattern.MatchString(out.ETag) || sourceID != out.SourceID || targetID != out.TargetID || history.Result.ClientKey != link.request.ClientKey || out.LinkID != link.current.Definition.ID || history.Source.ID != out.SourceID || history.Target.ID != out.TargetID || history.Source.SchemaID != link.plan.source.Definition.ID || history.Target.SchemaID != link.plan.target.Definition.ID {
+		if sourceErr != nil || targetErr != nil || !uuidPattern.MatchString(out.ID) || !uuidPattern.MatchString(out.ETag) || sourceID != out.SourceID || targetID != out.TargetID || out.ContextID != link.request.ContextID || history.Result.ClientKey != link.request.ClientKey || out.LinkID != link.current.Definition.ID || history.Source.ID != out.SourceID || history.Target.ID != out.TargetID || history.Source.SchemaID != link.plan.source.Definition.ID || history.Target.SchemaID != link.plan.target.Definition.ID {
 			return nil, problem(500, "idempotency_corrupt", "无法核对原事务关系结果")
 		}
 		for _, endpoint := range []struct {

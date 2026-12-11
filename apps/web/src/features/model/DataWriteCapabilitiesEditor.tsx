@@ -22,7 +22,7 @@ export function DataWriteCapabilitiesEditor({ callable, schemas, links, disabled
       const relation = item.linkId !== undefined
       const target = relation ? 'linkId' : 'schemaId'
       const label = relation ? '写入关系' : '写入对象'
-      const entries = relation ? links : schemas
+      const entries = relation ? links.filter(entry => !entry.definition.link?.contextSchemaId) : schemas
       return <fieldset key={index} className="model-fieldset" disabled={disabled}><legend>{label} {index + 1}</legend>
       <label>{relation ? '托管关系' : '对象模型'}<select className="field" aria-label={`${label}${index + 1}`} value={item[target]} onChange={(event) => update(index, { [target]: event.target.value })}>
         <option value="">选择已生效目标</option>

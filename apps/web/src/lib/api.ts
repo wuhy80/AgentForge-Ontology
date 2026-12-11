@@ -258,8 +258,8 @@ export class ApiClient {
   definitionDependencies(id: string, view: 'current' | 'draft', signal?: AbortSignal): Promise<DefinitionDependencyImpact> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/dependencies?view=${view}`, { signal })
   }
-  async schemaLinks(schemaId: string, signal?: AbortSignal): Promise<SchemaLink[]> {
-    return (await this.request<{ data: SchemaLink[] }>(`/api/metadata/schemas/${encodeURIComponent(schemaId)}/links`, { signal })).data
+  async schemaLinks(schemaId: string, signal?: AbortSignal, includeContexts = false): Promise<SchemaLink[]> {
+    return (await this.request<{ data: SchemaLink[] }>(`/api/metadata/schemas/${encodeURIComponent(schemaId)}/links${includeContexts ? '?includeContexts=true' : ''}`, { signal })).data
   }
   createCategory(name: string): Promise<Organization> {
     return this.request('/api/metadata/categories', { method: 'POST', body: { name } })
@@ -443,21 +443,23 @@ export class ApiClient {
   insertOntologySQLField(request: QueryFieldInsertionRequest, signal?: AbortSignal): Promise<QueryFieldInsertionResult> {
     return this.request('/api/data/query/ontology-sql/insert-field', { method: 'POST', body: request, signal })
   }
-  listLinkInstances(linkId: string, direction: 'out' | 'in', instanceId: string, cursor?: string, signal?: AbortSignal): Promise<Page<LinkInstance>> {
+  listLinkInstances(linkId: string, direction: 'out' | 'in', instanceId: string, cursor?: string, signal?: AbortSignal, contextId?: string): Promise<Page<LinkInstance>> {
     const params = new URLSearchParams({ direction, instanceId, limit: '100' })
+    if (contextId) params.set('contextId', contextId)
     if (cursor) params.set('cursor', cursor)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances?${params}`, { signal })
   }
-  createLinkInstance(linkId: string, sourceId: string, targetId: string): Promise<LinkInstance> {
-    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId } })
+  createLinkInstance(linkId: string, sourceId: string, targetId: string, contextId?: string): Promise<LinkInstance> {
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId, ...(contextId ? { contextId } : {}) } })
   }
-  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = []): Promise<LinkNeighborhood> {
+  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = [], contextId?: string): Promise<LinkNeighborhood> {
     const params = new URLSearchParams({ instanceId, direction, depth: String(depth), limit: '40' })
+    if (contextId) params.set('contextId', contextId)
     for (const id of additionalLinkIds) params.append('additionalLinkId', id)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/neighborhood?${params}`, { signal })
   }
-  deleteLinkInstance(linkId: string, id: string, etag: string): Promise<void> {
-    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances/${encodeURIComponent(id)}`, { method: 'DELETE', etag })
+  deleteLinkInstance(linkId: string, id: string, etag: string, contextId?: string): Promise<void> {
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances/${encodeURIComponent(id)}${contextId ? `?contextId=${encodeURIComponent(contextId)}` : ''}`, { method: 'DELETE', etag })
   }
   getRecordLifecycle(schemaId: string, id: string, signal?: AbortSignal): Promise<RecordLifecycle> {
     return this.request(this.recordLifecyclePath(schemaId, id) + '?includeLinkEvents=true', { signal })

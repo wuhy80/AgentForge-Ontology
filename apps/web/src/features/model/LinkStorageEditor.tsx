@@ -91,7 +91,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   function chooseMode(mode: string) {
     setError('')
     const dataSourceId = sourceStorage?.dataSourceId === targetStorage?.dataSourceId ? sourceStorage?.dataSourceId : undefined
-    onChange({ ...link, topology: mode === 'managed' ? link.topology : undefined, storageBinding: !mode ? undefined : mode === 'managed' ? { mode } : mode === 'junction'
+    onChange({ ...link, topology: mode === 'managed' ? link.topology : undefined, contextSchemaId: mode === 'managed' ? link.contextSchemaId : undefined, storageBinding: !mode ? undefined : mode === 'managed' ? { mode } : mode === 'junction'
       ? { mode, dataSourceId, namespace: dataSourceId ? sourceStorage?.namespace : undefined, table: '', sourceColumn: '', targetColumn: '' }
       : { mode: 'foreign_key', dataSourceId, foreignKeySide: link.cardinality === '1:N' ? 'target' : 'source', foreignKeyColumn: '' } })
   }
@@ -105,10 +105,15 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
       <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed">平台关联表（可维护关系）</option><option value="junction">映射已有的关联表（只读）</option><option value="foreign_key">映射对象表中的外键（只读）</option></select></label>
       {link.sourceSchemaId === link.targetSchemaId && source?.schema && !sourceStorage && <label>关系拓扑
         <select className="field" disabled={topologyLocked || binding?.mode !== 'managed'} value={link.topology ?? ''}
-          onChange={(event) => onChange({ ...link, topology: (event.target.value || undefined) as Link['topology'] })}>
+          onChange={(event) => onChange({ ...link, topology: (event.target.value || undefined) as Link['topology'], contextSchemaId: event.target.value ? link.contextSchemaId : undefined })}>
           <option value="">普通关系</option><option value="tree" disabled={!['1:N', '1:1'].includes(link.cardinality)}>树（单父）</option><option value="dag">有向无环图</option>
         </select>
       </label>}
+      {link.topology && <label>业务上下文模型<select className="field" disabled={topologyLocked} value={link.contextSchemaId ?? ''} onChange={event => onChange({ ...link, contextSchemaId: event.target.value || undefined })}>
+        <option value="">整个关系共用拓扑</option>
+        {link.contextSchemaId && !schemas.some(item => item.definition.id === link.contextSchemaId) && <option value={link.contextSchemaId}>已绑定模型</option>}
+        {schemas.filter(item => item.definition.schema?.mode === 'schema_2_db' && !item.definition.schema.storageBinding).map(item => <option key={item.definition.id} value={item.definition.id}>{item.definition.name}</option>)}
+      </select></label>}
       {binding?.mode === 'junction' && crossSource
         ? <label>关系数据源<select aria-label="关系数据源" className="field" disabled={locked} value={binding.dataSourceId ?? ''} onChange={(event) => {
           const id = event.target.value

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LoaderCircle, RefreshCw } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, Property, QueryResult, QuerySpec } from '../../lib/types'
+import { LinkContextSelector } from '../query/LinkContextSelector'
 import { propertyValueText } from '../query/query'
 
 export function linkPreviewFields(properties: Property[]) {
@@ -41,11 +42,14 @@ function LinkPreviewScope({ api, current, source, target }: { api: ApiClient; cu
       <option value="out">正向：{source.definition.name} → {link.forwardName} → {target.definition.name}</option>
       <option value="in">反向：{target.definition.name} → {link.reverseName} → {source.definition.name}</option>
     </select></label>
-    <LinkDirectionPreview key={direction} api={api} current={current} direction={direction} origin={direction === 'out' ? source : target} destination={direction === 'out' ? target : source} />
+    <LinkContextSelector api={api} schemaId={link.contextSchemaId}>{contextId =>
+      <LinkDirectionPreview key={direction} api={api} current={current} direction={direction} origin={direction === 'out' ? source : target} destination={direction === 'out' ? target : source} contextId={contextId} />}
+    </LinkContextSelector>
   </>
 }
 
-function LinkDirectionPreview({ api, current, direction, origin, destination }: {
+function LinkDirectionPreview({ api, current, direction, origin, destination, contextId }: {
+  contextId?: string
   api: ApiClient; current: DefinitionRecord; direction: 'out' | 'in'; origin: DefinitionRecord; destination: DefinitionRecord
 }) {
   const [starts, setStarts] = useState<QueryResult>()
@@ -86,7 +90,7 @@ function LinkDirectionPreview({ api, current, direction, origin, destination }: 
     if (!cursor) { setResult(undefined); setResultPage(1) }
     const query: QuerySpec = {
       from: { schemaId: destination.definition.id },
-      via: { linkId: current.definition.id, direction, instanceId: selectedId },
+      via: { linkId: current.definition.id, direction, instanceId: selectedId, ...(contextId ? { contextId } : {}) },
       select: [...fields], page: { limit: 5, ...(cursor ? { cursor } : {}) },
     }
     try {

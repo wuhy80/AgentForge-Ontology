@@ -140,6 +140,9 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 					return txErr
 				}
 			}
+			if txErr = checkTransactionContexts(ctx, tx, p, links); txErr != nil {
+				return txErr
+			}
 			if found {
 				var saved transactionSaved
 				if json.Unmarshal([]byte(raw), &saved) != nil {
@@ -172,6 +175,9 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 			result.LinkDeleteResults = deleted
 			if txErr == nil {
 				result.LinkResults, txErr = applyTransactionLinks(ctx, tx, p, links, &saved)
+			}
+			if txErr == nil {
+				txErr = checkTransactionContexts(ctx, tx, p, links)
 			}
 			if txErr == nil {
 				_, txErr = encodeBudgetedJSON(result)

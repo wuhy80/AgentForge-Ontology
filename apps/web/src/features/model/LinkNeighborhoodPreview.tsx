@@ -3,7 +3,8 @@ import type { ApiClient } from '../../lib/api'
 import type { LinkNeighborhood, SchemaLink } from '../../lib/types'
 import { errorMessage } from '../query/query'
 
-export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hierarchies }: {
+export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hierarchies, contextId }: {
+  contextId?: string
   api: ApiClient; linkId: string; instanceId: string; direction: 'out' | 'in'; hierarchies: SchemaLink[]
 }) {
   const [depth, setDepth] = useState(3)
@@ -23,7 +24,7 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hi
     request.current = controller
     setLoading(true); setResult(undefined); setError('')
     try {
-      const data = await api.linkNeighborhood(linkId, instanceId, direction, depth, controller.signal, included)
+      const data = await api.linkNeighborhood(linkId, instanceId, direction, depth, controller.signal, included, ...(contextId ? [contextId] : []))
       if (!controller.signal.aborted) setResult(data)
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))

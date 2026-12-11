@@ -707,6 +707,7 @@ func (h *handler) resolve(w http.ResponseWriter, r *http.Request, p contracts.Pr
 }
 
 func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Principal) error {
+	includeContexts := r.URL.Query().Get("includeContexts") == "true"
 	id := r.PathValue("id")
 	lookupErr := h.db.QueryRowContext(r.Context(), "SELECT id FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND current_json IS NOT NULL", p.TenantID, id).Scan(&id)
 	if lookupErr != nil && lookupErr != sql.ErrNoRows {
@@ -760,6 +761,19 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 		if l == nil {
 			return problem(500, "corrupt_definition", "关系定义损坏")
 		}
+		if l.ContextSchemaID != "" {
+			if !includeContexts || l.SourceSchemaID != id && l.TargetSchemaID != id {
+				continue
+			}
+			if err := h.authorize(r.Context(), p, "definition.read", l.ContextSchemaID, contracts.KindSchema); err != nil {
+				var access *apiError
+				if errors.As(err, &access) && access.status == 403 {
+					continue
+				}
+				return err
+			}
+		}
+		start := len(data)
 		storageMode := "managed"
 		if l.StorageBinding != nil {
 			storageMode = l.StorageBinding.Mode
@@ -786,6 +800,11 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 				reverse = "1:N"
 			}
 			data = append(data, map[string]any{"linkRef": map[string]string{"id": d.ID}, "direction": "in", "name": l.ReverseName, "sourceSchemaId": l.TargetSchemaID, "targetSchemaId": l.SourceSchemaID, "cardinality": reverse, "storageMode": storageMode, "hasStorageBinding": l.StorageBinding != nil, "topology": l.Topology})
+		}
+		if l.ContextSchemaID != "" {
+			for _, item := range data[start:] {
+				item["contextSchemaId"] = l.ContextSchemaID
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]any{"data": data})

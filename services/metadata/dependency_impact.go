@@ -60,6 +60,7 @@ func definitionReferenceReasons(d contracts.Definition) map[string][]string {
 	if d.Link != nil {
 		add(d.Link.SourceSchemaID, "link-source")
 		add(d.Link.TargetSchemaID, "link-target")
+		add(d.Link.ContextSchemaID, "link-context")
 	}
 	for _, c := range []*contracts.Callable{d.Action, d.Function} {
 		if c == nil {

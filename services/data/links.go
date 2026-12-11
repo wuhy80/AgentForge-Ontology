@@ -50,12 +50,20 @@ func (h *handler) recheckLink(ctx context.Context, p c.Principal, operation, id 
 }
 
 func (h *handler) currentLink(ctx context.Context, p c.Principal, id string) (c.CurrentDefinition, error) {
+	return h.currentScopedLink(ctx, p, id, "")
+}
+
+func (h *handler) currentScopedLink(ctx context.Context, p c.Principal, id, contextID string) (c.CurrentDefinition, error) {
 	current, err := h.current(ctx, p.TenantID, id)
 	if err != nil {
 		return current, err
 	}
 	if err = validateLinkDefinition(current.Definition); err != nil {
 		return current, err
+	}
+	scoped := current.Definition.Link.ContextSchemaID != ""
+	if scoped != (contextID != "") || scoped && !uuidPattern.MatchString(contextID) {
+		return current, problem(422, "invalid_link_context", "此操作必须与关系定义的上下文一致，并提供有效上下文实例 ID")
 	}
 	return current, nil
 }
@@ -84,6 +92,9 @@ func linkBoundDecision(target, origin, link c.Decision, plan *linkPlan, current 
 		LinkDigest, SourceDigest, TargetDigest string
 		Physical                               []string
 	}{target, origin, link, current.ETag, enumQueryFingerprint(plan.source.ETag, plan.source.Definition), enumQueryFingerprint(plan.target.ETag, plan.target.Definition), physical})
+	if plan.contextModel != nil {
+		bound.State = digest([]any{bound.State, plan.contextID, plan.contextModel.ETag, plan.contextDecision})
+	}
 	return bound
 }
 
@@ -131,6 +142,10 @@ func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecisi
 	}
 	where := "`af_link_edge`.`tenant_id`=?"
 	params := []any{plan.definition.TenantID}
+	if plan.contextID != "" {
+		where += " AND `af_link_edge`.`context_id`=?"
+		params = append(params, plan.contextID)
+	}
 	if anchor != "" {
 		where += " AND `af_link_edge`." + quote(fromCol) + "=?"
 		params = append(params, anchor)
@@ -221,7 +236,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 	if via == nil || !uuidPattern.MatchString(via.LinkID) || via.InstanceID == "" || len(via.InstanceID) > 1024 {
 		return result, problem(422, "invalid_link_query", "关系查询需要有效的关系、方向和起点实例")
 	}
-	current, err := h.currentLink(ctx, p, via.LinkID)
+	current, err := h.currentScopedLink(ctx, p, via.LinkID, via.ContextID)
 	if err != nil {
 		return result, err
 	}
@@ -229,7 +244,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 	if err != nil {
 		return result, err
 	}
-	plan, err := h.planLink(ctx, current.Definition)
+	plan, err := h.scopedLinkPlan(ctx, p, current, via.ContextID)
 	if err != nil {
 		return result, err
 	}
@@ -248,10 +263,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 	bound := linkBoundDecision(targetDecision, originDecision, linkDecision, plan, current)
 	var fingerprint string
 	var lastValue json.RawMessage
-	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.linkGates(ctx, tx, p, plan, &current); err != nil {
-			return err
-		}
+	err = h.linkFactTx(ctx, p, plan, current, func(tx *sql.Tx) error {
 		if current.Definition.Link.StorageBinding.Mode == "managed" {
 			if !uuidPattern.MatchString(via.InstanceID) {
 				return problem(422, "invalid_link_query", "平台对象实例标识必须为UUID")
@@ -416,7 +428,8 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "invalid_link_instance", "关系两端必须为有效平台实例标识"))
 		return
 	}
-	current, err := h.currentLink(r.Context(), p, r.PathValue("linkId"))
+	contextID := request.ContextID
+	current, err := h.currentScopedLink(r.Context(), p, r.PathValue("linkId"), contextID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -430,7 +443,7 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "mapped_link_writes_unsupported", "外部关系映射只开放查询，不能通过平台修改来源关系"))
 		return
 	}
-	plan, err := h.planLink(r.Context(), current.Definition)
+	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -446,21 +459,18 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	out := c.LinkInstance{ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ETag: c.NewID()}
-	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
-		if err := h.linkGates(r.Context(), tx, p, plan, &current); err != nil {
-			return err
-		}
+	out := c.LinkInstance{ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ContextID: contextID, ETag: c.NewID()}
+	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, request.SourceID, sourceDecision.RowFilter, true); err != nil {
 			return err
 		}
 		if _, err := selectInstance(r.Context(), tx, plan.target.Definition, p.TenantID, request.TargetID, targetDecision.RowFilter, true); err != nil {
 			return err
 		}
-		if err := checkLinkTopology(r.Context(), tx, current.Definition, &topologyEdge{request.SourceID, request.TargetID}, true); err != nil {
+		if err := checkContextTopology(r.Context(), tx, current.Definition, contextID, &topologyEdge{request.SourceID, request.TargetID}, true); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "INSERT INTO "+quote(linkTableName(current.Definition.ID))+" (tenant_id,id,source_id,target_id,etag) VALUES (?,?,?,?,?)", p.TenantID, out.ID, out.SourceID, out.TargetID, out.ETag); err != nil {
+		if err := insertManagedEdge(r.Context(), tx, p, out); err != nil {
 			return err
 		}
 		if err := emitLink(mutationContext(r), tx, p, plan, "link.created", out); err != nil {
@@ -494,7 +504,8 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(428, "precondition_required", "删除关系需要读取时返回的If-Match"))
 		return
 	}
-	current, err := h.currentLink(r.Context(), p, r.PathValue("linkId"))
+	contextID := r.URL.Query().Get("contextId")
+	current, err := h.currentScopedLink(r.Context(), p, r.PathValue("linkId"), contextID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -512,7 +523,7 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(404, "not_found", "关系实例不存在或不可访问"))
 		return
 	}
-	plan, err := h.planLink(r.Context(), current.Definition)
+	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -528,15 +539,8 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
-		if err := h.linkGates(r.Context(), tx, p, plan, &current); err != nil {
-			return err
-		}
-		out := c.LinkInstance{LinkID: current.Definition.ID}
-		err := tx.QueryRowContext(r.Context(), "SELECT id,source_id,target_id,etag FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, r.PathValue("edgeId")).Scan(&out.ID, &out.SourceID, &out.TargetID, &out.ETag)
-		if errors.Is(err, sql.ErrNoRows) {
-			return problem(404, "not_found", "关系实例不存在或不可访问")
-		}
+	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
+		out, err := lockedManagedEdge(r.Context(), tx, p, current.Definition.ID, r.PathValue("edgeId"), contextID)
 		if err != nil {
 			return err
 		}
@@ -597,7 +601,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 	}
 	parameters := r.URL.Query()
 	for key, values := range parameters {
-		if (key != "direction" && key != "instanceId" && key != "limit" && key != "cursor") || len(values) != 1 {
+		if (key != "direction" && key != "instanceId" && key != "limit" && key != "cursor" && key != "contextId") || len(values) != 1 {
 			writeError(w, problem(422, "invalid_link_query", "关系列表包含未知或重复参数"))
 			return
 		}
@@ -608,7 +612,8 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "invalid_link_query", "关系列表需要实例标识与1到100的分页大小"))
 		return
 	}
-	current, err := h.currentLink(r.Context(), p, r.PathValue("linkId"))
+	contextID := parameters.Get("contextId")
+	current, err := h.currentScopedLink(r.Context(), p, r.PathValue("linkId"), contextID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -622,7 +627,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "mapped_link_instances_unsupported", "外部关系只提供对象导航查询，不提供平台关系实例列表"))
 		return
 	}
-	plan, err := h.planLink(r.Context(), current.Definition)
+	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -666,10 +671,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		NextCursor string           `json:"nextCursor,omitempty"`
 		HasMore    bool             `json:"hasMore"`
 	}{Data: []c.LinkInstance{}}
-	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
-		if err := h.linkGates(r.Context(), tx, p, plan, &current); err != nil {
-			return err
-		}
+	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, origin.Definition, p.TenantID, anchor, originDecision.RowFilter, false); err != nil {
 			return err
 		}
@@ -694,6 +696,10 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		statement := "SELECT e.id,e.source_id,e.target_id,e.etag FROM " + quote(linkTableName(current.Definition.ID)) + " AS e JOIN " + quote(tableName(origin.Definition.ID)) + " AS `af_link_origin` ON `af_link_origin`.tenant_id=e.tenant_id AND `af_link_origin`.id=e." + quote(fromCol) + " JOIN " + quote(tableName(target.Definition.ID)) + " AS `af_link_target` ON `af_link_target`.tenant_id=e.tenant_id AND `af_link_target`.id=e." + quote(toCol) + " WHERE e.tenant_id=? AND e." + quote(fromCol) + "=? AND (" + originSQL + ") AND (" + targetSQL + ")"
 		args := append([]any{p.TenantID, anchor}, originArgs...)
 		args = append(args, targetArgs...)
+		if contextID != "" {
+			statement += " AND e.context_id=?"
+			args = append(args, contextID)
+		}
 		if lastID != "" {
 			statement += " AND e.id>?"
 			args = append(args, lastID)
@@ -705,7 +711,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for rows.Next() {
-			edge := c.LinkInstance{LinkID: current.Definition.ID}
+			edge := c.LinkInstance{LinkID: current.Definition.ID, ContextID: contextID}
 			if err = rows.Scan(&edge.ID, &edge.SourceID, &edge.TargetID, &edge.ETag); err != nil {
 				rows.Close()
 				return err

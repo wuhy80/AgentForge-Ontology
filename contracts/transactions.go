@@ -92,6 +92,7 @@ type TransactionEndpoint struct {
 // TransactionLinkCreate creates a managed Link after all object mutations.
 // Replacement uses explicit LinkDeletes and Links in the same transaction.
 type TransactionLinkCreate struct {
+	ContextID string              `json:"contextId,omitempty"`
 	LinkID    string              `json:"linkId"`
 	ClientKey string              `json:"clientKey"`
 	Source    TransactionEndpoint `json:"source"`
@@ -106,6 +107,7 @@ type TransactionLinkResult struct {
 // TransactionLinkDelete removes one known managed edge before object mutations.
 // IfMatch is the quoted strong ETag returned when reading that edge.
 type TransactionLinkDelete struct {
+	ContextID string `json:"contextId,omitempty"`
 	LinkID    string `json:"linkId"`
 	ClientKey string `json:"clientKey"`
 	ID        string `json:"id"`

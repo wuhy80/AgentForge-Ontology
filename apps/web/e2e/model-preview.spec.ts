@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import type { DefinitionRecord, QueryResult, QuerySpec, SchemaLink } from '../src/lib/types'
 
 // Every API request stays inside this fixture. Preview must never write business data.
-async function fixture(page: Page, hierarchy = false) {
+async function fixture(page: Page, hierarchy = false, contextSchemaId?: string) {
   const tenantId = 'model-preview-fixture'
   const base = { tenantId, groupId: 'knowledge-group', categoryId: 'knowledge' }
   const current: DefinitionRecord[] = [
@@ -34,10 +34,10 @@ async function fixture(page: Page, hierarchy = false) {
   if (hierarchy) {
     current.push({ status: 'active', etag: 'hierarchy', definition: { ...base, id: 'hierarchy', kind: 'link', name: '笔记层级', link: {
       sourceSchemaId: 'notes', targetSchemaId: 'notes', forwardName: '子笔记', reverseName: '父笔记',
-      cardinality: '1:N', onDelete: 'restrict', topology: 'tree', storageBinding: { mode: 'managed' },
+      cardinality: '1:N', onDelete: 'restrict', topology: 'tree', contextSchemaId, storageBinding: { mode: 'managed' },
     } } })
-    links.unshift({ linkRef: { id: 'hierarchy' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '子笔记', cardinality: '1:N', topology: 'tree' })
-    links.push({ linkRef: { id: 'outline' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '提纲分支', cardinality: 'N:M', topology: 'dag' })
+    links.unshift({ linkRef: { id: 'hierarchy' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '子笔记', cardinality: '1:N', topology: 'tree', contextSchemaId })
+    links.push({ linkRef: { id: 'outline' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'notes', name: '提纲分支', cardinality: 'N:M', topology: 'dag', contextSchemaId })
   }
   const writes: string[] = []
   const unhandled: string[] = []
@@ -130,6 +130,38 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
   await run.click()
   await expect(graph.getByRole('alert')).toContainText('当前无权读取关系')
   await expect(graph.locator('canvas')).toHaveCount(0)
+})
+
+for (const width of [1440, 390]) test(`关系预览在 ${width}px 切换业务上下文`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 })
+  const { queries } = await fixture(page, true, 'collections')
+  const requested: string[] = []
+  await page.route('**/api/data/links/hierarchy/neighborhood?*', route => {
+    const context = new URL(route.request().url()).searchParams.get('contextId')!
+    requested.push(context)
+    return route.fulfill({ json: { nodes: [{ id: 'note-1', depth: 0 }, { id: context, depth: 1 }],
+      edges: [{ sourceId: 'note-1', targetId: context }], truncated: false } })
+  })
+  await page.goto('/#models/notes')
+  await page.getByRole('tab', { name: '数据预览', exact: true }).click()
+  await page.getByRole('button', { name: '预览记录 note-1', exact: true }).click()
+  const input = page.getByRole('textbox', { name: '上下文实例 ID' })
+  const graph = page.getByRole('region', { name: '后代关系图', exact: true })
+  await expect(graph).toHaveCount(0)
+  for (const [index, theme] of ['精密白', '深空蓝'].entries()) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    const context = `11111111-1111-4111-8111-11111111111${index}`
+    await input.focus()
+    await expect(input).toBeFocused()
+    await input.fill(context)
+    await expect(graph.locator('canvas')).toHaveCount(0)
+    await expect.poll(() => queries.filter(q => q.via?.linkId === 'hierarchy').at(-1)?.via?.contextId).toBe(context)
+    await graph.getByRole('button', { name: '查看后代关系图' }).click()
+    await graph.getByText('查看记录标识和关系', { exact: true }).click()
+    await expect(graph.getByText(context, { exact: true })).toBeVisible()
+    expect(requested.at(-1)).toBe(context)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
 })
 
 test('数据预览自动读取当前数据，按记录查询双向 Link 并独立分页且保持只读', async ({ page }) => {

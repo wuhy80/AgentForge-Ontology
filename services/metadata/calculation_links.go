@@ -14,7 +14,7 @@ func validateCalculationLinks(ctx context.Context, tx *sql.Tx, root c.Definition
 		}
 		r := f.Calculation.Expression.Relation
 		link := refs[r.LinkID].Link
-		if link == nil || link.StorageBinding == nil || link.StorageBinding.Mode != "managed" {
+		if link == nil || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed" {
 			return problem(422, "invalid_calculation_link", "汇总须使用同租户的生效托管关系")
 		}
 		start, end := link.SourceSchemaID, link.TargetSchemaID

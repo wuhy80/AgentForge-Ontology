@@ -73,8 +73,8 @@ func validateDataWriteTarget(d, target c.Definition, item c.DataWriteCapability)
 		return validateDataWriteSchema(d, target, item.SchemaID)
 	}
 	if target.ID != item.LinkID || target.TenantID != d.TenantID || target.Kind != c.KindLink ||
-		target.Link == nil || target.Link.StorageBinding == nil || target.Link.StorageBinding.Mode != "managed" {
-		return problem(422, "invalid_data_write_reference", "写入关系须引用同租户已生效的托管 Link")
+		target.Link == nil || target.Link.ContextSchemaID != "" || target.Link.StorageBinding == nil || target.Link.StorageBinding.Mode != "managed" {
+		return problem(422, "invalid_data_write_reference", "写入关系须引用同租户已生效且无需实例上下文的托管 Link")
 	}
 	return nil
 }
