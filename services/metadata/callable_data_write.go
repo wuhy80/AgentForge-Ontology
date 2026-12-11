@@ -27,6 +27,9 @@ func canonicalDataWrite(body *c.Callable) error {
 	seen := map[string]bool{}
 	for i := range body.DataWrite {
 		item := &body.DataWrite[i]
+		if !item.ValidFieldBindings() {
+			return problem(422, "invalid_data_write", "字段绑定须声明 1 至 64 个不同的对象字段")
+		}
 		id := item.TargetID()
 		if (item.SchemaID == "") == (item.LinkID == "") || len(id) > 128 || !utf8.ValidString(id) || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 || seen[strings.ToLower(id)] {
 			return problem(422, "invalid_data_write", "每项写入须声明一个有效且不重复的对象或关系标识")
@@ -52,7 +55,7 @@ func dataWriteCapabilitiesEqual(a, b []c.DataWriteCapability) bool {
 	normalize := func(items []c.DataWriteCapability) []c.DataWriteCapability {
 		out := make([]c.DataWriteCapability, len(items))
 		for i, item := range items {
-			out[i] = c.DataWriteCapability{SchemaID: item.SchemaID, LinkID: item.LinkID, Operations: append([]string(nil), item.Operations...)}
+			out[i] = c.DataWriteCapability{SchemaID: item.SchemaID, LinkID: item.LinkID, FieldBindings: item.FieldBindings, Operations: append([]string(nil), item.Operations...)}
 			sort.Strings(out[i].Operations)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].TargetID() < out[j].TargetID() })
@@ -68,9 +71,41 @@ func validateDataWriteSchema(d, target c.Definition, id string) error {
 	return nil
 }
 
-func validateDataWriteTarget(d, target c.Definition, item c.DataWriteCapability) error {
+func validateDataWriteTarget(d, target c.Definition, item c.DataWriteCapability, previous *c.Callable) error {
 	if item.LinkID == "" {
-		return validateDataWriteSchema(d, target, item.SchemaID)
+		if err := validateDataWriteSchema(d, target, item.SchemaID); err != nil {
+			return err
+		}
+		if item.FieldBindings == nil {
+			return nil
+		}
+		fields := make(map[string]c.Property, len(target.Schema.Properties))
+		for _, field := range target.Schema.Properties {
+			fields[field.ID] = field
+		}
+		var prior map[string]string
+		if previous != nil {
+			for _, grant := range previous.DataWrite {
+				if grant.SchemaID == item.SchemaID {
+					prior = grant.FieldBindings
+					break
+				}
+			}
+		}
+		for source, id := range item.FieldBindings {
+			field, ok := fields[id]
+			if !ok || field.Deprecated || field.ReadOnly || field.Calculation != nil {
+				return problem(422, "invalid_data_write_reference", "绑定目标须是当前可写字段")
+			}
+			baseline := source
+			if prior[source] != "" {
+				baseline = prior[source]
+			}
+			if old, exists := fields[baseline]; exists && (field.DataType != old.DataType || field.EnumID != old.EnumID || field.FileKind != old.FileKind || field.Precision != old.Precision || field.Scale != old.Scale) {
+				return problem(422, "invalid_data_write_reference", "替换字段须具有相同的数据类型、枚举及精度")
+			}
+		}
+		return nil
 	}
 	if target.ID != item.LinkID || target.TenantID != d.TenantID || target.Kind != c.KindLink ||
 		target.Link == nil || target.Link.ContextSchemaID != "" || target.Link.StorageBinding == nil || target.Link.StorageBinding.Mode != "managed" {
@@ -79,7 +114,15 @@ func validateDataWriteTarget(d, target c.Definition, item c.DataWriteCapability)
 	return nil
 }
 
-func validateDataWriteReferences(ctx context.Context, tx *sql.Tx, d c.Definition) error {
+func validateDataWriteReferences(ctx context.Context, tx *sql.Tx, d c.Definition, current sql.NullString) error {
+	var previous *c.Callable
+	if current.Valid && callableBody(d) != nil {
+		old, err := parseDefinition(current)
+		if err != nil {
+			return err
+		}
+		previous = callableBody(old)
+	}
 	for _, body := range []*c.Callable{d.Action, d.Function} {
 		if body == nil {
 			continue
@@ -97,7 +140,7 @@ func validateDataWriteReferences(ctx context.Context, tx *sql.Tx, d c.Definition
 			if err != nil {
 				return err
 			}
-			if err := validateDataWriteTarget(d, target, item); err != nil {
+			if err := validateDataWriteTarget(d, target, item, previous); err != nil {
 				return err
 			}
 		}

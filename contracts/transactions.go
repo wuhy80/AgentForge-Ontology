@@ -5,9 +5,10 @@ import "encoding/json"
 // DataWriteCapability bounds a callable's write plan. It grants no authority:
 // every operation also requires the invoking user's current row/field rights.
 type DataWriteCapability struct {
-	SchemaID   string   `json:"schemaId,omitempty"`
-	LinkID     string   `json:"linkId,omitempty"`
-	Operations []string `json:"operations"`
+	FieldBindings map[string]string `json:"fieldBindings,omitempty"`
+	SchemaID      string            `json:"schemaId,omitempty"`
+	LinkID        string            `json:"linkId,omitempty"`
+	Operations    []string          `json:"operations"`
 }
 
 func (d DataWriteCapability) TargetID() string {

@@ -24,6 +24,12 @@ async function fixture(page: Page, language: Language, kind: 'function' | 'actio
     link: { sourceSchemaId: 'schema', targetSchemaId: 'schema', forwardName: '明细', reverseName: '主条目',
       cardinality: '1:N', onDelete: 'restrict', storageBinding: { mode: 'managed' } },
   } }
+  const writableSchema: DefinitionRecord = { status: 'active', etag: 'model', definition: {
+    id: 'schema', tenantId, categoryId: 'knowledge', groupId: 'calculations', kind: 'schema', name: '事项',
+    schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [
+      { id: 'old', name: '旧说明', dataType: 'string' }, { id: 'next', name: '新说明', dataType: 'string' },
+    ] },
+  } }
   let denied = false
   const calls: { definitionId: string; input: Values; draftEtag?: string }[] = []
   const keys: string[] = []
@@ -38,7 +44,7 @@ async function fixture(page: Page, language: Language, kind: 'function' | 'actio
     if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
     if (path === '/api/metadata/categories') return reply({ data: [{ id: 'knowledge', tenantId, name: '知识库' }], hasMore: false })
     if (path === '/api/metadata/groups') return reply({ data: [{ id: 'calculations', tenantId, categoryId: 'knowledge', name: '计算能力' }], hasMore: false })
-    if (path === '/api/metadata/definitions') return reply({ data: url.searchParams.get('view') === 'draft' ? draft ? [draft] : [] : [current, managedLink], hasMore: false })
+    if (path === '/api/metadata/definitions') return reply({ data: url.searchParams.get('view') === 'draft' ? draft ? [draft] : [] : [current, managedLink, writableSchema], hasMore: false })
     if (path === `/api/metadata/definitions/${id}/draft`) {
       if (method === 'PUT') {
         const definition = request.postDataJSON() as Definition
@@ -104,6 +110,25 @@ for (const width of [1440, 390]) test(`托管关系写入声明在 ${width}px �
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await grant.getByRole('button', { name: '移除此写入关系' }).click()
   }
+})
+
+for (const width of [1440, 390]) test(`已发布函数在 ${width}px 重绑写入字段`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 })
+  const state = await fixture(page, 'javascript', 'function', ['javascript'], true)
+  await page.goto(`/#models/${state.id}`)
+  await page.getByRole('checkbox', { name: '限定脚本可写字段' }).check()
+  await page.getByRole('checkbox', { name: '旧说明', exact: true }).check()
+  const target = page.getByRole('combobox', { name: '旧说明的写入目标' })
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await target.focus()
+    await expect(target).toBeFocused()
+    await target.selectOption(theme === '深空蓝' ? 'next' : 'old')
+    await expect(page.getByRole('combobox', { name: '写入对象1' })).toBeDisabled()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await expect.poll(() => state.writes.at(-1)?.function?.dataWrite?.[0]).toEqual({ schemaId: 'schema', operations: ['update'], fieldBindings: { old: 'next' } })
 })
 
 test('事务写入正式调用：草稿禁用、提交中隐藏结果，查询后以原参数和键恢复', async ({ page }) => {

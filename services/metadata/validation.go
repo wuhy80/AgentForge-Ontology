@@ -432,6 +432,38 @@ func compatibleUpdate(old, next contracts.Definition) error {
 	if a.Kind == contracts.KindFunction && a.Function != nil && b.Function != nil && a.Function.SideEffects == b.Function.SideEffects && (a.Function.SideEffects == "none" || a.Function.SideEffects == "dataWrite") && a.Function.ArtifactRef == "" && b.Function.ArtifactRef == "" {
 		a.Function.Runtime, b.Function.Runtime = nil, nil
 	}
+	// A published callable may restrict a legacy grant and rebind its existing
+	// script keys, with target/operation/signature equality checked below.
+	left, right := callableBody(a), callableBody(b)
+	if left != nil && right != nil {
+		fieldMigration := left.RecordRead != nil && right.RecordRead != nil
+		// Both current and candidate grants are canonicalized by target ID.
+		for i := range min(len(left.DataWrite), len(right.DataWrite)) {
+			before, after := &left.DataWrite[i], &right.DataWrite[i]
+			if before.SchemaID == "" || before.SchemaID != after.SchemaID || after.FieldBindings == nil {
+				continue
+			}
+			fieldMigration = true
+			for key := range after.FieldBindings {
+				if before.FieldBindings != nil && before.FieldBindings[key] == "" {
+					return problem(422, "migration_required", "已限定的写入声明仅可重绑或缩减原脚本字段")
+				}
+			}
+			before.FieldBindings, after.FieldBindings = nil, nil
+		}
+		if left.RecordRead != nil && right.RecordRead != nil {
+			if len(right.RecordRead.FieldIDs) > len(left.RecordRead.FieldIDs) {
+				return problem(422, "migration_required", "记录读取字段迁移仅支持替换或缩减原字段集")
+			}
+			left.RecordRead.FieldIDs, right.RecordRead.FieldIDs = nil, nil
+		}
+		// Bound actions migrate one at a time to a published replacement
+		// Function. Publication checks its complete signature and grant.
+		if a.Kind == contracts.KindAction && left.FunctionID != "" && right.FunctionID != "" &&
+			fieldMigration {
+			left.FunctionID, right.FunctionID = "", ""
+		}
+	}
 	// A record lifecycle is runtime configuration, not a storage structure, so
 	// stage and transition edits need no DDL. Data reports a current stage that
 	// disappeared from the definition as unknown and refuses further transitions

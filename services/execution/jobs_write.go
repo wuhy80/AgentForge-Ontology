@@ -46,11 +46,13 @@ func prepareJobPlan(record *Record, result c.ScriptExecutionResult) error {
 		if !call.AllowsLinkPlan(result.Links, result.LinkDeletes) {
 			return problem(403, "data_scope_denied", "写入计划超出定义声明的关系操作范围")
 		}
-		for _, op := range result.Operations {
-			if !call.AllowsDataWrite(op.SchemaID, "", op.Operation) {
-				return problem(403, "data_scope_denied", "写入计划超出定义声明的数据操作范围")
-			}
+	}
+	for i, op := range result.Operations {
+		bound, ok := c.BindWriteOperation(definitionCallable(record.Root), definitionCallable(record.Implementation), op)
+		if !ok {
+			return problem(403, "data_scope_denied", "写入计划超出定义声明的数据操作范围")
 		}
+		result.Operations[i] = bound
 	}
 	record.Transaction = &c.WriteTransactionRequest{
 		IdempotencyKey: "execution:" + record.Invocation.ID,

@@ -1,10 +1,11 @@
 import type { Callable, DefinitionRecord } from '../../lib/types'
 
-export function ActionRecordReadEditor({ callable, kind, schemas, locked, onChange }: {
+export function ActionRecordReadEditor({ callable, kind, schemas, locked, publishedCount, onChange }: {
   callable: Callable
   kind: 'action' | 'function'
   schemas: DefinitionRecord[]
   locked: boolean
+  publishedCount?: number
   onChange: (read: Callable['recordRead']) => void
 }) {
   const available = schemas.filter(({ definition }) => definition.schema && !definition.schema.storageBinding && (kind === 'function' || callable.targetSchemaIds?.includes(definition.id)))
@@ -28,10 +29,10 @@ export function ActionRecordReadEditor({ callable, kind, schemas, locked, onChan
         {input.map((parameter) => <option key={parameter.id} value={parameter.id}>{parameter.name}</option>)}
       </select></label>}
     </div>
-    {read && schema && <fieldset disabled={locked} className="model-fieldset"><legend>读取字段</legend>
-      {schema.properties.filter((field) => field.dataType !== 'longtext' && !field.calculation).map((field) => {
+    {read && schema && <fieldset className="model-fieldset"><legend>读取字段</legend>
+      {schema.properties.filter((field) => field.dataType !== 'longtext' && !field.calculation && !field.deprecated).map((field) => {
         const selected = read.fieldIds.includes(field.id)
-        return <label key={field.id}><input type="checkbox" checked={selected} disabled={!selected && read.fieldIds.length >= 16} onChange={(event) =>
+        return <label key={field.id}><input type="checkbox" checked={selected} disabled={!selected && read.fieldIds.length >= (publishedCount ?? 16)} onChange={(event) =>
           onChange({ ...read, fieldIds: event.target.checked ? [...read.fieldIds, field.id] : read.fieldIds.filter((id) => id !== field.id) })
         } />{field.name}</label>
       })}

@@ -212,7 +212,7 @@ func inspectStorageRelocation(ctx context.Context, tx *sql.Tx, items []c.Storage
 		if err := validateOrg(ctx, tx, d); err != nil {
 			return false, err
 		}
-		if err := validateReferences(ctx, tx, d); err != nil {
+		if err := validateReferences(ctx, tx, d, nil); err != nil {
 			return false, err
 		}
 		if err := relocationPublicationEvidence(ctx, tx, item, isNew); err != nil {
@@ -313,7 +313,7 @@ func validateRelocationLinks(ctx context.Context, tx *sql.Tx, items []c.StorageR
 		if d.TenantID != items[0].Definition.TenantID {
 			return problem(422, "relocation_dependency", "相关Link的租户身份不一致")
 		}
-		if err := validateReferences(ctx, tx, d); err != nil {
+		if err := validateReferences(ctx, tx, d, nil); err != nil {
 			return err
 		}
 	}

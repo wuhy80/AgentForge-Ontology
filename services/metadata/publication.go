@@ -194,11 +194,13 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		if err := canonicalDefinition(&candidate, false); err != nil {
 			return err
 		}
+		var previous *contracts.Callable
 		if row.current.Valid {
 			current, err := parseDefinition(row.current)
 			if err != nil {
 				return err
 			}
+			previous = callableBody(current)
 			if err := compatibleUpdate(current, candidate); err != nil {
 				return err
 			}
@@ -206,7 +208,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 		if err := validateOrg(ctx, tx, candidate); err != nil {
 			return err
 		}
-		if err := validateReferences(ctx, tx, candidate); err != nil {
+		if err := validateReferences(ctx, tx, candidate, previous); err != nil {
 			return err
 		}
 		if err := h.authorizeSchemaDataChange(ctx, p, row.current, candidate); err != nil {
@@ -319,7 +321,7 @@ func (h *handler) authorizeSchemaDataChange(ctx context.Context, p contracts.Pri
 	return nil
 }
 
-func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
+func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition, previous *contracts.Callable) error {
 	if err := validateEnumReferences(ctx, tx, d); err != nil {
 		return err
 	}
@@ -415,7 +417,7 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition)
 	for _, c := range []*contracts.Callable{d.Action, d.Function} {
 		if c != nil {
 			for _, item := range c.DataWrite {
-				if err := validateDataWriteTarget(d, refs[item.TargetID()], item); err != nil {
+				if err := validateDataWriteTarget(d, refs[item.TargetID()], item, previous); err != nil {
 					return err
 				}
 			}

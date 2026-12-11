@@ -183,7 +183,7 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 			return problem(403, "data_scope_denied", "事务超出调用定义声明的关系写入范围")
 		}
 		for _, operation := range body.Transaction.Operations {
-			if !call.AllowsDataWrite(operation.SchemaID, "", operation.Operation) {
+			if !call.AllowsPreparedWrite(operation) {
 				return problem(403, "data_scope_denied", "事务超出调用定义声明的数据写入范围")
 			}
 		}

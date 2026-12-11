@@ -113,7 +113,7 @@ func supportedSideEffects(callable *c.Callable) bool {
 	}
 	seen := map[string]bool{}
 	for _, grant := range callable.DataWrite {
-		if (grant.SchemaID == "") == (grant.LinkID == "") || !validID(grant.TargetID()) || seen[grant.TargetID()] || len(grant.Operations) == 0 || len(grant.Operations) > 4 {
+		if !grant.ValidFieldBindings() || (grant.SchemaID == "") == (grant.LinkID == "") || !validID(grant.TargetID()) || seen[grant.TargetID()] || len(grant.Operations) == 0 || len(grant.Operations) > 4 {
 			return false
 		}
 		seen[grant.TargetID()] = true
@@ -132,7 +132,7 @@ func sameDataWrite(a, b []c.DataWriteCapability) bool {
 	normalize := func(in []c.DataWriteCapability) []c.DataWriteCapability {
 		out := make([]c.DataWriteCapability, len(in))
 		for i, v := range in {
-			out[i] = c.DataWriteCapability{SchemaID: v.SchemaID, LinkID: v.LinkID, Operations: append([]string{}, v.Operations...)}
+			out[i] = c.DataWriteCapability{SchemaID: v.SchemaID, LinkID: v.LinkID, FieldBindings: v.FieldBindings, Operations: append([]string{}, v.Operations...)}
 			sort.Strings(out[i].Operations)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].TargetID() < out[j].TargetID() })
@@ -169,12 +169,14 @@ func (h *handler) prepareDataTransaction(w http.ResponseWriter, r *http.Request,
 		record.Invocation.Error = &c.Error{Code: "invalid_write_plan", Message: "事务最多包含100个写操作"}
 		return h.finish(w, r, p, record, 201)
 	}
-	for _, operation := range operations {
-		if !definitionCallable(record.Root).AllowsDataWrite(operation.SchemaID, "", operation.Operation) || !definitionCallable(record.Implementation).AllowsDataWrite(operation.SchemaID, "", operation.Operation) {
+	for i, operation := range operations {
+		bound, ok := c.BindWriteOperation(definitionCallable(record.Root), definitionCallable(record.Implementation), operation)
+		if !ok {
 			record.Invocation.Status, record.Invocation.Output = "failed", nil
 			record.Invocation.Error = &c.Error{Code: "data_scope_denied", Message: "写入计划超出定义声明的数据操作范围，未提交任何写入"}
 			return h.finish(w, r, p, record, 201)
 		}
+		operations[i] = bound
 	}
 	for _, call := range []*c.Callable{definitionCallable(record.Root), definitionCallable(record.Implementation)} {
 		if !call.AllowsLinkPlan(result.Links, result.LinkDeletes) {

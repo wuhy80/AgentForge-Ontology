@@ -312,7 +312,7 @@ export interface Callable {
   runtime?: ScriptRuntime
   testCases?: CallableTestCase[]
 }
-export interface DataWriteCapability { schemaId?: string; linkId?: string; operations: ('create' | 'update' | 'delete' | 'upsert')[] }
+export interface DataWriteCapability { fieldBindings?: Record<string, string>; schemaId?: string; linkId?: string; operations: ('create' | 'update' | 'delete' | 'upsert')[] }
 export interface CallableTestCase { id: string; name: string; input: Values }
 export interface SourceDiagnostic { code: string; message: string; line: number; column?: number; endLine?: number; endColumn?: number }
 export type ScriptLanguage = 'python' | 'javascript' | 'go'

@@ -482,13 +482,14 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         {(definition.action || definition.function) && (() => {
           const key = definition.action ? 'action' : 'function'
           const callable = definition[key]!
+          const currentCallable = currentLink?.definition[key] ?? (record?.status === 'active' ? record.definition[key] : undefined)
           return <>
             {definition.action && <ActionTargetsEditor selected={callable.targetSchemaIds ?? []} schemas={currentSchemas} categories={categories} onChange={(targetSchemaIds) => update({ action: { ...callable, targetSchemaIds: targetSchemaIds.length ? targetSchemaIds : undefined } })} />}
-            <CallableImplementationEditor callable={callable} kind={key} locked={locked} disabled={disabled} functions={currentFunctions} schemas={currentSchemas} links={currentManagedLinks} onChange={(value) => update({ [key]: value })} diagnostics={visibleDiagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definition.id} />
+            <CallableImplementationEditor callable={callable} current={currentCallable} kind={key} locked={locked} disabled={disabled} functions={currentFunctions} schemas={currentSchemas} links={currentManagedLinks} onChange={(value) => update({ [key]: value })} diagnostics={visibleDiagnostics} diagnosticFocus={diagnosticFocus} api={api} definitionId={definition.id} />
             <PropertyEditor title="输入参数" properties={callable.input ?? []} enums={currentEnums} locked={locked} onChange={(input) => update({ [key]: { ...callable, input } })} />
-            {(callable.recordRead || boundReadAvailable || (recordReadAvailable && definition.action && !callable.functionId)) && <ActionRecordReadEditor callable={callable} kind={key} schemas={currentSchemas} locked={locked} onChange={(recordRead) => update({
+            {(callable.recordRead || boundReadAvailable || (recordReadAvailable && definition.action && !callable.functionId)) && <ActionRecordReadEditor callable={callable} publishedCount={currentCallable?.recordRead?.fieldIds.length} kind={key} schemas={currentSchemas} locked={locked} onChange={(recordRead) => update({
               [key]: { ...callable, recordRead, ...(recordRead && callable.sideEffects === 'dataWrite' ? {
-                dataWrite: [{ schemaId: recordRead.schemaId, operations: ['update'] }],
+                dataWrite: callable.recordRead?.schemaId === recordRead.schemaId && callable.dataWrite?.length ? callable.dataWrite : [{ schemaId: recordRead.schemaId, operations: ['update'] }],
               } : {}) },
             })} />}
             <PropertyEditor title="输出参数" properties={callable.output ?? []} enums={currentEnums} locked={locked} onChange={(output) => update({ [key]: { ...callable, output } })} />
@@ -524,7 +525,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           {field.stageCalculation && <div>候选模型中的阶段计算仍读取此字段。</div>}
           {field.csvImport && <div>未完成的 CSV 导入仍将写入此字段。</div>}
           {field.index && <div>候选模型的索引仍使用此字段。</div>}
-          {field.callableWrite && <div>动作或函数仍声明此模型的写入能力。</div>}
+          {field.callableWrite && <div>动作或函数的写入声明仍覆盖此字段。</div>}
           {field.actionRecordRead && <div>仍有 Action 声明读取此字段。</div>}
           {field.functionRecordRead && <div>仍有 Function 声明读取此字段。</div>}
           {field.permissionPolicy && <div>仍有权限策略引用此字段。</div>}

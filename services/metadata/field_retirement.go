@@ -70,17 +70,28 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 			}
 		}
 	}
-	writeTarget := false
+	writeFields := map[string]bool{}
+	broadWrite := false
 	for _, entry := range definitions {
 		call := callableBody(entry.d)
-		if call != nil && (call.AllowsDataWrite(next.ID, "", "create") ||
-			call.AllowsDataWrite(next.ID, "", "update") || call.AllowsDataWrite(next.ID, "", "upsert")) {
-			writeTarget = true
-			break
+		if call == nil || call.SideEffects != "dataWrite" {
+			continue
+		}
+		for _, grant := range call.DataWrite {
+			if grant.SchemaID != next.ID {
+				continue
+			}
+			if grant.FieldBindings == nil {
+				broadWrite = broadWrite || call.AllowsDataWrite(next.ID, "", "create") || call.AllowsDataWrite(next.ID, "", "update") || call.AllowsDataWrite(next.ID, "", "upsert")
+			}
+			for _, id := range grant.FieldBindings {
+				writeFields[id] = true
+			}
 		}
 	}
 	var result []c.FieldRetirementImpact
 	for _, field := range affected {
+		writeTarget := broadWrite || writeFields[field.ID]
 		if relationInputs[field.ID] || actionFields[field.ID] || functionFields[field.ID] || policyFields[field.ID] || writeTarget {
 			result = append(result, c.FieldRetirementImpact{
 				FieldID: field.ID, Calculation: relationInputs[field.ID], ActionRecordRead: actionFields[field.ID], FunctionRecordRead: functionFields[field.ID], PermissionPolicy: policyFields[field.ID], CallableWrite: writeTarget,

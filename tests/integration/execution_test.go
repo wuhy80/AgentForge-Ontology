@@ -311,6 +311,9 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	savePolicy(policy.Current.Rules)
 	var lifecycleInvocationID string
+	t.Run("CallableFieldMigration", func(t *testing.T) {
+		verifyCallableFieldMigration(t, admin, other, metaServer.URL, dataServer.URL, execServer.URL, publish)
+	})
 	t.Run("ScheduleLifecycle", func(t *testing.T) {
 		browser := *admin
 		browser.t = t

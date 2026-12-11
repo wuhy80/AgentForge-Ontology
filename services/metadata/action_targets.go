@@ -71,7 +71,7 @@ func validateActionRecordFields(schema *contracts.Schema, read *contracts.Action
 	for _, id := range read.FieldIDs {
 		found := false
 		for _, property := range schema.Properties {
-			if property.ID == id && property.DataType != "longtext" && property.Calculation == nil {
+			if property.ID == id && !property.Deprecated && property.DataType != "longtext" && property.Calculation == nil {
 				found = true
 				break
 			}

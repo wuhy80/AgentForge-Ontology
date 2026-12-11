@@ -88,7 +88,7 @@ go run ./cmd/server
 
 MCP 外部 Bearer 仅开放受限发现、查询和当前纯计算路由，每次由身份服务恢复真实用户并核验范围，继续执行业务权限。`POST /internal/metadata/query-directory` 是 Data 使用的窄内部目录桥，同时校验服务凭据和真实调用者；它不授予外部凭据读取完整定义、源码或物理映射的权限。外部认证协议见 [identity](identity/README.md#外部连接与-mcp-oauth2026-11-08-已接入)，客户端配置见 [MCP 服务](../mcp/README.md)。
 
-Function/Action正文支持`sideEffects=dataWrite`及`dataWrite:[{schemaId,operations}]`。声明1～32个不同的同租户已生效Schema，每项1～4种基本操作create/update/delete/upsert，SDK bulk使用同一基本操作范围；保存时按Schema和操作排序，草稿保存与发布分别检查引用并登记依赖。none/externalWrite不接受写入声明，externalWrite源码不可执行；绑定Action须与Function副作用及写入范围完全相同。已生效dataWrite只允许原范围内更新源码，不开放副作用或范围结构变更。MCP最小调用发现始终仅公开纯计算实现，不能通过发现或外部Bearer调用dataWrite。源码、编辑器及SDK规则唯一见[Function](../../docs/模块/Function.md#声明范围的事务写入2026-11-08)，本服务不执行脚本或提交业务事务。
+Function/Action正文支持`sideEffects=dataWrite`及`dataWrite:[{schemaId,operations}]`。声明1～32个不同的同租户已生效Schema，每项1～4种基本操作create/update/delete/upsert，SDK bulk使用同一基本操作范围；保存时按Schema和操作排序，草稿保存与发布分别检查引用并登记依赖。none/externalWrite不接受写入声明，externalWrite源码不可执行；绑定Action须与Function副作用及写入范围完全相同。已生效 dataWrite 可更新源码、收窄旧声明或重绑对象字段，见[调用字段迁移](../../docs/模块/Function.md#调用字段迁移)。MCP最小调用发现始终仅公开纯计算实现，不能通过发现或外部Bearer调用dataWrite。源码、编辑器及SDK规则唯一见[Function](../../docs/模块/Function.md#声明范围的事务写入2026-11-08)，本服务不执行脚本或提交业务事务。
 
 普通业务目录另使用 `POST /internal/metadata/business-directory`，同时校验服务令牌、原始Cookie/MCP会话及当前instance.query，不要求definition.read/organization.read；此内部响应含Data裁剪所需的私有定义，不得直接公开。Metadata.Config.SessionChecker须显式接入权威身份服务，未配置拒绝；实际DTO见[business_directory.go](../../contracts/business_directory.go)，公开目录/表单见[Data](../data/README.md)，授权与裁剪边界唯一见[权限设计](../../docs/权限/权限设计.md#当前实现协议2026-11-07)。
 

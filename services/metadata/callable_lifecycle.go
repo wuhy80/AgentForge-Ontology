@@ -137,7 +137,7 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 					return problem(409, "invalid_lifecycle_state", "定义当前状态不可转换")
 				}
 				if restore {
-					if err := validateReferences(ctx, tx, d); err != nil {
+					if err := validateReferences(ctx, tx, d, nil); err != nil {
 						return err
 					}
 				} else if d.Kind == c.KindEnum || definitionOnlyLink(d) {
