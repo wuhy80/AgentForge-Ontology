@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OntoApp 与 NocoBase | Ontology 前端选型报告</title>
+<title>OntoApp、NocoBase 与 React 自研 | Ontology 前端选型报告</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f5f7fa;color:#14283e;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
@@ -40,14 +40,14 @@ p{margin:8px 0;color:#465b70}
 .result h3{color:#05675e}
 .result p{color:#294f51}
 .matrix{overflow:hidden;border:1px solid #dae2eb;border-radius:12px;background:white}
-.row{display:grid;grid-template-columns:17% 41.5% 41.5%}
-.row>*{padding:18px 22px}
+.row{display:grid;grid-template-columns:14% repeat(3,minmax(0,1fr))}
+.row>*{padding:16px;overflow-wrap:anywhere}
 .row+.row{border-top:1px solid #e1e7ee}
 .row span{color:#415469}
 .row>:nth-child(2){background:#f0faf7}
 .row:first-child{background:#203955;color:white}
 .row:first-child>:nth-child(2){background:#096d65}
-.flow{display:grid;grid-template-columns:1fr 1fr;gap:32px}
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:32px}
 .flow article{border-top:3px solid #008174;padding-top:16px}
 .flow article+article{border-color:#5375b0}
 ol{padding-left:22px}li{padding:6px 0;color:#405267}
@@ -58,17 +58,19 @@ summary::marker{color:#008174}
 footer{padding:26px 0 50px;font-size:14px}
 footer a{text-decoration:underline;margin-right:18px;display:inline-block}
 :focus-visible{outline:3px solid #ec9935;outline-offset:2px}
-@media(max-width:760px){
+.flow article:last-child{border-color:#956027}
+@media screen and (max-width:940px){
 header{height:62px}header a{font-size:16px}
 .intro,.flow,.row{display:block}.intro article{padding:32px 0 0}
 .intro p{font-size:16px}.art{display:block;width:min(310px,95%);margin:auto}
-nav>div{justify-content:space-between;gap:0}nav a{font-size:14px}
+nav>div{justify-content:space-between;gap:0}nav a{font-size:clamp(12px,3.55vw,14px)}
 section{padding-top:32px}h2{font-size:23px}
 .choices button{padding:6px 11px;font-size:14px}.result{padding:18px}
 .row:first-child{display:none}.row>*{display:block;padding:12px 16px}
 .row span:before{display:block;font-weight:bold;content:"OntoApp";color:#076d61}
-.row span:last-child:before{content:"NocoBase";color:#345992}
+.row span:nth-child(3):before{content:"NocoBase";color:#345992}
 }
+@media screen and (max-width:940px){.row span:last-child:before{content:"React / Vue 自研";color:#865321}}
 @media print{
 nav,header button,.choices{display:none}.top,.top *{color:#14283e!important;background:white}
 .art{display:none}.intro{min-height:0}.intro article{max-width:none;padding:16px 0}
@@ -81,9 +83,9 @@ body{font-size:12px}section{padding-top:18px}.row,article,details,.result{break-
 <button onclick="print()"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 6V2H15V6 M5 14H2V6H18V14H15 M5 11H15V18H5Z"/></svg>打印报告</button></header>
 <main class="intro"><article>
 <small>技术选型报告　/　2026.12.12</small>
-<h1>OntoApp <span>vs</span> NocoBase</h1>
-<p><strong>建议主线继续用 OntoApp。</strong> 在 Ontology 统一管理模型、数据和权限的前提下，现有前端已经能沿用用户身份查询和编辑记录。下一步更值得投入的是业务组件和交付验证。</p>
-<p>如果项目主要需要现成行业应用或复杂协作流程，再单独验证 NocoBase 能节省多少开发工作。</p>
+<h1>Ontology 前端怎么选？</h1>
+<p><strong>管理后台优先用 OntoApp。</strong> 在 Ontology 统一管理模型、数据和权限的前提下，现有前端已经能沿用用户身份查询和编辑记录。下一步更值得投入的是业务组件和交付验证。</p>
+<p><strong>交互高度定制时，优先考虑 React 自研。</strong> 如果主要需求是复用行业应用或复杂审批流程，再验证 NocoBase 的收益。</p>
 </article>
 <svg class="art" viewBox="0 0 470 365" role="img" aria-label="分层示意图，从上至下为页面、公开 API 和 Ontology 模型">
 <defs>
@@ -109,20 +111,20 @@ body{font-size:12px}section{padding-top:18px}.row,article,details,.result{break-
 <circle cx="115" cy="55" r="14" fill="none" stroke="#44b7b4" stroke-width="9"/>
 <path stroke="#88adc7" stroke-width="5" stroke-dasharray="24 6 42 6 17" d="M39 94H134M39 109H134M39 124H134"/>
 </g></svg></main></div>
-<nav><div><a class="on" href="#choice">场景建议</a><a href="#compare">能力对比</a><a href="#route">接入路径</a><a href="#test">验证计划</a><a href="#refs">依据</a></div></nav>
+<nav><div><a class="on" href="#choice">场景建议</a><a href="#compare">能力对比</a><a href="#route">接入路径</a><a href="#code">源码开发</a><a href="#test">验证计划</a><a href="#refs">依据</a></div></nav>
 <main>
 <section id="choice"><h2><small>01</small>你的前端要做什么？</h2>
 <div class="choices"></div><div aria-live="polite" id="answer"></div></section>
 <section id="compare"><h2><small>02</small>哪些能力能直接复用？</h2>
 <p>官网主推 NocoBase 3，Core 提供全栈基础能力，Studio 管理 AI 开发与交付。若重点是拖拽搭建，另看 NocoBase 2 无代码产品线。下表默认讨论 3，两个版本的功能和授权需分别核对。</p>
 <div class="matrix">
-<div class="row"><b>决策维度</b><b>OntoApp</b><b>NocoBase</b></div>
-<div class="row"><b>建模与查询</b><span>从授权目录选对象，使用稳定的模型和字段 ID。显示名变化后可继续定位原字段，字段被删除或收权仍需提示用户。</span><span>Core 有自己的模型与外部数据源。要让通用区块操作 Ontology，需验证能否映射授权目录、筛选条件、游标和字段类型。直连业务表会绕过公开接口。</span></div>
-<div class="row"><b>身份与权限</b><span>沿用当前用户会话。应用角色管理页面协作，Ontology 对每次业务访问执行租户、行列和调用授权。</span><span>自带组织、角色和数据范围，适合独立应用。接入这里需厘清平台用户与 Ontology 用户的对应关系，并验证退出、收权和会话失效。</span></div>
-<div class="row"><b>页面交付</b><span>已有列表、表单、看板、图表等区块，支持团队发布、历史与回滚。特殊交互可用 React 源码 SDK，团队需自行维护模板升级。</span><span>Core 可开发 React 页面与插件，现有 CRM、IT 资产等应用可做起点。若模板大量依赖内置模型，换成外部 API 后能保留的页面逻辑需要逐项统计。</span></div>
-<div class="row"><b>写入正确性</b><span>已有请求封装及测试覆盖 CSRF 和 If-Match。大整数与精确小数按字符串传输。新增控件也要验证编辑、导入和提交全过程。</span><span>可通过自定义页面或插件调用 API。须验证通用输入框能保留精度、更新能带回原 ETag、冲突后能保留用户输入。未实测默认组件是否满足。</span></div>
-<div class="row"><b>审批与协作</b><span>客户端已有记录审批接口。复杂路由、会签、通知送达及撤回需按实际业务验证。应用内细分页面权限和多人实时合并仍有缺口。</span><span>Core 提供工作流、待办、通知和基础审批，专业版包含高级审批。若流程驱动 Ontology 写入，应确定唯一的状态维护方，验证失败重试和重复提交。</span></div>
-<div class="row"><b>维护与费用</b><span>已有独立配置库，仍要承担迁移、组件维护、浏览器兼容和支持成本。新增业务页复用越多，单页开发投入越容易下降。</span><span>官方列出免费 Core 与社区版 Studio，专业版标价 ¥50,000 买断，含一年升级与支持。按所需功能核价，另计适配、平台运维和版本回归。</span></div>
+<div class="row"><b>决策维度</b><b>OntoApp</b><b>NocoBase</b><b>React / Vue 自研</b></div>
+<div class="row"><b>建模与查询</b><span>从授权目录选对象，使用稳定的模型和字段 ID。显示名变化后可继续定位原字段，字段被删除或收权仍需提示用户。</span><span>Core 有自己的模型与外部数据源。要让通用区块操作 Ontology，需验证能否映射授权目录、筛选条件、游标和字段类型。直连业务表会绕过公开接口。</span><span>可以复用仓库内的 TypeScript DataSet SDK 做查询与续页。团队负责把字段映射到组件，处理筛选状态、缓存失效和字段变更。</span></div>
+<div class="row"><b>身份与权限</b><span>沿用当前用户会话。应用角色管理页面协作，Ontology 对每次业务访问执行租户、行列和调用授权。</span><span>自带组织、角色和数据范围，适合独立应用。接入这里需厘清平台用户与 Ontology 用户的对应关系，并验证退出、收权和会话失效。</span><span>直接对接 Ontology 公开 API，无需另建业务角色。需自行实现登录、会话失效提示和账号切换时清理缓存，后端逐次授权。</span></div>
+<div class="row"><b>页面交付</b><span>已有列表、表单、看板、图表等区块，支持团队发布、历史与回滚。特殊交互可用 React 源码 SDK，团队需自行维护模板升级。</span><span>Core 可开发 React 页面与插件，现有 CRM、IT 资产等应用可做起点。若模板大量依赖内置模型，换成外部 API 后能保留的页面逻辑需要逐项统计。</span><span>路由、视觉和交互可完全定制，适合图编辑器、移动端和多窗格工作台。默认由开发者提交代码发版，业务人员改布局也要排开发计划。</span></div>
+<div class="row"><b>写入正确性</b><span>已有请求封装及测试覆盖 CSRF 和 If-Match。大整数与精确小数按字符串传输。新增控件也要验证编辑、导入和提交全过程。</span><span>可通过自定义页面或插件调用 API。须验证通用输入框能保留精度、更新能带回原 ETag、冲突后能保留用户输入。未实测默认组件是否满足。</span><span>集中封装写请求，处理 CSRF、ETag 和冲突。金额控件须保留原始字符串。DataSet 查询 SDK 不负责记录写入。</span></div>
+<div class="row"><b>审批与协作</b><span>客户端已有记录审批接口。复杂路由、会签、通知送达及撤回需按实际业务验证。应用内细分页面权限和多人实时合并仍有缺口。</span><span>Core 提供工作流、待办、通知和基础审批，专业版包含高级审批。若流程驱动 Ontology 写入，应确定唯一的状态维护方，验证失败重试和重复提交。</span><span>可以按业务流程设计专用操作界面。审批状态和动作仍由后端管理。若缺少流程能力，单靠前端框架无法补齐。</span></div>
+<div class="row"><b>维护与费用</b><span>已有独立配置库，仍要承担迁移、组件维护、浏览器兼容和支持成本。新增业务页复用越多，单页开发投入越容易下降。</span><span>官方列出免费 Core 与社区版 Studio，专业版标价 ¥50,000 买断，含一年升级与支持。按所需功能核价，另计适配、平台运维和版本回归。</span><span>可省去搭建平台的运行维护，但需持续维护组件库、依赖升级、自动化测试与发布流程。已有设计系统和前端团队时更有优势。</span></div>
 </div></section>
 <section id="route"><h2><small>03</small>同一笔订单，怎样安全地改金额？</h2>
 <p>以订单编辑为假设案例。销售只能改本人订单，财务可以复核。如果两人同时打开一条记录，后提交的人应看到冲突提示。</p>
@@ -133,27 +135,44 @@ body{font-size:12px}section{padding-top:18px}.row,article,details,.result{break-
 <article><h3>NocoBase 先验证一条接入路径</h3><ol>
 <li>先用自定义 React 页面调用同一公开 API，验证当前用户会话和网关来源。页面角色只控制入口。</li>
 <li>若还要复用通用区块，再验证数据源扩展能否传递字段类型、版本标记及分页游标，记录必须重写的组件。</li>
-<li>如需待办联动，模拟业务保存成功但通知失败。重试应只补通知，避免再次修改订单。</li></ol></article></div>
+<li>如需待办联动，模拟业务保存成功但通知失败。重试应只补通知，避免再次修改订单。</li></ol></article>
+<article><h3>React 自研订单编辑器</h3><ol>
+<li>在独立应用中用 DataSet 查询列表，点选订单后调用详情接口。将服务端原值与用户编辑草稿分开保存。</li>
+<li>用字符串输入金额，由统一的写入函数附带会话所需的 CSRF 和原 ETag。提交期间锁定保存按钮。</li>
+<li>遇到版本冲突时保留草稿，重读授权范围内的新值，展示差异供用户确认。成功后刷新列表与详情。</li></ol></article></div>
 <p><b>决定投入的关键</b>　如果只能复用外壳，列表、编辑和权限处理都要重写，NocoBase 的模板优势就很有限。若完整复用审批、通知和多套业务页面，则值得重新核算。</p></section>
-<section id="test"><h2><small>04</small>用同一组任务验证选型</h2>
-<details open><summary>第一步　先验证必须满足的业务条件</summary><p>在隔离环境准备两个租户、销售与财务账号和合成订单。检查跨租户不可见、无权列不返回、撤权后旧页面无法提交、过期版本无法覆盖。再以 9007199254740993 和 123456789012345.67 验证往返精度。任一项失败都应先修复再评估上线。</p></details>
-<details open><summary>第二步　测量首个页面和第二个页面的实际工时</summary><p>两边分别交付订单列表、筛选续页、编辑、审批和发布回滚，再复制到合同管理。分别记录首次接入、第二页增量、定制组件数和一次字段改名后的回归时间。只比较通过相同验收的版本。</p></details>
-<details open><summary>第三步　按一年总成本决定是否改选</summary><p>把接入、页面开发、升级回归和运维人日乘以团队实际日成本，再加入许可、支持及基础设施费用。已有研发投入不重复计费。若 NocoBase 在通过全部业务条件后，靠复用模板和流程节省的费用超过新增成本，再将它用于该类项目。若只需要 AI 研发治理，可单独评估 Studio。</p></details>
+<section id="code"><h2><small>04</small>都能写 React，什么时候值得独立开发？</h2>
+<p>先看需求变更由谁完成。运营人员经常调整列、表单和导航，搭建器能减少发版次数。若每轮变更都涉及交互算法、复杂状态或专属视觉，直接用代码表达通常更容易测试和维护。</p>
+<details open><summary>少数页面特殊，保留 OntoApp 并嵌入源码模块</summary>
+<p>例如知识库有十个常规管理页和一个关系图。列表、详情和导航继续用配置，关系图单独写 React 模块。先验证选中节点跳转、返回恢复筛选和离开提醒。这样可以复用已有应用外壳，但模块仍需跟随 SDK 升级。</p></details>
+<details open><summary>核心体验都要定制，采用 React + TypeScript + Vite</summary>
+<p>例如面向客户的专业分析工具，主界面由联动图表、多窗格和自定义快捷键组成。建议将界面组件、页面状态和 Ontology 请求分开。先做一个完整操作，再提取第二页也会用到的逻辑。独立应用可自行发布和回滚，需另建测试与发布流程。</p></details>
+<details open><summary>已有 Vue 团队，采用 Vue 3 + TypeScript + Vite</summary>
+<p>若团队已有 Vue 组件库、表单规范和测试工具，可继续使用。两种框架都能通过 HTTP 调用 Ontology，共享纯 TypeScript 数据访问代码。OntoApp 的 React 组件无法直接当作 Vue 组件使用，选型时要把重写成本算进去。</p></details>
+<p><b>两个 SDK 的边界</b>　OntoApp 源码 SDK 提供应用和组件能力。Ontology 的 DataSet SDK 负责查询，在仓库内构建，尚未发布到 npm。独立前端只依赖公开协议及选用的 SDK，不引用另一仓库的内部实现。</p>
 </section>
-<section id="refs"><h2><small>05</small>资料与评估边界</h2>
+<section id="test"><h2><small>05</small>用同一组任务验证选型</h2>
+<details open><summary>第一步　先验证必须满足的业务条件</summary><p>在隔离环境准备两个租户、销售与财务账号和合成订单。检查跨租户不可见、无权列不返回、撤权后旧页面无法提交、过期版本无法覆盖。再以 9007199254740993 和 123456789012345.67 验证往返精度。任一项失败都应先修复再评估上线。</p></details>
+<details open><summary>第二步　测量首个页面和第二个页面的实际工时</summary><p>三条路线分别交付订单列表、筛选续页、编辑、审批和发布回滚，再复制到合同管理。分别记录首次接入、第二页增量、定制组件数和一次字段改名后的回归时间。再加一项定制任务，例如订单与交付时间轴联动，实测三条路线处理非标准交互的成本。只比较通过相同验收的版本。</p></details>
+<details open><summary>第三步　按一年总成本决定是否改选</summary><p>把接入、页面开发、升级回归和运维人日乘以团队实际日成本，再加入许可、支持及基础设施费用。已有研发投入不重复计费。若 NocoBase 在通过全部业务条件后，靠复用模板和流程节省的费用超过新增成本，再将它用于该类项目。若独立开发能减少定制和升级工时，且团队能承担长期维护，就将专业页面独立交付。若只需要 AI 研发治理，可单独评估 Studio。</p></details>
+</section>
+<section id="refs"><h2><small>06</small>资料与评估边界</h2>
 <footer>
+<a href="https://zh-hans.react.dev/">React 文档 ↗</a>
+<a href="https://cn.vuejs.org/">Vue 文档 ↗</a>
 <a href="https://www.nocobase.com/zh-CN/">NocoBase 官网 ↗</a>
 <a href="https://docs.nocobase.com/zh-CN/core/">Core 文档 ↗</a>
 <a href="https://docs.nocobase.com/zh-CN/studio/">Studio 文档 ↗</a>
 <a href="https://www.nocobase.com/zh-CN/pricing/">版本与价格 ↗</a>
 <a href="https://nocode.nocobase.com/">NocoBase 2 ↗</a>
-<p>OntoApp · 2004801　核对 docs/项目设计.md、能力与组件清单、团队应用与发布管理、验证记录，以及 src/api.ts 和 src/api.test.ts。Ontology · 5602792　参考 services/data/README.md 和项目协作约定。</p>
-<p>本报告基于官方资料与仓库静态核对。未部署 NocoBase、未开展双端联调或工时基准测试。接入步骤为建议方案，价格和许可范围以采购时官方条款为准。</p>
+<p>OntoApp · 2004801　核对 docs/项目设计.md、能力与组件清单、团队应用与发布管理、验证记录，以及 src/api.ts 和 src/api.test.ts。另参考 OntoApp 的 docs/源码开发体系.md 和 Ontology 的 packages/dataset/README.md。Ontology · 5602792　参考 services/data/README.md 和项目协作约定。</p>
+<p>本报告基于官方资料与仓库静态核对。React 与 Vue 独立开发为候选方案，未构建样例。未部署 NocoBase、未开展双端联调或工时基准测试。接入步骤为建议方案，价格和许可范围以采购时官方条款为准。</p>
 </footer></section></main>
 <script>
 const scenarios=[
 ['业务管理','优先用 OntoApp 搭建列表和表单','订单、客户、知识条目等页面都要处理权限、筛选、分页和编辑。先用已接入的区块完成一个业务模块，再把重复的筛选和编辑逻辑抽成共享组件。'],
 ['定制门户','优先用 OntoApp 源码 SDK','如果要做品牌门户、跨页详情或复杂交互，可替换应用外壳，复用数据访问与表格能力。先验证最难的交互，避免把每个特例都做成设计器配置。'],
+['专业工具','优先用 React + TypeScript 独立开发','例如关系图编辑器要支持框选、拖动、快捷键和撤销，主要工作在画布与交互状态。可直接接入 Ontology 公开接口。若只有一个画布，其他页面都是标准列表，先尝试将画布作为 OntoApp 源码模块嵌入。'],
 ['复杂审批','优先试验 NocoBase Core 的流程能力','当会签、条件路由、待办和多渠道通知占主要工作量时，先验证现成流程能否调用 Ontology。若两边都要维护审批状态，优先保留 Ontology 的业务状态和 OntoApp 的操作入口。'],
 ['行业模板','先拆解 NocoBase 的现成应用','以 CRM 为例，挑出客户、商机、跟进三个页面，统计切换数据源后可保留的组件和流程。如果只有布局能复用，直接在 OntoApp 建模板更合适。']
 ]
