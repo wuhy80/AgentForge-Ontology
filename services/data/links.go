@@ -17,7 +17,8 @@ func (h *handler) registerLinks(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/links/{linkId}/instances", h.createLinkInstance)
 	mux.HandleFunc("GET /data/links/{linkId}/instances", h.listLinkInstances)
 	mux.HandleFunc("GET /data/links/{linkId}/neighborhood", h.linkNeighborhood)
-	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.deleteLinkInstance)
+	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.changeLinkInstance)
+	mux.HandleFunc("PUT /data/links/{linkId}/instances/{edgeId}/values", h.changeLinkInstance)
 }
 
 func (h *handler) authorizeLink(ctx context.Context, p c.Principal, operation, id string) (c.Decision, error) {
@@ -459,7 +460,11 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	out := c.LinkInstance{ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ContextID: contextID, ETag: c.NewID()}
+	if err := validateEdgeValues(current.Definition.Link, request.Values); err != nil {
+		writeError(w, err)
+		return
+	}
+	out := c.LinkInstance{Values: request.Values, ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ContextID: contextID, ETag: c.NewID()}
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, request.SourceID, sourceDecision.RowFilter, true); err != nil {
 			return err
@@ -492,7 +497,24 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, out)
 }
 
-func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
+func validateEdgeValues(link *c.Link, values map[string]json.RawMessage) error {
+	fields := make(map[string]c.Property, len(link.Properties))
+	for _, f := range link.Properties {
+		fields[f.ID] = c.Property{ID: f.ID, Name: f.Name, DataType: f.DataType, Precision: 38, Scale: 12}
+	}
+	for id, value := range values {
+		field, ok := fields[id]
+		if !ok {
+			return problem(422, "unknown_field", "关系属性标识无效")
+		}
+		if _, err := typedValue(field, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)
@@ -522,6 +544,32 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 	if !uuidPattern.MatchString(r.PathValue("edgeId")) {
 		writeError(w, problem(404, "not_found", "关系实例不存在或不可访问"))
 		return
+	}
+	var updated c.LinkInstance
+	var createDecision c.Decision
+	replace := r.Method == http.MethodPut
+	if replace {
+		createDecision, err = h.authorizeLink(r.Context(), p, "link.create", current.Definition.ID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		var body struct {
+			Values map[string]json.RawMessage `json:"values"`
+		}
+		if err := decode(w, r, &body); err != nil {
+			writeError(w, err)
+			return
+		}
+		if body.Values == nil || len(current.Definition.Link.Properties) == 0 {
+			writeError(w, problem(422, "invalid_link_values", "需要已定义的关系属性与完整 values 对象"))
+			return
+		}
+		if err := validateEdgeValues(current.Definition.Link, body.Values); err != nil {
+			writeError(w, err)
+			return
+		}
+		updated.Values = body.Values
 	}
 	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
 	if err != nil {
@@ -553,11 +601,30 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if out.ETag != etag {
 			return problem(412, "precondition_failed", "关系实例已改变，请重新读取")
 		}
-		if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, etag); err != nil {
-			return err
-		}
-		if err := emitLink(mutationContext(r), tx, p, plan, "link.deleted", out); err != nil {
-			return err
+		if replace {
+			out.Values = updated.Values
+			out.ETag = c.NewID()
+			payload, err := json.Marshal(out.Values)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(r.Context(), "UPDATE "+quote(linkTableName(out.LinkID))+" SET edge_values=?,etag=? WHERE tenant_id=? AND id=? AND etag=?", string(payload), out.ETag, p.TenantID, out.ID, etag); err != nil {
+				return err
+			}
+			if err := emitLink(mutationContext(r), tx, p, plan, "link.updated", out); err != nil {
+				return err
+			}
+			if err := h.recheckLink(r.Context(), p, "link.create", out.LinkID, createDecision); err != nil {
+				return err
+			}
+			updated = out
+		} else {
+			if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, etag); err != nil {
+				return err
+			}
+			if err := emitLink(mutationContext(r), tx, p, plan, "link.deleted", out); err != nil {
+				return err
+			}
 		}
 		if err := h.recheckLink(r.Context(), p, "link.delete", current.Definition.ID, decision); err != nil {
 			return err
@@ -571,14 +638,23 @@ func (h *handler) deleteLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if replace {
+		w.Header().Set("ETag", `"`+updated.ETag+`"`)
+		writeJSON(w, 200, updated)
+		return
+	}
 	w.WriteHeader(204)
 }
 
 func emitLink(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, event string, instance c.LinkInstance) error {
+	instance.Values = nil // Outbox events carry edge identity only.
 	payload, _ := json.Marshal(instance)
 	_, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", c.NewID(), p.TenantID, instance.LinkID, instance.ID, event, string(payload))
 	if err != nil {
 		return err
+	}
+	if event == "link.updated" {
+		return nil
 	}
 	kind := c.LifecycleLinkCreated
 	if event == "link.deleted" {
@@ -693,7 +769,12 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		statement := "SELECT e.id,e.source_id,e.target_id,e.etag FROM " + quote(linkTableName(current.Definition.ID)) + " AS e JOIN " + quote(tableName(origin.Definition.ID)) + " AS `af_link_origin` ON `af_link_origin`.tenant_id=e.tenant_id AND `af_link_origin`.id=e." + quote(fromCol) + " JOIN " + quote(tableName(target.Definition.ID)) + " AS `af_link_target` ON `af_link_target`.tenant_id=e.tenant_id AND `af_link_target`.id=e." + quote(toCol) + " WHERE e.tenant_id=? AND e." + quote(fromCol) + "=? AND (" + originSQL + ") AND (" + targetSQL + ")"
+		projection := "e.id,e.source_id,e.target_id,e.etag"
+		withValues := len(current.Definition.Link.Properties) > 0
+		if withValues {
+			projection += ",e.edge_values"
+		}
+		statement := "SELECT " + projection + " FROM " + quote(linkTableName(current.Definition.ID)) + " AS e JOIN " + quote(tableName(origin.Definition.ID)) + " AS `af_link_origin` ON `af_link_origin`.tenant_id=e.tenant_id AND `af_link_origin`.id=e." + quote(fromCol) + " JOIN " + quote(tableName(target.Definition.ID)) + " AS `af_link_target` ON `af_link_target`.tenant_id=e.tenant_id AND `af_link_target`.id=e." + quote(toCol) + " WHERE e.tenant_id=? AND e." + quote(fromCol) + "=? AND (" + originSQL + ") AND (" + targetSQL + ")"
 		args := append([]any{p.TenantID, anchor}, originArgs...)
 		args = append(args, targetArgs...)
 		if contextID != "" {
@@ -712,13 +793,28 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		}
 		for rows.Next() {
 			edge := c.LinkInstance{LinkID: current.Definition.ID, ContextID: contextID}
-			if err = rows.Scan(&edge.ID, &edge.SourceID, &edge.TargetID, &edge.ETag); err != nil {
+			var payload []byte
+			dest := []any{&edge.ID, &edge.SourceID, &edge.TargetID, &edge.ETag}
+			if withValues {
+				dest = append(dest, &payload)
+			}
+			if err = rows.Scan(dest...); err != nil {
 				rows.Close()
 				return err
 			}
 			if len(out.Data) == limit {
 				out.HasMore = true
 				break
+			}
+			if len(payload) > 0 {
+				if err = json.Unmarshal(payload, &edge.Values); err != nil {
+					rows.Close()
+					return err
+				}
+				if err = validateEdgeValues(current.Definition.Link, edge.Values); err != nil {
+					rows.Close()
+					return err
+				}
 			}
 			out.Data = append(out.Data, edge)
 		}

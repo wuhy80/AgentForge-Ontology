@@ -207,3 +207,23 @@ func TestDecodeRejectsUnknownFieldsOversizeAndTrailingJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkPropertyIdentity(t *testing.T) {
+	d := validSchema()
+	d.Kind, d.Schema = contracts.KindLink, nil
+	d.Link = &contracts.Link{SourceSchemaID: contracts.NewID(), TargetSchemaID: contracts.NewID(), Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &contracts.LinkStorageBinding{Mode: "managed"}, Properties: []contracts.LinkProperty{{Name: " 数量 ", DataType: "decimal"}}}
+	if err := canonicalDefinition(&d, true); err != nil {
+		t.Fatal(err)
+	}
+	field := d.Link.Properties[0]
+	if field.Name != "数量" || field.ID == "" {
+		t.Fatal("missing normalized name or ID")
+	}
+	if err := canonicalDefinition(&d, false); err != nil || d.Link.Properties[0].ID != field.ID {
+		t.Fatal("property identity changed")
+	}
+	d.Link.Properties = append(d.Link.Properties, contracts.LinkProperty{Name: "数量", DataType: "string"})
+	if canonicalDefinition(&d, true) == nil {
+		t.Fatal("duplicate name accepted")
+	}
+}

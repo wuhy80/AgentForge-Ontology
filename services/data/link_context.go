@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -88,6 +89,15 @@ func (h *handler) linkFactTx(ctx context.Context, p c.Principal, plan *linkPlan,
 func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance) error {
 	fields, marks := "tenant_id,id,source_id,target_id,etag", "?,?,?,?,?"
 	args := []any{p.TenantID, edge.ID, edge.SourceID, edge.TargetID, edge.ETag}
+	if len(edge.Values) > 0 {
+		data, err := json.Marshal(edge.Values)
+		if err != nil {
+			return err
+		}
+		fields += ",edge_values"
+		marks += ",?"
+		args = append(args, string(data))
+	}
 	if edge.ContextID != "" {
 		fields += ",context_id"
 		marks += ",?"

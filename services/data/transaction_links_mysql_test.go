@@ -20,9 +20,10 @@ func newTransactionLinkTopologyFixture(t *testing.T, cardinality, topology strin
 	return f, f.addLinkDefinition(t, cardinality, topology)
 }
 
-func (f *transactionFixture) addLinkDefinition(t *testing.T, cardinality, topology string) c.CurrentDefinition {
+func (f *transactionFixture) addLinkDefinition(t *testing.T, cardinality, topology string, properties ...c.LinkProperty) c.CurrentDefinition {
 	t.Helper()
 	d := c.Definition{ID: c.NewID(), TenantID: f.p.TenantID, Kind: c.KindLink, Name: "事务关系", Link: &c.Link{SourceSchemaID: f.current.Definition.ID, TargetSchemaID: f.second.Definition.ID, ForwardName: "明细", ReverseName: "主记录", Cardinality: cardinality, OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}
+	d.Link.Properties = properties
 	if topology != "" {
 		d.Link.Topology = topology
 		d.Link.TargetSchemaID = d.Link.SourceSchemaID

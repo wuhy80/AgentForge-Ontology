@@ -224,7 +224,8 @@ QuerySpec 目前每页为 1 至 100 条、最多一个业务排序字段并以�
 | HTTP | 用途 |
 | --- | --- |
 | `GET /data/links/{linkId}/instances?direction=out&instanceId=...&limit=25` | 平台关系记录分页，游标通过 `cursor` 传回，结果只包含可访问的两端 |
-| `POST /data/links/{linkId}/instances` | 平台关系新增，正文为 `sourceId/targetId`，返回关系及 ETag；重复边拒绝 |
+| `POST /data/links/{linkId}/instances` | 平台关系新增，正文为 `sourceId/targetId`，可带 `values`，返回关系及 ETag；重复边拒绝 |
+| `PUT /data/links/{linkId}/instances/{edgeId}/values` | 强 If-Match 完整替换或清空[托管关系属性](../../docs/模块/Link.md#托管关系属性首批接口)，GET 关系列表按边返回可选 values |
 | `DELETE /data/links/{linkId}/instances/{id}` | 平台关系移除，携带强 If-Match；不删除对象 |
 
 托管关系在显式发布中建表、核验索引/外键并经持久 gate 激活，普通启动及查询不创建表。业务事务串行检查端点与基数，关系/outbox 原子提交；对象有关联时默认限制删除。外部绑定通过实际目录验证，保留来源系统的维护边界。关系授权为独立 `link.query/create/delete`，已有租户须显式授权；两端实例授权继续检查，不通过读取一页后隐藏行实现。这里不承诺跨服务原子撤权或外部源跨表快照。

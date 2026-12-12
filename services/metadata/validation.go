@@ -191,6 +191,25 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if err := canonicalLinkMapping(l); err != nil {
 			return err
 		}
+		propertyNames := map[string]bool{}
+		for i := range l.Properties {
+			field := &l.Properties[i]
+			if field.ID == "" && assignIDs {
+				field.ID = contracts.NewID()
+			}
+			name, key, err := normalizeName(field.Name)
+			if err != nil {
+				return err
+			}
+			if propertyNames[key] {
+				return problem(422, "invalid_link_properties", "关系属性名称重复")
+			}
+			propertyNames[key] = true
+			field.Name = name
+		}
+		if err := contracts.ValidateLinkProperties(l); err != nil {
+			return problem(422, "invalid_link_properties", err.Error())
+		}
 		if err := contracts.ValidateLinkTopology(l); err != nil {
 			return problem(422, "invalid_link_topology", err.Error())
 		}

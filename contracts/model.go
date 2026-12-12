@@ -107,15 +107,22 @@ type EnumValue struct {
 	Deprecated bool   `json:"deprecated,omitempty"`
 }
 
+type LinkProperty struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	DataType string `json:"dataType"`
+}
+
 type Link struct {
-	ContextSchemaID string `json:"contextSchemaId,omitempty"`
-	SourceSchemaID  string `json:"sourceSchemaId"`
-	TargetSchemaID  string `json:"targetSchemaId"`
-	ForwardName     string `json:"forwardName"`
-	ReverseName     string `json:"reverseName"`
-	Cardinality     string `json:"cardinality"`
-	OnDelete        string `json:"onDelete"`
-	Topology        string `json:"topology,omitempty"`
+	Properties      []LinkProperty `json:"properties,omitempty"`
+	ContextSchemaID string         `json:"contextSchemaId,omitempty"`
+	SourceSchemaID  string         `json:"sourceSchemaId"`
+	TargetSchemaID  string         `json:"targetSchemaId"`
+	ForwardName     string         `json:"forwardName"`
+	ReverseName     string         `json:"reverseName"`
+	Cardinality     string         `json:"cardinality"`
+	OnDelete        string         `json:"onDelete"`
+	Topology        string         `json:"topology,omitempty"`
 	// An omitted binding preserves definition-only Links. Runtime traversal
 	// requires an explicit binding and a successful Data publication.
 	StorageBinding *LinkStorageBinding `json:"storageBinding,omitempty"`
@@ -137,18 +144,20 @@ type LinkStorageBinding struct {
 }
 
 type LinkWriteRequest struct {
-	ContextID string `json:"contextId,omitempty"`
-	SourceID  string `json:"sourceId"`
-	TargetID  string `json:"targetId"`
+	Values    map[string]json.RawMessage `json:"values,omitempty"`
+	ContextID string                     `json:"contextId,omitempty"`
+	SourceID  string                     `json:"sourceId"`
+	TargetID  string                     `json:"targetId"`
 }
 
 type LinkInstance struct {
-	ContextID string `json:"contextId,omitempty"`
-	ID        string `json:"id"`
-	LinkID    string `json:"linkId"`
-	SourceID  string `json:"sourceId"`
-	TargetID  string `json:"targetId"`
-	ETag      string `json:"etag"`
+	Values    map[string]json.RawMessage `json:"values,omitempty"`
+	ContextID string                     `json:"contextId,omitempty"`
+	ID        string                     `json:"id"`
+	LinkID    string                     `json:"linkId"`
+	SourceID  string                     `json:"sourceId"`
+	TargetID  string                     `json:"targetId"`
+	ETag      string                     `json:"etag"`
 }
 
 // Callable definitions are discoverable metadata in the first increment;
