@@ -1,5 +1,38 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import type { Plugin } from 'vite'
+
+// 只发布这一份离线报告。站内脚本单独提供，以遵守网关的同源脚本策略。
+function frontendReport(): Plugin {
+  const path = fileURLToPath(new URL('../../docs/ontology-frontend.html', import.meta.url))
+  function assets() {
+    const source = readFileSync(path, 'utf8')
+    const script = source.match(/<script>([\s\S]*?)<\/script>/)
+    if (!script) throw new Error('前端选型报告缺少交互脚本')
+    return new Map([
+      ['help/ontology-frontend.html', source.replace(script[0], '<script defer src="ontology-frontend.js"></script>')],
+      ['help/ontology-frontend.js', script[1]],
+    ])
+  }
+  return {
+    name: 'ontology-frontend-report',
+    configureServer(server) {
+      server.middlewares.use('/help', (req, res, next) => {
+        const name = 'help' + req.url?.split('?')[0]
+        const body = assets().get(name)
+        if (!body) return next()
+        res.setHeader('Content-Type', (name.endsWith('.js') ? 'text/javascript' : 'text/html') + '; charset=utf-8')
+        res.end(body)
+      })
+    },
+    generateBundle() {
+      this.addWatchFile(path)
+      for (const [fileName, source] of assets()) this.emitFile({ type: 'asset', fileName, source })
+    },
+  }
+}
 
 // Only the public service prefixes are proxied. The browser never receives a
 // service token, signing key, database credential or an internal API route.
@@ -21,7 +54,7 @@ const proxy = {
 }
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), frontendReport()],
   server: { host: '127.0.0.1', port: 5173, strictPort: true, proxy },
   preview: { host: '127.0.0.1', port: 4173, strictPort: true, proxy },
   test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'], setupFiles: ['./src/test/setup.ts'], restoreMocks: true },

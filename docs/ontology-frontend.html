@@ -80,7 +80,7 @@ body{font-size:12px}section{padding-top:18px}.row,article,details,.result{break-
 </style>
 <div class="top" id="home">
 <header><a href="#home"><svg width="29" height="30" viewBox="0 0 30 30" fill="none" stroke="#69e6cc" stroke-width="2.4"><path d="M2 9 15 2 28 9 15 16Z M2 15 15 22 28 15 M2 21 15 28 28 21"/></svg>Ontology 前端选型</a>
-<button onclick="print()"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 6V2H15V6 M5 14H2V6H18V14H15 M5 11H15V18H5Z"/></svg>打印报告</button></header>
+<button id="print-report"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 6V2H15V6 M5 14H2V6H18V14H15 M5 11H15V18H5Z"/></svg>打印报告</button></header>
 <main class="intro"><article>
 <small>技术选型报告　/　2026.12.12</small>
 <h1>Ontology 前端怎么选？</h1>
@@ -169,6 +169,7 @@ body{font-size:12px}section{padding-top:18px}.row,article,details,.result{break-
 <p>本报告基于官方资料与仓库静态核对。React 与 Vue 独立开发为候选方案，未构建样例。未部署 NocoBase、未开展双端联调或工时基准测试。接入步骤为建议方案，价格和许可范围以采购时官方条款为准。</p>
 </footer></section></main>
 <script>
+document.querySelector('#print-report').addEventListener('click', () => window.print())
 const scenarios=[
 ['业务管理','优先用 OntoApp 搭建列表和表单','订单、客户、知识条目等页面都要处理权限、筛选、分页和编辑。先用已接入的区块完成一个业务模块，再把重复的筛选和编辑逻辑抽成共享组件。'],
 ['定制门户','优先用 OntoApp 源码 SDK','如果要做品牌门户、跨页详情或复杂交互，可替换应用外壳，复用数据访问与表格能力。先验证最难的交互，避免把每个特例都做成设计器配置。'],

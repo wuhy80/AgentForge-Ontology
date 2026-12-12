@@ -581,6 +581,9 @@ function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnect
                 </li>
               </ol>
               <p className="muted">函数支持无副作用的 Python 计算，动作可绑定函数运行；关系事实与受限同库查询已开放。事件、定时调度、分表和数据或外部写入动作尚未开放。</p>
+              <p><a className="button subtle" href="/help/ontology-frontend.html" target="_blank" rel="noopener noreferrer">
+                <BookOpen size={16} />前端选型对比（新窗口）
+              </a></p>
               <button className="button subtle" type="button" onClick={() => setHelp(false)}>
                 收起指引
               </button>

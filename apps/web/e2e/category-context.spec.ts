@@ -90,6 +90,26 @@ async function fixture(page: Page, administrator = false) {
 }
 
 for (const [width, theme] of [[1440, 'deep'], [1440, 'light'], [390, 'deep'], [390, 'light']] as const) {
+  test(`使用指引打开前端选型报告 ${width}px ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 })
+    await fixture(page, true)
+    await page.goto('/')
+    if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await page.getByRole('button', { name: '使用指引' }).click()
+    const link = page.getByRole('link', { name: /前端选型对比/ })
+    await link.focus()
+    await expect(link).toBeFocused()
+    await expect(link).toBeInViewport()
+    const popup = page.waitForEvent('popup')
+    await link.press('Enter')
+    const report = await popup
+    await expect(report).toHaveURL(/\/help\/ontology-frontend\.html$/)
+    await report.getByRole('button', { name: '专业工具' }).click()
+    await expect(report.locator('#answer')).toContainText('React')
+    expect(await report.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+
   test(`跨分类移动草稿和发布 ${width}px ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 960 })
     await fixture(page, true)
