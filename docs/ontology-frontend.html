@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OntoApp 与 NocoBase | Ontology 前端选型报告</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fa;color:#14283e;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
+main,header,nav>div{width:min(1100px,90%);margin:auto}
+.top{background:#10263e;color:white}
+header,header a,nav>div,.intro{display:flex;align-items:center}
+header{justify-content:space-between;height:76px;border-bottom:1px solid #ffffff25}
+header a{font-size:19px;font-weight:650;gap:12px;color:white}
+a{text-decoration:none;color:#086962}
+button{font:inherit;cursor:pointer;color:inherit}
+header button{display:flex;align-items:center;gap:9px;border:1px solid #ffffff55;border-radius:7px;background:transparent;padding:6px 15px;font-size:14px}
+header button:hover{background:#ffffff18}
+.intro{min-height:385px;justify-content:space-between}
+.intro article{max-width:610px;padding:46px 0}
+.intro small{color:#6de3cb;font-weight:bold;font-size:15px}
+h1{font-size:clamp(32px,4.1vw,54px);line-height:1.22;margin:16px 0 21px;letter-spacing:-1px}
+h1 span{font-size:.6em;color:#9fb3cb;font-weight:400}
+.intro p{color:#d1dce9;font-size:17px;max-width:560px}
+.intro strong{color:#75efd4}
+.art{width:42%;flex:none}
+nav{position:sticky;top:0;background:white;border-bottom:1px solid #dce3eb;z-index:2}
+nav>div{gap:4vw;overflow:auto}
+nav a{padding:17px 0 14px;color:#475970;font-weight:600;white-space:nowrap;border-bottom:3px solid transparent}
+nav a:hover,nav .on{color:#00796c;border-color:#008e7e}
+section{padding:48px 0 12px;scroll-margin-top:60px}
+h2{font-size:28px;margin:0 0 20px;line-height:1.4}
+h2 small{color:#008477;font-size:17px;vertical-align:4px;margin-right:15px}
+h3{margin:0 0 8px;font-size:20px}
+p{margin:8px 0;color:#465b70}
+.choices{display:flex;gap:8px;flex-wrap:wrap}
+.choices button{border:1px solid #ced9e2;background:white;border-radius:24px;padding:7px 20px;font-size:15px}
+.choices button[aria-pressed=true]{background:#086e65;color:white;border-color:#086e65}
+.choices button:hover{border-color:#078479}
+.result{margin-top:20px;background:#e4f5f1;padding:24px 30px;border-left:4px solid #008576}
+.result h3{color:#05675e}
+.result p{color:#294f51}
+.matrix{overflow:hidden;border:1px solid #dae2eb;border-radius:12px;background:white}
+.row{display:grid;grid-template-columns:17% 41.5% 41.5%}
+.row>*{padding:18px 22px}
+.row+.row{border-top:1px solid #e1e7ee}
+.row span{color:#415469}
+.row>:nth-child(2){background:#f0faf7}
+.row:first-child{background:#203955;color:white}
+.row:first-child>:nth-child(2){background:#096d65}
+.flow{display:grid;grid-template-columns:1fr 1fr;gap:32px}
+.flow article{border-top:3px solid #008174;padding-top:16px}
+.flow article+article{border-color:#5375b0}
+ol{padding-left:22px}li{padding:6px 0;color:#405267}
+li::marker{color:#007c70;font-weight:bold}
+details{background:white;border-bottom:1px solid #dce4ec;padding:17px 22px}
+summary{cursor:pointer;font-weight:bold}
+summary::marker{color:#008174}
+footer{padding:26px 0 50px;font-size:14px}
+footer a{text-decoration:underline;margin-right:18px;display:inline-block}
+:focus-visible{outline:3px solid #ec9935;outline-offset:2px}
+@media(max-width:760px){
+header{height:62px}header a{font-size:16px}
+.intro,.flow,.row{display:block}.intro article{padding:32px 0 0}
+.intro p{font-size:16px}.art{display:block;width:min(310px,95%);margin:auto}
+nav>div{justify-content:space-between;gap:0}nav a{font-size:14px}
+section{padding-top:32px}h2{font-size:23px}
+.choices button{padding:6px 11px;font-size:14px}.result{padding:18px}
+.row:first-child{display:none}.row>*{display:block;padding:12px 16px}
+.row span:before{display:block;font-weight:bold;content:"OntoApp";color:#076d61}
+.row span:last-child:before{content:"NocoBase";color:#345992}
+}
+@media print{
+nav,header button,.choices{display:none}.top,.top *{color:#14283e!important;background:white}
+.art{display:none}.intro{min-height:0}.intro article{max-width:none;padding:16px 0}
+body{font-size:12px}section{padding-top:18px}.row,article,details,.result{break-inside:avoid}
+.row:first-child{color:black}.row>*{padding:8px}.row{display:grid}.row span:before{display:none}
+}
+</style>
+<div class="top" id="home">
+<header><a href="#home"><svg width="29" height="30" viewBox="0 0 30 30" fill="none" stroke="#69e6cc" stroke-width="2.4"><path d="M2 9 15 2 28 9 15 16Z M2 15 15 22 28 15 M2 21 15 28 28 21"/></svg>Ontology 前端选型</a>
+<button onclick="print()"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 6V2H15V6 M5 14H2V6H18V14H15 M5 11H15V18H5Z"/></svg>打印报告</button></header>
+<main class="intro"><article>
+<small>技术选型报告　/　2026.12.12</small>
+<h1>OntoApp <span>vs</span> NocoBase</h1>
+<p><strong>建议主线继续用 OntoApp。</strong> 在 Ontology 统一管理模型、数据和权限的前提下，现有前端已经能沿用用户身份查询和编辑记录。下一步更值得投入的是业务组件和交付验证。</p>
+<p>如果项目主要需要现成行业应用或复杂协作流程，再单独验证 NocoBase 能节省多少开发工作。</p>
+</article>
+<svg class="art" viewBox="0 0 470 365" role="img" aria-label="分层示意图，从上至下为页面、公开 API 和 Ontology 模型">
+<defs>
+<pattern id="grid" width="60" height="30" patternUnits="userSpaceOnUse"><path d="M0 15 30 0 60 15 30 30Z" fill="none" stroke="#75bbdc" stroke-opacity=".13"/></pattern>
+<linearGradient id="glass" x2="1" y2=".6"><stop stop-color="#295476"/><stop offset="1" stop-color="#163753"/></linearGradient>
+<g id="plate"><path d="M68 103 236 19 404 103V115L236 199 68 115Z" fill="#194e62" stroke="#52b6bc"/><path d="M68 103 236 19 404 103 236 187Z" fill="url(#glass)" stroke="#82e6df"/><path d="M236 187V199" stroke="#82e6df"/></g>
+</defs>
+<path fill="url(#grid)" d="M5 95 233 0 465 100V266L235 365 5 255Z"/>
+<use href="#plate" y="139"/>
+<g stroke="#6de3cb" fill="#6de3cb"><path d="M145 244 210 273 285 234 331 248 M210 273 259 295" fill="none" stroke-width="2"/><ellipse cx="145" cy="244" rx="11" ry="6"/><ellipse cx="210" cy="273" rx="12" ry="7"/><ellipse cx="259" cy="295" rx="10" ry="5"/><ellipse cx="331" cy="248" rx="10" ry="5"/></g>
+<use href="#plate" y="70"/>
+<text transform="matrix(1 .5 -1 .5 181 194)" fill="#8ef7de" font-size="32" font-weight="bold">API</text>
+<path d="M68 109V243 M404 109V243 M236 186V322" stroke="#89fce4" stroke-dasharray="4 5"/>
+<use href="#plate"/>
+<g transform="matrix(1 .5 -1 .5 236 32)">
+<rect width="142" height="142" rx="6" fill="#e2f5ff"/>
+<path d="M0 18H142V6Q142 0 136 0H6Q0 0 0 6Z" fill="#68e4cb"/>
+<path d="M10 9H32" stroke="#157e81" stroke-width="5" stroke-dasharray="4 4"/>
+<rect y="18" width="29" height="124" fill="#77a6c6"/>
+<path stroke="#e6ffff" stroke-width="4" d="M6 33H23M6 45H19M6 57H22"/>
+<path fill="#1b7983" d="M39 30H93V79H39Z"/>
+<path stroke="#78f4d3" stroke-width="4" fill="none" d="M44 66 55 53 66 60 83 40"/>
+<circle cx="115" cy="55" r="14" fill="none" stroke="#44b7b4" stroke-width="9"/>
+<path stroke="#88adc7" stroke-width="5" stroke-dasharray="24 6 42 6 17" d="M39 94H134M39 109H134M39 124H134"/>
+</g></svg></main></div>
+<nav><div><a class="on" href="#choice">场景建议</a><a href="#compare">能力对比</a><a href="#route">接入路径</a><a href="#test">验证计划</a><a href="#refs">依据</a></div></nav>
+<main>
+<section id="choice"><h2><small>01</small>你的前端要做什么？</h2>
+<div class="choices"></div><div aria-live="polite" id="answer"></div></section>
+<section id="compare"><h2><small>02</small>哪些能力能直接复用？</h2>
+<p>官网主推 NocoBase 3，Core 提供全栈基础能力，Studio 管理 AI 开发与交付。若重点是拖拽搭建，另看 NocoBase 2 无代码产品线。下表默认讨论 3，两个版本的功能和授权需分别核对。</p>
+<div class="matrix">
+<div class="row"><b>决策维度</b><b>OntoApp</b><b>NocoBase</b></div>
+<div class="row"><b>建模与查询</b><span>从授权目录选对象，使用稳定的模型和字段 ID。显示名变化后可继续定位原字段，字段被删除或收权仍需提示用户。</span><span>Core 有自己的模型与外部数据源。要让通用区块操作 Ontology，需验证能否映射授权目录、筛选条件、游标和字段类型。直连业务表会绕过公开接口。</span></div>
+<div class="row"><b>身份与权限</b><span>沿用当前用户会话。应用角色管理页面协作，Ontology 对每次业务访问执行租户、行列和调用授权。</span><span>自带组织、角色和数据范围，适合独立应用。接入这里需厘清平台用户与 Ontology 用户的对应关系，并验证退出、收权和会话失效。</span></div>
+<div class="row"><b>页面交付</b><span>已有列表、表单、看板、图表等区块，支持团队发布、历史与回滚。特殊交互可用 React 源码 SDK，团队需自行维护模板升级。</span><span>Core 可开发 React 页面与插件，现有 CRM、IT 资产等应用可做起点。若模板大量依赖内置模型，换成外部 API 后能保留的页面逻辑需要逐项统计。</span></div>
+<div class="row"><b>写入正确性</b><span>已有请求封装及测试覆盖 CSRF 和 If-Match。大整数与精确小数按字符串传输。新增控件也要验证编辑、导入和提交全过程。</span><span>可通过自定义页面或插件调用 API。须验证通用输入框能保留精度、更新能带回原 ETag、冲突后能保留用户输入。未实测默认组件是否满足。</span></div>
+<div class="row"><b>审批与协作</b><span>客户端已有记录审批接口。复杂路由、会签、通知送达及撤回需按实际业务验证。应用内细分页面权限和多人实时合并仍有缺口。</span><span>Core 提供工作流、待办、通知和基础审批，专业版包含高级审批。若流程驱动 Ontology 写入，应确定唯一的状态维护方，验证失败重试和重复提交。</span></div>
+<div class="row"><b>维护与费用</b><span>已有独立配置库，仍要承担迁移、组件维护、浏览器兼容和支持成本。新增业务页复用越多，单页开发投入越容易下降。</span><span>官方列出免费 Core 与社区版 Studio，专业版标价 ¥50,000 买断，含一年升级与支持。按所需功能核价，另计适配、平台运维和版本回归。</span></div>
+</div></section>
+<section id="route"><h2><small>03</small>同一笔订单，怎样安全地改金额？</h2>
+<p>以订单编辑为假设案例。销售只能改本人订单，财务可以复核。如果两人同时打开一条记录，后提交的人应看到冲突提示。</p>
+<div class="flow"><article><h3>OntoApp 沿用现有客户端</h3><ol>
+<li>设计者选择订单与金额字段，页面保存稳定 ID。使用者打开时，按本人权限查询订单。</li>
+<li>读取详情和 ETag。金额以字符串进入表单，保存时携带 CSRF 与原版本的 If-Match。</li>
+<li>由 Ontology 校验权限和并发条件。重点补验冲突后的重新加载、金额对照和手动确认。</li></ol></article>
+<article><h3>NocoBase 先验证一条接入路径</h3><ol>
+<li>先用自定义 React 页面调用同一公开 API，验证当前用户会话和网关来源。页面角色只控制入口。</li>
+<li>若还要复用通用区块，再验证数据源扩展能否传递字段类型、版本标记及分页游标，记录必须重写的组件。</li>
+<li>如需待办联动，模拟业务保存成功但通知失败。重试应只补通知，避免再次修改订单。</li></ol></article></div>
+<p><b>决定投入的关键</b>　如果只能复用外壳，列表、编辑和权限处理都要重写，NocoBase 的模板优势就很有限。若完整复用审批、通知和多套业务页面，则值得重新核算。</p></section>
+<section id="test"><h2><small>04</small>用同一组任务验证选型</h2>
+<details open><summary>第一步　先验证必须满足的业务条件</summary><p>在隔离环境准备两个租户、销售与财务账号和合成订单。检查跨租户不可见、无权列不返回、撤权后旧页面无法提交、过期版本无法覆盖。再以 9007199254740993 和 123456789012345.67 验证往返精度。任一项失败都应先修复再评估上线。</p></details>
+<details open><summary>第二步　测量首个页面和第二个页面的实际工时</summary><p>两边分别交付订单列表、筛选续页、编辑、审批和发布回滚，再复制到合同管理。分别记录首次接入、第二页增量、定制组件数和一次字段改名后的回归时间。只比较通过相同验收的版本。</p></details>
+<details open><summary>第三步　按一年总成本决定是否改选</summary><p>把接入、页面开发、升级回归和运维人日乘以团队实际日成本，再加入许可、支持及基础设施费用。已有研发投入不重复计费。若 NocoBase 在通过全部业务条件后，靠复用模板和流程节省的费用超过新增成本，再将它用于该类项目。若只需要 AI 研发治理，可单独评估 Studio。</p></details>
+</section>
+<section id="refs"><h2><small>05</small>资料与评估边界</h2>
+<footer>
+<a href="https://www.nocobase.com/zh-CN/">NocoBase 官网 ↗</a>
+<a href="https://docs.nocobase.com/zh-CN/core/">Core 文档 ↗</a>
+<a href="https://docs.nocobase.com/zh-CN/studio/">Studio 文档 ↗</a>
+<a href="https://www.nocobase.com/zh-CN/pricing/">版本与价格 ↗</a>
+<a href="https://nocode.nocobase.com/">NocoBase 2 ↗</a>
+<p>OntoApp · 2004801　核对 docs/项目设计.md、能力与组件清单、团队应用与发布管理、验证记录，以及 src/api.ts 和 src/api.test.ts。Ontology · 5602792　参考 services/data/README.md 和项目协作约定。</p>
+<p>本报告基于官方资料与仓库静态核对。未部署 NocoBase、未开展双端联调或工时基准测试。接入步骤为建议方案，价格和许可范围以采购时官方条款为准。</p>
+</footer></section></main>
+<script>
+const scenarios=[
+['业务管理','优先用 OntoApp 搭建列表和表单','订单、客户、知识条目等页面都要处理权限、筛选、分页和编辑。先用已接入的区块完成一个业务模块，再把重复的筛选和编辑逻辑抽成共享组件。'],
+['定制门户','优先用 OntoApp 源码 SDK','如果要做品牌门户、跨页详情或复杂交互，可替换应用外壳，复用数据访问与表格能力。先验证最难的交互，避免把每个特例都做成设计器配置。'],
+['复杂审批','优先试验 NocoBase Core 的流程能力','当会签、条件路由、待办和多渠道通知占主要工作量时，先验证现成流程能否调用 Ontology。若两边都要维护审批状态，优先保留 Ontology 的业务状态和 OntoApp 的操作入口。'],
+['行业模板','先拆解 NocoBase 的现成应用','以 CRM 为例，挑出客户、商机、跟进三个页面，统计切换数据源后可保留的组件和流程。如果只有布局能复用，直接在 OntoApp 建模板更合适。']
+]
+const buttons=document.querySelector('.choices'),answer=document.querySelector('#answer')
+function show(i){
+ Array.from(buttons.children).forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
+ answer.innerHTML=scenarios.map(([name,title,body],j)=>i===j||i<0?'<article class="result"><h3>'+(i<0?name+' · ':'')+title+'</h3><p>'+body+'</p></article>':'').join('')
+}
+let current=0
+scenarios.forEach(([name],i)=>{
+ const b=document.createElement('button')
+ b.textContent=name
+ b.onclick=()=>show(current=i)
+ buttons.append(b)
+})
+show(0)
+let opened
+onbeforeprint=()=>{show(-1);opened=document.querySelectorAll('details:not([open])');opened.forEach(d=>d.open=true)}
+onafterprint=()=>{show(current);opened.forEach(d=>d.open=false)}
+const links=[...document.querySelectorAll('nav a')]
+function highlight(){
+ const active=innerHeight+scrollY>=document.documentElement.scrollHeight-2?links.at(-1):links.filter(a=>document.querySelector(a.hash).getBoundingClientRect().top<=100).at(-1)||links[0]
+ links.forEach(a=>a.classList.toggle('on',a===active))
+}
+addEventListener('scroll',highlight)
+highlight()
+</script>
+</html>
