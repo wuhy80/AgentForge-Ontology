@@ -467,3 +467,30 @@ func TestQualifyRowSQLReferencesUsesEachOriginalNodeAndRejectsAmbiguity(t *testi
 		t.Fatal("hidden field was qualified")
 	}
 }
+
+func TestOntologySQLManagedEdgeFields(t *testing.T) {
+	defs := rowSQLDefinitions()
+	defs[3].Link.Properties = []c.LinkProperty{{ID: testFieldPrice, Name: "金额", DataType: "decimal"}}
+	app := rowSQLTestHandler(t, defs, "")
+	text := `SELECT "w"."金额", "w"."关系"."金额" FROM "生产管理"."设备" AS "e" JOIN LINK "e"."工单" AS "w" WHERE "w"."关系"."金额" >= :最低金额 LIMIT 5;`
+	for _, tc := range []struct {
+		sql string
+		ok  bool
+	}{
+		{text, true},
+		{`SELECT "e"."关系"."金额" FROM "生产管理"."设备" AS "e";`, false},
+		{`SELECT SUM("w"."关系"."金额") FROM "生产管理"."设备" AS "e" JOIN LINK "e"."工单" AS "w";`, false},
+		{strings.ReplaceAll(text, `"w"."关系"`, `"e"."关系"`), false},
+		{strings.ReplaceAll(text, `"w"."关系"`, `"w"."来源"`), false},
+		{strings.ReplaceAll(text, `"关系"."金额"`, `"关系"."未知"`), false},
+	} {
+		w := callOntologySQL(t, app, "POST", "/data/query/ontology-sql/analyze", c.OntologySQLRequest{Text: tc.sql, DefaultCategoryID: "category-a", RequestID: "edges", Parameters: map[string]json.RawMessage{"最低金额": raw("9007199254740993.001")}})
+		var out c.OntologySQLAnalysis
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Ready != tc.ok {
+			t.Fatalf("edge analysis: %s", w.Body)
+		}
+		if tc.ok && (out.Query == nil || out.Query.Select[0] != "n1."+testFieldPrice || out.Query.Select[1] != "en1."+testFieldPrice || out.Query.Where.Field != out.Query.Select[1] || !out.Fields[1].Nullable) {
+			t.Fatalf("wrong edge binding: %s", w.Body)
+		}
+	}
+}

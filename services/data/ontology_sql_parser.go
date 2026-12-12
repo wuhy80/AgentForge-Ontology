@@ -210,6 +210,7 @@ func lexOntologySQL(text string) ([]ontologySQLToken, []c.SQLDiagnostic) {
 }
 
 type ontologySQLField struct {
+	Edge            bool
 	Qualifier, Name string
 	Range           c.SQLRange
 }
@@ -255,9 +256,10 @@ type ontologySQLRelation struct {
 	Range                  c.SQLRange
 }
 type ontologySQLParser struct {
-	tokens       []ontologySQLToken
-	index, nodes int
-	diagnostics  []c.SQLDiagnostic
+	edgeReference bool
+	tokens        []ontologySQLToken
+	index, nodes  int
+	diagnostics   []c.SQLDiagnostic
 }
 
 func (p *ontologySQLParser) peek() ontologySQLToken { return p.tokens[p.index] }
@@ -301,6 +303,14 @@ func (p *ontologySQLParser) field() ontologySQLField {
 	if p.accept(".") {
 		next := p.identifier()
 		f.Qualifier, f.Name, f.Range.To = f.Name, next.Text, next.Range.To
+		if p.accept(".") {
+			if next.Text != "关系" {
+				p.fail("invalid_edge_reference", "关系属性使用 目标别名.关系.属性名", next.Range)
+			}
+			field := p.identifier()
+			p.edgeReference = true
+			f.Edge, f.Name, f.Range.To = true, field.Text, field.Range.To
+		}
 	}
 	return f
 }
@@ -593,6 +603,9 @@ func parseOntologySQL(text string) (*ontologySQLStatement, []c.SQLDiagnostic) {
 		}
 	}
 	p.accept(";")
+	if p.edgeReference && (len(s.Joins) == 0 || len(s.Measures) > 0 || len(s.GroupBy) > 0) {
+		p.fail("unsupported_edge_reference", "关系属性只支持 JOIN LINK 明细查询", p.peek().Range)
+	}
 	if s.Relation != nil && (len(s.Joins) != 0 || len(s.Measures) != 0 || len(s.GroupBy) != 0) {
 		p.fail("unsupported_relation_filter", "关联存在性筛选仅用于根对象查询", s.Relation.Range)
 	}

@@ -14,9 +14,10 @@ import (
 )
 
 type ontologySQLScopeNode struct {
-	ID, Alias string
-	Current   c.CurrentDefinition
-	Decision  c.Decision
+	EdgeFields []c.LinkProperty
+	ID, Alias  string
+	Current    c.CurrentDefinition
+	Decision   c.Decision
 }
 
 type ontologySQLRowScope struct {
@@ -151,7 +152,7 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 		id := fmt.Sprintf("n%d", index+1)
 		scope.Plan.Nodes = append(scope.Plan.Nodes, c.RowQueryNode{ID: id, Alias: join.Alias, SchemaID: target.Definition.ID})
 		scope.Plan.Joins = append(scope.Plan.Joins, c.RowQueryJoin{Type: join.Type, From: origin.ID, To: id, LinkID: selected.link.Current.Definition.ID, Direction: selected.direction})
-		scope.Nodes = append(scope.Nodes, ontologySQLScopeNode{ID: id, Alias: join.Alias, Current: target, Decision: targetDecision})
+		scope.Nodes = append(scope.Nodes, ontologySQLScopeNode{ID: id, Alias: join.Alias, Current: target, Decision: targetDecision, EdgeFields: selected.link.Current.Definition.Link.Properties})
 	}
 	for _, node := range scope.Nodes {
 		if err := h.recheckEnums(r.Context(), node.Current); err != nil {
@@ -162,6 +163,20 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 }
 
 func (b *ontologySQLBinder) rowField(field ontologySQLField) (c.Property, bool) {
+	if field.Edge {
+		for _, node := range b.rowScope.Nodes {
+			if nameKey(node.Alias) != nameKey(field.Qualifier) {
+				continue
+			}
+			for _, property := range node.EdgeFields {
+				if nameKey(property.Name) == nameKey(field.Name) {
+					return rowEdgeProperty(c.RowQueryNode{ID: node.ID, Alias: node.Alias}, property), true
+				}
+			}
+		}
+		b.fail("field_unavailable", "该别名没有可用的关系属性", field.Range)
+		return c.Property{}, false
+	}
 	var selected *c.Property
 	for _, node := range b.rowScope.Nodes {
 		if field.Qualifier != "" && nameKey(field.Qualifier) != nameKey(node.Alias) {
@@ -427,7 +442,7 @@ func (h *handler) insertOntologySQLFieldHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	reference := sqlIdentifierReference(selected.Alias, property.Name)
 	for _, field := range stmt.Projection {
-		if nameKey(field.Name) != nameKey(property.Name) {
+		if field.Edge || nameKey(field.Name) != nameKey(property.Name) {
 			continue
 		}
 		if field.Qualifier == "" {

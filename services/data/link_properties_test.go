@@ -97,3 +97,88 @@ func TestMySQLManagedLinkValues(t *testing.T) {
 		check(`"1.5"`)
 	}
 }
+
+func TestMySQLRowEdgeProperties(t *testing.T) {
+	f := newSavedQueriesFixture(t)
+	schema := f.definition.ID
+	amount, flag, quantity, label := c.NewID(), c.NewID(), c.NewID(), c.NewID()
+	link := c.Definition{ID: c.NewID(), TenantID: f.tenant, Kind: c.KindLink, Name: "相关对象", Link: &c.Link{
+		SourceSchemaID: schema, TargetSchemaID: schema, ForwardName: "相关", ReverseName: "来源", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+		Properties: []c.LinkProperty{{ID: amount, Name: "金额", DataType: "decimal"}, {ID: flag, Name: "确认", DataType: "boolean"}, {ID: quantity, Name: "数量", DataType: "int64"}, {ID: label, Name: "描述", DataType: "string"}}}}
+	publishRowDefinition(t, f.mappedIntegrationFixture, link)
+	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TABLE IF EXISTS " + quote(linkTableName(link.ID))) })
+	create := func() string {
+		body := c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{f.definition.Schema.Properties[0].ID: raw("A")}}
+		return mutationDecode[c.Instance](t, f.own("POST", "/data/schemas/"+schema+"/instances", "", body, 201)).ID
+	}
+	root := create()
+	amounts := []string{"9007199254740993.000000000001", "9007199254740993.000000000002"}
+	for i, value := range amounts {
+		body := c.LinkWriteRequest{SourceID: root, TargetID: create(), Values: map[string]json.RawMessage{amount: raw(value), flag: raw(i == 1), quantity: raw("9223372036854775807"), label: raw("中文")}}
+		f.own("POST", "/data/links/"+link.ID+"/instances", "", body, 201)
+	}
+	key := "en1." + amount
+	q := c.QuerySpec{From: c.Source{SchemaID: schema}, Rows: &c.RowQuery{Nodes: []c.RowQueryNode{{ID: "n0", SchemaID: schema, Alias: "主"}, {ID: "n1", SchemaID: schema, Alias: "次"}}, Joins: []c.RowQueryJoin{{From: "n0", To: "n1", LinkID: link.ID, Direction: "out"}}}, Select: []string{key, "en1." + flag, "en1." + quantity, "en1." + label}, Where: &c.Expression{Field: key, Op: "gte", Value: raw(amounts[0])}, OrderBy: []c.Order{{Field: key, Direction: "asc"}}, Page: c.Page{Limit: 1}}
+	run := func() c.QueryResult {
+		return mutationDecode[c.QueryResult](t, f.own("POST", "/data/query", "", q, 200))
+	}
+	bound := mutationDecode[c.QueryBinding](t, f.own("POST", "/data/query/bind", "", q, 200))
+	if len(bound.Fields) != 4 || bound.Fields[0].Name != "次.关系.金额" {
+		t.Fatal("missing logical edge fields")
+	}
+	for i, value := range amounts {
+		result := run()
+		if len(result.Rows) != 1 || result.HasMore != (i == 0) {
+			t.Fatal("wrong row count")
+		}
+		values := result.Rows[0].Values
+		if string(values[key]) != string(raw(value)) || string(values["en1."+flag]) != string(raw(i == 1)) || string(values["en1."+quantity]) != `"9223372036854775807"` || string(values["en1."+label]) != `"中文"` {
+			t.Fatalf("edge values changed: %v", values)
+		}
+		q.Page.Cursor = result.NextCursor
+	}
+	f.input.Query = q
+	f.input.Query.Where = &c.Expression{Field: key, Op: "eq", Parameter: "金额"}
+	f.input.Parameters = []c.SavedQueryParameter{declarationForProperty("金额", bound.Fields[0], false)}
+	saved := mutationDecode[c.SavedQuery](t, f.own("POST", "/data/saved-queries", "", f.input, 201))
+	path := "/data/saved-queries/" + saved.ID + "/execute"
+	request := c.SavedQueryExecuteRequest{Parameters: map[string]json.RawMessage{"金额": raw(amounts[1])}}
+	savedResult := mutationDecode[c.QueryResult](t, f.own("POST", path, "", request, 200))
+	if len(savedResult.Rows) != 1 || string(savedResult.Rows[0].Values[key]) != string(raw(amounts[1])) {
+		t.Fatal("saved edge binding changed")
+	}
+	branch := q
+	branch.Rows = &c.RowQuery{Nodes: append(q.Rows.Nodes, c.RowQueryNode{ID: "n2", SchemaID: schema, Alias: "另一对象"}), Joins: append(q.Rows.Joins, c.RowQueryJoin{From: "n0", To: "n2", LinkID: link.ID, Direction: "out"})}
+	other := "en2." + amount
+	branch.Select = []string{key, other}
+	branch.Where = &c.Expression{Op: "and", Args: []c.Expression{{Op: "eq", Field: key, Value: raw(amounts[0])}, {Op: "eq", Field: other, Value: raw(amounts[1])}}}
+	result := mutationDecode[c.QueryResult](t, f.own("POST", "/data/query", "", branch, 200))
+	if len(result.Rows) != 1 || string(result.Rows[0].Values[key]) != string(raw(amounts[0])) || string(result.Rows[0].Values[other]) != string(raw(amounts[1])) {
+		t.Fatal("repeated Link roles were conflated")
+	}
+	q.Rows.Joins[0].Direction = "in"
+	q.Page = c.Page{Limit: 10}
+	q.Where.Op = "gt"
+	if got := run(); len(got.Rows) != 1 || string(got.Rows[0].Values[key]) != string(raw(amounts[1])) {
+		t.Fatal("reverse filter lost precision")
+	}
+	q.Rows.Joins[0].Type = "left"
+	q.Where = nil
+	if got := run(); len(got.Rows) != 3 || string(got.Rows[0].Values[key]) != "null" {
+		t.Fatal("left join missing null")
+	}
+	q.Select = []string{"en0." + amount}
+	f.own("POST", "/data/query/bind", "", q, 422)
+	f.own("POST", "/data/query", "", q, 422)
+	q.Select = []string{key}
+	f.authorize = func(r c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		if r.ResourceID == link.ID && r.Operation == "link.query" {
+			d.Allow = false
+		}
+		return d
+	}
+	f.own("POST", path, "", request, 403)
+	f.own("POST", "/data/query/bind", "", q, 403)
+	f.own("POST", "/data/query", "", q, 403)
+}

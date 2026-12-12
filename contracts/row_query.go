@@ -2,9 +2,11 @@ package contracts
 
 import "encoding/json"
 
-// RowQuery is a bounded INNER Link join tree. Node IDs are n0..n4, in join
+// RowQuery is a bounded INNER/LEFT Link join tree. Node IDs are n0..n4, in join
 // order, and n0 is QuerySpec.From. Field references in Select/Where/OrderBy are
 // nodeID + "." + stable property ID. Aliases only label query scopes/outputs.
+// Detail rows may also reference an incoming managed Link property as
+// "e" + targetNodeID + "." + stable Link property ID (en1 through en4).
 // A row represents one binding of all nodes, without entity/value deduplication.
 type RowQuery struct {
 	Nodes []RowQueryNode `json:"nodes"`

@@ -530,7 +530,17 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			}
 		}
 	}
+	if q.Aggregate == nil {
+		for _, field := range rowEdgeProperties(plan) {
+			allProperties = append(allProperties, field)
+			properties[field.ID] = field
+			allowed = append(allowed, field.ID)
+		}
+	}
 	columnFor := func(property c.Property, comparison bool) (string, error) {
+		if strings.HasPrefix(property.ID, "en") {
+			return rowEdgeColumn(property, comparison)
+		}
 		node, ok := owners[property.ID]
 		if !ok {
 			return "", problem(422, "unknown_field", "关联字段引用未知对象")

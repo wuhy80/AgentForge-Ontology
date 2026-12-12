@@ -148,7 +148,12 @@ function plan(input: unknown, allowCursor = false): QuerySpec {
   });
   if (orderBy && orderBy.length > 1) fail('当前最多支持一个排序字段');
   if (rows) {
-    const field = (id: string) => { const [node, property, ...rest] = id.split('.'); if (rest.length || !rows.nodes.some((entry) => entry.id === node) || !uuid.test(property ?? '')) fail('关联字段须使用节点与稳定属性ID'); };
+    const field = (id: string) => {
+      const [node, property, ...rest] = id.split('.');
+      const known = rows.nodes.some(entry => entry.id === node)
+        || (!grouped && rows.joins.some(join => 'e' + join.to === node));
+      if (rest.length || !known || !uuid.test(property ?? '')) fail('关联字段须使用对象或关系节点与稳定属性ID');
+    };
     select.forEach(field); orderBy?.forEach((order) => field(order.field));
     const visit = (e: Expression) => { if (e.field !== undefined) field(e.field); e.args?.forEach(visit); };
     if (where) visit(where);
@@ -236,7 +241,11 @@ function result(input: unknown, query: QuerySpec): QueryResult {
     });
     const rowValues = values(row.values);
     if (!present.has('n0') || query.rows!.joins.some((join) => present.has(join.to) ? !present.has(join.from) : join.type !== 'left')) fail('关联行缺少必要的对象来源', 'invalid_response');
-    if (Object.entries(rowValues).some(([key, value]) => !present.has(key.split('.')[0]) && value !== null)) fail('缺失对象的关联字段须为空', 'invalid_response');
+    for (const [key, value] of Object.entries(rowValues)) {
+      const role = key.split('.')[0];
+      const target = role.startsWith('en') ? role.slice(1) : role;
+      if (!present.has(target) && value !== null) fail('缺失对象及其入边的关联字段须为空', 'invalid_response');
+    }
     return { id: text(row.id, '关联行标识', 'invalid_response'), values: rowValues, entities };
   }) : undefined;
   if (value.hasMore && rows?.length === 0) fail('可续页的关联查询缺少结果行', 'invalid_response');

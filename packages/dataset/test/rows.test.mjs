@@ -136,3 +136,44 @@ test('row result rejects wrong mode, leaked object shape, missing/changed origin
     await assert.rejects(bound.execute(), DataSetError);
   }
 });
+
+test('managed edge fields preserve the incoming join role and exact decimals', async () => {
+  const id = `en1.${field}`;
+  const edge = { ...property, id, name: '子.关系.金额', precision: 38, scale: 12, nullable: true };
+  const value = '9007199254740993.000000000001';
+  const transport = {
+    async bind(query) { return { query, fields: [edge] }; },
+    async query(query) {
+      assert.equal(query.where.field, id);
+      const result = makeResult();
+      result.fields = [edge]; result.rows[0].values = { [id]: value };
+      return result;
+    },
+  };
+  const rows = DataSet.from(transport, { schemaId: model }).rows(scope);
+  const bound = await rows.select(id).where({ field: id, op: 'eq', value }).bind();
+  assert.equal((await bound.execute()).result.rows[0].values[id], value);
+  for (const invalid of ['en0', 'en2']) {
+    assert.throws(() => rows.select(`${invalid}.${field}`).toQuery(), DataSetError);
+  }
+});
+
+test('missing LEFT target cannot carry a non-null incoming edge value', async () => {
+  const left = structuredClone(scope);
+  left.joins[0].type = 'left';
+  const edge = { ...property, id: `en1.${field}`, nullable: true };
+  let value = null;
+  const transport = {
+    async bind(query) { return { query, fields: [edge] }; },
+    async query() {
+      const result = makeResult();
+      result.fields = [edge]; result.rows[0].entities.pop();
+      result.rows[0].values = { [edge.id]: value };
+      return result;
+    },
+  };
+  const bound = await DataSet.from(transport, { schemaId: model }).rows(left).select(edge.id).bind();
+  assert.equal((await bound.execute()).result.rows[0].values[edge.id], null);
+  value = '2.5';
+  await assert.rejects(bound.execute(), error => error.code === 'invalid_response');
+});

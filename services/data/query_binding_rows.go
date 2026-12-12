@@ -100,6 +100,7 @@ func rowBindingSchema(plan *rowQueryPlan) *c.Schema {
 			schema.Properties = append(schema.Properties, property)
 		}
 	}
+	schema.Properties = append(schema.Properties, rowEdgeProperties(plan)...)
 	return schema
 }
 
@@ -115,6 +116,12 @@ func validateRowBinding(plan *rowQueryPlan, q c.QuerySpec) ([]c.Property, error)
 			}
 		}
 	}
+	if q.Aggregate == nil {
+		for _, field := range rowEdgeProperties(plan) {
+			properties[field.ID] = field
+			allowed = append(allowed, field.ID)
+		}
+	}
 	// Only stable node.field IDs are accepted. Names are labels, never fallback
 	// bindings, including in filters and ordering after a model rename.
 	field := func(id string) (c.Property, error) {
@@ -125,9 +132,16 @@ func validateRowBinding(plan *rowQueryPlan, q c.QuerySpec) ([]c.Property, error)
 		if !fieldAllowed(allowed, id) {
 			return c.Property{}, problem(403, "forbidden_field", "无权使用关联属性")
 		}
+		if strings.HasPrefix(id, "en") {
+			return property, nil
+		}
 		node := rowNodeByID(plan, strings.SplitN(id, ".", 2)[0])
 		if !primarySQLProperty(node.current.Definition, property) {
 			return c.Property{}, problem(422, "row_projection_unsupported", "关联查询仅支持各对象的主表属性")
+		}
+		property.ID, property.Name = id, node.node.Alias+"."+property.Name
+		if leftRowTarget(plan, node.node.ID) {
+			property.Required, property.Nullable = false, true
 		}
 		return property, nil
 	}
@@ -141,8 +155,6 @@ func validateRowBinding(plan *rowQueryPlan, q c.QuerySpec) ([]c.Property, error)
 			return nil, problem(422, "duplicate_field", "关联投影字段重复")
 		}
 		seen[id] = true
-		node := rowNodeByID(plan, strings.SplitN(id, ".", 2)[0])
-		property.ID, property.Name = id, node.node.Alias+"."+property.Name
 		fields = append(fields, property)
 	}
 	compiler := expressionCompiler{schema: schema, allowed: allowed, column: func(property c.Property) (string, error) {
@@ -178,15 +190,7 @@ func validateRowBinding(plan *rowQueryPlan, q c.QuerySpec) ([]c.Property, error)
 		return nil, err
 	}
 	if q.Aggregate != nil {
-		measures, err := rowCountFields(q, func(id string) (c.Property, error) {
-			property, err := field(id)
-			if err != nil {
-				return c.Property{}, err
-			}
-			node := rowNodeByID(plan, strings.SplitN(id, ".", 2)[0])
-			property.Name = node.node.Alias + "." + property.Name
-			return property, nil
-		})
+		measures, err := rowCountFields(q, field)
 		if err != nil {
 			return nil, err
 		}
@@ -199,11 +203,6 @@ func validateRowBinding(plan *rowQueryPlan, q c.QuerySpec) ([]c.Property, error)
 				return nil, problem(422, "invalid_row_aggregate", "分组字段必须唯一且支持分组")
 			}
 			seen[id] = true
-			node := rowNodeByID(plan, strings.SplitN(id, ".", 2)[0])
-			property.ID, property.Name = id, node.node.Alias+"."+property.Name
-			if leftRowTarget(plan, node.node.ID) {
-				property.Required, property.Nullable = false, true
-			}
 			fields = append(fields, property)
 		}
 		return append(fields, measures...), nil

@@ -173,6 +173,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 能力响应中 `operations` 表示默认存储；`mappedOperations` 为 `read/query`，`sourceDrivers` 为 `mysql/postgresql`，`mappedUpdates` 为 `nullable-fields-and-indexes`。`crossSourceProjection` 为真，`crossSourceConditions` 与 `crossSourceTransactions` 为假；它表示所有映射共有的读取能力；具体八项写能力必须读取每Schema的write-capabilities，不能仅按有无storageBinding判断。全局另返回batch=true、writeOperations八项、perSchemaWriteCapabilities=true及maxBulkWriteItems=100。
 
+2026-12-12 公共绑定、查询、保存模板与 OntologySQL 已支持[托管关系属性查询](../../docs/数据查询/DataSet.md#托管关系属性查询)，复用既有明细行接口和分页授权检查。
+
 固定实例跨源导航保留已有能力标记 `crossSourceLinkNavigation: "mysql-junction-int64"`。客户端可用新增的 `crossSourceLinkDrivers`、`crossSourceLinkKeyTypes` 与 `maxCrossSourceLinkKeys` 判断支持的来源、端点键及预算。跨源存在性筛选另声明 `crossSourceRelationFilter: "bounded-junction"`，`maxCrossSourceRelationEdges` 表示每次筛选允许的租户边数。`crossSourceRowQueries` 声明支持的 joinTypes、maxJoins、aggregates，以及 maxEdgesPerJoin、maxIntermediateRows、maxAggregateIntermediateRows 和 maxInputBytes。查询规则见 [DataSet](../../docs/数据查询/DataSet.md#有界跨源关联行)，配置见 [Link](../../docs/模块/Link.md#跨源只读-link-首批候选)。
 
 默认存储迁入专用来源使用[独立离线工具](../../tools/storage_relocation/README.md)，没有公开重绑接口，也不在启动或普通请求中执行。Data 负责校验来源与目标归属、整批关闭 gate 并排空已准入事务、复用映射 DDL 编译器复制及逐字段核验，最后由协调器在 Metadata 提交并核验后整批激活。源表保留，目标已有不同内容时拒绝覆盖；完整范围、预算与恢复要求统一见[默认存储迁入专用源](../../docs/发布与迁移.md#默认存储迁入专用源2026-11-07)。离线迁移本身不启用来源实例写入；当前[个人知识库](../../docs/应用场景/个人知识库.md#配置复核与专用来源迁移当前)已沿此路径迁入专属数据库，导入器以保存清单做只读核对。

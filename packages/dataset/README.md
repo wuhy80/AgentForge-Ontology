@@ -83,6 +83,8 @@ const page = await linked.execute();
 render(page.result.rows);
 ```
 
+针对有属性的托管关联，在以上 `rows` 计划中使用 `.select('en1.' + quantityPropertyId)` 读取关系上的数量。筛选与排序使用相同引用，规则见[托管关系属性查询](../../docs/数据查询/DataSet.md#托管关系属性查询)。
+
 节点依次n0..n4，每条INNER Link从已有节点接入一个新节点，支持分支和自关联。绑定同时检查各对象的definition.read/instance.query及各Link的definition.read/link.query；单模型绑定原权限条件保持不变。只读结果保留投影相同的不同对象匹配，行ID不能当实例ID使用，没有对象ETag；详情规则由[INNER Link查询复用](../../docs/数据查询/DataSet.md#inner-link查询复用2026-11-16已实现)维护。
 
 via固定实例导航、LEFT、EXISTS及关系聚合仍拒绝。实体和关联映射仍由后端实际能力决定；SDK不额外开放HAVING、单位换算、全文、任意SQL、写入、团队保存、无界all或离线全集计算。三语言Function/Action隔离运行器不因此获得网络或业务查询能力。
