@@ -373,3 +373,10 @@
   .query-aggregate-measure > button { justify-self: end; }
   .query-saved-runner > .query-section-heading { flex-wrap: wrap; }
 }
+
+.query-related-add:has(.edge-fields) { display: grid; justify-items: start; align-items: stretch; }
+.query-related-add:has(.edge-fields) > .field, .edge-fields { width: 100%; min-width: 0; }
+.edge-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+.edge-fields .field { min-width: 0; overflow-wrap: anywhere; }
+.edge-editor { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 16px; }
+.edge-editor h3, .edge-editor p { margin: 0; }

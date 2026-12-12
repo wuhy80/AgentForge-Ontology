@@ -4,7 +4,7 @@ import type {
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
-  SchemaLink, LinkInstance, LinkNeighborhood,
+  SchemaLink, LinkValues, LinkInstance, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
@@ -449,14 +449,18 @@ export class ApiClient {
     if (cursor) params.set('cursor', cursor)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances?${params}`, { signal })
   }
-  createLinkInstance(linkId: string, sourceId: string, targetId: string, contextId?: string): Promise<LinkInstance> {
-    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId, ...(contextId ? { contextId } : {}) } })
+  createLinkInstance(linkId: string, sourceId: string, targetId: string, contextId?: string, values?: LinkValues): Promise<LinkInstance> {
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId, ...(values ? { values } : {}), ...(contextId ? { contextId } : {}) } })
   }
   linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = [], contextId?: string): Promise<LinkNeighborhood> {
     const params = new URLSearchParams({ instanceId, direction, depth: String(depth), limit: '40' })
     if (contextId) params.set('contextId', contextId)
     for (const id of additionalLinkIds) params.append('additionalLinkId', id)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/neighborhood?${params}`, { signal })
+  }
+  replaceLinkValues(edge: LinkInstance, values: LinkValues, contextId?: string): Promise<LinkInstance> {
+    const scope = contextId ? `?contextId=${encodeURIComponent(contextId)}` : ''
+    return this.request(`/api/data/links/${encodeURIComponent(edge.linkId)}/instances/${encodeURIComponent(edge.id)}/values${scope}`, { method: 'PUT', etag: edge.etag, body: { values } })
   }
   deleteLinkInstance(linkId: string, id: string, etag: string, contextId?: string): Promise<void> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances/${encodeURIComponent(id)}${contextId ? `?contextId=${encodeURIComponent(contextId)}` : ''}`, { method: 'DELETE', etag })

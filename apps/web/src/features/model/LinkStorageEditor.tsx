@@ -3,8 +3,21 @@ import { ArrowRight, Database, LoaderCircle } from 'lucide-react'
 import type { ApiClient } from '../../lib/api'
 import type { DataSource, DefinitionRecord, Link, LinkStorageBinding, SourceColumn, SourceTableInfo } from '../../lib/types'
 
+// HTTP development origins may not expose crypto.randomUUID.
+function newPropertyId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
 export function validateLinkStorage(link: Link, schemas: DefinitionRecord[]): string | undefined {
   const binding = link.storageBinding
+  const names = link.properties?.map(field => field.name.trim().normalize().toLowerCase()) ?? []
+  if (names.length && binding?.mode !== 'managed') return '关系属性只适用于平台关联表。'
+  if (names.includes('') || new Set(names).size !== names.length) return '请填写不重复的关系属性名称。'
   if (!binding) return
   const source = schemas.find((entry) => entry.definition.id === link.sourceSchemaId)?.definition.schema
   const target = schemas.find((entry) => entry.definition.id === link.targetSchemaId)?.definition.schema
@@ -89,11 +102,20 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
 
   function update(patch: Partial<LinkStorageBinding>) { if (binding) onChange({ ...link, storageBinding: { ...binding, ...patch } }) }
   function chooseMode(mode: string) {
+    if (mode !== 'managed' && link.properties?.length) {
+      setError('请先移除关系属性，再切换存储方式。')
+      return
+    }
     setError('')
     const dataSourceId = sourceStorage?.dataSourceId === targetStorage?.dataSourceId ? sourceStorage?.dataSourceId : undefined
     onChange({ ...link, topology: mode === 'managed' ? link.topology : undefined, contextSchemaId: mode === 'managed' ? link.contextSchemaId : undefined, storageBinding: !mode ? undefined : mode === 'managed' ? { mode } : mode === 'junction'
       ? { mode, dataSourceId, namespace: dataSourceId ? sourceStorage?.namespace : undefined, table: '', sourceColumn: '', targetColumn: '' }
       : { mode: 'foreign_key', dataSourceId, foreignKeySide: link.cardinality === '1:N' ? 'target' : 'source', foreignKeyColumn: '' } })
+  }
+  const properties = link.properties ?? []
+  function changeProperties(next: typeof properties) {
+    setError('')
+    onChange({ ...link, properties: next.length ? next : undefined })
   }
   function columnOptions(current?: string) {
     return <><option value="">选择物理列</option>{current && !columns.some((column) => column.name === current) && <option value={current}>{current}</option>}{columns.map((column) => <option key={column.name} value={column.name}>{column.name} · {column.databaseType}</option>)}</>
@@ -143,6 +165,30 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
         <label>外键列<select className="field" aria-label="外键列" disabled={locked || !foreignStorage} value={binding.foreignKeyColumn ?? ''} onChange={(event) => update({ foreignKeyColumn: event.target.value })}>{columnOptions(binding.foreignKeyColumn)}</select></label>
       </>}
     </div>
+    {binding?.mode === 'managed' && (!topologyLocked || properties.length > 0) && <section aria-label="关系属性">
+      <div className="model-section-heading">
+        <div><h3>关系属性 · {properties.length}/16</h3>
+          <p className="muted">{topologyLocked ? '已发布的属性结构只读。' : '用于记录数量、职责等关联信息。所有能查看关系的用户均可读取，发布后结构锁定。'}</p>
+        </div>
+        {!topologyLocked && <button type="button" className="button" disabled={properties.length >= 16}
+          onClick={() => changeProperties([...properties, { id: newPropertyId(), name: '', dataType: 'string' }])}>添加关系属性</button>}
+      </div>
+      {properties.map((property, index) => {
+        function updateProperty(patch: Partial<typeof property>) {
+          changeProperties(properties.map(item => item.id === property.id ? { ...item, ...patch } : item))
+        }
+        return <div className="link-property-row" key={property.id}>
+          <label>属性名称<input aria-label={`关系属性${index + 1}名称`} className="field" maxLength={128} disabled={topologyLocked}
+            value={property.name} onChange={event => updateProperty({ name: event.target.value })} /></label>
+          <label>类型<select aria-label={`关系属性${index + 1}类型`} className="field" disabled={topologyLocked} value={property.dataType}
+            onChange={event => updateProperty({ dataType: event.target.value as typeof property.dataType })}>
+            <option value="string">短文本</option><option value="int64">整数</option><option value="decimal">小数</option><option value="boolean">布尔</option>
+          </select></label>
+          {!topologyLocked && <button type="button" className="button subtle" aria-label={`移除关系属性${index + 1}`}
+            onClick={() => changeProperties(properties.filter(item => item.id !== property.id))}>移除</button>}
+        </div>
+      })}
+    </section>}
     <div className="model-link-diagram" aria-label="关系映射示意"><span><strong>{source?.name || '来源对象'}</strong><small>{sourceStorage ? `${sourceStorage.table}.${sourceStorage.idColumn || 'id'}` : '平台对象主键'}</small></span><ArrowRight size={18} /><span><strong>{!binding ? '尚未连接关系数据' : binding.mode === 'managed' ? '平台关系表' : binding.mode === 'junction' ? binding.table || '选择关联表' : `${binding.foreignKeySide === 'target' ? target?.name || '目标' : source?.name || '来源'}.${binding.foreignKeyColumn || '选择外键列'}`}</strong><small>{binding?.mode === 'junction' ? `${binding.sourceColumn || '来源列'} → ${binding.targetColumn || '目标列'}` : link.forwardName || '正向关系'}</small></span><ArrowRight size={18} /><span><strong>{target?.name || '目标对象'}</strong><small>{targetStorage ? `${targetStorage.table}.${targetStorage.idColumn || 'id'}` : '平台对象主键'}</small></span></div>
     <p className="muted model-storage-explanation">{!binding ? '当前只有关系定义，发布不会创建关系数据，不能查询关联实例。选择存储方式后才能连接实际数据。' : binding.mode === 'managed' ? '发布时由平台创建关系表；在数据探索中添加或移除对象之间的关系。正反向查询共用同一份关系事实，并执行两端对象权限。' : crossSource && binding.mode === 'junction' ? '跨源关联表可放在任一端的 MySQL 或 PostgreSQL 来源。两端可分别使用 int64 或 UUID 主键。发布时会检查对应列和双向索引。' : '读取已有数据库关系。发布会校验表列、租户隔离及基数所需的唯一约束。'}</p>
     {binding?.mode === 'foreign_key' && <p className="muted">来源持有外键适用于多对一或一对一；目标持有外键适用于一对多或一对一；多对多请选择关联表。</p>}

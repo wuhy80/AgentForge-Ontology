@@ -257,7 +257,10 @@ export interface SchemaStorageMapping {
 }
 export interface EnumValue { code: string; label: string; deprecated?: boolean }
 export interface Enum { values: EnumValue[] }
+export interface LinkProperty { id: string; name: string; dataType: 'string' | 'int64' | 'decimal' | 'boolean' }
+export type LinkValues = Record<string, string | boolean>
 export interface Link {
+  properties?: LinkProperty[]
   contextSchemaId?: string
   topology?: 'tree' | 'dag'
   sourceSchemaId: string
@@ -293,7 +296,7 @@ export interface SchemaLink {
   targetSchemaId: string
   cardinality: Link['cardinality']
 }
-export interface LinkInstance { contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
+export interface LinkInstance { values?: LinkValues; contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
 export interface LinkNeighborhood {
   nodes: { id: string; depth: number }[]
   edges: { sourceId: string; targetId: string; linkId?: string }[]

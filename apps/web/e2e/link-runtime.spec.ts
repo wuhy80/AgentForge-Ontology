@@ -3,7 +3,7 @@ import type { Definition, DefinitionRecord, LinkInstance, QuerySpec } from '../s
 
 // This UI contract test intercepts every API request and never touches the
 // user's database. Real SQL and authorization are covered by Data integration.
-async function fixture(page: Page, crossSource = false) {
+async function fixture(page: Page, crossSource = false, draftOnly = false) {
   const tenantId = 'link-runtime-fixture'
   const base = { tenantId, categoryId: 'knowledge', groupId: 'group' }
   const current: DefinitionRecord[] = [
@@ -19,6 +19,7 @@ async function fixture(page: Page, crossSource = false) {
     }
   }
   const drafts = new Map<string, DefinitionRecord>()
+  if (draftOnly) drafts.set('note-tags', { ...current.pop()!, status: 'draft' })
   const queries: QuerySpec[] = []
   const writes: Definition[] = []
   const creates: { sourceId: string; targetId: string }[] = []
@@ -87,6 +88,12 @@ async function fixture(page: Page, crossSource = false) {
         return reply(edge, 201)
       }
       return reply({ data: edges, hasMore: false })
+    }
+    if (method === 'PUT' && path === '/api/data/links/note-tags/instances/edge-1/values') {
+      expect(request.headers()['if-match']).toBe(`"${edges[0].etag}"`)
+      expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+      edges[0] = { ...edges[0], values: request.postDataJSON().values, etag: 'edge-updated' }
+      return reply(edges[0])
     }
     if (method === 'DELETE' && path === '/api/data/links/note-tags/instances/edge-1') {
       deletes.push(request.headers()['if-match'])
@@ -195,3 +202,56 @@ test('配置关系存储后发布，正反向查询与增删关系，并适配39
   expect(state.unhandled).toEqual([])
   expect(errors).toEqual([])
 })
+
+for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
+  test(`关系属性配置、创建与清空 ${width}px ${theme}`, async ({ page }) => {
+    const state = await fixture(page, false, true)
+    await page.goto('/#models/note-tags')
+    if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await page.setViewportSize({ width, height: 844 })
+    const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+    await editor.getByRole('tab', { name: '数据映射', exact: true }).click()
+    await editor.getByLabel('关系存储方式').selectOption('managed')
+    await editor.getByText('添加关系属性', { exact: true }).click()
+    await editor.getByLabel('关系属性1名称').fill('权重')
+    await page.keyboard.press('Tab')
+    await expect(editor.getByLabel('关系属性1类型')).toBeFocused()
+    await editor.getByLabel('关系属性1类型').selectOption('decimal')
+    await expect(editor.getByLabel('关系属性1类型')).toBeInViewport()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
+    await expect.poll(() => state.writes.length).toBe(1)
+    const field = state.writes[0].link!.properties![0]
+    expect(field).toMatchObject({ name: '权重', dataType: 'decimal' })
+    await editor.getByRole('button', { name: '发布定义', exact: true }).click()
+    await expect(editor.getByText('发布成功，当前定义已生效。')).toBeVisible()
+    await expect(editor.getByLabel('关系属性1名称')).toBeDisabled()
+    await page.goto('/#query')
+    await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+    await page.getByLabel('查询模型', { exact: true }).selectOption('notes')
+    await page.getByRole('checkbox', { name: '标题', exact: true }).check()
+    await page.getByRole('button', { name: '运行查询', exact: true }).click()
+    await page.getByRole('button', { name: '关联数据', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '关联数据', exact: true })
+    await panel.getByRole('checkbox', { name: '关联字段：标签名称' }).check()
+    await panel.getByText('维护对象关系', { exact: true }).click()
+    await panel.getByText('读取可关联对象', { exact: true }).click()
+    await panel.getByLabel('选择要关联的对象').selectOption('tag-1')
+    const amount = '9007199254740993.001'
+    await panel.getByLabel('权重').fill(amount)
+    await panel.getByText('添加关系', { exact: true }).click()
+    await expect.poll(() => state.creates[0]).toMatchObject({ values: { [field.id]: amount } })
+    await panel.getByText('读取已有关系', { exact: true }).click()
+    await panel.getByText('编辑属性', { exact: true }).click()
+    await expect(panel.getByLabel('权重')).toHaveValue(amount)
+    await panel.getByText('清空属性', { exact: true }).click()
+    const save = panel.getByText('保存属性', { exact: true })
+    await save.scrollIntoViewIfNeeded()
+    await expect(save).toBeInViewport()
+    await save.click()
+    await expect(panel.getByText('权重 · —', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(state.unhandled).toEqual([])
+  })
+}

@@ -30,6 +30,7 @@ function fixture(navigation = out, currentLink = link) {
     query: vi.fn().mockResolvedValue(result),
     listLinkInstances: vi.fn().mockResolvedValue({ data: [{ id: 'edge-1', linkId: 'note-tags', sourceId: 'note-1', targetId: 'tag-1', etag: 'edge-current' }], hasMore: true, nextCursor: 'edges-cursor' }),
     createLinkInstance: vi.fn().mockResolvedValue({ id: 'new-edge', etag: 'new-current' }),
+    replaceLinkValues: vi.fn(),
     deleteLinkInstance: vi.fn().mockResolvedValue(undefined),
   }
   const props = { api: api as unknown as ApiClient, schema, instanceId: 'note-1', onClose: vi.fn(), onForbidden: vi.fn() }
@@ -142,4 +143,31 @@ describe('真实关联数据界面', () => {
     expect((screen.getByRole('button', { name: '关联下一页' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '关闭对话框' }) as HTMLButtonElement).disabled).toBe(false)
   })
+})
+
+it('关系属性保留精确小数和否，清空使用新回执，冲突后丢弃失效边', async () => {
+  const fields = [{ id: 'amount', name: '数量', dataType: 'decimal' }, { id: 'flag', name: '重点', dataType: 'boolean' }] as const
+  const { api, props } = fixture(out, { ...link, definition: { ...link.definition, link: { ...link.definition.link!, properties: [...fields] } } })
+  const edge = { id: 'edge-1', linkId: 'note-tags', sourceId: 'note-1', targetId: 'tag-1', etag: 'v1' }
+  const values = { amount: '9007199254740993.0001', flag: false }
+  api.listLinkInstances.mockResolvedValue({ data: [{ ...edge, values }], hasMore: false })
+  api.replaceLinkValues.mockResolvedValueOnce({ ...edge, etag: 'v2' }).mockRejectedValueOnce(new ApiError(412, 'conflict', '已改变'))
+  render(<RelatedInstances {...props} />)
+  fireEvent.click(await screen.findByRole('button', { name: '维护对象关系' }))
+  fireEvent.click(screen.getByText('读取已有关系'))
+  fireEvent.click(await screen.findByText('编辑属性'))
+  expect((screen.getByLabelText('数量') as HTMLInputElement).value).toBe(values.amount)
+  expect((screen.getByLabelText('重点') as HTMLSelectElement).value).toBe('false')
+  fireEvent.click(screen.getByText('清空属性'))
+  fireEvent.click(screen.getByText('保存属性'))
+  await waitFor(() => expect(screen.queryByText('保存属性')).toBeNull())
+  expect(api.replaceLinkValues.mock.calls[0][1]).toEqual({})
+  fireEvent.click(screen.getByText('编辑属性'))
+  fireEvent.change(screen.getByLabelText('数量'), { target: { value: values.amount } })
+  fireEvent.change(screen.getByLabelText('重点'), { target: { value: 'false' } })
+  fireEvent.click(screen.getByText('保存属性'))
+  await screen.findByText(/关系已改变，请重新读取/)
+  expect(api.replaceLinkValues.mock.calls[1][0].etag).toBe('v2')
+  expect(api.replaceLinkValues.mock.calls[1][1]).toEqual(values)
+  expect(screen.queryByText('编辑属性')).toBeNull()
 })

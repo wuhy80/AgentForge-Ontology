@@ -478,7 +478,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           <label>反向业务名称<input className="field" value={definition.link.reverseName} onChange={(event) => update({ link: { ...definition.link!, reverseName: event.target.value } })} placeholder="例如：包含设备" /></label>
           <label>关系基数<select className="field" disabled={locked} value={definition.link.cardinality} onChange={(event) => update({ link: { ...definition.link!, cardinality: event.target.value as Link['cardinality'] } })}><option value="1:1">一对一</option><option value="1:N">一对多</option><option value="N:1">多对一</option><option value="N:M">多对多</option></select></label>
           <label>删除策略<select className="field" disabled value="restrict"><option value="restrict">有关联时限制删除</option></select></label>
-        </div><LinkStorageEditor api={api} link={definition.link} schemas={currentSchemas} locked={linkStorageLocked} active={active} onSources={onSources} onChange={(link) => update({ link })} /></section>}
+        </div><LinkStorageEditor api={api} link={definition.link} schemas={currentSchemas} locked={linkStorageLocked} topologyLocked={locked} active={active} onSources={onSources} onChange={(link) => update({ link })} /></section>}
         {(definition.action || definition.function) && (() => {
           const key = definition.action ? 'action' : 'function'
           const callable = definition[key]!

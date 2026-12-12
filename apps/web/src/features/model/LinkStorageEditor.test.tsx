@@ -68,3 +68,24 @@ describe('Link物理映射', () => {
     expect(validateLinkStorage({ ...link, cardinality: 'N:1', storageBinding: { mode: 'foreign_key', dataSourceId: 'source', foreignKeySide: 'source', foreignKeyColumn: 'tag_id' } }, [schema('notes', 'source'), schema('tags', 'source')])).toBeUndefined()
   })
 })
+
+it('关系属性校验名称、保持标识并防止切换映射丢失配置', () => {
+  function Harness() {
+    const [value, setValue] = useState<Link>({ ...link, storageBinding: { mode: 'managed' } })
+    return <LinkStorageEditor api={{} as ApiClient} schemas={schemas} locked={false} active link={value} onChange={setValue} />
+  }
+  render(<Harness />)
+  fireEvent.click(screen.getByText('添加关系属性'))
+  expect(screen.getByText('请填写不重复的关系属性名称。')).toBeTruthy()
+  const name = screen.getByLabelText('关系属性1名称')
+  fireEvent.change(name, { target: { value: '数量' } })
+  fireEvent.change(screen.getByLabelText('关系属性1类型'), { target: { value: 'int64' } })
+  expect(screen.getByLabelText('关系属性1名称')).toBe(name)
+  fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: 'junction' } })
+  expect(screen.getByText('请先移除关系属性，再切换存储方式。')).toBeTruthy()
+  fireEvent.click(screen.getByText('添加关系属性'))
+  fireEvent.change(screen.getByLabelText('关系属性2名称'), { target: { value: ' 数量 ' } })
+  expect(screen.getByText('请填写不重复的关系属性名称。')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('移除关系属性2'))
+  expect(screen.queryByText('请填写不重复的关系属性名称。')).toBeNull()
+})
