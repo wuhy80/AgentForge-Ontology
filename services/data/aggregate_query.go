@@ -232,6 +232,9 @@ func compileAggregateQuery(d c.Definition, etag string, p c.Principal, dec c.Dec
 		}
 	}
 	out.SQL = "SELECT " + strings.Join(cols, ",") + " FROM " + quote(tableName(d.ID)) + " WHERE `tenant_id`=? AND (" + user + ") AND (" + auth + ")"
+	if d.Schema.Abstract && !q.IncludeSubtypes {
+		out.SQL += " AND 1=0"
+	}
 	if len(groups) > 0 {
 		out.SQL += " GROUP BY " + strings.Join(groups, ",")
 	}
@@ -363,6 +366,9 @@ func (h *handler) validateBoundQuery(ctx context.Context, p c.Principal, q c.Que
 	bound, err := h.compileBoundQuery(ctx, p, q)
 	if err != nil {
 		return q, err
+	}
+	if bound.family != nil {
+		return bound.Query, h.recheckSubtypes(ctx, p, bound.family)
 	}
 	if bound.rows != nil {
 		return bound.Query, h.recheckRowQuery(ctx, p, bound.rows)

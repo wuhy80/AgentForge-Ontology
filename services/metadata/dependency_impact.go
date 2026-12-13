@@ -47,6 +47,9 @@ func definitionReferenceReasons(d contracts.Definition) map[string][]string {
 		}
 	}
 	if d.Schema != nil {
+		if d.Schema.BaseSchemaRef != nil {
+			add(d.Schema.BaseSchemaRef.ID, "schema-base")
+		}
 		props(d.Schema.Properties)
 		for _, field := range d.Schema.Properties {
 			if field.Calculation != nil && field.Calculation.Expression.Relation != nil {

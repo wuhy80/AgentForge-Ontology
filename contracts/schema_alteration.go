@@ -63,6 +63,9 @@ func ValidateSchemaAlteration(old, next Definition) (SchemaAlteration, error) {
 		b.StorageLayout != a.StorageLayout || a.StorageBinding != nil || b.StorageBinding != nil || len(b.Properties) > len(a.Properties) {
 		return out, unsupported
 	}
+	if !SameSchemaInheritance(a, b) {
+		return out, unsupported
+	}
 	if err := validateDroppedFields(b, false); err != nil {
 		return out, err
 	}

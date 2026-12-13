@@ -155,6 +155,8 @@ func (h *handler) writeCapabilitiesHTTP(w http.ResponseWriter, r *http.Request) 
 		operation := c.WriteOperationCapability{Name: name, Allowed: ready && allow, WriteFields: []string{}}
 		contextErr := validateWriteContext(current, relevant, map[string]bool{current.Definition.ID: true})
 		switch {
+		case current.Definition.Schema.Abstract:
+			operation.Allowed, operation.Reason = false, "abstract_schema"
 		case !allow:
 			operation.Reason = "forbidden"
 		case !ready:

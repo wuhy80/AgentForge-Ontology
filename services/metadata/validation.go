@@ -67,6 +67,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if (s.Mode != "schema_2_db" && s.Mode != "db_2_schema") || s.StorageLayout != "single" {
 			return problem(422, "unsupported_capability", "支持schema_2_db或db_2_schema与single布局")
 		}
+		if err := validateCompiledInheritance(*d); err != nil {
+			return err
+		}
 		if err := validateProperties(s.Properties, assignIDs); err != nil {
 			return err
 		}
@@ -108,7 +111,7 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if err := canonicalStorageMappings(s); err != nil {
 			return err
 		}
-		if len(s.Properties) == 0 || len(s.Properties) > 128 {
+		if len(s.Properties) == 0 && !s.Abstract || len(s.Properties) > 128 {
 			return problem(400, "invalid_fields", "属性数必须为1到128")
 		}
 		fields := map[string]contracts.Property{}
@@ -244,6 +247,11 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		sort.Strings(c.TargetSchemaIDs)
 		if err := validateProperties(c.Input, assignIDs); err != nil {
 			return err
+		}
+		for _, p := range append(append([]contracts.Property(nil), c.Input...), c.Output...) {
+			if p.InheritedFrom != "" {
+				return problem(422, "invalid_schema_inheritance", "调用参数不接受模型继承来源")
+			}
 		}
 		if err := validateProperties(c.Output, assignIDs); err != nil {
 			return err
@@ -388,6 +396,9 @@ func dependencyIDs(d contracts.Definition) []string {
 		}
 	}
 	if d.Schema != nil {
+		if d.Schema.BaseSchemaRef != nil {
+			seen[d.Schema.BaseSchemaRef.ID] = true
+		}
 		addProps(d.Schema.Properties)
 		for _, field := range d.Schema.Properties {
 			if field.Calculation != nil && field.Calculation.Expression.Relation != nil {

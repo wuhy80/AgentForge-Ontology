@@ -54,6 +54,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/metadata/business-directory", h.businessDirectoryHTTP)
 	mux.HandleFunc("POST /internal/metadata/saved-query-enums", h.savedQueryEnumsHTTP)
+	mux.HandleFunc("GET /internal/schemas/{id}/family", h.schemaFamilyHTTP)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -211,7 +212,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p contrac
 	}
 	dataChecks := h.cfg.DataURL != "" && len(h.cfg.ServiceToken) >= 32
 	executionChecks := h.cfg.ExecutionURL != "" && len(h.cfg.ServiceToken) >= 32
-	writeJSON(w, 200, map[string]any{"definitions": []string{"schema", "enum", "link", "action", "function"}, "lifecycle": []string{"draft", "active", "disabled"}, "definitionUpdates": "display-and-safe-additions", "schemaMigrations": map[string]bool{"addFields": true, "addIndexes": true, "copyBackfill": true, "fieldDeprecation": true, "virtualOperandSwitch": true, "storedCalculation": true, "relationCalculation": true, "relationCalculationPath": true, "fieldAlteration": true, "destructive": false}, "enumReferences": true, "dataQuality": true, "dependencyImpact": "direct-definitions", "schemaModes": []string{"schema_2_db", "db_2_schema"}, "storageLayouts": []string{"single"}, "callableRuntimes": []string{"python", "javascript", "go"}, "invocation": false, "delete": false, "discardPublishedDraft": true, "unpublishedDraftDelete": h.supportsDraftDeletion(), "disabledEnumDelete": h.supportsDraftDeletion(), "disabledCallableDelete": h.supportsDraftDeletion() && executionChecks, "disabledWriteCallableDelete": h.supportsDraftDeletion() && executionChecks, "disabledManagedStorageDelete": h.supportsDraftDeletion() && dataChecks, "disabledMappedSchemaDelete": h.supportsDraftDeletion() && dataChecks, "disabledDefinitionOnlyLinkDelete": h.supportsDraftDeletion() && dataChecks, "disabledMappedLinkDelete": h.supportsDraftDeletion() && dataChecks, "disable": false, "callableLifecycle": "pure-only", "writeCallableLifecycle": executionChecks, "externalDeclarationLifecycle": executionChecks && h.cfg.CallablePolicyReferences != nil, "legacyWriteDeclarationLifecycle": executionChecks && h.cfg.CallablePolicyReferences != nil, "callableLifecyclePreview": true, "enumLifecycle": true, "definitionOnlyLinkLifecycle": dataChecks && h.cfg.CallablePolicyReferences != nil, "managedLinkLifecycle": true, "mappedLinkLifecycle": dataChecks, "managedSchemaLifecycle": true, "storageRecovery": dataChecks && h.cfg.CallablePolicyReferences != nil, "mappedSchemaLifecycle": dataChecks, "actionRecordRead": true, "boundActionRecordRead": true, "schemaInheritance": false, "dbToSchema": true})
+	writeJSON(w, 200, map[string]any{"definitions": []string{"schema", "enum", "link", "action", "function"}, "lifecycle": []string{"draft", "active", "disabled"}, "definitionUpdates": "display-and-safe-additions", "schemaMigrations": map[string]bool{"addFields": true, "addIndexes": true, "copyBackfill": true, "fieldDeprecation": true, "virtualOperandSwitch": true, "storedCalculation": true, "relationCalculation": true, "relationCalculationPath": true, "fieldAlteration": true, "destructive": false}, "enumReferences": true, "dataQuality": true, "dependencyImpact": "direct-definitions", "schemaModes": []string{"schema_2_db", "db_2_schema"}, "storageLayouts": []string{"single"}, "callableRuntimes": []string{"python", "javascript", "go"}, "invocation": false, "delete": false, "discardPublishedDraft": true, "unpublishedDraftDelete": h.supportsDraftDeletion(), "disabledEnumDelete": h.supportsDraftDeletion(), "disabledCallableDelete": h.supportsDraftDeletion() && executionChecks, "disabledWriteCallableDelete": h.supportsDraftDeletion() && executionChecks, "disabledManagedStorageDelete": h.supportsDraftDeletion() && dataChecks, "disabledMappedSchemaDelete": h.supportsDraftDeletion() && dataChecks, "disabledDefinitionOnlyLinkDelete": h.supportsDraftDeletion() && dataChecks, "disabledMappedLinkDelete": h.supportsDraftDeletion() && dataChecks, "disable": false, "callableLifecycle": "pure-only", "writeCallableLifecycle": executionChecks, "externalDeclarationLifecycle": executionChecks && h.cfg.CallablePolicyReferences != nil, "legacyWriteDeclarationLifecycle": executionChecks && h.cfg.CallablePolicyReferences != nil, "callableLifecyclePreview": true, "enumLifecycle": true, "definitionOnlyLinkLifecycle": dataChecks && h.cfg.CallablePolicyReferences != nil, "managedLinkLifecycle": true, "mappedLinkLifecycle": dataChecks, "managedSchemaLifecycle": true, "storageRecovery": dataChecks && h.cfg.CallablePolicyReferences != nil, "mappedSchemaLifecycle": dataChecks, "actionRecordRead": true, "boundActionRecordRead": true, "schemaInheritance": true, "dbToSchema": true})
 	return nil
 }
 
@@ -389,13 +390,15 @@ func (h *handler) createDefinition(w http.ResponseWriter, r *http.Request, p con
 	}
 	d.ID = contracts.NewID()
 	d.TenantID = p.TenantID
-	if err := canonicalDefinition(&d, true); err != nil {
-		return err
-	}
-	digest := digestDefinition(d)
-	raw, _ := json.Marshal(d)
-	_, key, _ := normalizeName(d.Name)
+	var digest, key string
+	var raw []byte
 	err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+		if err := h.canonicalInheritedDefinition(r.Context(), tx, p, &d, true); err != nil {
+			return err
+		}
+		digest = digestDefinition(d)
+		raw, _ = json.Marshal(d)
+		_, key, _ = normalizeName(d.Name)
 		if err := validateOrg(r.Context(), tx, d); err != nil {
 			return err
 		}
@@ -507,15 +510,17 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 	}
 	d.ID = id
 	d.TenantID = p.TenantID
-	if err := canonicalDefinition(&d, true); err != nil {
-		return err
-	}
 	if err := h.authorize(r.Context(), p, "definition.edit", id, d.Kind); err != nil {
 		return err
 	}
-	digest := digestDefinition(d)
-	raw, _ := json.Marshal(d)
+	var digest string
+	var raw []byte
 	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+		if err := h.canonicalInheritedDefinition(r.Context(), tx, p, &d, true); err != nil {
+			return err
+		}
+		digest = digestDefinition(d)
+		raw, _ = json.Marshal(d)
 		row, err := scanDefinition(tx.QueryRowContext(r.Context(), "SELECT "+definitionColumns+" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, id))
 		if err != nil {
 			return err

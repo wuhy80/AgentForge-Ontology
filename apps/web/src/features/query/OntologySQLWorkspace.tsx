@@ -5,7 +5,7 @@ import type { DefinitionRecord, JsonValue, OntologySQLAnalysis, OntologySQLCompl
 import { Dialog } from '../../components/Dialog';
 import { RowResults } from './RowResults';
 import { AggregateResults } from './AggregateResults';
-import { RelatedInstances } from './RelatedInstances';
+import { ConcreteRecordView } from './ConcreteRecordView';
 import { ValueInput } from './InstanceDialog';
 import { errorMessage, propertyValueText } from './query';
 import { modelTemplate, parameterSignature, parameterValues, queryToEditor } from './ontologySql';
@@ -62,8 +62,8 @@ export const OntologySQLWorkspace = forwardRef<SQLWorkspaceHandle, Props>(functi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [relatedId, setRelatedId] = useState<string>();
-  const [detailId, setDetailId] = useState<string>();
+  const [relatedId, setRelatedId] = useState<{ id: string; schemaId: string }>();
+  const [detailId, setDetailId] = useState<{ id: string; schemaId: string }>();
   const [pendingTemplate, setPendingTemplate] = useState<string>();
   const [pathProposal, setPathProposal] = useState<PathProposal>();
   const [pathBusy, setPathBusy] = useState(false);
@@ -473,11 +473,11 @@ export const OntologySQLWorkspace = forwardRef<SQLWorkspaceHandle, Props>(functi
     <section className="card query-results" aria-label="查询结果" aria-busy={busy}><div className="query-section-heading"><div><Database size={17} /><h2>查询结果</h2>{result && <span className="badge">本页 {rowCount} 条</span>}</div><span className="muted">{result?.rowMode ? `${executed?.query.rows?.nodes.length ?? 0} 个模型 · 关联行` : executed?.schema?.definition.name ?? '运行后展示真实数据'}</span></div>
       {stale && result && <div className="query-stale" role="status">结果对应上次查询：文本、参数或配置已改变，请重新运行。续页已停用。</div>}
       {result?.rowMode && <p className="ontology-row-grain muted">每行对应一组匹配的对象与关系路径。同一对象关联多个结果时保留多行，结果只读。</p>}
-      {!result ? <div className="empty-state query-result-empty"><Database size={27} /><h3>{busy ? '正在读取数据' : '运行查询后，在这里查看结果'}</h3><p className="muted">检查和补全只读取模型信息；点击运行才会查询业务数据。</p></div> : !rowCount ? <div className="empty-state query-result-empty"><Check size={27} /><h3>查询完成，没有匹配的数据</h3><p className="muted">可以修改条件或参数后重新运行。</p></div> : result.aggregateMode ? <AggregateResults result={result} /> : result.rowMode ? <RowResults result={result} query={executed!.query} /> : <div className="table-wrap"><table className="query-data-table"><thead><tr><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}<small className="muted">{field.dataType}</small></th>)}<th>操作</th></tr></thead><tbody>{result.data.map((instance) => <tr key={instance.id}><td><code>{instance.id}</code></td>{result.fields.map((field) => <td key={field.id} title={propertyValueText(field, instance.values[field.id])}><span className={field.dataType === 'longtext' ? 'query-longtext-preview' : ''}>{propertyValueText(field, instance.values[field.id])}</span></td>)}<td className="query-row-action"><div className="query-instance-actions"><button type="button" className="button subtle" disabled={stale} onClick={() => setDetailId(instance.id)}>查看</button><button type="button" className="button subtle" disabled={stale || !executed?.schema} onClick={() => setRelatedId(instance.id)}>关联数据</button></div></td></tr>)}</tbody></table></div>}
+      {!result ? <div className="empty-state query-result-empty"><Database size={27} /><h3>{busy ? '正在读取数据' : '运行查询后，在这里查看结果'}</h3><p className="muted">检查和补全只读取模型信息；点击运行才会查询业务数据。</p></div> : !rowCount ? <div className="empty-state query-result-empty"><Check size={27} /><h3>查询完成，没有匹配的数据</h3><p className="muted">可以修改条件或参数后重新运行。</p></div> : result.aggregateMode ? <AggregateResults result={result} /> : result.rowMode ? <RowResults result={result} query={executed!.query} /> : <div className="table-wrap"><table className="query-data-table"><thead><tr><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}<small className="muted">{field.dataType}</small></th>)}<th>操作</th></tr></thead><tbody>{result.data.map((instance) => <tr key={`${instance.schemaId}:${instance.id}`}><td><code>{instance.id}</code></td>{result.fields.map((field) => <td key={field.id} title={propertyValueText(field, instance.values[field.id])}><span className={field.dataType === 'longtext' ? 'query-longtext-preview' : ''}>{propertyValueText(field, instance.values[field.id])}</span></td>)}<td className="query-row-action"><div className="query-instance-actions"><button type="button" className="button subtle" disabled={stale} onClick={() => setDetailId({ id: instance.id, schemaId: instance.schemaId || executed!.query.from.schemaId! })}>查看</button><button type="button" className="button subtle" disabled={stale || !executed?.schema} onClick={() => setRelatedId({ id: instance.id, schemaId: instance.schemaId || executed!.query.from.schemaId! })}>关联数据</button></div></td></tr>)}</tbody></table></div>}
       {executed && <div className="query-result-footer"><span className="muted">第 {executed.page} 页 · {result?.hasMore ? '后面还有数据' : '已到结果末尾'}</span><button className="button" type="button" disabled={busy || stale || !result?.hasMore || !result.nextCursor} onClick={() => void run(true)}>下一页<ArrowRight size={15} /></button></div>}
     </section>
-    {detailId && executed && !executed.result.rowMode && !executed.result.aggregateMode && <SQLInstanceDetails key={detailId} api={api} id={detailId} schemaId={executed.query.from.schemaId!} fields={executed.result.fields} onClose={() => setDetailId(undefined)} onForbidden={clearAuthorized} />}
-    {relatedId && executed?.schema && !executed.result.rowMode && !executed.result.aggregateMode && <RelatedInstances key={relatedId} api={api} schema={executed.schema} instanceId={relatedId} onClose={() => setRelatedId(undefined)} onForbidden={clearAuthorized} />}
+    {detailId && executed && !executed.result.rowMode && !executed.result.aggregateMode && <SQLInstanceDetails key={`${detailId.schemaId}:${detailId.id}`} api={api} id={detailId.id} schemaId={detailId.schemaId} fields={executed.result.fields} onClose={() => setDetailId(undefined)} onForbidden={clearAuthorized} />}
+    {relatedId && executed?.schema && !executed.result.rowMode && !executed.result.aggregateMode && <ConcreteRecordView key={`${relatedId.schemaId}:${relatedId.id}`} related api={api} root={executed.schema} schemas={schemas} schemaId={relatedId.schemaId} instanceId={relatedId.id} onClose={() => setRelatedId(undefined)} onChanged={() => setStale(true)} onForbidden={clearAuthorized} />}
   </div>;
 });
 

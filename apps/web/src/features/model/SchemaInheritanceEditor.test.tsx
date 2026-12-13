@@ -1,0 +1,45 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ApiClient } from '../../lib/api'
+import type { DefinitionRecord, Schema } from '../../lib/types'
+import { inheritSchema, SchemaInheritanceEditor } from './SchemaInheritanceEditor'
+import { SchemaPropertiesEditor } from './SchemaPropertiesEditor'
+import { ModelEditor } from './ModelEditor'
+
+afterEach(cleanup)
+const base: DefinitionRecord = { status: 'active', etag: 'base', definition: { id: 'base', tenantId: 't', categoryId: 'c', groupId: 'g', kind: 'schema', name: '设备', schema: { abstract: true, mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'code', name: '编码', dataType: 'string', required: true }], indexes: [{ id: 'unique', name: '编码唯一', unique: true, fieldIds: ['code'] }] } } }
+const local: Schema = { mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'power', name: '功率', dataType: 'decimal', precision: 18, scale: 3 }] }
+it('选择父模型生成只读来源预览，保持原字段ID与本地字段', async () => {
+  const change = vi.fn()
+  render(<SchemaInheritanceEditor schema={local} schemaId="child" schemas={[base]} locked={false} disabled={false} onChange={change} />)
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: '父模型' }), 'base')
+  const next = change.mock.lastCall![0] as Schema
+  expect(next.properties.map(field => [field.id, field.inheritedFrom])).toEqual([['code', 'base'], ['power', undefined]])
+  expect(next.indexes?.[0]).toMatchObject({ id: 'unique', inheritedFrom: 'base' })
+  expect(base.definition.schema?.properties[0].inheritedFrom).toBeUndefined()
+  expect(inheritSchema(next).properties).toEqual(local.properties)
+})
+it('已发布继承配置锁定，继承属性不开放编辑和删除', async () => {
+  const schema = inheritSchema(local, base)
+  render(<><SchemaInheritanceEditor schema={schema} schemaId="child" schemas={[base]} locked disabled={false} onChange={vi.fn()} />
+    <SchemaPropertiesEditor api={{ listDataSources: vi.fn().mockResolvedValue([]) } as unknown as ApiClient} schema={schema} inheritanceSources={{ base: '设备' }} locked={false} allowAppend={false} disabled={false} active draft maxProperties={100} onChange={vi.fn()} /></>)
+  expect((screen.getByRole('combobox', { name: '父模型' }) as HTMLSelectElement).disabled).toBe(true)
+  expect((screen.getByRole('checkbox', { name: /抽象模型/ }) as HTMLInputElement).disabled).toBe(true)
+  const table = screen.getByRole('table', { name: '对象属性列表' })
+  expect(within(table).queryByRole('button', { name: '编辑对象属性第1项' })).toBeNull()
+  expect(within(table).queryByRole('button', { name: '删除对象属性第1项' })).toBeNull()
+  expect(within(table).getByText('继承自 设备')).toBeTruthy()
+  expect(within(table).getByRole('button', { name: '编辑对象属性第2项' })).toBeTruthy()
+})
+it('模型继承编辑使用Metadata能力和当前态父目录，不依赖业务查询服务', async () => {
+  const record: DefinitionRecord = { status: 'draft', etag: 'child', definition: { id: 'child', tenantId: 't', categoryId: 'c', groupId: 'g', kind: 'schema', name: '电机', schema: local } }
+  const dataCapabilities = vi.fn().mockRejectedValue(new Error('业务查询暂不可用'))
+  const api = { metadataCapabilities: vi.fn().mockResolvedValue({ schemaInheritance: true }), dataCapabilities,
+    listGroups: vi.fn().mockResolvedValue([{ id: 'g', categoryId: 'c', tenantId: 't', name: '设备' }]), listDataSources: vi.fn().mockResolvedValue([]) }
+  render(<ModelEditor api={api as unknown as ApiClient} categoryId="c" categories={[{ id: 'c', tenantId: 't', name: '业务' }]} entries={[record]} currentEntries={[base]} initialRecord={record} initialKind="schema" onClose={vi.fn()} onOrganizations={vi.fn()} onSaved={vi.fn()} onPending={vi.fn()} onPublished={vi.fn()} />)
+  await userEvent.click(screen.getByRole('tab', { name: '基础信息' }))
+  const parent = await screen.findByRole('combobox', { name: '父模型' })
+  expect(within(parent).getByRole('option', { name: '设备（抽象模型）' })).toBeTruthy()
+  expect(dataCapabilities).not.toHaveBeenCalled()
+})

@@ -6,6 +6,9 @@ import c "github.com/wuhy80/AgentForge-Ontology/contracts"
 // Until coordinated attribute locking is available, a write cannot also change
 // any source Schema used by its own authorization, including across a batch.
 func validateWriteContext(current c.CurrentDefinition, decisions []c.Decision, targets map[string]bool) error {
+	if current.Definition.Schema != nil && current.Definition.Schema.Abstract {
+		return problem(422, "abstract_schema", "抽象模型不能直接写入实例，请选择具体子类型")
+	}
 	for _, decision := range decisions {
 		if len(decision.ContextSchemaIDs) == 0 {
 			continue

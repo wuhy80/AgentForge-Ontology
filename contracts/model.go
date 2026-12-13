@@ -34,6 +34,9 @@ type Definition struct {
 }
 
 type Schema struct {
+	BaseSchemaRef   *SchemaReference  `json:"baseSchemaRef,omitempty"`
+	Abstract        bool              `json:"abstract,omitempty"`
+	AncestorIDs     []string          `json:"ancestorIds,omitempty"`
 	DroppedFieldIDs []string          `json:"droppedFieldIds,omitempty"`
 	Tags            []string          `json:"tags,omitempty"`
 	PanoramaLayer   string            `json:"panoramaLayer,omitempty"`
@@ -69,8 +72,9 @@ type PropertyMapping struct {
 }
 
 type Property struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	InheritedFrom string `json:"inheritedFrom,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
 	// DataType supports string, text, longtext, uuid, int64, decimal, boolean,
 	// and timestamp. Text byte budgets are defined in limits.go.
 	DataType            string           `json:"dataType"`
@@ -93,11 +97,12 @@ type Property struct {
 }
 
 type Index struct {
-	Type     string   `json:"type,omitempty"`
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Unique   bool     `json:"unique"`
-	FieldIDs []string `json:"fieldIds"`
+	InheritedFrom string   `json:"inheritedFrom,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Unique        bool     `json:"unique"`
+	FieldIDs      []string `json:"fieldIds"`
 }
 
 type Enum struct {
@@ -260,16 +265,17 @@ type WriteRequest struct {
 }
 
 type QuerySpec struct {
-	AsOf      string          `json:"asOf,omitempty"`
-	From      Source          `json:"from"`
-	Via       *LinkTraversal  `json:"via,omitempty"`
-	Relation  *RelationFilter `json:"relation,omitempty"`
-	Rows      *RowQuery       `json:"rows,omitempty"`
-	Aggregate *AggregateQuery `json:"aggregate,omitempty"`
-	Where     *Expression     `json:"where,omitempty"`
-	Select    []string        `json:"select"`
-	OrderBy   []Order         `json:"orderBy,omitempty"`
-	Page      Page            `json:"page"`
+	IncludeSubtypes bool            `json:"includeSubtypes,omitempty"`
+	AsOf            string          `json:"asOf,omitempty"`
+	From            Source          `json:"from"`
+	Via             *LinkTraversal  `json:"via,omitempty"`
+	Relation        *RelationFilter `json:"relation,omitempty"`
+	Rows            *RowQuery       `json:"rows,omitempty"`
+	Aggregate       *AggregateQuery `json:"aggregate,omitempty"`
+	Where           *Expression     `json:"where,omitempty"`
+	Select          []string        `json:"select"`
+	OrderBy         []Order         `json:"orderBy,omitempty"`
+	Page            Page            `json:"page"`
 }
 
 // RelationFilter keeps root instances with or without a visible neighbor.

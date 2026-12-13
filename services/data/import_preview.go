@@ -54,6 +54,10 @@ func (h *handler) importPreviewHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if current.Definition.Schema.Abstract {
+		writeError(w, problem(422, "abstract_schema", "抽象模型不能导入实例"))
+		return
+	}
 	if len(r.Header.Values("If-Match")) != 1 {
 		writeError(w, problem(428, "precondition_required", "文件预览需要当前模型的强 If-Match"))
 		return

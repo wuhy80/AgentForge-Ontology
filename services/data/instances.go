@@ -47,6 +47,9 @@ func selectInstance(ctx context.Context, tx *sql.Tx, d c.Definition, tenant, id 
 }
 
 func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, fields []c.Property, tenant, id string, filter *c.Expression, lock bool) (c.Instance, error) {
+	if d.Schema != nil && d.Schema.Abstract {
+		return c.Instance{}, problem(404, "not_found", "实例不存在或不可访问")
+	}
 	out := c.Instance{SchemaID: d.ID, Values: map[string]json.RawMessage{}}
 	compiler := expressionCompiler{schema: d.Schema, allowed: []string{"*"}}
 	condition, args, err := compiler.compile(filter, 0)
@@ -374,6 +377,9 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 			}
 		}
 	}()
+	if req.IncludeSubtypes {
+		return h.querySubtypes(ctx, p, req)
+	}
 	if err := validateRelationFilter(req); err != nil {
 		return c.QueryResult{}, err
 	}

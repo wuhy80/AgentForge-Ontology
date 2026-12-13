@@ -45,7 +45,7 @@ function definitionRequest(definition: DefinitionInput): DefinitionInput {
   const property = ({ enumValues: _values, enumEtag: _etag, ...input }: PropertyInput): PropertyInput => input
   return {
     ...definition,
-    ...(definition.schema ? { schema: { ...definition.schema, properties: definition.schema.properties.map(property) } } : {}),
+    ...(definition.schema ? { schema: { ...definition.schema, ancestorIds: undefined, properties: definition.schema.properties.filter(field => !field.inheritedFrom).map(property), indexes: definition.schema.indexes?.filter(index => !index.inheritedFrom) } } : {}),
     ...(definition.action ? { action: { ...definition.action, input: definition.action.input?.map(property), output: definition.action.output?.map(property) } } : {}),
     ...(definition.function ? { function: { ...definition.function, input: definition.function.input?.map(property), output: definition.function.output?.map(property) } } : {}),
   }

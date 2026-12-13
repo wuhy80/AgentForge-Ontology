@@ -4,7 +4,7 @@ import { temporalTime } from './temporal';
 export type FilterCondition = { id: string; kind: 'condition'; field: string; op: string; raw: string };
 export type FilterGroup = { id: string; kind: 'group'; join: 'and' | 'or'; negated: boolean; children: FilterNode[] };
 export type FilterNode = FilterCondition | FilterGroup;
-export type QueryEditor = { filter: FilterGroup; select: string[]; sort: string; direction: 'asc' | 'desc'; limit: string; aggregate?: QueryAggregate; relation?: QuerySpec['relation']; asOf?: string };
+export type QueryEditor = { filter: FilterGroup; select: string[]; sort: string; direction: 'asc' | 'desc'; limit: string; aggregate?: QueryAggregate; relation?: QuerySpec['relation']; asOf?: string; includeSubtypes?: boolean };
 export type FieldDraft = { mode: 'unchanged' | 'omit' | 'value' | 'null'; text: string };
 export type FieldDrafts = Record<string, FieldDraft>;
 
@@ -114,6 +114,7 @@ export function compileFilter(group: FilterGroup, properties: Property[]): Expre
 }
 
 export function compileQuery(schemaId: string, properties: Property[], editor: QueryEditor, nodes?: RowQueryNode[]): QuerySpec {
+  if (editor.includeSubtypes && (nodes || editor.relation)) throw new Error('包含子类型暂不能与关系导航或关联路径组合');
   if (editor.relation && editor.aggregate) throw new Error('关联筛选仅用于明细记录');
   if (!editor.select.length && !editor.aggregate) throw new Error('请至少勾选一个返回字段');
   if (new Set(editor.select).size !== editor.select.length || editor.select.some((id) => !properties.some((property) => property.id === id))) throw new Error('返回字段已失效，请重新选择');
@@ -127,6 +128,7 @@ export function compileQuery(schemaId: string, properties: Property[], editor: Q
   const sort = outputFields.find((property) => property.id === editor.sort);
   if (editor.sort && (!sort || sort.dataType === 'text' || sort.dataType === 'longtext')) throw new Error('当前字段不支持排序');
   return {
+    ...(editor.includeSubtypes ? { includeSubtypes: true } : {}),
     ...(editor.asOf !== undefined ? { asOf: temporalTime(editor.asOf) } : {}),
     from: { schemaId }, select: editor.aggregate ? [] : [...editor.select], ...(editor.aggregate ? { aggregate: editor.aggregate } : {}), ...(where ? { where } : {}),
     ...(sort ? { orderBy: [{ field: sort.id, direction: editor.direction }] } : {}),

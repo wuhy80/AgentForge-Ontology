@@ -220,8 +220,8 @@ function SavedResultTable({ result, record }: { result: QueryResult; record: Sav
   if (result.rowMode) return <RowResults result={result} query={record.query} />;
   if (result.aggregateMode) return <AggregateResults result={result} />;
   return <div className="table-wrap"><table className="query-data-table">
-    <thead><tr>{result.fields.map(field => <th key={field.id}>{field.name}</th>)}</tr></thead>
-    <tbody>{result.data.map(row => <tr key={row.id}>{result.fields.map(field =>
+    <thead><tr>{record.query.includeSubtypes && <th>具体模型 ID</th>}{result.fields.map(field => <th key={field.id}>{field.name}</th>)}</tr></thead>
+    <tbody>{result.data.map(row => <tr key={`${row.schemaId}:${row.id}`}>{record.query.includeSubtypes && <td>{row.schemaId}</td>}{result.fields.map(field =>
       <td key={field.id}>{propertyValueText(field, row.values[field.id])}</td>)}</tr>)}</tbody>
   </table></div>;
 }

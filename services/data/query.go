@@ -186,6 +186,7 @@ type pageCursor struct {
 	Digest        string          `json:"g"`
 	Authorization string          `json:"a"`
 	LastID        string          `json:"i"`
+	LastSchemaID  string          `json:"ct,omitempty"`
 	LastValue     json.RawMessage `json:"v,omitempty"`
 	Expires       int64           `json:"e"`
 }
@@ -327,6 +328,9 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		return result, err
 	}
 	conditions := []string{"`tenant_id` = ?", "(" + user + ")", "(" + auth + ")"}
+	if d.Schema.Abstract {
+		conditions = append(conditions, "1=0")
+	}
 	allArgs := []any{p.TenantID}
 	allArgs = append(allArgs, args...)
 	allArgs = append(allArgs, authArgs...)

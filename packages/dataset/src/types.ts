@@ -38,6 +38,7 @@ export interface RelationFilter {
   readonly neighborSchemaId?: string;
 }
 export interface QuerySpec {
+  readonly includeSubtypes?: boolean;
   readonly asOf?: string;
   readonly from: Source;
   readonly where?: Expression;

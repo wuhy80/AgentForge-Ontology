@@ -191,8 +191,11 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 				return err
 			}
 		}
-		if err := canonicalDefinition(&candidate, false); err != nil {
+		if err := h.canonicalInheritedDefinition(ctx, tx, p, &candidate, false); err != nil {
 			return err
+		}
+		if digestDefinition(candidate) != row.draftDigest {
+			return problem(409, "schema_inheritance_changed", "继承模型依赖已改变，请重新保存草稿")
 		}
 		var previous *contracts.Callable
 		if row.current.Valid {
@@ -201,6 +204,9 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 				return err
 			}
 			previous = callableBody(current)
+			if err := guardSchemaInheritanceUpdate(ctx, tx, current, candidate); err != nil {
+				return err
+			}
 			if err := compatibleUpdate(current, candidate); err != nil {
 				return err
 			}
@@ -659,7 +665,24 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	if row.draft.Valid && d.ID != row.d.ID {
 		return problem(409, "draft_identity_mismatch", "草稿标识与定义记录不一致，请按定义标识重新保存草稿")
 	}
-	if err := canonicalDefinition(&d, false); err != nil {
+	if err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+		if err := h.canonicalInheritedDefinition(r.Context(), tx, p, &d, false); err != nil {
+			return err
+		}
+		if digestDefinition(d) != digest {
+			return problem(409, "schema_inheritance_changed", "继承模型依赖已改变，请重新保存草稿")
+		}
+		if row.current.Valid {
+			current, err := parseDefinition(row.current)
+			if err != nil {
+				return err
+			}
+			if err := guardSchemaInheritanceUpdate(r.Context(), tx, current, d); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err := h.authorizeSchemaDataChange(r.Context(), p, row.current, d); err != nil {

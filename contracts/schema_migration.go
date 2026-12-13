@@ -25,6 +25,9 @@ func ValidateSchemaAddition(old, next Definition) (SchemaAddition, error) {
 		return bad()
 	}
 	a, b := old.Schema, next.Schema
+	if !SameSchemaInheritance(a, b) {
+		return bad()
+	}
 	if !slices.Equal(a.DroppedFieldIDs, b.DroppedFieldIDs) {
 		return bad()
 	}

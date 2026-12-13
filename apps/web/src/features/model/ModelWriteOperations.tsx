@@ -13,6 +13,7 @@ export const writeOperationLabels: Record<WriteOperation, string> = {
 const operationNames = Object.keys(writeOperationLabels) as WriteOperation[]
 const isDenied = (cause: unknown) => cause instanceof ApiError && [401, 403, 404].includes(cause.status)
 const unavailableReasons: Record<string, string> = {
+  abstract_schema: '抽象模型不能直接维护实例，请使用具体子模型',
   forbidden: '当前账号未获此操作权限', storage_unavailable: '数据存储暂不可用', mapping_unavailable: '数据映射尚未就绪',
   mapped_relation_mutation_unsupported: '此映射对象有关联约束，暂不支持删除',
   mapped_write_scope_unsupported: '此来源的租户隔离配置尚不支持写入',

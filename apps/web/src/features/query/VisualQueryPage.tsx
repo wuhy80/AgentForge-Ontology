@@ -3,9 +3,9 @@ import { ArrowDownWideNarrow, ArrowRight, Check, ChevronRight, Columns3, Databas
 import { ApiClient, ApiError } from '../../lib/api';
 import type { DefinitionRecord, Organization, QueryResult, QuerySpec } from '../../lib/types';
 import { InstanceDialog } from './InstanceDialog';
+import { ConcreteRecordView } from './ConcreteRecordView';
 import { CSVImportDialog } from './CSVImportDialog';
 import { useSchemaWrites } from './useSchemaWrites';
-import { RelatedInstances } from './RelatedInstances';
 import { aggregateFields, compileQuery, errorMessage, newGroup, propertyValueText } from './query';
 import { QueryTime } from './temporal';
 import type { QueryEditor } from './query';
@@ -88,6 +88,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
   const [rowAggregateAvailable, setRowAggregateAvailable] = useState(false);
   const [relationAvailable, setRelationAvailable] = useState(false);
   const [temporalAvailable, setTemporalAvailable] = useState(false);
+  const [subtypesAvailable, setSubtypesAvailable] = useState(false);
   const [leftAvailable, setLeftAvailable] = useState(false);
   const [aggregateCapabilityError, setAggregateCapabilityError] = useState('');
   const properties = association ? rowQueryModel(association.rows, association.context, true).fields : schema.definition.schema!.properties;
@@ -108,13 +109,13 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [dialog, setDialog] = useState<{ id?: string }>();
+  const [dialog, setDialog] = useState<{ id?: string; schemaId?: string }>();
   const [importOpen, setImportOpen] = useState(false);
   const [mappedCSVImports, setMappedCSVImports] = useState(false);
   const [multiSourceCSV, setMultiSourceCSV] = useState(false);
-  const supportsCSV = binding ? mappedCSVImports : schema.definition.schema!.mode === 'schema_2_db';
+  const supportsCSV = !schema.definition.schema!.abstract && (binding ? mappedCSVImports : schema.definition.schema!.mode === 'schema_2_db');
   const importIntents = useRef(new Map<string, string>());
-  const [relatedId, setRelatedId] = useState<string>();
+  const [relatedId, setRelatedId] = useState<{ id: string; schemaId: string }>();
   const request = useRef<{ controller: AbortController; sequence: number } | undefined>(undefined);
   const sequence = useRef(0);
 
@@ -126,6 +127,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
         setMappedCSVImports(value.mappedCSVImports === true);
         setMultiSourceCSV(value.multiSourceCSVImports === true);
         setTemporalAvailable(value.temporalLinks === true);
+        setSubtypesAvailable(value.subtypeQueries === true);
         setAggregateAvailable(!!value.aggregates);
         setRowAggregateAvailable(value.rowAggregates === true);
         setLeftAvailable(value.leftRowQueries === true);
@@ -201,6 +203,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
       if (controller.signal.aborted || sequence.current !== current) return;
       if ((!!spec.rows && !spec.aggregate) !== !!result.rowMode) throw new Error('查询结果形态与请求不一致，请检查服务后重试');
       if (!!spec.aggregate !== !!result.aggregateMode) throw new Error('汇总结果形态与请求不一致，请检查服务后重试');
+      if (spec.includeSubtypes && result.data.some(item => !item.schemaId)) throw new Error('子类型查询结果缺少具体模型标识，请检查服务后重试');
       // Preserve exactly the submitted query; subsequent pages only replace its cursor.
       const base: QuerySpec = { ...spec, page: { limit: spec.page.limit } };
       setExecuted({ result, spec: base, page });
@@ -281,11 +284,13 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
         {!canAggregate && <p className="muted">当前服务或查询范围尚不支持分组汇总。</p>}
         {aggregateCapabilityError && <p className="notice notice-error">汇总能力读取失败：{aggregateCapabilityError}</p>}
         {(temporalAvailable || editor.asOf !== undefined) && <QueryTime value={editor.asOf} onChange={asOf => change({ asOf })} />}
-        {!editor.aggregate && !editor.relation && <VisualRelations api={api} schema={schema} categories={categories} editor={editor} rows={association?.rows} context={association?.context} leftAvailable={leftAvailable} onApply={applyAssociation} onRename={renameRole} onRemove={() => removeAssociation()} onForbidden={forbidden} />}
+        {(subtypesAvailable || editor.includeSubtypes) && !binding && <label className="query-check"><input type="checkbox" aria-label="包含子类型" checked={!!editor.includeSubtypes} disabled={!!association || !!editor.relation} onChange={event => change({ includeSubtypes: event.target.checked || undefined })} />包含当前有权查询的具体子类型</label>}
+        {!!schema.definition.schema!.abstract && <p className="muted">抽象模型不直接创建记录；勾选“包含子类型”查询具体模型的记录。</p>}
+        {!editor.includeSubtypes && !editor.aggregate && !editor.relation && <VisualRelations api={api} schema={schema} categories={categories} editor={editor} rows={association?.rows} context={association?.context} leftAvailable={leftAvailable} onApply={applyAssociation} onRename={renameRole} onRemove={() => removeAssociation()} onForbidden={forbidden} />}
         {removePending && <div className="notice" role="status"><p>{association?.rows.joins.length === 1 ? '移除后返回单模型对象列表，同一对象只出现一次。现有字段和条件将保留。' : '移除最后一个关联后，仅返回剩余路径的匹配行。现有字段和条件将保留。'}</p><button type="button" className="button" onClick={() => removeAssociation(true)}>确认移除关联</button><button type="button" className="button subtle" onClick={() => setRemovePending(false)}>保留关联</button></div>}
         <section className="query-filter-section"><div className="query-step-title"><span>01</span><h3>筛选条件</h3></div>
           {filterProperties.length > 0 ? <GroupEditor group={editor.filter} properties={filterProperties} onChange={(filter) => change({ filter })} /> : <p className="muted">主表尚未映射可筛选属性。</p>}
-          {!association && !editor.aggregate && (relationAvailable || editor.relation) && <RelationFilterEditor api={api} schemaId={schema.definition.id} mapped={!!binding} value={editor.relation} onChange={(relation) => change({ relation })} />}
+          {!editor.includeSubtypes && !association && !editor.aggregate && (relationAvailable || editor.relation) && <RelationFilterEditor api={api} schemaId={schema.definition.id} mapped={!!binding} value={editor.relation} onChange={(relation) => change({ relation })} />}
           {readOnly && <p className="muted">{association ? '筛选作用于全部匹配关系行；字段名称包含模型角色。' : '筛选和排序使用主表属性；其他来源的属性可选择返回。'}</p>}
         </section>
         <div className="query-settings-grid">{editor.aggregate ? <AggregateEditor aggregate={editor.aggregate} properties={properties} nodes={association?.rows.nodes} onChange={(aggregate) => change({ aggregate, ...(editor.sort && !aggregateFields(aggregate, properties).some((field) => field.id === editor.sort) ? { sort: '' } : {}) })} /> : <section><div className="query-step-title"><span>02</span><h3>返回字段</h3><small className="muted">已选 {selectedCount} 项</small></div>
@@ -313,23 +318,24 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
     <section className="card query-results" aria-label="查询结果" aria-busy={busy}>
       <div className="query-section-heading"><div><Rows3 size={18} /><h2>查询结果</h2>{result && <span className="badge">本页 {rowCount} 条</span>}
         {supportsCSV && <button type="button" className="button subtle" onClick={() => setImportOpen(true)}>CSV 导入任务</button>}</div>
-        {editor.aggregate || result?.aggregateMode || association || !writes.allowed('create') ? <span className="muted">{editor.aggregate || result?.aggregateMode ? '分组汇总' : association ? '关联明细 · 只读结果' : '写入能力由当前权限与来源状态决定'}</span> : <button className="button" type="button" onClick={() => setDialog({})}><Plus size={16} />新建实例</button>}
+        {editor.aggregate || result?.aggregateMode || association || schema.definition.schema!.abstract || !writes.allowed('create') ? <span className="muted">{editor.aggregate || result?.aggregateMode ? '分组汇总' : association ? '关联明细 · 只读结果' : schema.definition.schema!.abstract ? '抽象模型不直接创建记录' : '写入能力由当前权限与来源状态决定'}</span> : <button className="button" type="button" onClick={() => setDialog({})}><Plus size={16} />新建实例</button>}
       </div>
       {stale && result && <div className="query-stale" role="status"><span className="query-stale-dot" />结果已过期：配置或数据已改变，请重新运行查询。<span>续页已停用</span></div>}
       {result?.asOf && <p className="muted temporal-result-time">关系有效时点：{result.asOf}（续页沿用此时点）</p>}
       {!result ? <div className="empty-state query-result-empty"><div className="query-empty-icon"><Database size={27} /></div><h3>{busy ? '正在读取数据' : '准备好后，运行第一次查询'}</h3><p className="muted">{busy ? '你可以取消本次请求并继续调整条件。' : '勾选返回字段，按需添加条件。这里将展示服务端返回的真实结果。'}</p></div>
-        : !rowCount ? <div className="empty-state query-result-empty"><Check size={30} /><h3>没有匹配的数据</h3><p className="muted">{association ? '可以调整关联路径或筛选条件后重新运行。' : '可以调整筛选条件后重新运行，或新建一个实例。'}</p></div>
+        : !rowCount ? <div className="empty-state query-result-empty"><Check size={30} /><h3>没有匹配的数据</h3><p className="muted">{association ? '可以调整关联路径或筛选条件后重新运行。' : schema.definition.schema!.abstract ? '可以包含子类型或调整筛选条件后重新运行。' : '可以调整筛选条件后重新运行，或新建一个实例。'}</p></div>
           : result.aggregateMode ? <AggregateResults result={result} /> : result.rowMode ? <><p className="ontology-row-grain muted">每行对应一组匹配对象，同一对象可能出现多次。结果只读。</p><RowResults result={result} query={executed!.spec} /></>
-          : <div className="table-wrap query-result-table"><table><thead><tr><th className="query-row-number">#</th><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}<small>{field.dataType}</small></th>)}<th className="query-row-action">操作</th></tr></thead>
-            <tbody>{result.data.map((instance, index) => <tr key={instance.id}><td className="query-row-number">{index + 1}</td><td><button type="button" className="query-id-link" title={instance.id} onClick={() => setDialog({ id: instance.id })}>{instance.id}</button></td>
+          : <div className="table-wrap query-result-table"><table><thead><tr><th className="query-row-number">#</th><th>实例 ID</th>{executed?.spec.includeSubtypes && <th>具体模型</th>}{result.fields.map((field) => <th key={field.id}>{field.name}<small>{field.dataType}</small></th>)}<th className="query-row-action">操作</th></tr></thead>
+            <tbody>{result.data.map((instance, index) => <tr key={`${instance.schemaId}:${instance.id}`}><td className="query-row-number">{index + 1}</td><td><button type="button" className="query-id-link" title={instance.id} onClick={() => setDialog({ id: instance.id, schemaId: instance.schemaId })}>{instance.id}</button></td>{executed?.spec.includeSubtypes && <td>{schemas.find(item => item.definition.id === instance.schemaId)?.definition.name ?? instance.schemaId}</td>}
               {result.fields.map((field) => { const value = instance.values[field.id]; return <td key={field.id}><span className={value === undefined || value === null || value === '' ? 'query-cell-special' : 'query-cell-value'}>{propertyValueText(field, value)}</span></td>; })}
-              <td className="query-row-action"><div className="query-instance-actions"><button type="button" className="button subtle" onClick={() => setDialog({ id: instance.id })}>查看<ChevronRight size={14} /></button><button type="button" className="button subtle" onClick={() => setRelatedId(instance.id)}>关联数据</button></div></td></tr>)}</tbody>
+              <td className="query-row-action"><div className="query-instance-actions"><button type="button" className="button subtle" onClick={() => setDialog({ id: instance.id, schemaId: instance.schemaId })}>查看<ChevronRight size={14} /></button><button type="button" className="button subtle" onClick={() => setRelatedId({ id: instance.id, schemaId: instance.schemaId || schema.definition.id })}>关联数据</button></div></td></tr>)}</tbody>
           </table></div>}
       {executed && <div className="query-result-footer"><span className="muted">第 {executed.page} 页 · {executed.result.hasMore ? '后面还有数据' : '已到结果末尾'}</span>
         <button className="button" type="button" disabled={busy || stale || !executed.result.hasMore || !executed.result.nextCursor} onClick={nextPage}>下一页<ArrowRight size={15} /></button></div>}
     </section>
-    {dialog && <InstanceDialog key={dialog.id ?? 'new'} api={api} schema={schema} instanceId={dialog.id} createIntents={createIntents} onClose={() => setDialog(undefined)} onChanged={changed} onForbidden={forbidden} />}
+    {dialog?.id ? <ConcreteRecordView key={`${dialog.schemaId}:${dialog.id}`} api={api} root={schema} schemas={schemas} schemaId={dialog.schemaId || schema.definition.id} instanceId={dialog.id} onClose={() => setDialog(undefined)} onChanged={changed} onForbidden={forbidden} />
+      : dialog && <InstanceDialog key="new" api={api} schema={schema} createIntents={createIntents} onClose={() => setDialog(undefined)} onChanged={changed} onForbidden={forbidden} />}
     {importOpen && <CSVImportDialog api={api} schema={schema} schemas={multiSourceCSV ? schemas : []} allowCreate={writes.allowed('create')} intents={importIntents.current} onClose={() => setImportOpen(false)} />}
-    {relatedId && <RelatedInstances key={relatedId} api={api} schema={schema} instanceId={relatedId} onClose={() => setRelatedId(undefined)} onForbidden={forbidden} />}
+    {relatedId && <ConcreteRecordView key={`${relatedId.schemaId}:${relatedId.id}`} related api={api} root={schema} schemas={schemas} schemaId={relatedId.schemaId} instanceId={relatedId.id} onClose={() => setRelatedId(undefined)} onChanged={changed} onForbidden={forbidden} />}
   </>;
 }

@@ -29,6 +29,9 @@ func cloneSavedInput(input c.SavedQueryInput) (c.SavedQueryInput, error) {
 }
 
 func savedInputFields(input c.SavedQueryInput) error {
+	if input.Query.IncludeSubtypes && (input.Query.Rows != nil || input.Query.Via != nil || input.Query.Relation != nil) {
+		return problem(422, "subtype_query_unsupported", "子类型展开不能与关系查询混用")
+	}
 	if !utf8.ValidString(input.Name) || utf8.RuneCountInString(input.Name) == 0 || utf8.RuneCountInString(input.Name) > 128 || len(nameKey(input.Name)) > 512 || strings.IndexFunc(input.Name, unicode.IsControl) >= 0 {
 		return problem(422, "invalid_saved_query_name", "保存查询名称须为1..128个字符且不能包含控制字符")
 	}

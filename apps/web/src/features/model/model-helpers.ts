@@ -128,7 +128,8 @@ export function validateDefinition(definition: Definition): string | undefined {
       }
       if (sources.size > 8) return '一个对象最多绑定 8 张来源表。'
     } else if (schema.properties.some((property) => property.mapping)) return '属性映射需要先配置对象的主数据源与主表。'
-    if (definition.schema.properties.length === 0) return '对象模型至少需要一个属性。'
+    if ((schema.baseSchemaRef || schema.abstract) && (binding || schema.mode !== 'schema_2_db')) return '继承与抽象模型当前仅支持平台托管存储。'
+    if (definition.schema.properties.length === 0 && !schema.abstract && !schema.baseSchemaRef) return '对象模型至少需要一个属性。'
     if (definition.schema.properties.length > MAX_SCHEMA_PROPERTIES) return `对象模型最多支持 ${MAX_SCHEMA_PROPERTIES} 个属性。`
     if ((definition.schema.indexes?.length ?? 0) > MAX_SCHEMA_INDEXES) return `对象模型最多支持 ${MAX_SCHEMA_INDEXES} 个索引。`
     const propertyError = validateProperties(definition.schema.properties, '属性')

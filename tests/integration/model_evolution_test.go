@@ -363,6 +363,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreignClient.t = t, t
 		verifyTemporalLinks(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("SchemaInheritance", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifySchemaInheritance(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("OrderedMembers", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

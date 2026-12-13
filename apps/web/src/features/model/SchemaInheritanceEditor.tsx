@@ -1,0 +1,34 @@
+import type { DefinitionRecord, Schema } from '../../lib/types'
+
+export function inheritSchema(schema: Schema, base?: DefinitionRecord): Schema {
+  const properties = schema.properties.filter(field => !field.inheritedFrom)
+  const indexes = (schema.indexes ?? []).filter(index => !index.inheritedFrom)
+  if (!base?.definition.schema) return { ...schema, baseSchemaRef: undefined, ancestorIds: undefined, properties, indexes }
+  const parent = base.definition.schema
+  return {
+    ...schema, baseSchemaRef: { id: base.definition.id }, ancestorIds: [...parent.ancestorIds ?? [], base.definition.id],
+    properties: [...parent.properties.map(field => ({ ...structuredClone(field), backfillFromFieldId: undefined, inheritedFrom: field.inheritedFrom || base.definition.id })), ...properties],
+    indexes: [...(parent.indexes ?? []).map(index => ({ ...structuredClone(index), inheritedFrom: index.inheritedFrom || base.definition.id })), ...indexes],
+  }
+}
+
+export function SchemaInheritanceEditor({ schema, schemaId, schemas, locked, disabled, onChange }: {
+  schema: Schema; schemaId: string; schemas: DefinitionRecord[]; locked: boolean; disabled: boolean; onChange: (value: Schema) => void
+}) {
+  const candidates = schemas.filter(item => item.definition.id !== schemaId && item.status === 'active' && item.definition.schema?.mode === 'schema_2_db'
+    && item.definition.schema.storageLayout === 'single' && !item.definition.schema.storageBinding && !item.definition.schema.ancestorIds?.includes(schemaId))
+  const base = schemas.find(item => item.definition.id === schema.baseSchemaRef?.id)
+  const inherited = schema.properties.filter(field => field.inheritedFrom)
+  return <section className="schema-inheritance" aria-label="模型继承">
+    <div className="model-section-heading"><div><h3>模型继承</h3><p className="muted">复用父模型的属性与索引；每条记录仍属于自己的具体模型。</p></div></div>
+    <div className="form-grid"><label>父模型<select className="field" value={schema.baseSchemaRef?.id ?? ''} disabled={locked || disabled || !!schema.storageBinding || schema.mode !== 'schema_2_db'}
+      onChange={event => onChange(inheritSchema(schema, candidates.find(item => item.definition.id === event.target.value)))}>
+      <option value="">不继承</option>
+      {schema.baseSchemaRef && !candidates.some(item => item.definition.id === schema.baseSchemaRef!.id) && <option value={schema.baseSchemaRef.id}>{base?.definition.name ?? '当前父模型（目录不可见）'}</option>}
+      {candidates.map(item => <option key={item.definition.id} value={item.definition.id}>{item.definition.name}{item.definition.schema?.abstract ? '（抽象模型）' : ''}</option>)}
+    </select></label><label className="model-checkbox"><input type="checkbox" checked={!!schema.abstract} disabled={locked || disabled || !!schema.storageBinding || schema.mode !== 'schema_2_db'} onChange={event => onChange({ ...schema, abstract: event.target.checked || undefined })} />抽象模型：仅用于复用，不直接创建实例</label></div>
+    {locked && <p className="muted">父模型和抽象设置已生效，当前不支持直接切换。</p>}
+    {schema.baseSchemaRef && <p className="muted">已继承 {inherited.length} 个属性。继承项在父模型维护，子模型不能覆盖或删除；权限、流程和已有记录不随继承复制。</p>}
+    {!!inherited.length && <details className="schema-inheritance-fields"><summary>核对继承属性与来源</summary><div className="table-wrap"><table aria-label="继承属性"><thead><tr><th>属性</th><th>类型</th><th>声明模型</th></tr></thead><tbody>{inherited.map(field => <tr key={field.id}><td>{field.name}</td><td>{field.dataType}</td><td>{schemas.find(item => item.definition.id === field.inheritedFrom)?.definition.name ?? field.inheritedFrom}</td></tr>)}</tbody></table></div></details>}
+  </section>
+}

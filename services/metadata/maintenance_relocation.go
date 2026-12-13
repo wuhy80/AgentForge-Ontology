@@ -212,6 +212,9 @@ func inspectStorageRelocation(ctx context.Context, tx *sql.Tx, items []c.Storage
 		if err := validateOrg(ctx, tx, d); err != nil {
 			return false, err
 		}
+		if err := guardSchemaInheritanceUpdate(ctx, tx, current, d); err != nil {
+			return false, err
+		}
 		if err := validateReferences(ctx, tx, d, nil); err != nil {
 			return false, err
 		}

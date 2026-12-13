@@ -46,6 +46,7 @@ export interface CalculationRelation extends Partial<CalculationRelationStep> {
   path?: CalculationRelationStep[]
 }
 export interface Property {
+  inheritedFrom?: string
   fileKind?: 'attachment' | 'image' | 'attachment-list' | 'image-list'
   deprecated?: boolean
   backfillFromFieldId?: string
@@ -65,6 +66,7 @@ export interface Property {
   calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply' | 'count' | 'sum' | 'avg' | 'min' | 'max'; relation?: CalculationRelation; args: { fieldId: string }[] } }
 }
 export interface Index {
+  inheritedFrom?: string
   type?: 'fulltext'
   id: string
   name: string
@@ -72,6 +74,9 @@ export interface Index {
   fieldIds: string[]
 }
 export interface Schema {
+  baseSchemaRef?: { id: string }
+  abstract?: boolean
+  ancestorIds?: string[]
   droppedFieldIds?: string[]
   tags?: string[]
   panoramaLayer?: 'L1' | 'L2' | 'L3'
@@ -517,6 +522,7 @@ export type AggregateOperation = 'count' | 'countDistinct' | 'sum' | 'avg' | 'mi
 export interface AggregateMeasure { id: string; op: AggregateOperation; field?: string; name?: string }
 export interface QueryAggregate { groupBy?: string[]; measures: AggregateMeasure[] }
 export interface QuerySpec {
+  includeSubtypes?: boolean
   asOf?: string
   from: Source
   via?: LinkTraversal
@@ -618,6 +624,8 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  schemaInheritance?: boolean
+  subtypeQueries?: boolean
   temporalLinks?: boolean
   importPreview?: ('csv' | 'xlsx')[]
   importMatches?: boolean

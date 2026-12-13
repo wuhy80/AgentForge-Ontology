@@ -124,7 +124,8 @@ function relationFilter(input: unknown): RelationFilter {
 }
 function plan(input: unknown, allowCursor = false): QuerySpec {
   const value = record(input);
-  keys(value, ['asOf', 'from', 'where', 'select', 'orderBy', 'aggregate', 'rows', 'relation', 'page']);
+  keys(value, ['includeSubtypes', 'asOf', 'from', 'where', 'select', 'orderBy', 'aggregate', 'rows', 'relation', 'page']);
+  if (value.includeSubtypes !== undefined && typeof value.includeSubtypes !== 'boolean') fail('包含子类型须为布尔值');
   const asOf = value.asOf === undefined ? undefined : temporalTime(value.asOf);
   const from = source(value.from);
   const select = array(value.select).map((field) => text(field, '返回字段'));
@@ -137,6 +138,7 @@ function plan(input: unknown, allowCursor = false): QuerySpec {
   const grouped = value.aggregate === undefined ? undefined : aggregate(value.aggregate);
   const rows = value.rows === undefined ? undefined : rowScope(value.rows);
   const relation = value.relation === undefined ? undefined : relationFilter(value.relation);
+  if (value.includeSubtypes && (rows || relation)) fail('子类型展开暂不支持关联路径', 'unsupported_query');
   if (relation && (grouped || rows)) fail('关联筛选仅用于根对象查询', 'unsupported_query');
   if (rows && from.schemaId !== rows.nodes[0].schemaId) fail('关联查询需要根节点稳定ID', 'unsupported_query');
   if (grouped && select.length) fail('汇总查询select必须为空');
@@ -171,7 +173,7 @@ function plan(input: unknown, allowCursor = false): QuerySpec {
       }
     }
   }
-  return { ...(asOf ? { asOf } : {}), from, select, ...(where ? { where } : {}), ...(orderBy?.length ? { orderBy } : {}), ...(grouped ? { aggregate: grouped } : {}), ...(rows ? { rows } : {}), ...(relation ? { relation } : {}), page: { limit: page.limit, ...(cursor ? { cursor } : {}) } };
+  return { ...(value.includeSubtypes ? { includeSubtypes: true } : {}), ...(asOf ? { asOf } : {}), from, select, ...(where ? { where } : {}), ...(orderBy?.length ? { orderBy } : {}), ...(grouped ? { aggregate: grouped } : {}), ...(rows ? { rows } : {}), ...(relation ? { relation } : {}), page: { limit: page.limit, ...(cursor ? { cursor } : {}) } };
 }
 function temporalTime(input: unknown, code = 'invalid_query'): string {
   const value = text(input, '业务时点', code);
@@ -228,8 +230,8 @@ function result(input: unknown, query: QuerySpec): QueryResult {
   };
   const data: Instance[] = array(value.data, 'invalid_response').map((input) => {
     const entity = record(input, 'invalid_response');
-    if (entity.schemaId !== query.from.schemaId) fail('查询实例来源与绑定模型不一致', 'invalid_response');
-    return { id: text(entity.id, '实例标识', 'invalid_response'), schemaId: entity.schemaId as string, etag: text(entity.etag, '实例凭证', 'invalid_response'), values: values(entity.values) };
+    if (!query.includeSubtypes && entity.schemaId !== query.from.schemaId) fail('查询实例来源与绑定模型不一致', 'invalid_response');
+    return { id: text(entity.id, '实例标识', 'invalid_response'), schemaId: text(entity.schemaId, '具体模型标识', 'invalid_response'), etag: text(entity.etag, '实例凭证', 'invalid_response'), values: values(entity.values) };
   });
   if ((query.aggregate || query.rows) && data.length || !query.aggregate && value.aggregateRows !== undefined) fail('查询返回了不一致的结果形态', 'invalid_response');
   const aggregateRows = query.aggregate ? array(value.aggregateRows === undefined ? [] : value.aggregateRows, 'invalid_response').map((input) => ({ values: values(record(input, 'invalid_response').values) })) : undefined;
@@ -308,6 +310,7 @@ export class DataSet {
   orderBy(field: string, direction: 'asc' | 'desc' = 'asc'): DataSet { return new DataSet(this.#transport, { ...this.#plan, orderBy: [{ field, direction }] }); }
   limit(limit: number): DataSet { return new DataSet(this.#transport, { ...this.#plan, page: { limit } }, this.#fields); }
   asOf(value?: string): DataSet { const { asOf: _old, ...base } = this.#plan; return new DataSet(this.#transport, { ...base, ...(value === undefined ? {} : { asOf: temporalTime(value) }) }); }
+  includeSubtypes(enabled = true): DataSet { return new DataSet(this.#transport, { ...this.#plan, includeSubtypes: enabled }); }
   aggregate(grouped: AggregateQuery): DataSet { return new DataSet(this.#transport, { ...this.#plan, select: [], aggregate: grouped }); }
   rows(scope: RowQuery): DataSet { return new DataSet(this.#transport, { ...this.#plan, rows: scope }); }
   async bind(signal?: AbortSignal): Promise<DataSet> {
@@ -325,7 +328,7 @@ export class DataSet {
     if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || !!query.rows !== !!this.#plan.rows ||
       relation?.linkId !== expectedRelation?.linkId || relation?.direction !== expectedRelation?.direction || relation?.operator !== expectedRelation?.operator || !!relation?.where !== !!expectedRelation?.where ||
       expectedRelation?.neighborSchemaId && relation?.neighborSchemaId !== expectedRelation.neighborSchemaId ||
-      query.page.limit !== this.#plan.page.limit || query.asOf !== this.#plan.asOf) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
+      query.page.limit !== this.#plan.page.limit || query.asOf !== this.#plan.asOf || query.includeSubtypes !== this.#plan.includeSubtypes) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
     const fields = properties(response.fields);
     sameFields(fields, query);
     return new DataSet(this.#transport, query, fields);

@@ -10,7 +10,8 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, relationCalculation, relationCalculationPath, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, relationCalculation, relationCalculationPath, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties, inheritanceSources = {} }: {
+  inheritanceSources?: Record<string, string>
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
@@ -70,7 +71,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   }, [api, active])
 
   function open(index: number) {
-    if (disabled) return
+    if (disabled || schema.properties[index].inheritedFrom) return
     setRelationError(undefined)
     setEditing({ index, property: structuredClone(schema.properties[index]), adding: false })
   }
@@ -95,7 +96,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
     setEditing(undefined)
   }
   function remove(index: number) {
-    if (disabled || locked && (!allowAppend || isCurrent(schema.properties[index]))) return
+    if (disabled || schema.properties[index].inheritedFrom || locked && (!allowAppend || isCurrent(schema.properties[index]))) return
     const properties = schema.properties.filter((_, position) => position !== index)
     onChange({ ...schema, properties, indexes: (schema.indexes ?? []).filter((item) => item.fieldIds.every((id) => properties.some((property) => property.id === id))) })
   }
@@ -119,15 +120,15 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         const table = mapping?.table || (sameSource ? binding?.table : '')
         const location = binding ? [namespace, table].filter(Boolean).join('.') : '自动映射'
         const constraints = [property.required && '必须提供', property.nullable ? '允许空值' : '非空', property.readOnly && '只读'].filter(Boolean).join(' · ')
-        const canRemove = !locked || allowAppend && !isCurrent(property)
+        const canRemove = !property.inheritedFrom && (!locked || allowAppend && !isCurrent(property))
         return <tr key={property.id || `new-${index}`}>
-          <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong>{property.deprecated && <span className="badge">已退役</span>}</td>
+          <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong>{property.deprecated && <span className="badge">已退役</span>}{property.inheritedFrom && <span className="badge" title={property.inheritedFrom}>继承自 {inheritanceSources[property.inheritedFrom] ?? property.inheritedFrom}</span>}</td>
           <td>{typeLabels[property.dataType] ?? property.dataType}{property.dataType === 'decimal' && <span className="muted"> ({property.precision ?? 18}, {property.scale ?? 0})</span>}</td>
           <td>{sync ? '同步存储 · 只读' : property.calculation ? '虚拟计算 · 只读' : constraints}</td>
           <td title={source?.name}>{property.calculation?.strategy === 'virtual' ? '读取时计算' : binding ? source?.name || (sourceId ? '当前绑定数据源' : '待配置') : '平台默认存储'}</td>
           <td title={location}><code>{property.calculation?.strategy === 'virtual' ? '—' : location || '待配置'}</code></td>
           <td title={mapping?.column}><code>{property.calculation?.strategy === 'virtual' ? '—' : binding ? mapping?.column || '待配置' : '自动映射'}</code></td>
-          <td><div className="model-property-row-actions"><button type="button" className="button subtle" aria-label={`编辑对象属性第${index + 1}项`} disabled={disabled} onClick={() => open(index)}><Pencil size={13} />编辑</button>{canRemove && <button type="button" className="button subtle model-icon-button" aria-label={`删除对象属性第${index + 1}项`} disabled={disabled} onClick={() => remove(index)}><Trash2 size={14} /></button>}</div></td>
+          <td>{property.inheritedFrom ? <span className="muted">在声明模型维护</span> : <div className="model-property-row-actions"><button type="button" className="button subtle" aria-label={`编辑对象属性第${index + 1}项`} disabled={disabled} onClick={() => open(index)}><Pencil size={13} />编辑</button>{canRemove && <button type="button" className="button subtle model-icon-button" aria-label={`删除对象属性第${index + 1}项`} disabled={disabled} onClick={() => remove(index)}><Trash2 size={14} /></button>}</div>}</td>
         </tr>
       })}</tbody>
     </table></div>}

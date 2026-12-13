@@ -23,6 +23,7 @@ export function SavedQueryPlan({ record, onClose }: { record: SavedQuery; onClos
       <dl>
         {query.asOf && <div><dt>关系有效时点</dt><dd>{query.asOf}（对象与权限按当前状态）</dd></div>}
         <div><dt>起始模型</dt><dd>{query.from.schemaId ?? query.from.schema}</dd></div>
+        {query.includeSubtypes && <div><dt>查询范围</dt><dd>包括当前授权的具体子类型</dd></div>}
         {query.rows && <>
           <div><dt>查询角色</dt><dd>{query.rows.nodes.map((node) => `${node.alias}（${node.id}） · ${node.schemaId}`).join('\n')}</dd></div>
           <div><dt>关系连接</dt><dd>{query.rows.joins.map((join) =>

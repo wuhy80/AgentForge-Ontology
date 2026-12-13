@@ -40,6 +40,9 @@ func validateSchema(d c.Definition) error {
 	if d.Kind != c.KindSchema || d.Schema == nil {
 		return problem(422, "unsupported", "该定义不是可存储 Schema")
 	}
+	if err := validateInheritanceRuntime(d); err != nil {
+		return err
+	}
 	if err := c.ValidateCalculations(d.Schema); err != nil {
 		return problem(422, "invalid_calculation", err.Error())
 	}
@@ -67,7 +70,7 @@ func validateSchema(d c.Definition) error {
 	if !uuidPattern.MatchString(d.ID) || d.TenantID == "" {
 		return problem(422, "invalid_schema", "Schema 必须具有 UUID 和租户")
 	}
-	if len(s.Properties) == 0 || len(s.Properties) > 100 {
+	if len(s.Properties) == 0 && !s.Abstract || len(s.Properties) > 100 {
 		return problem(422, "invalid_schema", "属性数必须为 1 至 100")
 	}
 	if len(s.Indexes) > 32 {

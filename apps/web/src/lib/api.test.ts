@@ -8,6 +8,16 @@ const page = (data: unknown[], hasMore = false, nextCursor = '') => json({ data,
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('ApiClient transport and complete directories', () => {
+  it('继承模型只提交本地字段与索引，保留基类及抽象设置', async () => {
+    const fetcher = vi.fn().mockResolvedValue(json({}))
+    vi.stubGlobal('fetch', fetcher)
+    await new ApiClient().createDefinition({ categoryId: 'c', groupId: 'g', kind: 'schema', name: '电机', schema: { mode: 'schema_2_db', storageLayout: 'single', abstract: true, baseSchemaRef: { id: 'base' }, ancestorIds: ['base'],
+      properties: [{ id: 'shared', name: '编号', dataType: 'string', inheritedFrom: 'base' }, { id: 'local', name: '功率', dataType: 'int64' }],
+      indexes: [{ id: 'shared-i', name: '基类索引', unique: true, fieldIds: ['shared'], inheritedFrom: 'base' }, { id: 'local-i', name: '本地索引', unique: false, fieldIds: ['local'] }] } })
+    const schema = JSON.parse(fetcher.mock.calls[0][1].body).schema
+    expect(schema).toMatchObject({ baseSchemaRef: { id: 'base' }, abstract: true, properties: [{ id: 'local' }], indexes: [{ id: 'local-i' }] })
+    expect(schema.ancestorIds).toBeUndefined()
+  })
   it('previews original workbook bytes with CSRF and strong schema ETag', async () => {
     const fetcher = vi.fn().mockImplementation(async () => json({ rows: [], issues: [] }))
     vi.stubGlobal('fetch', fetcher)

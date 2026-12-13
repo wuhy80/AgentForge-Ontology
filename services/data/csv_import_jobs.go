@@ -338,6 +338,9 @@ func (h *handler) checkCSVImportTarget(ctx context.Context, tx *sql.Tx, p c.Prin
 		return nil, err
 	}
 	schema := current.Definition.Schema
+	if schema != nil && schema.Abstract {
+		return nil, problem(422, "abstract_schema", "抽象模型不能导入实例")
+	}
 	if current.Definition.ID != id || current.ETag != etag || schema == nil || schema.StorageLayout != "single" || schema.StorageBinding == nil && schema.Mode != "schema_2_db" {
 		return nil, problem(409, "invalid_import_schema", "导入需要提交时的当前可写单表 Schema")
 	}

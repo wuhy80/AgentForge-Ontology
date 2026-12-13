@@ -16,6 +16,7 @@ type logicalQueryBinding struct {
 	rows     *rowQueryPlan
 	relation *relationFilterPlan
 	rollups  []relationCalculation
+	family   *subtypePlan
 }
 
 func (h *handler) bindQueryHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,9 @@ func (h *handler) bindQuery(ctx context.Context, p c.Principal, q c.QuerySpec) (
 	bound, err := h.compileBoundQuery(ctx, p, q)
 	if err != nil {
 		return c.QueryBinding{}, err
+	}
+	if bound.family != nil {
+		return bound.QueryBinding, h.recheckSubtypes(ctx, p, bound.family)
 	}
 	if bound.rows != nil {
 		if err := h.recheckRowQuery(ctx, p, bound.rows); err != nil {
@@ -107,6 +111,15 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 		return out, err
 	}
 	q = detached
+	if q.IncludeSubtypes {
+		family, err := h.planSubtypeQuery(ctx, p, q)
+		if err != nil {
+			return out, err
+		}
+		out.QueryBinding = c.QueryBinding{Query: family.query, Fields: safeQueryProperties(family.fields)}
+		out.current, out.decision, out.family = family.root, family.decision, family
+		return out, nil
+	}
 	if err := validateRelationFilter(q); err != nil {
 		return out, err
 	}
