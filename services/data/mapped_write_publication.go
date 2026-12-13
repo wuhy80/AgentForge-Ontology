@@ -13,7 +13,10 @@ import (
 // definition switch. Platform gate locks alone cannot provide that guarantee.
 func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest, tables []*mappedTable) (bool, error) {
 	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
-		return false, err
+		if err != nil {
+			return false, err
+		}
+		return false, h.verifyForwardFulltextBaseline(ctx, req, tables, true, "")
 	}
 	t := tables[0]
 	tx, err := t.db.BeginTx(ctx, nil)
@@ -21,10 +24,10 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 		return false, err
 	}
 	defer tx.Rollback()
-	var actual, status, operation, key string
-	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,status,operation_id,table_key FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), req.Definition.TenantID, req.Definition.ID).Scan(&actual, &status, &operation, &key)
+	var actual, status, operation, key, catalog string
+	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,status,operation_id,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), req.Definition.TenantID, req.Definition.ID).Scan(&actual, &status, &operation, &key, &catalog)
 	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, h.verifyForwardFulltextBaseline(ctx, req, tables, true, "")
 	}
 	if err != nil {
 		return false, err
@@ -33,10 +36,22 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 		return false, problem(409, "mapped_write_recovery_required", "来源写入绑定无法与当前发布核对")
 	}
 	if actual == req.Digest && operation == req.OperationID {
+		if status != "blocked" && status != "ready" {
+			return false, problem(409, "mapped_write_recovery_required", "来源写入gate状态无法与原发布核对")
+		}
 		return status != "ready", tx.Commit()
 	}
 	if status != "ready" || actual != req.PreviousDigest {
 		return false, problem(409, "mapped_write_recovery_required", "来源存在尚未恢复的写入或模型切换")
+	}
+	// This check runs after the source gate lock drained admitted mutations,
+	// while the old ready identity is still unchanged. Replays of the same
+	// blocked operation take the earlier recovery branch instead.
+	if req.Definition.Schema.Mode == "schema_2_db" && hasFulltext(req.Definition.Schema) && len(catalog) != 64 {
+		return false, problem(422, "source_drift", "原来源目录签名不完整，不能登记新的全文发布")
+	}
+	if err := h.verifyForwardFulltextBaseline(ctx, req, tables, false, catalog); err != nil {
+		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, sourceControlSQL(t.source.Driver, "UPDATE af_source_write_gates SET status='blocked',definition_digest=?,operation_id=? WHERE tenant_id=? AND schema_id=?"), req.Digest, req.OperationID, req.Definition.TenantID, req.Definition.ID); err != nil {
 		return false, err

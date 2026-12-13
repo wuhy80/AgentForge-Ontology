@@ -84,7 +84,7 @@ func mappedWriteFixtureFor(t *testing.T, isolation, existingTable string) *mappe
 	return mappedWriteSourceFixture(t, "mysql", isolation, existingTable)
 }
 
-func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable string) *mappedWriteFixture {
+func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable string, transform ...func(*c.Definition)) *mappedWriteFixture {
 	t.Helper()
 	platformDSN, sourceDSN := os.Getenv("MYSQL_TEST_DSN"), os.Getenv("MAPPED_WRITE_TEST_DSN")
 	if isolation == "column" {
@@ -145,6 +145,9 @@ func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable str
 	if existingTable != "" {
 		d.Schema.Mode = "db_2_schema"
 		d.Schema.StorageBinding.Table = existingTable
+	}
+	for _, change := range transform {
+		change(&d)
 	}
 	f.current = c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

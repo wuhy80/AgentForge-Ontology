@@ -1,18 +1,19 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { DefinitionRecord } from '../src/lib/types'
 
-async function fixture(page: Page, reverse = false) {
+async function fixture(page: Page, external: boolean | 'forward' = false) {
   const base = { tenantId: 'search-test', categoryId: 'knowledge', groupId: 'group' }
   const model: DefinitionRecord = { status: 'active', etag: 'model', definition: { ...base, id: 'notes', name: '知识笔记', kind: 'schema',
     schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [
       { id: 'title', name: '标题', dataType: 'string' }, { id: 'body', name: '正文', dataType: 'longtext', nullable: true },
     ], indexes: [{ id: 'index', name: '正文检索', type: 'fulltext', fieldIds: ['body'], unique: false }] } } }
-  if (reverse) {
-    model.definition.schema!.mode = 'db_2_schema'
+  if (external) {
+    model.definition.schema!.mode = external === 'forward' ? 'schema_2_db' : 'db_2_schema'
     model.definition.schema!.storageBinding = { dataSourceId: 'source', table: 'notes', idColumn: 'id' }
     model.definition.schema!.properties.forEach(field => { field.mapping = { dataSourceId: 'source', column: field.id } })
   }
   const requests: unknown[] = []
+  const saved: DefinitionRecord['definition'][] = []
   const unhandled: string[] = []
   let rebuilds = 0
   await page.route('**/api/**', async route => {
@@ -26,7 +27,14 @@ async function fixture(page: Page, reverse = false) {
     if (path === '/api/metadata/groups') return reply({ data: [{ id: 'group', name: '笔记', ...base }], hasMore: false })
     if (path === '/api/metadata/definitions') return reply({ data: url.searchParams.get('view') === 'draft' ? [] : [model], hasMore: false })
     if (path === '/api/metadata/definitions/notes') return reply(model)
-    if (path === '/api/metadata/definitions/notes/draft') return reply({}, 404)
+    if (path === '/api/metadata/definitions/notes/draft') {
+      if (route.request().method() === 'PUT') {
+        expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+        saved.push(route.request().postDataJSON())
+        return reply({ definition: saved.at(-1), status: 'draft', hasCurrent: true, etag: 'saved-draft' })
+      }
+      return reply({}, 404)
+    }
     if (path === '/api/data/schemas/notes/storage-mapping') return reply({ schemaId: 'notes', definitionETag: 'model', properties: [] })
     if (path === '/api/data/schemas/notes/search-index/rebuild') {
       expect(route.request().headers()['if-match']).toBe('"model"')
@@ -36,7 +44,7 @@ async function fixture(page: Page, reverse = false) {
     }
     if (path === '/api/data/query/context') return reply({ models: [{ schemaId: 'notes', name: '知识笔记', categoryId: 'knowledge', category: '知识', fields: [{ id: 'body', name: '正文', dataType: 'longtext', searchable: true }] }] })
     if (path === '/api/data/saved-queries') return reply({ data: [], hasMore: false })
-    if (path === '/api/data/sources') return reply({ data: reverse ? [{ id: 'source', name: '知识库来源', driver: 'mysql', enabled: true }] : [], hasMore: false })
+    if (path === '/api/data/sources') return reply({ data: external ? [{ id: 'source', name: '知识库来源', driver: 'mysql', enabled: true }] : [], hasMore: false })
     if (path === '/api/data/sources/source/tables') return reply({ data: [], hasMore: false })
     if (path === '/api/data/search') {
       expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
@@ -47,7 +55,7 @@ async function fixture(page: Page, reverse = false) {
     unhandled.push(path)
     return reply({}, 404)
   })
-  return { requests, unhandled, rebuilds: () => rebuilds }
+  return { requests, saved, unhandled, rebuilds: () => rebuilds }
 }
 
 for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
@@ -97,13 +105,13 @@ for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
     expect(state.unhandled).toEqual([])
   })
 
-  test(`外部全文索引登记 ${width}px ${theme}`, async ({ page }) => {
-    const state = await fixture(page, true)
+  for (const direction of ['reverse', 'forward'] as const) test(`外部${direction}全文索引配置 ${width}px ${theme}`, async ({ page }) => {
+    const state = await fixture(page, direction === 'forward' ? 'forward' : true)
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/#models/notes')
     if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
     await page.getByRole('tab', { name: '索引信息', exact: true }).click()
-    await expect(page.getByText(/发布不会创建或重建来源索引/)).toBeVisible()
+    await expect(page.getByText(direction === 'forward' ? /外部正向 MySQL 支持单主表全文索引/ : /发布不会创建或重建来源索引/)).toBeVisible()
     await expect(page.getByRole('button', { name: '重建全文索引', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: '添加索引', exact: true }).click()
     await page.getByLabel('索引2名称').fill('标题检索')
@@ -115,7 +123,11 @@ for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
     await page.getByRole('button', { name: '保存草稿', exact: true }).scrollIntoViewIfNeeded()
     await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeEnabled()
     await page.evaluate(() => window.scrollTo(0, 0))
-    await page.screenshot({ path: `.cache/search-external-${width}-${theme}.png`, fullPage: true })
+    await page.screenshot({ path: `.cache/search-external-${direction}-${width}-${theme}.png`, fullPage: true })
+    await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+    await expect.poll(() => state.saved.length).toBe(1)
+    expect(state.saved[0].schema?.mode).toBe(direction === 'forward' ? 'schema_2_db' : 'db_2_schema')
+    expect(state.saved[0].schema?.indexes?.at(-1)).toMatchObject({ type: 'fulltext', fieldIds: ['title'] })
     expect(state.rebuilds()).toBe(0)
     expect(state.unhandled).toEqual([])
   })

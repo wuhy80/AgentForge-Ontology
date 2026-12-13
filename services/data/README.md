@@ -32,7 +32,7 @@ go run ./cmd/server
 
 MySQL 需要支持 `utf8mb4_0900_bin` 排序规则及 16KiB 页的 InnoDB；当前集成验证使用 MySQL 26.7.0。实体表显式使用 `ROW_FORMAT=DYNAMIC`，UUID 列使用 ASCII，租户键使用二进制类型，物理列由稳定 field ID 派生，业务名称不进入 SQL 标识符。建模预检限制最多 100 个属性、32 个索引，保守核算 60000 字节逻辑行及 7000 字节页内预算，不支持的页大小在关闭 gate 前拒绝。表内值保留真实类型，`int64`、`decimal` 在 JSON 中使用字符串，时间使用带时区的 RFC 3339 字符串并精确到微秒；超出范围或精度会拒绝。
 
-当前字段类型为 `string`、`text`、`longtext`、`uuid`、`int64`、`decimal`、`boolean`、`timestamp`。`string` 最多 255 个字符；`text` 保持最多 65535 个 UTF-8 字节；独立的 `longtext` 映射 MySQL `LONGTEXT`，单字段最多 4 MiB（4194304 个解码后的 UTF-8 字节）。两种文本均保留换行、空字符串及显式允许的 `null`，超限拒绝，不截断或自动转换。`text`、`longtext` 不支持索引和排序；可投影及使用类型化比较、集合、空值和字面前缀筛选，不提供全文搜索。已有 `text` 改为 `longtext` 属于结构变更，当前不提供自动扩列迁移。
+当前字段类型为 `string`、`text`、`longtext`、`uuid`、`int64`、`decimal`、`boolean`、`timestamp`。`string` 最多 255 个字符；`text` 保持最多 65535 个 UTF-8 字节；独立的 `longtext` 映射 MySQL `LONGTEXT`，单字段最多 4 MiB（4194304 个解码后的 UTF-8 字节）。两种文本均保留换行、空字符串及显式允许的 `null`，超限拒绝，不截断或自动转换。`text`、`longtext` 不支持普通/唯一索引和排序；可投影及使用类型化比较、集合、空值和字面前缀筛选。单字段全文索引与检索按[全文检索](../../docs/数据查询/全文检索.md)的范围显式配置。已有 `text` 改为 `longtext` 属于结构变更，当前不提供自动扩列迁移。
 
 Data 的 JSON 请求体最多 8 MiB（8388608 字节），包括字段名、JSON 转义及其他字段，超限返回 HTTP 413 / `request_too_large`。单字段预算与整份请求预算同时生效；多字段或大量转义可能先触发请求预算。`GET /data/capabilities` 返回 `dataTypes`、`maxTextBytes`、`maxLongTextBytes` 和 `maxRequestBytes`。Metadata 定义及身份管理请求仍使用各自的 1 MiB 请求预算，不能把长正文作为大默认值或大行条件绕过管理接口预算。
 
@@ -491,4 +491,4 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 
 ## 全文检索入口
 
-默认托管单表及外部 MySQL 反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明，反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。无新平台表迁移，未接入 QuerySpec 或 SDK。
+默认托管单表及外部 MySQL 正向、反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明。正向单主表受控发布创建/追加真实 ngram 索引，排空源写门禁并核对实际目录签名；回执或审计失败沿原发布恢复。反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制、实测和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。无新平台表迁移，未接入 QuerySpec 或 SDK；未执行现有业务库建索引或部署。

@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"strings"
 	"time"
@@ -34,7 +35,11 @@ func fulltextSession(ctx context.Context, conn *sql.Conn) (func(), error) {
 	return func() {
 		restore, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_, _ = conn.ExecContext(restore, "SET SESSION innodb_ft_enable_stopword=?", stopwords)
+		if _, err := conn.ExecContext(restore, "SET SESSION innodb_ft_enable_stopword=?", stopwords); err != nil {
+			// A session whose original parser settings could not be restored
+			// must not be returned to the pool for another request.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
 	}, nil
 }
 

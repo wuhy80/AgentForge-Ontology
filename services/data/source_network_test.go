@@ -19,7 +19,7 @@ func testSourceNetworkPolicy(t *testing.T) *SourceNetworkPolicy {
 	ports := []int{23306, 23307, 23308, 25432, 3306, 5432}
 	// A fresh isolated MySQL fixture may use another loopback port. Keep this
 	// test-only allowlist tied to the explicitly configured DSN, never all ports.
-	for _, name := range []string{"MYSQL_TEST_DSN", "MYSQL_SOURCE_TEST_DSN", "MAPPED_WRITE_TEST_DSN", "MAPPED_SHARED_WRITE_TEST_DSN"} {
+	for _, name := range []string{"MYSQL_TEST_DSN", "MYSQL_SOURCE_TEST_DSN", "MAPPED_WRITE_TEST_DSN", "MAPPED_SHARED_WRITE_TEST_DSN", "MYSQL_INCOMPATIBLE_NGRAM_TEST_DSN"} {
 		if cfg, err := mysql.ParseDSN(os.Getenv(name)); err == nil && cfg.Net == "tcp" {
 			if host, rawPort, err := net.SplitHostPort(cfg.Addr); err == nil && net.ParseIP(host).IsLoopback() {
 				if port, err := strconv.Atoi(rawPort); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
@@ -28,9 +28,11 @@ func testSourceNetworkPolicy(t *testing.T) *SourceNetworkPolicy {
 			}
 		}
 	}
-	if source, err := url.Parse(os.Getenv("POSTGRES_SOURCE_TEST_DSN")); err == nil && net.ParseIP(source.Hostname()).IsLoopback() {
-		if port, err := strconv.Atoi(source.Port()); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
-			ports = append(ports, port)
+	for _, name := range []string{"POSTGRES_SOURCE_TEST_DSN", "FULLTEXT_POSTGRES_TEST_DSN"} {
+		if source, err := url.Parse(os.Getenv(name)); err == nil && net.ParseIP(source.Hostname()).IsLoopback() {
+			if port, err := strconv.Atoi(source.Port()); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
+				ports = append(ports, port)
+			}
 		}
 	}
 	raw, _ := json.Marshal([]sourceNetworkRule{{CIDR: "127.0.0.0/8", Ports: ports, AllowInsecureTLS: true}, {CIDR: "::1/128", Ports: ports, AllowInsecureTLS: true}})

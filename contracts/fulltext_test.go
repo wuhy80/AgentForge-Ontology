@@ -55,7 +55,11 @@ func TestReverseFulltextRequiresOnePrimaryTable(t *testing.T) {
 	}
 	s.Properties[0].Mapping.Table = ""
 	s.Mode = "schema_2_db"
+	if err := ValidateFulltextIndexes(&s); err != nil {
+		t.Fatal("forward single-table fulltext rejected", err)
+	}
+	s.Properties[0].Mapping.DataSourceID = "other"
 	if err := ValidateFulltextIndexes(&s); err == nil {
-		t.Fatal("external DDL fulltext accepted")
+		t.Fatal("forward cross-source fulltext accepted")
 	}
 }

@@ -204,8 +204,13 @@ func mappedTablePlan(ctx context.Context, d c.Definition, tables []*mappedTable,
 		found := false
 		for _, actual := range table.catalog.Indexes {
 			if actual.Name == name {
-				if actual.Unique != index.Unique || !reflect.DeepEqual(actual.Columns, fields) {
+				if actual.Unique != index.Unique || actual.Type != index.Type || !reflect.DeepEqual(actual.Columns, fields) || index.Type == "fulltext" && (actual.LookupDisabled || actual.Predicate != "") {
 					return nil, problem(422, "source_drift", "已纳管目标索引与当前定义不一致")
+				}
+				if index.Type == "fulltext" {
+					if err := verifyForwardFulltextIndex(ctx, table.db, table, name, fields[0]); err != nil {
+						return nil, err
+					}
 				}
 				found = true
 			}
@@ -219,7 +224,14 @@ func mappedTablePlan(ctx context.Context, d c.Definition, tables []*mappedTable,
 			if index.Unique {
 				unique = "UNIQUE "
 			}
-			statements = append(statements, "CREATE "+unique+"INDEX "+table.quoted(name)+" ON "+table.qualified()+" ("+strings.Join(quoted, ",")+")")
+			parser := ""
+			if index.Type == "fulltext" {
+				if table.source.Driver != "mysql" {
+					return nil, problem(422, "search_storage_unsupported", "外部全文索引仅支持MySQL单主表")
+				}
+				unique, parser = "FULLTEXT ", " WITH PARSER ngram"
+			}
+			statements = append(statements, "CREATE "+unique+"INDEX "+table.quoted(name)+" ON "+table.qualified()+" ("+strings.Join(quoted, ",")+")"+parser)
 		}
 	}
 	if table.exists {
@@ -275,6 +287,9 @@ func (h *handler) previewMapped(ctx context.Context, req c.PrepareRequest) (c.Pr
 		return result, err
 	}
 	defer closeMappedTables(tables)
+	if err := h.verifyForwardFulltextBaseline(ctx, req, tables, false, ""); err != nil {
+		return result, err
+	}
 	if req.Definition.Schema.Mode == "db_2_schema" {
 		if err = validateMappedCatalog(tables); err != nil {
 			return result, err
@@ -320,6 +335,26 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		return result, err
 	}
 	defer closeMappedTables(tables)
+	// A fixed source connection and source-local lock serialize concurrent
+	// recoveries of managed FULLTEXT DDL; normal mapped paths are unchanged.
+	var fulltextConn *sql.Conn
+	if req.Definition.Schema.Mode == "schema_2_db" && hasFulltext(req.Definition.Schema) {
+		var release func()
+		fulltextConn, release, err = lockMappedFulltext(ctx, tables[0])
+		if err != nil {
+			return result, err
+		}
+		defer release()
+		if catalog, readErr := readSourceTable(ctx, tables[0].db, tables[0].source, tables[0].namespace, tables[0].name); readErr == nil {
+			tables[0].catalog, tables[0].exists = catalog, true
+		} else {
+			var absent *apiError
+			if !errors.As(readErr, &absent) || absent.status != 404 {
+				return result, readErr
+			}
+			tables[0].exists = false
+		}
+	}
 	if req.Definition.Schema.Mode == "db_2_schema" {
 		if err = validateMappedCatalog(tables); err != nil {
 			return result, err
@@ -469,7 +504,13 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 				}
 			} else {
 				for _, statement := range plan {
-					if _, err = table.db.ExecContext(ctx, statement); err != nil {
+					var executor interface {
+						ExecContext(context.Context, string, ...any) (sql.Result, error)
+					} = table.db
+					if fulltextConn != nil {
+						executor = fulltextConn
+					}
+					if _, err = executor.ExecContext(ctx, statement); err != nil {
 						return result, fmt.Errorf("apply source migration: %w", err)
 					}
 				}
@@ -485,6 +526,11 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 			remaining, err := mappedTablePlan(ctx, req.Definition, tables, table)
 			if err != nil || len(remaining) != 0 {
 				return result, sourceStorageError("来源迁移尚未完整验证，请恢复同一发布")
+			}
+			if hasFulltext(req.Definition.Schema) {
+				if err := verifyMappedFulltext(ctx, table.db, req.Definition, table); err != nil {
+					return result, fmt.Errorf("verify managed fulltext: %w", err)
+				}
 			}
 		}
 		if _, err = h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_mapped_steps SET status='prepared' WHERE tenant_id=? AND operation_id=? AND table_key=?", req.Definition.TenantID, req.OperationID, digest(table.locator())); err != nil {

@@ -13,8 +13,8 @@ func ValidateFulltextIndexes(s *Schema) error {
 			return fmt.Errorf("索引类型不受支持")
 		}
 		count++
-		if count > 8 || index.Unique || len(index.FieldIDs) != 1 || s.StorageLayout != "single" || s.StorageBinding == nil && s.Mode != "schema_2_db" || s.StorageBinding != nil && s.Mode != "db_2_schema" {
-			return fmt.Errorf("全文索引支持默认托管单表或外部反向单表的单个文本属性，每模型至多八个")
+		if count > 8 || index.Unique || len(index.FieldIDs) != 1 || s.StorageLayout != "single" || s.StorageBinding == nil && s.Mode != "schema_2_db" || s.StorageBinding != nil && s.Mode != "db_2_schema" && s.Mode != "schema_2_db" {
+			return fmt.Errorf("全文索引支持默认托管单表或外部MySQL单主表的单个文本属性，每模型至多八个")
 		}
 		found := false
 		for _, field := range s.Properties {

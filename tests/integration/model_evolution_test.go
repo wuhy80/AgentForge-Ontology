@@ -274,7 +274,8 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	draftImpact := &draftImpactTransport{RoundTripper: transport, checked: make(chan struct{}), resume: make(chan struct{})}
 	familyReceipts := &familyReceiptTransport{RoundTripper: draftImpact}
-	metadataClient := &http.Client{Transport: familyReceipts, Timeout: client.Timeout}
+	mappedFulltextReceipts := &mappedFulltextReceiptTransport{RoundTripper: familyReceipts}
+	metadataClient := &http.Client{Transport: mappedFulltextReceipts, Timeout: client.Timeout}
 	helpFixture := newHelpInferenceFixture(t)
 	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient, Help: helpFixture.service}))
 	login := func(id, username string) *publicSecurityHTTP {
@@ -438,6 +439,14 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t
 		verifyMappedFulltextSearch(t, ctx, de.DB(), &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, *mappedSource, login, publish)
+	})
+	t.Run("MappedForwardFulltext", func(t *testing.T) {
+		if csvSource == nil || csvSource.Driver != "mysql" {
+			t.Skip("isolated MySQL source required")
+		}
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyMappedForwardFulltext(t, ctx, dataConfig, me.DB(), mappedFulltextReceipts, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, *csvSource, csvDSN, login, publish)
 	})
 	t.Run("GroupStageApprovals", func(t *testing.T) {
 		client := *admin

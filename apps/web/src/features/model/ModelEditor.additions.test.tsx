@@ -31,10 +31,10 @@ function fixture(kind: 'schema' | 'enum' = 'schema') {
 }
 
 describe('已生效定义安全增量', () => {
-  it('反向模型登记已有全文索引，保留既有索引且不提供源库重建', async () => {
+  it.each(['db_2_schema', 'schema_2_db'])('外部%s模型可保存单表全文索引，保留既有索引且不提供源库重建', async mode => {
     const { api, current, props } = fixture()
     Object.assign(api, { listSourceTables: vi.fn().mockResolvedValue([]) })
-    Object.assign(current.definition.schema!, { mode: 'db_2_schema', storageBinding: { dataSourceId: 'source', table: 'notes', idColumn: 'id' } })
+    Object.assign(current.definition.schema!, { mode, storageBinding: { dataSourceId: 'source', table: 'notes', idColumn: 'id' } })
     current.definition.schema!.properties[0].mapping = { dataSourceId: 'source', column: 'name' }
     current.definition.schema!.properties.push({ id: 'body', name: '正文', dataType: 'longtext', mapping: { dataSourceId: 'source', column: 'body' } })
     render(<ModelEditor {...props} />)
@@ -45,10 +45,11 @@ describe('已生效定义安全增量', () => {
     await userEvent.selectOptions(within(row as HTMLElement).getByLabelText('索引2类型'), 'fulltext')
     await userEvent.selectOptions(screen.getByLabelText('索引2第一个属性'), 'body')
     expect(screen.queryByRole('button', { name: '重建全文索引' })).toBeNull()
-    expect(screen.getByText(/发布不会创建或重建来源索引/)).toBeTruthy()
+    expect(screen.getByText(mode === 'db_2_schema' ? /发布不会创建或重建来源索引/ : /外部正向 MySQL 支持单主表全文索引/)).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: '保存草稿' }))
     await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
     expect(api.saveDraft.mock.calls[0][1].schema.indexes[1]).toMatchObject({ type: 'fulltext', fieldIds: ['body'] })
+    expect(api.saveDraft.mock.calls[0][1].schema.mode).toBe(mode)
   })
 
   it('长文本可配置单字段全文索引，并显式确认重建当前索引', async () => {

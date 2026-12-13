@@ -268,8 +268,16 @@ func (h *handler) mappedTables(ctx context.Context, d c.Definition, allowMissing
 		if len(tables) != 1 || tables[0].source.Driver != "mysql" {
 			return fail(problem(422, "search_storage_unsupported", "外部全文检索仅支持MySQL单主表"))
 		}
-		if err := verifyMappedFulltext(ctx, tables[0].db, d, tables[0]); err != nil {
+		if err := checkFulltextBackend(ctx, tables[0].db, d.Schema); err != nil {
 			return fail(err)
+		}
+		// A managed publication must be able to plan a missing table/index.
+		// Only that explicit planning path defers existence verification; all
+		// runtime reads/writes and activation keep the strict check below.
+		if !(allowMissing && d.Schema.Mode == "schema_2_db") {
+			if err := verifyMappedFulltext(ctx, tables[0].db, d, tables[0]); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	return tables, nil
