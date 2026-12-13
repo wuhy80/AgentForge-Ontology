@@ -54,7 +54,7 @@ func mappedIndexTable(tables []*mappedTable, index c.Index) (*mappedTable, []str
 	if target == nil {
 		return nil, nil, problem(422, "invalid_index", "索引没有可用映射属性")
 	}
-	if target.tenantColumn != "" {
+	if target.tenantColumn != "" && index.Type != "fulltext" {
 		columns = append([]string{target.tenantColumn}, columns...)
 	}
 	return target, columns, nil
@@ -240,7 +240,7 @@ func validateReverseIndexes(d c.Definition, tables []*mappedTable) error {
 		}
 		matched := false
 		for _, actual := range table.catalog.Indexes {
-			if actual.Predicate == "" && actual.Unique == index.Unique && reflect.DeepEqual(actual.Columns, fields) {
+			if (index.Type != "fulltext" || !actual.LookupDisabled) && actual.Type == index.Type && actual.Predicate == "" && actual.Unique == index.Unique && reflect.DeepEqual(actual.Columns, fields) {
 				matched = true
 				break
 			}

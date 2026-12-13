@@ -92,6 +92,7 @@ type SourceOverview struct {
 
 type SourceIndex struct {
 	Name           string   `json:"name"`
+	Type           string   `json:"type,omitempty"`
 	Unique         bool     `json:"unique"`
 	Primary        bool     `json:"primary"`
 	Columns        []string `json:"columns"`

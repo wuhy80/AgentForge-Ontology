@@ -1,11 +1,17 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { DefinitionRecord } from '../src/lib/types'
 
-async function fixture(page: Page) {
+async function fixture(page: Page, reverse = false) {
   const base = { tenantId: 'search-test', categoryId: 'knowledge', groupId: 'group' }
-  const model = { status: 'active', etag: 'model', definition: { ...base, id: 'notes', name: '知识笔记', kind: 'schema',
+  const model: DefinitionRecord = { status: 'active', etag: 'model', definition: { ...base, id: 'notes', name: '知识笔记', kind: 'schema',
     schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [
       { id: 'title', name: '标题', dataType: 'string' }, { id: 'body', name: '正文', dataType: 'longtext', nullable: true },
     ], indexes: [{ id: 'index', name: '正文检索', type: 'fulltext', fieldIds: ['body'], unique: false }] } } }
+  if (reverse) {
+    model.definition.schema!.mode = 'db_2_schema'
+    model.definition.schema!.storageBinding = { dataSourceId: 'source', table: 'notes', idColumn: 'id' }
+    model.definition.schema!.properties.forEach(field => { field.mapping = { dataSourceId: 'source', column: field.id } })
+  }
   const requests: unknown[] = []
   const unhandled: string[] = []
   let rebuilds = 0
@@ -29,7 +35,9 @@ async function fixture(page: Page) {
       return reply({ schemaId: 'notes', status: 'ready' })
     }
     if (path === '/api/data/query/context') return reply({ models: [{ schemaId: 'notes', name: '知识笔记', categoryId: 'knowledge', category: '知识', fields: [{ id: 'body', name: '正文', dataType: 'longtext', searchable: true }] }] })
-    if (path === '/api/data/saved-queries' || path === '/api/data/sources') return reply({ data: [], hasMore: false })
+    if (path === '/api/data/saved-queries') return reply({ data: [], hasMore: false })
+    if (path === '/api/data/sources') return reply({ data: reverse ? [{ id: 'source', name: '知识库来源', driver: 'mysql', enabled: true }] : [], hasMore: false })
+    if (path === '/api/data/sources/source/tables') return reply({ data: [], hasMore: false })
     if (path === '/api/data/search') {
       expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
       const body = route.request().postDataJSON()
@@ -86,6 +94,29 @@ for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
     expect(state.rebuilds()).toBe(1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: `.cache/search-index-${width}-${theme}.png`, fullPage: true })
+    expect(state.unhandled).toEqual([])
+  })
+
+  test(`外部全文索引登记 ${width}px ${theme}`, async ({ page }) => {
+    const state = await fixture(page, true)
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/#models/notes')
+    if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
+    await page.getByRole('tab', { name: '索引信息', exact: true }).click()
+    await expect(page.getByText(/发布不会创建或重建来源索引/)).toBeVisible()
+    await expect(page.getByRole('button', { name: '重建全文索引', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: '添加索引', exact: true }).click()
+    await page.getByLabel('索引2名称').fill('标题检索')
+    const row = page.locator('.model-index-row').nth(1)
+    await row.getByLabel('索引2类型', { exact: true }).selectOption('fulltext')
+    await page.getByLabel('索引2第一个属性').selectOption('title')
+    await expect(page.getByLabel('索引2第二个属性')).toBeDisabled()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.getByRole('button', { name: '保存草稿', exact: true }).scrollIntoViewIfNeeded()
+    await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeEnabled()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: `.cache/search-external-${width}-${theme}.png`, fullPage: true })
+    expect(state.rebuilds()).toBe(0)
     expect(state.unhandled).toEqual([])
   })
 }

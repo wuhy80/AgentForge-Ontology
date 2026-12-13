@@ -374,4 +374,4 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 
 ## 全文检索入口
 
-默认托管单表新增 `POST /data/search` 与 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明，沿正常预览/发布生效。协议、限制和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。本批无新平台表迁移，未接入显式来源、QuerySpec 或 SDK。
+默认托管单表及外部 MySQL 反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明，反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。无新平台表迁移，未接入 QuerySpec 或 SDK。

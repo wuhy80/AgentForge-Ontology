@@ -19,6 +19,7 @@ type searchModel struct {
 	current  c.CurrentDefinition
 	decision c.Decision
 	fields   []c.Property
+	tables   []*mappedTable
 }
 
 func searchTokens(text string) ([]string, error) {
@@ -92,33 +93,55 @@ func searchFields(d c.Definition, decision c.Decision) []c.Property {
 }
 
 func compileSearch(model searchModel, tenant, phrase, term, lastID string, limit int) (string, []any, error) {
-	selected := []string{"id"}
+	table, key, comparison := quote(tableName(model.current.Definition.ID)), "id", "id"
+	column := func(field c.Property) string { return quote(columnName(field.ID)) }
+	compiler := expressionCompiler{schema: model.current.Definition.Schema, allowed: []string{"*"}}
+	tenantPredicate, tenantArgs := "tenant_id=?", []any{tenant}
+	var lastArgument any = lastID
+	if len(model.tables) > 0 {
+		primary := model.tables[0]
+		table, key = primary.qualified(), primary.quoted(primary.keyColumn)
+		comparison, _ = mappedKeySQL(primary)
+		column = func(field c.Property) string { return primary.quoted(field.Mapping.Column) }
+		compiler.column, compiler.parameter = mappedFilterColumn(model.tables), mappedParameter("mysql")
+		tenantPredicate, tenantArgs = "1=1", nil
+		if primary.tenantColumn != "" {
+			tenantPredicate, tenantArgs = sourceExactStringColumn(primary, primary.tenantColumn)+"="+sourceExactStringParameter(primary), []any{tenant}
+		}
+		if lastID != "" {
+			var err error
+			lastArgument, err = mappedKeyArgument(primary, lastID)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	selected := []string{key}
 	var args []any
 	for _, field := range model.fields {
-		col := quote(columnName(field.ID))
+		col := column(field)
 		match := "MATCH(" + col + ") AGAINST (? IN BOOLEAN MODE)"
 		selected = append(selected, "CASE WHEN "+match+">0 THEN SUBSTRING("+col+",GREATEST(1,LOCATE(?,"+col+")-96),320) END")
 		args = append(args, phrase, term)
 	}
-	compiler := expressionCompiler{schema: model.current.Definition.Schema, allowed: []string{"*"}}
 	filter, filterArgs, err := compiler.compile(model.decision.RowFilter, 0)
 	if err != nil {
 		return "", nil, err
 	}
-	statement := "SELECT " + strings.Join(selected, ",") + " FROM " + quote(tableName(model.current.Definition.ID)) + " WHERE tenant_id=? AND (" + filter + ") AND ("
-	args = append(args, tenant)
+	statement := "SELECT " + strings.Join(selected, ",") + " FROM " + table + " WHERE " + tenantPredicate + " AND (" + filter + ") AND ("
+	args = append(args, tenantArgs...)
 	args = append(args, filterArgs...)
 	matches := []string{}
 	for _, field := range model.fields {
-		matches = append(matches, "MATCH("+quote(columnName(field.ID))+") AGAINST (? IN BOOLEAN MODE)>0")
+		matches = append(matches, "MATCH("+column(field)+") AGAINST (? IN BOOLEAN MODE)>0")
 		args = append(args, phrase)
 	}
 	statement += strings.Join(matches, " OR ") + ")"
 	if lastID != "" {
-		statement += " AND id>?"
-		args = append(args, lastID)
+		statement += " AND " + comparison + ">?"
+		args = append(args, lastArgument)
 	}
-	statement += " ORDER BY id LIMIT ?"
+	statement += " ORDER BY " + comparison + " LIMIT ?"
 	args = append(args, limit)
 	return statement, args, nil
 }
@@ -128,6 +151,12 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if h.cfg.Engine == nil {
+		writeError(w, problem(503, "storage_unavailable", "搜索存储未配置"))
 		return
 	}
 	var input c.SearchRequest
@@ -146,26 +175,31 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(input.SchemaIDs)
 	models := []searchModel{}
+	defer func() {
+		for _, model := range models {
+			closeMappedTables(model.tables)
+		}
+	}()
 	var contexts []any
 	for i, id := range input.SchemaIDs {
 		if !uuidPattern.MatchString(id) || i > 0 && input.SchemaIDs[i-1] == id {
 			writeError(w, problem(422, "invalid_search", "模型标识无效或重复"))
 			return
 		}
-		current, e := h.current(r.Context(), p.TenantID, id)
+		current, e := h.current(ctx, p.TenantID, id)
 		if e != nil {
 			writeError(w, e)
 			return
 		}
-		if current.Definition.Schema == nil || current.Definition.Schema.StorageBinding != nil {
-			writeError(w, problem(422, "search_storage_unsupported", "当前全文搜索需要默认托管模型"))
+		if current.Definition.Schema == nil {
+			writeError(w, problem(422, "search_storage_unsupported", "当前定义不是可搜索模型"))
 			return
 		}
 		if input.CategoryID != "" && current.Definition.CategoryID != input.CategoryID {
 			writeError(w, problem(422, "search_category_mismatch", "所选模型不属于当前分类"))
 			return
 		}
-		decision, e := h.authorize(r.Context(), p, "instance.query", id)
+		decision, e := h.authorize(ctx, p, "instance.query", id)
 		if e != nil {
 			writeError(w, e)
 			return
@@ -179,14 +213,30 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, problem(403, "search_unavailable", "所选模型没有可搜索的已授权全文字段"))
 			return
 		}
-		models = append(models, searchModel{current, decision, fields})
-		contexts = append(contexts, []any{id, current.ETag, decision, fields})
+		model := searchModel{current: current, decision: decision, fields: fields}
+		var sourceContext any
+		if current.Definition.Schema.StorageBinding != nil {
+			model.tables, e = h.mappedTables(ctx, current.Definition, false)
+			if e != nil {
+				writeError(w, e)
+				return
+			}
+			models = append(models, model)
+			if e = validateCurrentMappedCatalog(ctx, current, model.tables); e != nil {
+				writeError(w, e)
+				return
+			}
+			sourceContext = []string{model.tables[0].source.ID, model.tables[0].source.ETag, model.tables[0].catalog.Signature}
+		} else {
+			models = append(models, model)
+		}
+		contexts = append(contexts, []any{id, current.ETag, decision, fields, sourceContext})
 	}
 	fingerprint := digest([]any{terms, input.SchemaIDs, input.CategoryID, input.Limit})
 	contextDigest := digest(contexts)
 	lastModel, lastID := "", ""
 	if input.Cursor != "" {
-		cursor, e := parseCursor(h.cfg.CursorSecret, input.Cursor)
+		cursor, e := parseBoundCursor(h.cfg.CursorSecret, input.Cursor, false)
 		if e != nil {
 			writeError(w, e)
 			return
@@ -197,24 +247,23 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		lastID = cursor.LastID
 	}
-	if h.cfg.Engine == nil {
-		writeError(w, problem(503, "storage_unavailable", "搜索存储未配置"))
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
 	conn, err := h.cfg.Engine.DB().Conn(ctx)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	defer conn.Close()
-	restore, err := fulltextSession(ctx, conn)
-	if err != nil {
-		writeError(w, err)
-		return
+	for _, model := range models {
+		if len(model.tables) == 0 {
+			restore, e := fulltextSession(ctx, conn)
+			if e != nil {
+				writeError(w, e)
+				return
+			}
+			defer restore()
+			break
+		}
 	}
-	defer restore()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		writeError(w, err)
@@ -227,7 +276,10 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if err = verifyFulltextTable(ctx, tx, model.current.Definition); err != nil {
+		if len(model.tables) == 0 {
+			err = verifyFulltextTable(ctx, tx, model.current.Definition)
+		}
+		if err != nil {
 			writeError(w, problem(409, "search_index_changed", "全文索引状态已改变，请核对存储"))
 			return
 		}
@@ -243,7 +295,18 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, e)
 			return
 		}
-		rows, e := tx.QueryContext(ctx, statement, args...)
+		var rows *sql.Rows
+		if len(model.tables) > 0 {
+			source, close, failure := openSearchConnection(ctx, model.tables[0].db)
+			if failure != nil {
+				writeError(w, failure)
+				return
+			}
+			defer close()
+			rows, e = source.QueryContext(ctx, statement, args...)
+		} else {
+			rows, e = tx.QueryContext(ctx, statement, args...)
+		}
 		if e != nil {
 			writeError(w, problem(422, "search_failed", "无法使用全文索引，请核对索引状态"))
 			return
@@ -282,6 +345,18 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, model := range models {
+		if len(model.tables) > 0 {
+			table := model.tables[0]
+			latest, _, e := h.loadSource(ctx, p.TenantID, table.source.ID)
+			if e != nil {
+				writeError(w, e)
+				return
+			}
+			if latest.ETag != table.source.ETag || !latest.Enabled {
+				writeError(w, problem(409, "source_changed", "搜索期间来源配置已改变"))
+				return
+			}
+		}
 		latest, e := h.current(ctx, p.TenantID, model.current.Definition.ID)
 		if e != nil {
 			writeError(w, e)
@@ -313,7 +388,7 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isSearchable(d c.Definition, id string) bool {
-	if d.Schema == nil || d.Schema.StorageBinding != nil {
+	if d.Schema == nil {
 		return false
 	}
 	for _, index := range d.Schema.Indexes {

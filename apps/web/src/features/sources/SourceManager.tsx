@@ -13,7 +13,7 @@ const views = [{ id: 'fields', label: '字段详情' }, { id: 'preview', label: 
 type View = typeof views[number]['id']
 const pageSize = 20
 const sameTable = (a?: SourceTableInfo, b?: SourceTableInfo) => !!a && !!b && a.namespace === b.namespace && a.name === b.name
-const indexType = (index: SourceIndex) => index.primary ? '主键' : index.unique ? `${index.predicate ? '条件' : index.columns.length > 1 ? '联合' : ''}唯一索引` : '普通索引'
+const indexType = (index: SourceIndex) => index.primary ? '主键' : index.type === 'fulltext' ? '全文索引' : index.unique ? `${index.predicate ? '条件' : index.columns.length > 1 ? '联合' : ''}唯一索引` : '普通索引'
 
 function Metric({ label, metric, error }: { label: string; metric?: SourceDatabaseMetric; error?: string }) {
   return <div className="source-metric"><dt>{label}<span>{metric ? metric.scope === 'instance' ? '实例' : '当前数据库' : '—'}</span></dt>

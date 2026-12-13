@@ -34,7 +34,7 @@ async function fixture(page: Page, shared = false) {
         { name: 'id', databaseType: 'bigint', dataType: 'int64', nullable: false, primaryKey: true, generated: false, position: 1, comment: '订单主键' },
         { name: 'amount', databaseType: 'decimal(24,4)', dataType: 'decimal', nullable: true, primaryKey: false, generated: false, position: 2, defaultValue: '0.0000', comment: state.refreshed ? '刷新后金额注释' : '订单金额' },
         { name: 'memo', databaseType: 'varchar(255)', dataType: 'string', nullable: true, primaryKey: false, generated: false, position: 3, defaultValue: null, comment: '业务备注' },
-      ], indexes: [{ name: 'PRIMARY', unique: true, primary: true, columns: ['id'] }, { name: 'idx_amount', unique: false, primary: false, columns: ['amount'] }] }
+      ], indexes: [{ name: 'PRIMARY', unique: true, primary: true, columns: ['id'] }, { name: 'idx_amount', unique: false, primary: false, columns: ['amount'] }, { name: 'ft_memo', type: 'fulltext', unique: false, primary: false, columns: ['memo'] }] }
       return reply(table)
     }
     if (path === `/api/data/sources/${source.id}/query` && method === 'POST') {
@@ -89,6 +89,7 @@ test('数据库概览与双栏目录、分页搜索和字段详情，刷新与�
   const fieldTable = fields.getByRole('table').first()
   await expect(fieldTable.getByRole('row', { name: /amount/ })).toContainText('0.0000')
   await expect(fieldTable.getByRole('row', { name: /amount/ })).toContainText('idx_amount')
+  await expect(fields.getByRole('table').nth(1).getByRole('row', { name: /ft_memo/ })).toContainText('全文索引')
   await page.getByLabel('搜索字段', { exact: true }).fill('订单金额')
   await expect(fieldTable.getByRole('cell', { name: 'amount', exact: true })).toBeVisible()
   await expect(fieldTable.getByRole('cell', { name: 'memo', exact: true })).toHaveCount(0)

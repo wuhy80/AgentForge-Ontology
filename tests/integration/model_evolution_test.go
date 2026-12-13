@@ -350,6 +350,14 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreignClient.t = t, t
 		verifyFulltextSearch(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("MappedFulltextSearch", func(t *testing.T) {
+		if mappedSource == nil {
+			t.Skip("isolated TCP MySQL source required")
+		}
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyMappedFulltextSearch(t, ctx, de.DB(), &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, *mappedSource, login, publish)
+	})
 	t.Run("LinkPropertyPermissions", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

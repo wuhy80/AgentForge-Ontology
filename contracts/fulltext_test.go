@@ -42,3 +42,20 @@ func TestFulltextCannotChangeExistingIndexType(t *testing.T) {
 		t.Fatal("widening must not silently replace an existing index type")
 	}
 }
+
+func TestReverseFulltextRequiresOnePrimaryTable(t *testing.T) {
+	field := Property{ID: NewID(), DataType: "longtext", Mapping: &PropertyMapping{DataSourceID: "source", Column: "body"}}
+	s := Schema{Mode: "db_2_schema", StorageLayout: "single", StorageBinding: &StorageBinding{DataSourceID: "source", Table: "notes"}, Properties: []Property{field}, Indexes: []Index{{ID: NewID(), Type: "fulltext", FieldIDs: []string{field.ID}}}}
+	if err := ValidateFulltextIndexes(&s); err != nil {
+		t.Fatal(err)
+	}
+	s.Properties[0].Mapping.Table = "other"
+	if err := ValidateFulltextIndexes(&s); err == nil {
+		t.Fatal("cross-table fulltext accepted")
+	}
+	s.Properties[0].Mapping.Table = ""
+	s.Mode = "schema_2_db"
+	if err := ValidateFulltextIndexes(&s); err == nil {
+		t.Fatal("external DDL fulltext accepted")
+	}
+}
