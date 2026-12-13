@@ -34,5 +34,5 @@ it('会签显示当前进度，通过后刷新为等待其他办理人', async (
   await userEvent.click(screen.getByRole('button', { name: /^通过$/ }))
   await screen.findByText('会签 · 已通过 1 人 · 待办理 1 人')
   expect(screen.queryByRole('button', { name: /^通过$/ })).toBeNull()
-  await waitFor(() => expect(api.decideStageApproval).toHaveBeenCalledWith('model', 'record', 'task', 'approve', '已核对', expect.any(AbortSignal)))
+  await waitFor(() => expect(api.decideStageApproval).toHaveBeenCalledWith('model', 'record', 'task', 'approve', '已核对', expect.any(AbortSignal), undefined))
 })

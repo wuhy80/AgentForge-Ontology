@@ -95,6 +95,8 @@ func NewHandler(cfg Config) http.Handler {
 			"maxStageApprovalCandidates":      c.MaxApprovalCandidates,
 			"approvalTransfers":               true,
 			"approvalReminders":               true,
+			"approvalDelegations":             true,
+			"maxApprovalDelegationDays":       30,
 			"approvalReminderIntervalSeconds": int(approvalReminderInterval.Seconds()),
 			"multiSourceCSVImports":           h.cfg.Engine != nil && h.cfg.SessionChecker != nil,
 			"crossSourceRowQueries": map[string]any{
@@ -132,6 +134,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/transfer", h.transferApproval)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/transfers", h.approvalTransferHistory)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/remind", h.remindApproval)
+	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/delegations", h.approvalDelegations)
+	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/delegations", h.approvalDelegations)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/lifecycle", h.recordLifecycle)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/transitions", h.recordLifecycle)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/runs/{runId}/retry-notification", h.retryLifecycleNotice)

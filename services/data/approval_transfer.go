@@ -94,6 +94,9 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 		if !bindingRaw.Valid || json.Unmarshal([]byte(bindingRaw.String), &binding) != nil || binding.Assignee != "" || binding.RoundID == "" {
 			return problem(422, "transfer_unsupported", "当前仅支持角色或用户组阶段待办的池内转派")
 		}
+		if binding.Delegation != nil {
+			return problem(409, "delegation_exists", "请先撤回委托再转派")
+		}
 		if d.Schema.Lifecycle == nil {
 			return problem(409, "lifecycle_approval_changed", "审批流程已改变")
 		}
@@ -109,7 +112,7 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var duplicate bool
-		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE "+commentScope+" AND id<>? AND assignee=? AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?)", p.TenantID, d.ID, target.RecordID, id, input.Assignee, binding.RoundID).Scan(&duplicate); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE "+commentScope+" AND id<>? AND (assignee=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.delegation.subject'))=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.decidedBy'))=?) AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?)", p.TenantID, d.ID, target.RecordID, id, input.Assignee, input.Assignee, input.Assignee, binding.RoundID).Scan(&duplicate); err != nil {
 			return err
 		}
 		if duplicate {
@@ -153,7 +156,7 @@ func (h *handler) approvalTransferHistory(w http.ResponseWriter, r *http.Request
 	err = h.withReplyTarget(r.Context(), p, target, false, func(tx *sql.Tx, _ c.Decision, d c.Definition) error {
 		ctx := r.Context()
 		var allowed bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals a WHERE a.tenant_id=? AND a.schema_id=? AND a.entity_id=? AND a.id=? AND (a.assignee=? OR a.submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))))", p.TenantID, d.ID, target.RecordID, id, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject).Scan(&allowed)
+		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals a WHERE a.tenant_id=? AND a.schema_id=? AND a.entity_id=? AND a.id=? AND (a.assignee=? OR a.submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?)))", p.TenantID, d.ID, target.RecordID, id, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject).Scan(&allowed)
 		if err != nil {
 			return err
 		}

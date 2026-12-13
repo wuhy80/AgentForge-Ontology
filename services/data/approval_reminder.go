@@ -101,24 +101,34 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 			retryAfter = max(1, (approvalReminderInterval.Microseconds()-since.Int64+999999)/1000000)
 			return problem(429, "approval_reminder_cooldown", "同一待办每5分钟可催办一次")
 		}
-		if err = h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, assignee); err != nil {
-			return err
-		}
 		if err = tx.QueryRowContext(ctx, "SELECT UTC_TIMESTAMP(6)").Scan(&at); err != nil {
 			return err
 		}
+		recipient := assignee
+		if binding.delegateActive(at) {
+			recipient = binding.Delegation.Subject
+		}
+		if err = h.checkApprovalVote(ctx, tx, p.TenantID, d, target.RecordID, binding, assignee, recipient); err != nil {
+			return err
+		}
 		noticeID = c.NewID()
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminders (tenant_id,schema_id,entity_id,approval_id,id,actor,assignee,notice_id,request_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, p.Subject, assignee, noticeID, hash, at); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminders (tenant_id,schema_id,entity_id,approval_id,id,actor,assignee,notice_id,request_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, p.Subject, recipient, noticeID, hash, at); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_notices (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,?,?)", p.TenantID, assignee, noticeID, d.ID, target.RecordID, at, approvalReminderNoticeKind); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_notices (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,?,?)", p.TenantID, recipient, noticeID, d.ID, target.RecordID, at, approvalReminderNoticeKind); err != nil {
 			return err
 		}
-		if err = h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, assignee); err != nil {
+		if err = h.checkApprovalVote(ctx, tx, p.TenantID, d, target.RecordID, binding, assignee, recipient); err != nil {
 			return err
 		}
 		out = approvalReminderResult(id, noticeID, at)
-		return h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID)
+		if err = h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID); err != nil {
+			return err
+		}
+		if recipient != assignee {
+			return checkDelegationTime(ctx, tx, binding)
+		}
+		return nil
 	})
 	if err != nil {
 		if retryAfter > 0 {

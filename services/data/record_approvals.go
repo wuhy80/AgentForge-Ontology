@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,18 +14,24 @@ import (
 )
 
 type recordApproval struct {
-	ID          string     `json:"id"`
-	ETag        string     `json:"etag"`
-	CanTransfer bool       `json:"canTransfer,omitempty"`
-	CanRemind   bool       `json:"canRemind,omitempty"`
-	RemindAfter *time.Time `json:"remindAfter,omitempty"`
-	Assignee    string     `json:"assignee"`
-	State       string     `json:"state"`
-	Note        string     `json:"note,omitempty"`
-	SubmittedBy string     `json:"submittedBy"`
-	SubmittedAt time.Time  `json:"submittedAt"`
-	DecidedAt   *time.Time `json:"decidedAt,omitempty"`
-	CanDecide   bool       `json:"canDecide"`
+	ID                   string     `json:"id"`
+	ETag                 string     `json:"etag"`
+	CanTransfer          bool       `json:"canTransfer,omitempty"`
+	CanRemind            bool       `json:"canRemind,omitempty"`
+	RemindAfter          *time.Time `json:"remindAfter,omitempty"`
+	DelegateID           string     `json:"delegateId,omitempty"`
+	DelegateUntil        *time.Time `json:"delegateUntil,omitempty"`
+	DecidedBy            string     `json:"decidedBy,omitempty"`
+	CanDelegate          bool       `json:"canDelegate,omitempty"`
+	CanRevokeDelegation  bool       `json:"canRevokeDelegation,omitempty"`
+	RequiresDecisionETag bool       `json:"requiresDecisionETag,omitempty"`
+	Assignee             string     `json:"assignee"`
+	State                string     `json:"state"`
+	Note                 string     `json:"note,omitempty"`
+	SubmittedBy          string     `json:"submittedBy"`
+	SubmittedAt          time.Time  `json:"submittedAt"`
+	DecidedAt            *time.Time `json:"decidedAt,omitempty"`
+	CanDecide            bool       `json:"canDecide"`
 }
 
 func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +73,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			bindings := map[string]stageApprovalBinding{}
-			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,(SELECT MAX(r.created_at) FROM af_data_approval_reminders r WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id) FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
+			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,(SELECT MAX(r.created_at) FROM af_data_approval_reminders r WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id) FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?)) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
 			if err != nil {
 				return err
 			}
@@ -86,13 +93,21 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 					row.RemindAfter = &next
 				}
 				row.CanRemind = raw.Valid && row.State == "pending" && row.SubmittedBy == p.Subject && (row.RemindAfter == nil || !time.Now().Before(*row.RemindAfter))
-				if row.CanDecide && raw.Valid {
+				if raw.Valid {
 					var binding stageApprovalBinding
 					if err := json.Unmarshal([]byte(raw.String), &binding); err != nil {
 						return err
 					}
 					bindings[row.ID] = binding
-					row.CanTransfer = binding.Assignee == ""
+					row.RequiresDecisionETag, row.DecidedBy = binding.DelegationGuard, binding.DecidedBy
+					if binding.Delegation != nil {
+						row.DelegateID, row.DelegateUntil = binding.Delegation.Subject, &binding.Delegation.Until
+					}
+					active := binding.delegateActive(time.Now())
+					row.CanDecide = row.State == "pending" && ((row.Assignee == p.Subject && !active) || (active && row.DelegateID == p.Subject))
+					row.CanTransfer = row.CanDecide && row.Assignee == p.Subject && binding.Assignee == "" && binding.Delegation == nil
+					row.CanDelegate = row.State == "pending" && row.Assignee == p.Subject && binding.Delegation == nil
+					row.CanRevokeDelegation = row.State == "pending" && row.Assignee == p.Subject && binding.Delegation != nil
 				}
 				page = append(page, row)
 			}
@@ -113,12 +128,23 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 					page[i].CanRemind = remindAllowed
 				}
 				if binding, ok := bindings[page[i].ID]; ok {
-					if err := h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, p.Subject); err != nil {
+					if page[i].CanRevokeDelegation {
+						accessErr := h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID)
+						if accessErr != nil && !approvalAccessDenied(accessErr) {
+							return accessErr
+						}
+						page[i].CanRevokeDelegation = accessErr == nil
+					}
+					if !page[i].CanDecide && !page[i].CanDelegate {
+						continue
+					}
+					if err := h.checkApprovalVote(ctx, tx, p.TenantID, d, target.RecordID, binding, page[i].Assignee, p.Subject); err != nil {
 						if !approvalAccessDenied(err) {
 							return err
 						}
 						page[i].CanDecide = false
 						page[i].CanTransfer = false
+						page[i].CanDelegate = false
 					}
 				}
 			}
@@ -159,14 +185,36 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			}
 			return h.recheck(ctx, p, "instance.patch", target.SchemaID, change)
 		default:
-			var state string
+			var state, owner string
 			var binding sql.NullString
-			err := tx.QueryRowContext(ctx, "SELECT state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND id=? AND assignee=? FOR UPDATE", append(args, id, p.Subject)...).Scan(&state, &binding)
+			var revision int64
+			var now time.Time
+			err := tx.QueryRowContext(ctx, "SELECT state,lifecycle_binding,assignee,revision,UTC_TIMESTAMP(6) FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE", append(args, id)...).Scan(&state, &binding, &owner, &revision, &now)
 			if err == sql.ErrNoRows {
 				return problem(404, "not_found", "审批不可访问")
 			}
 			if err != nil {
 				return err
+			}
+			var parsed stageApprovalBinding
+			if binding.Valid {
+				if err = json.Unmarshal([]byte(binding.String), &parsed); err != nil {
+					return err
+				}
+			}
+			active := parsed.delegateActive(now)
+			if p.Subject != owner && (!active || parsed.Delegation.Subject != p.Subject) {
+				return problem(404, "not_found", "审批不可访问")
+			}
+			if active && p.Subject == owner {
+				return problem(409, "delegation_active", "请先撤回委托再自行办理")
+			}
+			match := r.Header.Get("If-Match")
+			if parsed.DelegationGuard && match == "" {
+				return problem(428, "precondition_required", "委托过的待办决定需要强ETag")
+			}
+			if match != "" && match != strconv.Quote(approvalETag(p.TenantID, d.ID, target.RecordID, id, owner, state, revision)) {
+				return problem(412, "precondition_failed", "待办已改变，请重新读取")
 			}
 			if state != "pending" {
 				return problem(409, "approval_resolved", "审批已经处理")
@@ -175,12 +223,20 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if input.Decision == "return" {
 				state = "returned"
 			}
-			_, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state=?,note=?,decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND id=? AND assignee=?",
-				append([]any{state, input.Note}, append(args, id, p.Subject)...)...)
+			if binding.Valid {
+				parsed.DecidedBy = p.Subject
+				encoded, encodeErr := json.Marshal(parsed)
+				if encodeErr != nil {
+					return encodeErr
+				}
+				binding.String = string(encoded)
+			}
+			_, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state=?,note=?,lifecycle_binding=?,decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND id=?",
+				append([]any{state, input.Note, binding}, append(args, id)...)...)
 			if err != nil || !binding.Valid {
 				return err
 			}
-			return h.applyStageApproval(ctx, tx, r, p, d, target.RecordID, binding.String, input.Decision, input.Note)
+			return h.applyStageApproval(ctx, tx, r, p, d, target.RecordID, owner, binding.String, input.Decision, input.Note)
 		}
 	})
 	if err != nil {
@@ -196,9 +252,12 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 }
 
 type stageApprovalBinding struct {
-	StageID     string `json:"stageId"`
-	RoundID     string `json:"roundId,omitempty"`
-	SubmittedBy string `json:"submittedBy,omitempty"`
+	Delegation      *approvalDelegation `json:"delegation,omitempty"`
+	DelegationGuard bool                `json:"delegationGuard,omitempty"`
+	DecidedBy       string              `json:"decidedBy,omitempty"`
+	StageID         string              `json:"stageId"`
+	RoundID         string              `json:"roundId,omitempty"`
+	SubmittedBy     string              `json:"submittedBy,omitempty"`
 	c.LifecycleApproval
 }
 
@@ -240,7 +299,7 @@ func (h *handler) createStageApproval(ctx context.Context, tx *sql.Tx, p c.Princ
 	return nil
 }
 
-func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Request, p c.Principal, d c.Definition, record, raw, decision, note string) error {
+func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Request, p c.Principal, d c.Definition, record, owner, raw, decision, note string) error {
 	var binding stageApprovalBinding
 	if err := json.Unmarshal([]byte(raw), &binding); err != nil {
 		return err
@@ -256,20 +315,21 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 	if stage != binding.StageID || approval == nil || *approval != binding.LifecycleApproval {
 		return problem(409, "lifecycle_approval_changed", "审批阶段配置已改变")
 	}
-	if err := h.checkApprovalMember(ctx, tx, p.TenantID, d, record, binding, p.Subject); err != nil {
+	if err := h.checkApprovalVote(ctx, tx, p.TenantID, d, record, binding, owner, p.Subject); err != nil {
 		return err
 	}
 	if binding.RoundID != "" {
 		var pending int
-		rows, err := tx.QueryContext(ctx, "SELECT assignee,state FROM af_data_record_approvals WHERE "+commentScope+" AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? ORDER BY id LIMIT 21", p.TenantID, d.ID, record, binding.RoundID)
+		rows, err := tx.QueryContext(ctx, "SELECT assignee,state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? ORDER BY id LIMIT 21", p.TenantID, d.ID, record, binding.RoundID)
 		if err != nil {
 			return err
 		}
 		approved := []string{}
+		delegates := []string{}
 		count := 0
 		for rows.Next() {
-			var who, state string
-			if err := rows.Scan(&who, &state); err != nil {
+			var who, state, raw string
+			if err := rows.Scan(&who, &state, &raw); err != nil {
 				rows.Close()
 				return err
 			}
@@ -279,6 +339,14 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 			}
 			if state == "approved" {
 				approved = append(approved, who)
+				var vote stageApprovalBinding
+				if err := json.Unmarshal([]byte(raw), &vote); err != nil {
+					rows.Close()
+					return err
+				}
+				if vote.DecidedBy != "" && vote.DecidedBy != who {
+					delegates = append(delegates, vote.DecidedBy)
+				}
 			}
 		}
 		err = rows.Err()
@@ -291,10 +359,20 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 		}
 		if decision == "approve" && approval.Mode == "all" {
 			if pending > 0 {
+				if p.Subject != owner {
+					return checkDelegationTime(ctx, tx, binding)
+				}
 				return nil
 			}
 			if err := h.checkApprovalMembers(ctx, tx, p.TenantID, d, record, binding, approved); err != nil {
 				return err
+			}
+			for _, actor := range delegates {
+				// A vote accepted within its delegation period remains a vote after
+				// expiry; delivery still requires the actual voter's current access.
+				if err := h.checkApprovalRecordAccess(ctx, tx, p.TenantID, actor, d, record); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state='cancelled',decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND state='pending' AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?", p.TenantID, d.ID, record, binding.RoundID); err != nil {
@@ -319,5 +397,11 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 	if err := h.applyLifecycleTransition(ctx, tx, r, p, d, record, move, note); err != nil {
 		return err
 	}
-	return h.recheck(ctx, p, "instance.patch", d.ID, patch)
+	if err := h.recheck(ctx, p, "instance.patch", d.ID, patch); err != nil {
+		return err
+	}
+	if p.Subject != owner {
+		return checkDelegationTime(ctx, tx, binding)
+	}
+	return nil
 }

@@ -157,13 +157,18 @@ type RecordLifecycle struct {
 }
 
 type StageApprovalTask struct {
-	ID          string `json:"id"`
-	CanDecide   bool   `json:"canDecide"`
-	ETag        string `json:"etag,omitempty"`
-	CanTransfer bool   `json:"canTransfer,omitempty"`
-	Mode        string `json:"mode,omitempty"`
-	Approved    int    `json:"approved,omitempty"`
-	Pending     int    `json:"pending,omitempty"`
+	DelegateID           string     `json:"delegateId,omitempty"`
+	DelegateUntil        *time.Time `json:"delegateUntil,omitempty"`
+	CanDelegate          bool       `json:"canDelegate,omitempty"`
+	CanRevokeDelegation  bool       `json:"canRevokeDelegation,omitempty"`
+	RequiresDecisionETag bool       `json:"requiresDecisionETag,omitempty"`
+	ID                   string     `json:"id"`
+	CanDecide            bool       `json:"canDecide"`
+	ETag                 string     `json:"etag,omitempty"`
+	CanTransfer          bool       `json:"canTransfer,omitempty"`
+	Mode                 string     `json:"mode,omitempty"`
+	Approved             int        `json:"approved,omitempty"`
+	Pending              int        `json:"pending,omitempty"`
 }
 
 // LifecycleRun is one committed transition. Name and note are display text; the

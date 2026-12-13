@@ -3,6 +3,7 @@ import type { ApiClient } from '../../lib/api'
 import type { Invocation, RecordLifecycle } from '../../lib/types'
 import { errorMessage } from './query'
 import { ApprovalTransferDialog } from './ApprovalTransferDialog'
+import { ApprovalDelegationDialog } from './ApprovalDelegationDialog'
 
 const statusLabel: Record<string, string> = {
   pending: '等待投递', queued: '等待执行', running: '计算中', succeeded: '已完成',
@@ -37,6 +38,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [transfer, setTransfer] = useState<{ approval: NonNullable<RecordLifecycle['approvals']>[number]; edit: boolean }>()
+  const [delegation, setDelegation] = useState<{ approval: { id: string; etag?: string; delegateId?: string }; mode: 'grant' | 'revoke' | 'history' }>()
   const [approvalRecords, setApprovalRecords] = useState<Awaited<ReturnType<ApiClient['recordApprovals']>>>()
   const [reminderStatus, setReminderStatus] = useState('')
   const reminderIntents = useRef(new Map<string, { etag: string; key: string }>())
@@ -112,8 +114,12 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
         {approval.mode && <p className="muted">{approval.mode === 'all' ? '会签' : '或签'} · 已通过 {approval.approved ?? 0} 人 · 待办理 {approval.pending ?? 1} 人</p>}
         {approval.etag && <div className="query-actions">
           {approval.canTransfer && <button type="button" className="button" disabled={busy} onClick={() => setTransfer({ approval, edit: true })}>转派</button>}
+          {approval.canDelegate && <button type="button" className="button" disabled={busy} onClick={() => setDelegation({ approval, mode: 'grant' })}>委托办理</button>}
+          {approval.canRevokeDelegation && <button type="button" className="button" disabled={busy} onClick={() => setDelegation({ approval, mode: 'revoke' })}>撤回委托</button>}
+          <button type="button" className="button subtle" disabled={busy} onClick={() => setDelegation({ approval, mode: 'history' })}>委托记录</button>
           <button type="button" className="button subtle" disabled={busy} onClick={() => setTransfer({ approval, edit: false })}>转派轨迹</button>
         </div>}
+        {approval.delegateId && <p className="muted" style={{ overflowWrap: 'anywhere' }}>受托人 {approval.delegateId} · 截止 {new Date(approval.delegateUntil!).toLocaleString('zh-CN')}</p>}
         {approval.canDecide ? <>
           <label>审批意见<textarea className="field" value={reviewNote} maxLength={500}
             onChange={(event) => setReviewNote(event.target.value)} /></label>
@@ -122,7 +128,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
               className={decision === 'approve' ? 'button primary' : 'button subtle'}
               disabled={busy || (decision === 'return' && !reviewNote.trim())}
               onClick={() => void act(async (signal) => {
-                await api.decideStageApproval(schemaId, recordId, approval.id, decision, reviewNote, signal)
+                await api.decideStageApproval(schemaId, recordId, approval.id, decision, reviewNote, signal, approval.etag)
                 if (!signal.aborted) { setReviewNote(''); reload() }
               })}>{decision === 'approve' ? '通过' : '退回'}</button>)}
           </div>
@@ -138,6 +144,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
         {approvalRecords.data.map((entry, i) => <article key={entry.id} className="query-instance-field">
           <p>{({ pending: '待办理', approved: '已通过', returned: '已退回', cancelled: '本轮已结束' } as Record<string, string>)[entry.state] ?? entry.state} · {new Date(entry.submittedAt).toLocaleString('zh-CN')}</p>
           <p className="muted">办理人 {entry.assignee}</p>
+          {entry.decidedBy && <p className="muted">实际决定人 {entry.decidedBy}</p>}
           {entry.note && <p>{entry.note}</p>}
           {entry.canRemind && <button type="button" className="button" disabled={busy} aria-label={`催办第${i + 1}项审批`} onClick={() => void act(async signal => {
             setReminderStatus('')
@@ -154,6 +161,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
           })}>发送催办</button>}
           {entry.state === 'pending' && entry.remindAfter && <p className="muted">下次可催办：{new Date(entry.remindAfter).toLocaleString('zh-CN')}。到时可重新读取审批记录。</p>}
           <button type="button" className="button subtle" aria-label={`查看第${i + 1}项转派轨迹`} onClick={() => setTransfer({ approval: { id: entry.id, etag: entry.etag, canDecide: false }, edit: false })}>转派轨迹</button>
+          <button type="button" className="button subtle" aria-label={`查看第${i + 1}项委托记录`} onClick={() => setDelegation({ approval: entry, mode: 'history' })}>委托记录</button>
         </article>)}
         {reminderStatus && <p role="status">{reminderStatus}</p>}
         <p className="muted">仅显示本人参与的最近50项审批。</p>
@@ -187,5 +195,6 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       {view.truncated && <p className="muted">仅显示最近的流程记录</p>}
     </>}
     {transfer && <ApprovalTransferDialog api={api} schemaId={schemaId} recordId={recordId} approval={transfer.approval} edit={transfer.edit} onClose={() => setTransfer(undefined)} onTransferred={() => { setTransfer(undefined); reload() }} />}
+    {delegation && <ApprovalDelegationDialog api={api} schemaId={schemaId} recordId={recordId} approval={delegation.approval} mode={delegation.mode} onClose={() => setDelegation(undefined)} onChanged={() => { setDelegation(undefined); reload() }} />}
   </section>
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -171,6 +172,51 @@ func verifyGroupStageApprovals(t *testing.T, admin *publicSecurityHTTP, meta, ba
 		t.Fatal("transfer history lost replacement")
 	}
 	takeover.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve"}, nil, 204, nil)
+	admin.request("GET", path, nil, nil, 200, &latest)
+	admin.request("DELETE", path, nil, map[string]string{"If-Match": strconv.Quote(latest.ETag)}, 204, nil)
+
+	// Delegation retains the original seat while the actual voter can be outside
+	// the selected group, provided both accounts have current record permissions.
+	update([]string{users[0].ID, users[1].ID})
+	var delegateUser c.User
+	admin.request("POST", meta+"/metadata/admin/users", c.UserInput{Username: "approval-delegate", DisplayName: "受托办理人", Password: password, Enabled: true, RoleIDs: []string{role.ID}}, nil, 201, &delegateUser)
+	a, b = login(tenant, "approval-a"), login(tenant, "approval-b")
+	a.t, b.t = t, t
+	delegated := login(tenant, "approval-delegate")
+	delegated.t = t
+	admin.request("POST", base+"/data/schemas/"+id+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{field: raw("委托会签")}}, nil, 201, &row)
+	path = base + "/data/schemas/" + id + "/instances/" + row.ID
+	admin.request("POST", path+"/lifecycle/transitions", map[string]string{"transitionId": submit}, nil, 204, nil)
+	original = view(a).Approvals[0]
+	delegatePath := path + "/approvals/" + original.ID + "/delegations"
+	grant := c.ApprovalDelegationRequest{Operation: "grant", DelegateID: delegateUser.ID, ExpiresAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339), Note: "请代为复核", IdempotencyKey: c.NewID()}
+	var granted c.ApprovalDelegationResult
+	a.request("POST", delegatePath, grant, map[string]string{"If-Match": strconv.Quote(original.ETag)}, 200, &granted)
+	if current := view(delegated); len(current.Approvals) != 1 || !current.Approvals[0].CanDecide || !current.Approvals[0].RequiresDecisionETag {
+		t.Fatal("delegated task not visible to actual voter")
+	}
+	a.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve"}, map[string]string{"If-Match": strconv.Quote(granted.ETag)}, 409, nil)
+	delegated.request("POST", delegatePath, grant, map[string]string{"If-Match": strconv.Quote(granted.ETag)}, 404, nil)
+	delegated.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve"}, nil, 428, nil)
+	delegated.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve", "note": "代办已核对"}, map[string]string{"If-Match": strconv.Quote(granted.ETag)}, 204, nil)
+	other = view(b).Approvals[0]
+	b.request("PUT", path+"/approvals/"+other.ID, map[string]string{"decision": "approve"}, nil, 204, nil)
+	if view(admin).StageID != done {
+		t.Fatal("delegated vote did not finish consensus")
+	}
+	var votes struct {
+		Data []struct{ ID, DecidedBy string }
+	}
+	admin.request("GET", path+"/approvals", nil, nil, 200, &votes)
+	foundVote := false
+	for _, vote := range votes.Data {
+		if vote.ID == original.ID && vote.DecidedBy == delegateUser.ID {
+			foundVote = true
+		}
+	}
+	if !foundVote {
+		t.Fatal("actual delegate identity not retained")
+	}
 	admin.request("GET", path, nil, nil, 200, &latest)
 	admin.request("DELETE", path, nil, map[string]string{"If-Match": strconv.Quote(latest.ETag)}, 204, nil)
 }

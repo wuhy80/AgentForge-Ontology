@@ -514,8 +514,8 @@ export class ApiClient {
   skipCSVImportRows(id: string, revision: number, skipClientKeys: string[]): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, skipClientKeys } })
   }
-  decideStageApproval(schemaId: string, id: string, approvalId: string, decision: 'approve' | 'return', note: string, signal?: AbortSignal): Promise<void> {
-    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}`, { method: 'PUT', body: { decision, note }, signal })
+  decideStageApproval(schemaId: string, id: string, approvalId: string, decision: 'approve' | 'return', note: string, signal?: AbortSignal, etag?: string): Promise<void> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}`, { method: 'PUT', body: { decision, note }, signal, etag })
   }
 
   transferStageApproval(schemaId: string, id: string, approvalId: string, etag: string, body: { assignee: string; note: string; idempotencyKey: string }, signal?: AbortSignal): Promise<{ approvalId: string; assignee: string; etag: string }> {
@@ -530,7 +530,15 @@ export class ApiClient {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/remind`, { method: 'POST', etag, body: { idempotencyKey }, signal })
   }
 
-  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string; canRemind?: boolean; remindAfter?: string }[] }> {
+  changeApprovalDelegation(schemaId: string, id: string, approvalId: string, etag: string, body: { operation: 'grant' | 'revoke'; delegateId?: string; expiresAt?: string; note: string; idempotencyKey: string }, signal?: AbortSignal): Promise<{ approvalId: string; etag: string }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/delegations`, { method: 'POST', etag, body, signal })
+  }
+
+  approvalDelegations(schemaId: string, id: string, approvalId: string, signal?: AbortSignal): Promise<{ data: { id: string; operation: 'grant' | 'revoke'; actor: string; delegateId: string; expiresAt: string; note: string; at: string }[]; hasMore: boolean }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/delegations`, { signal })
+  }
+
+  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string; canRemind?: boolean; remindAfter?: string; delegateId?: string; delegateUntil?: string; decidedBy?: string; canDelegate?: boolean; canRevokeDelegation?: boolean; requiresDecisionETag?: boolean }[] }> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals`, { signal })
   }
 
