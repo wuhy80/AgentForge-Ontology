@@ -177,6 +177,9 @@ func (h *handler) previewSchemaFamily(ctx context.Context, m c.SchemaFamilyMigra
 		return result, err
 	}
 	defer tx.Rollback()
+	if err = checkSchemaFamilyContext(ctx, tx, m, false); err != nil {
+		return result, err
+	}
 	if err = checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
 		return result, err
 	}
@@ -225,8 +228,8 @@ func lockSchemaFamily(ctx context.Context, conn *sql.Conn, m c.SchemaFamilyMigra
 			}
 		}
 	}
-	for _, item := range m.Members {
-		name := "af_schema_" + digest([]string{database, item.Definition.TenantID, item.Definition.ID})[:48]
+	for _, id := range schemaFamilyLockIDs(m) {
+		name := "af_schema_" + digest([]string{database, m.Members[0].Definition.TenantID, id})[:48]
 		var acquired sql.NullInt64
 		if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?,0)", name).Scan(&acquired); err != nil || !acquired.Valid || acquired.Int64 != 1 {
 			// An ambiguous GET_LOCK may have succeeded; never pool that session.
@@ -308,6 +311,12 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 	if status == "succeeded" {
 		return status, nil
 	}
+	if err = lockSchemaFamilyGates(ctx, tx, m); err != nil {
+		return "", err
+	}
+	if err = checkSchemaFamilyContext(ctx, tx, m, !newFamily); err != nil {
+		return "", err
+	}
 	for _, item := range m.Members {
 		gate, err := readFamilyGate(ctx, tx, item, true)
 		if err != nil {
@@ -384,6 +393,11 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 			return "", err
 		}
 	}
+	for _, ancestor := range m.Context {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_schema_family_members (tenant_id,definition_id,family_operation_id,member_operation_id) VALUES (?,?,?,?)", tenant, ancestor.Definition.ID, m.OperationID, schemaFamilyContextOperationID(m, ancestor.Definition.ID)); err != nil {
+			return "", err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		// A commit error may mean the entire closure committed. Never report a
 		// safe rejection for this ambiguous boundary.
@@ -453,6 +467,18 @@ func (h *handler) activateSchemaFamily(ctx context.Context, m c.SchemaFamilyMigr
 	}
 	if status != "prepared" {
 		return result, problem(409, "schema_family_incomplete", "继承族尚未完成全部成员准备")
+	}
+	if err = lockSchemaFamilyGates(ctx, tx, m); err != nil {
+		return result, err
+	}
+	if err = checkSchemaFamilyContext(ctx, tx, m, true); err != nil {
+		return result, err
+	}
+	for _, ancestor := range m.Context {
+		current, err := h.current(ctx, ancestor.Definition.TenantID, ancestor.Definition.ID)
+		if err != nil || current.Status != "active" || current.ETag != ancestor.ETag || digest(current.Definition) != ancestor.ETag {
+			return result, problem(409, "schema_family_context_changed", "新旧祖先权威定义与原计划不一致")
+		}
 	}
 	for _, item := range m.Members {
 		gate, err := readFamilyGate(ctx, tx, item, true)

@@ -73,6 +73,32 @@ it('抽象转换说明存量阻断及后代设置保持，并使用同一原操�
   await userEvent.click(within(dialog).getByRole('button', { name: '继续原计划' }))
   await waitFor(() => expect(api.resumeSchemaFamilyPublication).toHaveBeenCalledWith('operation', 'plan'))
 })
+it('换父预览核对新旧祖先，撤权后清除祖先详情并保留原操作', async () => {
+  const ancestors = [{ definitionId: 'old-base', name: '旧设备父类', etag: 'old-context', role: 'old-ancestor' }, { definitionId: 'new-base', name: '新资源父类', etag: 'new-context', role: 'new-ancestor' }]
+  const publication = { ...failed, changeKind: 'reparent-v1', ancestors }
+  const { api } = fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'reparent-v1', members, ancestors }), publishSchemaFamily: vi.fn().mockRejectedValue(new SchemaFamilyApiError(503, 'prepare_failed', '等待恢复', publication as SchemaFamilyPublication)), getSchemaFamilyPublication: vi.fn().mockRejectedValue(new SchemaFamilyApiError(403, 'schema_family_forbidden', '祖先权限已变化', { ...publication, members: [], ancestors: [] } as SchemaFamilyPublication)) }, undefined, ['reparent-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  const dialog = await screen.findByRole('dialog')
+  await within(dialog).findByText('更换父模型，保留全部旧字段和来源')
+  await userEvent.click(within(dialog).getByText('核对新旧祖先与固定摘要'))
+  expect(within(dialog).getByRole('table', { name: '换父祖先上下文' }).textContent).toContain('旧设备父类')
+  expect(dialog.textContent).toContain('new-context')
+  await userEvent.click(within(dialog).getByRole('checkbox'))
+  await userEvent.click(within(dialog).getByRole('button', { name: '确认发布整个继承族' }))
+  await within(dialog).findByText('电机等待准备')
+  await userEvent.click(within(dialog).getByRole('button', { name: '刷新状态' }))
+  await within(dialog).findByText('祖先权限已变化')
+  expect(within(dialog).queryByText('旧设备父类')).toBeNull()
+  expect(within(dialog).queryByText('新资源父类')).toBeNull()
+  expect(within(dialog).getByText('operation')).toBeTruthy()
+  expect(api.publishSchemaFamily).toHaveBeenCalledOnce()
+})
+it('换父缺少完整祖先证据时不开放发布', async () => {
+  fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'reparent-v1', members }) }, undefined, ['reparent-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  await screen.findByText('换父计划缺少完整新旧祖先证据，请重新预览。')
+  expect(screen.queryByRole('button', { name: '确认发布整个继承族' })).toBeNull()
+})
 it('丢失首次发布回执时只重放原草稿与原计划', async () => {
   const { api } = fixture({ publishSchemaFamily: vi.fn().mockRejectedValue(new ApiError(0, 'network_error', '响应未确认')) })
   const dialog = await previewAndConfirm()

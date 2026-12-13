@@ -20,6 +20,9 @@ func validateInheritanceRuntime(d c.Definition) error {
 	if err := c.ValidateInheritedDroppedFields(s); err != nil {
 		return problem(422, "invalid_inherited_drops", err.Error())
 	}
+	if err := c.ValidateRetainedDeclarations(d.ID, s); err != nil {
+		return problem(422, "invalid_inheritance", err.Error())
+	}
 	if (s.BaseSchemaRef != nil || s.Abstract) && (s.StorageBinding != nil || s.Mode != "schema_2_db" || s.StorageLayout != "single") {
 		return problem(422, "inheritance_storage_unsupported", "继承和抽象类型仅支持平台托管单表")
 	}
@@ -38,12 +41,18 @@ func validateInheritanceRuntime(d c.Definition) error {
 	}
 	for _, f := range s.Properties {
 		if f.InheritedFrom != "" && !ancestors[f.InheritedFrom] {
-			return problem(422, "invalid_inheritance", "继承属性来源不属于祖先链")
+			mark, exists := c.RetainedDeclarationOrigin(s, "field", f.ID)
+			if !exists || mark.DeclaredBy != f.InheritedFrom {
+				return problem(422, "invalid_inheritance", "继承属性来源不属于祖先链")
+			}
 		}
 	}
 	for _, idx := range s.Indexes {
 		if idx.InheritedFrom != "" && !ancestors[idx.InheritedFrom] {
-			return problem(422, "invalid_inheritance", "继承索引来源不属于祖先链")
+			mark, exists := c.RetainedDeclarationOrigin(s, "index", idx.ID)
+			if !exists || mark.DeclaredBy != idx.InheritedFrom {
+				return problem(422, "invalid_inheritance", "继承索引来源不属于祖先链")
+			}
 		}
 	}
 	return nil

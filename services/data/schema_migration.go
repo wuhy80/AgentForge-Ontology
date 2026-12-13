@@ -72,6 +72,13 @@ func schemaFamilyPlanner(kind string, copyInstructions ...[]c.SchemaFamilyCopy) 
 		switch kind {
 		case "":
 			return platformFamilyAdditionPlan(old, next)
+		case c.SchemaFamilyReparentV1:
+			addition, err := c.ValidateSchemaFamilyReparent(old, next)
+			if err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_reparent", err.Error())
+			}
+			addition, statements, err := platformAdditionStatements(next, addition)
+			return platformMigration{SchemaAddition: addition, refreshETags: len(addition.Properties) > 0}, statements, err
 		case c.SchemaFamilyAbstractV1:
 			root := old.Schema != nil && next.Schema != nil && old.Schema.Abstract != next.Schema.Abstract
 			if err := c.ValidateSchemaFamilyAbstract(old, next, root); err != nil {

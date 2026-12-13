@@ -79,6 +79,7 @@ export interface Schema {
   ancestorIds?: string[]
   droppedFieldIds?: string[]
   inheritedDroppedFields?: { fieldId: string; inheritedFrom: string }[]
+  retainedDeclarations?: { kind: 'field' | 'index' | 'droppedField'; id: string; declaredBy: string; retainedBy: string }[]
   tags?: string[]
   panoramaLayer?: 'L1' | 'L2' | 'L3'
   mode: string
@@ -501,8 +502,9 @@ export interface DefinitionDependencyImpact {
 export interface Page<T> { data: T[]; hasMore: boolean; nextCursor?: string }
 export interface Publication { id: string; tenantId: string; definitionId: string; status: string; error?: string }
 export interface SchemaFamilyMemberResult { definitionId: string; name: string; previousETag: string; etag: string; status?: string; statements?: string[] }
-export interface SchemaFamilyPreview { rootId: string; etag: string; members: SchemaFamilyMemberResult[]; changeKind?: string }
-export interface SchemaFamilyPublication { id: string; tenantId: string; rootId: string; status: string; error?: string; members: SchemaFamilyMemberResult[]; planETag: string; changeKind?: string }
+export interface SchemaFamilyAncestor { definitionId: string; name: string; etag: string; role: 'old-ancestor' | 'new-ancestor' | 'shared-ancestor' }
+export interface SchemaFamilyPreview { rootId: string; etag: string; members: SchemaFamilyMemberResult[]; changeKind?: string; ancestors?: SchemaFamilyAncestor[] }
+export interface SchemaFamilyPublication { id: string; tenantId: string; rootId: string; status: string; error?: string; members: SchemaFamilyMemberResult[]; planETag: string; changeKind?: string; ancestors?: SchemaFamilyAncestor[] }
 export interface Preview {
   operationId: string
   status: string

@@ -50,6 +50,9 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 	}
 	s := out.Schema
 	if s.BaseSchemaRef == nil {
+		if err := compileRetainedDeclarations(out.ID, s, nil); err != nil {
+			return Definition{}, err
+		}
 		if err := compileInheritedDrops(s, nil); err != nil {
 			return Definition{}, err
 		}
@@ -58,16 +61,28 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 		}
 		for _, p := range s.Properties {
 			if p.InheritedFrom != "" {
-				return Definition{}, fmt.Errorf("无基类模型不能声明继承字段")
+				mark, exists := retainedOrigin(s, "field", p.ID)
+				if !exists || mark.RetainedBy != out.ID || mark.DeclaredBy != p.InheritedFrom {
+					return Definition{}, fmt.Errorf("无基类模型不能声明继承字段")
+				}
 			}
 		}
 		for _, idx := range s.Indexes {
 			if idx.InheritedFrom != "" {
-				return Definition{}, fmt.Errorf("无基类模型不能声明继承索引")
+				mark, exists := retainedOrigin(s, "index", idx.ID)
+				if !exists || mark.RetainedBy != out.ID || mark.DeclaredBy != idx.InheritedFrom {
+					return Definition{}, fmt.Errorf("无基类模型不能声明继承索引")
+				}
 			}
 		}
 		if s.Abstract && (s.Mode != "schema_2_db" || s.StorageLayout != "single" || s.StorageBinding != nil) {
 			return Definition{}, fmt.Errorf("抽象模型仅支持平台托管单表")
+		}
+		if err := ValidateRetainedDeclarations(out.ID, s); err != nil {
+			return Definition{}, err
+		}
+		if err := ValidateInheritedDroppedFields(s); err != nil {
+			return Definition{}, err
 		}
 		return out, nil
 	}
@@ -92,6 +107,9 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 		return Definition{}, fmt.Errorf("祖先链由服务端生成，不能覆盖")
 	}
 	s.AncestorIDs = ancestors
+	if err := compileRetainedDeclarations(out.ID, s, base); err != nil {
+		return Definition{}, err
+	}
 	if err := compileInheritedDrops(s, base); err != nil {
 		return Definition{}, err
 	}
@@ -109,7 +127,8 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 		// These are per-publication data-copy instructions, not inherited rules.
 		p.BackfillFromFieldID = ""
 		p.EnumValues, p.EnumETag = nil, ""
-		if !seen[p.InheritedFrom] || p.ID == "" {
+		mark, retained := retainedOrigin(s, "field", p.ID)
+		if !seen[p.InheritedFrom] && (!retained || mark.DeclaredBy != p.InheritedFrom) || p.ID == "" {
 			return Definition{}, fmt.Errorf("继承字段声明来源不合法")
 		}
 		fieldByID[p.ID] = p
@@ -119,6 +138,15 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 	returnedFields := map[string]bool{}
 	for _, p := range s.Properties {
 		if p.InheritedFrom != "" {
+			mark, own := retainedOrigin(s, "field", p.ID)
+			if own && mark.RetainedBy == out.ID && mark.DeclaredBy == p.InheritedFrom {
+				if _, exists := fieldByID[p.ID]; exists || names[strings.ToLower(strings.TrimSpace(p.Name))] {
+					return Definition{}, fmt.Errorf("保留字段与新父模型字段冲突，不能按同名接管")
+				}
+				fields = append(fields, p)
+				fieldByID[p.ID], names[strings.ToLower(strings.TrimSpace(p.Name))] = p, true
+				continue
+			}
 			expected, exists := fieldByID[p.ID]
 			p.EnumValues, p.EnumETag = nil, ""
 			if !exists || returnedFields[p.ID] || !reflect.DeepEqual(p, expected) {
@@ -147,7 +175,8 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 		if idx.InheritedFrom == "" {
 			idx.InheritedFrom = base.ID
 		}
-		if !seen[idx.InheritedFrom] || idx.ID == "" {
+		mark, retained := retainedOrigin(s, "index", idx.ID)
+		if !seen[idx.InheritedFrom] && (!retained || mark.DeclaredBy != idx.InheritedFrom) || idx.ID == "" {
 			return Definition{}, fmt.Errorf("继承索引声明来源不合法")
 		}
 		indexByID[idx.ID] = idx
@@ -157,6 +186,15 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 	returnedIndexes := map[string]bool{}
 	for _, idx := range s.Indexes {
 		if idx.InheritedFrom != "" {
+			mark, own := retainedOrigin(s, "index", idx.ID)
+			if own && mark.RetainedBy == out.ID && mark.DeclaredBy == idx.InheritedFrom {
+				if _, exists := indexByID[idx.ID]; exists || indexNames[strings.ToLower(strings.TrimSpace(idx.Name))] {
+					return Definition{}, fmt.Errorf("保留索引与新父模型索引冲突")
+				}
+				indexes = append(indexes, idx)
+				indexByID[idx.ID], indexNames[strings.ToLower(strings.TrimSpace(idx.Name))] = idx, true
+				continue
+			}
 			expected, exists := indexByID[idx.ID]
 			if !exists || returnedIndexes[idx.ID] || !reflect.DeepEqual(idx, expected) {
 				return Definition{}, fmt.Errorf("继承索引不能覆盖或伪造来源")
@@ -177,6 +215,9 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 		s.Indexes = nil
 	}
 	if err := ValidateInheritedDroppedFields(s); err != nil {
+		return Definition{}, err
+	}
+	if err := ValidateRetainedDeclarations(out.ID, s); err != nil {
 		return Definition{}, err
 	}
 	return out, nil

@@ -21,6 +21,11 @@ func EffectiveDroppedFieldIDs(s *Schema) []string {
 	for _, item := range s.InheritedDroppedFields {
 		out = append(out, item.FieldID)
 	}
+	for _, item := range s.RetainedDeclarations {
+		if item.Kind == "droppedField" {
+			out = append(out, item.ID)
+		}
+	}
 	return out
 }
 
@@ -48,6 +53,15 @@ func ValidateInheritedDroppedFields(s *Schema) error {
 		}
 		ids[item.FieldID] = true
 		prior = item.FieldID
+	}
+	for _, item := range s.RetainedDeclarations {
+		if item.Kind != "droppedField" {
+			continue
+		}
+		if ids[item.ID] {
+			return fmt.Errorf("保留删除标记不能覆盖本地或现祖先标记")
+		}
+		ids[item.ID] = true
 	}
 	for _, p := range s.Properties {
 		if ids[p.ID] {

@@ -8,7 +8,7 @@ func SameSchemaInheritance(a, b *Schema) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.Abstract != b.Abstract || !reflect.DeepEqual(a.BaseSchemaRef, b.BaseSchemaRef) || !reflect.DeepEqual(a.AncestorIDs, b.AncestorIDs) || !reflect.DeepEqual(a.InheritedDroppedFields, b.InheritedDroppedFields) {
+	if a.Abstract != b.Abstract || !reflect.DeepEqual(a.BaseSchemaRef, b.BaseSchemaRef) || !reflect.DeepEqual(a.AncestorIDs, b.AncestorIDs) || !reflect.DeepEqual(a.InheritedDroppedFields, b.InheritedDroppedFields) || !reflect.DeepEqual(a.RetainedDeclarations, b.RetainedDeclarations) {
 		return false
 	}
 	fields := map[string]Property{}

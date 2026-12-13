@@ -25,6 +25,9 @@ func validateCompiledInheritance(d c.Definition) error {
 	if err := c.ValidateInheritedDroppedFields(s); err != nil {
 		return problem(422, "invalid_schema_inheritance", err.Error())
 	}
+	if err := c.ValidateRetainedDeclarations(d.ID, s); err != nil {
+		return problem(422, "invalid_schema_inheritance", err.Error())
+	}
 	if (s.Abstract || s.BaseSchemaRef != nil) && (s.Mode != "schema_2_db" || s.StorageLayout != "single" || s.StorageBinding != nil) {
 		return problem(422, "invalid_schema_inheritance", "抽象及继承模型仅支持平台托管单表")
 	}
@@ -44,12 +47,18 @@ func validateCompiledInheritance(d c.Definition) error {
 	}
 	for _, p := range s.Properties {
 		if p.InheritedFrom != "" && !ancestors[p.InheritedFrom] {
-			return problem(422, "invalid_schema_inheritance", "继承字段来源不属于祖先链")
+			mark, exists := c.RetainedDeclarationOrigin(s, "field", p.ID)
+			if !exists || mark.DeclaredBy != p.InheritedFrom {
+				return problem(422, "invalid_schema_inheritance", "继承字段来源不属于祖先链")
+			}
 		}
 	}
 	for _, idx := range s.Indexes {
 		if idx.InheritedFrom != "" && !ancestors[idx.InheritedFrom] {
-			return problem(422, "invalid_schema_inheritance", "继承索引来源不属于祖先链")
+			mark, exists := c.RetainedDeclarationOrigin(s, "index", idx.ID)
+			if !exists || mark.DeclaredBy != idx.InheritedFrom {
+				return problem(422, "invalid_schema_inheritance", "继承索引来源不属于祖先链")
+			}
 		}
 	}
 	return nil
@@ -66,6 +75,18 @@ func (h *handler) canonicalInheritedDefinition(ctx context.Context, tx *sql.Tx, 
 	}
 	if d.Schema.StorageLayout == "" {
 		d.Schema.StorageLayout = "single"
+	}
+	var previous *c.Definition
+	var previousRaw sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema'", d.TenantID, d.ID).Scan(&previousRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if previousRaw.Valid {
+		old, err := parseDefinition(previousRaw)
+		if err != nil {
+			return err
+		}
+		previous = &old
 	}
 	var base *c.Definition
 	if ref := d.Schema.BaseSchemaRef; ref != nil {
@@ -125,7 +146,15 @@ func (h *handler) canonicalInheritedDefinition(ctx context.Context, tx *sql.Tx, 
 			return problem(422, "schema_family_budget", "继承族最多包含32个模型（含草稿）")
 		}
 	}
-	compiled, err := c.CompileSchemaInheritance(*d, base)
+	var compiled c.Definition
+	var err error
+	if previous != nil && previous.Schema != nil && !reflect.DeepEqual(previous.Schema.BaseSchemaRef, d.Schema.BaseSchemaRef) {
+		compiled, err = c.CompileSchemaReparent(*previous, *d, base)
+	} else {
+		if err = c.RestoreOwnedRetainedDeclarations(previous, d); err == nil {
+			compiled, err = c.CompileSchemaInheritance(*d, base)
+		}
+	}
 	if err != nil {
 		return problem(422, "invalid_schema_inheritance", err.Error())
 	}
@@ -143,7 +172,7 @@ func guardSchemaInheritanceUpdate(ctx context.Context, tx *sql.Tx, old, next c.D
 	if !reflect.DeepEqual(a.BaseSchemaRef, b.BaseSchemaRef) || a.Abstract != b.Abstract || !reflect.DeepEqual(a.AncestorIDs, b.AncestorIDs) {
 		return problem(422, "inheritance_migration_required", "已发布模型的基类或抽象性质变更需要继承族迁移")
 	}
-	if reflect.DeepEqual(a.Properties, b.Properties) && reflect.DeepEqual(a.Indexes, b.Indexes) && reflect.DeepEqual(a.DroppedFieldIDs, b.DroppedFieldIDs) && reflect.DeepEqual(a.InheritedDroppedFields, b.InheritedDroppedFields) && a.Mode == b.Mode && a.StorageLayout == b.StorageLayout && reflect.DeepEqual(a.StorageBinding, b.StorageBinding) {
+	if reflect.DeepEqual(a.Properties, b.Properties) && reflect.DeepEqual(a.Indexes, b.Indexes) && reflect.DeepEqual(a.DroppedFieldIDs, b.DroppedFieldIDs) && reflect.DeepEqual(a.InheritedDroppedFields, b.InheritedDroppedFields) && reflect.DeepEqual(a.RetainedDeclarations, b.RetainedDeclarations) && a.Mode == b.Mode && a.StorageLayout == b.StorageLayout && reflect.DeepEqual(a.StorageBinding, b.StorageBinding) {
 		return nil
 	}
 	var count int

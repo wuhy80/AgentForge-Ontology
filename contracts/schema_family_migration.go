@@ -17,6 +17,7 @@ type SchemaFamilyMigration struct {
 	ChangeKind     string                        `json:"changeKind,omitempty"`
 	ManifestDigest string                        `json:"manifestDigest"`
 	Members        []SchemaFamilyMigrationMember `json:"members"`
+	Context        []CurrentDefinition           `json:"context,omitempty"`
 }
 
 type SchemaFamilyMigrationMember struct {
@@ -48,6 +49,14 @@ type SchemaFamilyPreview struct {
 	ETag       string                     `json:"etag"`
 	ChangeKind string                     `json:"changeKind,omitempty"`
 	Members    []SchemaFamilyMemberResult `json:"members"`
+	Ancestors  []SchemaFamilyAncestor     `json:"ancestors,omitempty"`
+}
+
+type SchemaFamilyAncestor struct {
+	DefinitionID string `json:"definitionId"`
+	Name         string `json:"name"`
+	ETag         string `json:"etag"`
+	Role         string `json:"role"`
 }
 
 type SchemaFamilyPublishRequest struct {
@@ -63,6 +72,7 @@ type SchemaFamilyPublication struct {
 	Status     string                     `json:"status"`
 	Error      string                     `json:"error,omitempty"`
 	Members    []SchemaFamilyMemberResult `json:"members"`
+	Ancestors  []SchemaFamilyAncestor     `json:"ancestors,omitempty"`
 }
 
 func familyDigest(v any) string {
@@ -88,6 +98,20 @@ func SchemaFamilyManifestDigest(root string, members []SchemaFamilyMigrationMemb
 		RootID  string                        `json:"rootId"`
 		Members []SchemaFamilyMigrationMember `json:"members"`
 	}{root, ordered})
+}
+
+func SchemaFamilyMigrationDigest(m SchemaFamilyMigration) string {
+	if m.ChangeKind == SchemaFamilyReparentV1 {
+		members := append([]SchemaFamilyMigrationMember(nil), m.Members...)
+		sort.Slice(members, func(i, j int) bool { return members[i].Definition.ID < members[j].Definition.ID })
+		return familyDigest(struct {
+			Version string                        `json:"version"`
+			RootID  string                        `json:"rootId"`
+			Members []SchemaFamilyMigrationMember `json:"members"`
+			Context []CurrentDefinition           `json:"context"`
+		}{"schema-family-reparent-v1", m.RootID, members, m.Context})
+	}
+	return SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind)
 }
 
 // SchemaFamilyMetadataV1 changes only local display names and same-record
@@ -277,7 +301,7 @@ func ValidateSchemaFamilyAddition(old, next Definition) (SchemaAddition, error) 
 // Data additionally compares every Previous with its persisted gate snapshot.
 func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 	bad := fmt.Errorf("继承族迁移清单不完整、身份不一致或摘要不匹配")
-	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 && m.ChangeKind != SchemaFamilyRetirementV1 && m.ChangeKind != SchemaFamilyRemovalV1 && m.ChangeKind != SchemaFamilyCopyV1 && m.ChangeKind != SchemaFamilyAbstractV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
+	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 && m.ChangeKind != SchemaFamilyRetirementV1 && m.ChangeKind != SchemaFamilyRemovalV1 && m.ChangeKind != SchemaFamilyCopyV1 && m.ChangeKind != SchemaFamilyAbstractV1 && m.ChangeKind != SchemaFamilyReparentV1 || m.ManifestDigest != SchemaFamilyMigrationDigest(m) || m.ChangeKind != SchemaFamilyReparentV1 && len(m.Context) > 0 {
 		return bad
 	}
 	if err := validateFamilyCopyInstructions(m); err != nil {
@@ -300,7 +324,13 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 		tenant = next.TenantID
 		operations[item.OperationID], members[next.ID] = true, item
 		var addition SchemaAddition
-		if m.ChangeKind == SchemaFamilyAbstractV1 {
+		if m.ChangeKind == SchemaFamilyReparentV1 {
+			var err error
+			addition, err = ValidateSchemaFamilyReparent(old, next)
+			if err != nil {
+				return err
+			}
+		} else if m.ChangeKind == SchemaFamilyAbstractV1 {
 			if err := ValidateSchemaFamilyAbstract(old, next, next.ID == m.RootID); err != nil {
 				return err
 			}
@@ -358,11 +388,17 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 			origin = ""
 		}
 		for _, property := range addition.Properties {
+			if m.ChangeKind == SchemaFamilyReparentV1 {
+				continue
+			}
 			if property.InheritedFrom != origin {
 				return bad
 			}
 		}
 		for _, index := range addition.Indexes {
+			if m.ChangeKind == SchemaFamilyReparentV1 {
+				continue
+			}
 			if index.InheritedFrom != origin {
 				return bad
 			}
@@ -370,6 +406,11 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 	}
 	if _, ok := members[m.RootID]; !ok {
 		return bad
+	}
+	if m.ChangeKind == SchemaFamilyReparentV1 {
+		if err := validateFamilyReparentContext(m, members); err != nil {
+			return err
+		}
 	}
 	for id, item := range members {
 		if id == m.RootID {

@@ -54,6 +54,8 @@ func schemaFamilyPlanETag(f schemaFamilyPublication) string {
 		version = "schema-family-copy-v1"
 	} else if f.manifest.ChangeKind == c.SchemaFamilyAbstractV1 {
 		version = "schema-family-abstract-v1"
+	} else if f.manifest.ChangeKind == c.SchemaFamilyReparentV1 {
+		version = "schema-family-reparent-v1"
 	}
 	stamp := []any{version, members[0].Definition.TenantID, f.manifest.RootID, f.rootDraft}
 	if f.manifest.ChangeKind != "" {
@@ -132,27 +134,7 @@ func (h *handler) authorizeFamily(ctx context.Context, p c.Principal, f *schemaF
 }
 
 func localFamilyDefinition(d c.Definition) c.Definition {
-	// The detached snapshot prevents the compiler from changing the stored plan.
-	raw, _ := json.Marshal(d)
-	var out c.Definition
-	_ = json.Unmarshal(raw, &out)
-	out.Schema.AncestorIDs = nil
-	out.Schema.InheritedDroppedFields = nil
-	fields := out.Schema.Properties[:0]
-	for _, field := range out.Schema.Properties {
-		if field.InheritedFrom == "" {
-			fields = append(fields, field)
-		}
-	}
-	out.Schema.Properties = fields
-	indexes := out.Schema.Indexes[:0]
-	for _, index := range out.Schema.Indexes {
-		if index.InheritedFrom == "" {
-			indexes = append(indexes, index)
-		}
-	}
-	out.Schema.Indexes = indexes
-	return out
+	return c.LocalSchemaDeclarations(d)
 }
 
 // Called with the tenant guard held. Current and draft descendants must both
@@ -259,6 +241,39 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	// Only a proven removal may change the root's local tombstone list.
 	_, rootRemovalErr := c.ValidateSchemaFamilyRemoval(oldRoot, nextRoot)
 	rootAbstractErr := c.ValidateSchemaFamilyAbstract(oldRoot, nextRoot, true)
+	reparent := !reflect.DeepEqual(oldRoot.Schema.BaseSchemaRef, nextRoot.Schema.BaseSchemaRef)
+	if reparent {
+		if _, err = c.ValidateSchemaFamilyReparent(oldRoot, nextRoot); err != nil {
+			return f, problem(422, "schema_family_reparent_unsupported", err.Error())
+		}
+		oldSchema.BaseSchemaRef, nextSchema.BaseSchemaRef = nil, nil
+		oldSchema.AncestorIDs, nextSchema.AncestorIDs = nil, nil
+		oldSchema.InheritedDroppedFields, nextSchema.InheritedDroppedFields = nil, nil
+		oldSchema.RetainedDeclarations, nextSchema.RetainedDeclarations = nil, nil
+		f.ancestors = nil
+		contextIDs := map[string]bool{}
+		for _, ancestorID := range append(append([]string(nil), oldRoot.Schema.AncestorIDs...), nextRoot.Schema.AncestorIDs...) {
+			if contextIDs[ancestorID] {
+				continue
+			}
+			contextIDs[ancestorID] = true
+			var raw sql.NullString
+			var a c.CurrentDefinition
+			var draft bool
+			if err = tx.QueryRowContext(ctx, "SELECT current_json,current_digest,status,draft_json IS NOT NULL FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema'", p.TenantID, ancestorID).Scan(&raw, &a.ETag, &a.Status, &draft); err != nil || a.Status != "active" || draft {
+				return f, problem(409, "schema_family_context_changed", "新旧祖先须已生效且没有未处理草稿")
+			}
+			a.Definition, err = parseDefinition(raw)
+			if err != nil || a.Definition.ID != ancestorID || a.Definition.TenantID != p.TenantID || a.Definition.Schema == nil || digestDefinition(a.Definition) != a.ETag {
+				return f, problem(503, "invalid_schema_family", "新旧祖先快照不一致")
+			}
+			f.ancestors = append(f.ancestors, a)
+		}
+		c.SortSchemaFamilyContext(f.ancestors)
+		if err = checkReparentTargetFamilyBudget(ctx, tx, p.TenantID, nextRoot, records); err != nil {
+			return f, err
+		}
+	}
 	if rootRemovalErr == nil {
 		oldSchema.DroppedFieldIDs, nextSchema.DroppedFieldIDs = nil, nil
 	}
@@ -271,7 +286,10 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	f.rootDraft = root.draftDigest
 	f.manifest = c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: id}
 	copies := c.SchemaFamilyCopies(oldRoot, nextRoot)
-	if rootAbstractErr == nil {
+	if reparent {
+		f.manifest.ChangeKind = c.SchemaFamilyReparentV1
+		f.manifest.Context = append([]c.CurrentDefinition(nil), f.ancestors...)
+	} else if rootAbstractErr == nil {
 		f.manifest.ChangeKind = c.SchemaFamilyAbstractV1
 	} else if len(copies) > 0 {
 		if _, err = c.ValidateSchemaFamilyCopy(oldRoot, nextRoot, copies); err != nil {
@@ -324,7 +342,9 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 			}
 			next[old.ID] = target
 		}
-		if f.manifest.ChangeKind == c.SchemaFamilyAbstractV1 {
+		if f.manifest.ChangeKind == c.SchemaFamilyReparentV1 {
+			_, err = c.ValidateSchemaFamilyReparent(old, target)
+		} else if f.manifest.ChangeKind == c.SchemaFamilyAbstractV1 {
 			err = c.ValidateSchemaFamilyAbstract(old, target, old.ID == id)
 		} else if f.manifest.ChangeKind == c.SchemaFamilyCopyV1 {
 			_, err = c.ValidateSchemaFamilyCopy(old, target, copies)
@@ -355,7 +375,7 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 		f.manifest.Members = append(f.manifest.Members, member)
 	}
 	sort.Slice(f.manifest.Members, func(i, j int) bool { return f.manifest.Members[i].Definition.ID < f.manifest.Members[j].Definition.ID })
-	f.manifest.ManifestDigest = c.SchemaFamilyManifestDigest(id, f.manifest.Members, f.manifest.ChangeKind)
+	f.manifest.ManifestDigest = c.SchemaFamilyMigrationDigest(f.manifest)
 	if err = c.ValidateSchemaFamilyMigration(f.manifest); err != nil {
 		return f, problem(422, "invalid_schema_family", err.Error())
 	}
@@ -395,11 +415,11 @@ func (h *handler) loadSchemaFamily(ctx context.Context, reader familyReader, ten
 		if member.Definition.ID != f.manifest.RootID {
 			continue
 		}
-		if member.Digest != f.rootDraft || member.Previous.ETag != f.pub.previous || digestDefinition(f.pub.candidate) != member.Digest || len(f.ancestors) != len(member.Previous.Definition.Schema.AncestorIDs) {
+		if member.Digest != f.rootDraft || member.Previous.ETag != f.pub.previous || digestDefinition(f.pub.candidate) != member.Digest || f.manifest.ChangeKind != c.SchemaFamilyReparentV1 && len(f.ancestors) != len(member.Previous.Definition.Schema.AncestorIDs) || f.manifest.ChangeKind == c.SchemaFamilyReparentV1 && !reflect.DeepEqual(f.ancestors, f.manifest.Context) {
 			return f, problem(503, "invalid_schema_family", "继承族根发布证据不一致")
 		}
 		for i, ancestor := range f.ancestors {
-			if ancestor.Definition.ID != member.Previous.Definition.Schema.AncestorIDs[i] || ancestor.Definition.TenantID != tenant || ancestor.Status != "active" || ancestor.Definition.Schema == nil || digestDefinition(ancestor.Definition) != ancestor.ETag {
+			if f.manifest.ChangeKind != c.SchemaFamilyReparentV1 && ancestor.Definition.ID != member.Previous.Definition.Schema.AncestorIDs[i] || ancestor.Definition.TenantID != tenant || ancestor.Status != "active" || ancestor.Definition.Schema == nil || digestDefinition(ancestor.Definition) != ancestor.ETag {
 				return f, problem(503, "invalid_schema_family", "继承族祖先证据不一致")
 			}
 		}
@@ -415,6 +435,36 @@ func familyPublicResult(f schemaFamilyPublication) c.SchemaFamilyPublication {
 	for _, m := range f.manifest.Members {
 		out.Members = append(out.Members, c.SchemaFamilyMemberResult{DefinitionID: m.Definition.ID, Name: m.Definition.Name, PreviousETag: m.Previous.ETag, ETag: m.Digest, Status: f.pub.p.Status})
 	}
+	out.Ancestors = familyPublicAncestors(f)
+	return out
+}
+
+func familyPublicAncestors(f schemaFamilyPublication) []c.SchemaFamilyAncestor {
+	if f.manifest.ChangeKind != c.SchemaFamilyReparentV1 {
+		return nil
+	}
+	oldIDs, newIDs := map[string]bool{}, map[string]bool{}
+	for _, member := range f.manifest.Members {
+		if member.Definition.ID == f.manifest.RootID {
+			for _, id := range member.Previous.Definition.Schema.AncestorIDs {
+				oldIDs[id] = true
+			}
+			for _, id := range member.Definition.Schema.AncestorIDs {
+				newIDs[id] = true
+			}
+		}
+	}
+	var out []c.SchemaFamilyAncestor
+	for _, context := range f.manifest.Context {
+		role := "old-ancestor"
+		if newIDs[context.Definition.ID] {
+			role = "new-ancestor"
+			if oldIDs[context.Definition.ID] {
+				role = "shared-ancestor"
+			}
+		}
+		out = append(out, c.SchemaFamilyAncestor{DefinitionID: context.Definition.ID, Name: context.Definition.Name, ETag: context.ETag, Role: role})
+	}
 	return out
 }
 
@@ -427,6 +477,7 @@ func writeFamilyAuthorizationFailure(w http.ResponseWriter, f schemaFamilyPublic
 	// recovery identity without delivering member details from an older grant.
 	out := familyPublicResult(f)
 	out.Members = []c.SchemaFamilyMemberResult{}
+	out.Ancestors = nil
 	w.Header().Set("ETag", etagHeader(f.planETag))
 	writeJSON(w, ae.status, map[string]any{"publication": out, "error": c.Error{Code: ae.code, Message: ae.message}})
 	return nil
@@ -472,7 +523,7 @@ func (h *handler) previewSchemaFamily(w http.ResponseWriter, r *http.Request, p 
 		return err
 	}
 	w.Header().Set("ETag", etagHeader(f.planETag))
-	writeJSON(w, 200, c.SchemaFamilyPreview{RootID: id, ETag: f.planETag, ChangeKind: f.manifest.ChangeKind, Members: result.Members})
+	writeJSON(w, 200, c.SchemaFamilyPreview{RootID: id, ETag: f.planETag, ChangeKind: f.manifest.ChangeKind, Members: result.Members, Ancestors: familyPublicAncestors(f)})
 	return nil
 }
 
@@ -572,10 +623,11 @@ func (h *handler) verifyFamilyCurrents(ctx context.Context, tx *sql.Tx, f *schem
 	}
 	for _, ancestor := range f.ancestors {
 		var digest, status string
-		if err := tx.QueryRowContext(ctx, "SELECT current_digest,status FROM af_meta_definitions WHERE tenant_id=? AND id=?", f.pub.p.TenantID, ancestor.Definition.ID).Scan(&digest, &status); err != nil {
+		var draft bool
+		if err := tx.QueryRowContext(ctx, "SELECT current_digest,status,draft_json IS NOT NULL FROM af_meta_definitions WHERE tenant_id=? AND id=?", f.pub.p.TenantID, ancestor.Definition.ID).Scan(&digest, &status, &draft); err != nil {
 			return err
 		}
-		if digest != ancestor.ETag || status != ancestor.Status {
+		if digest != ancestor.ETag || status != ancestor.Status || f.manifest.ChangeKind == c.SchemaFamilyReparentV1 && draft {
 			return problem(409, "schema_family_context_changed", "外部祖先与发布计划不一致")
 		}
 	}

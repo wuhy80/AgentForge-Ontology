@@ -39,6 +39,7 @@ type Schema struct {
 	AncestorIDs            []string                `json:"ancestorIds,omitempty"`
 	DroppedFieldIDs        []string                `json:"droppedFieldIds,omitempty"`
 	InheritedDroppedFields []InheritedDroppedField `json:"inheritedDroppedFields,omitempty"`
+	RetainedDeclarations   []RetainedDeclaration   `json:"retainedDeclarations,omitempty"`
 	Tags                   []string                `json:"tags,omitempty"`
 	PanoramaLayer          string                  `json:"panoramaLayer,omitempty"`
 	Mode                   string                  `json:"mode"`

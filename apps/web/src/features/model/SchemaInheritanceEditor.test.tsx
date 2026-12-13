@@ -42,6 +42,21 @@ it('已声明抽象转换能力时只允许编辑抽象选择，父模型仍锁�
   expect(change.mock.lastCall![0].abstract).toBe(true)
   expect(screen.getByText(/保存草稿，再预览继承族计划/)).toBeTruthy()
 })
+it('换父能力开放父选择，保留声明只读显示原声明者与承担模型', async () => {
+  const change = vi.fn()
+  const schema = { ...local, retainedDeclarations: [{ kind: 'field' as const, id: 'old-field', declaredBy: 'base', retainedBy: 'child' }, { kind: 'droppedField' as const, id: 'old-gone', declaredBy: 'base', retainedBy: 'child' }] }
+  render(<SchemaInheritanceEditor schema={schema} schemaId="child" schemas={[base]} locked disabled={false} allowReparent onChange={change} />)
+  const parent = screen.getByRole('combobox', { name: '父模型' }) as HTMLSelectElement
+  expect(parent.disabled).toBe(false)
+  await userEvent.click(screen.getByText('核对换父后保留的声明'))
+  const retained = screen.getByRole('table', { name: '换父保留的声明' })
+  expect(within(retained).getAllByText('设备')).toHaveLength(2)
+  expect(within(retained).getAllByText('本模型')).toHaveLength(2)
+  expect(within(retained).queryByRole('button')).toBeNull()
+  await userEvent.selectOptions(parent, 'base')
+  expect(change.mock.lastCall![0].baseSchemaRef).toEqual({ id: 'base' })
+  expect(screen.getByText(/不会自动删除旧列或按同名接管/)).toBeTruthy()
+})
 it('模型继承编辑使用Metadata能力和当前态父目录，不依赖业务查询服务', async () => {
   const record: DefinitionRecord = { status: 'draft', etag: 'child', definition: { id: 'child', tenantId: 't', categoryId: 'c', groupId: 'g', kind: 'schema', name: '电机', schema: local } }
   const dataCapabilities = vi.fn().mockRejectedValue(new Error('业务查询暂不可用'))
