@@ -20,10 +20,11 @@ type SchemaFamilyMigration struct {
 }
 
 type SchemaFamilyMigrationMember struct {
-	OperationID string            `json:"operationId"`
-	Previous    CurrentDefinition `json:"previous"`
-	Definition  Definition        `json:"definition"`
-	Digest      string            `json:"digest"`
+	OperationID string             `json:"operationId"`
+	Previous    CurrentDefinition  `json:"previous"`
+	Definition  Definition         `json:"definition"`
+	Digest      string             `json:"digest"`
+	Copies      []SchemaFamilyCopy `json:"copies,omitempty"`
 }
 
 type SchemaFamilyMemberResult struct {
@@ -276,8 +277,11 @@ func ValidateSchemaFamilyAddition(old, next Definition) (SchemaAddition, error) 
 // Data additionally compares every Previous with its persisted gate snapshot.
 func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 	bad := fmt.Errorf("继承族迁移清单不完整、身份不一致或摘要不匹配")
-	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 && m.ChangeKind != SchemaFamilyRetirementV1 && m.ChangeKind != SchemaFamilyRemovalV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
+	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 && m.ChangeKind != SchemaFamilyRetirementV1 && m.ChangeKind != SchemaFamilyRemovalV1 && m.ChangeKind != SchemaFamilyCopyV1 && m.ChangeKind != SchemaFamilyAbstractV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
 		return bad
+	}
+	if err := validateFamilyCopyInstructions(m); err != nil {
+		return err
 	}
 	if raw, err := json.Marshal(m); err != nil || len(raw) > MaxDataRequestBytes {
 		return fmt.Errorf("继承族迁移清单超过请求预算")
@@ -296,7 +300,17 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 		tenant = next.TenantID
 		operations[item.OperationID], members[next.ID] = true, item
 		var addition SchemaAddition
-		if m.ChangeKind == SchemaFamilyRetirementV1 {
+		if m.ChangeKind == SchemaFamilyAbstractV1 {
+			if err := ValidateSchemaFamilyAbstract(old, next, next.ID == m.RootID); err != nil {
+				return err
+			}
+		} else if m.ChangeKind == SchemaFamilyCopyV1 {
+			var err error
+			addition, err = ValidateSchemaFamilyCopy(old, next, item.Copies)
+			if err != nil {
+				return err
+			}
+		} else if m.ChangeKind == SchemaFamilyRetirementV1 {
 			fields, err := ValidateSchemaFamilyRetirement(old, next)
 			if err != nil {
 				return err

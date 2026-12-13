@@ -74,7 +74,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dataMode, denySubject, hiddenReference, denyPatch, filterPatch := "", "", "", "", ""
+	dataMode, denySubject, hiddenReference, denyPatch, filterPatch, denyRead, filterRead := "", "", "", "", "", "", ""
 	prepareCalls, activateCalls := 0, 0
 	var received []c.SchemaFamilyMigration
 	var stateMu sync.Mutex
@@ -153,11 +153,17 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		denied := p.Subject == denySubject && req.ResourceID == childID && req.Operation == "definition.edit" || req.ResourceID == hiddenReference && (req.Operation == "definition.read" || req.Operation == "definition.edit")
-		decision := c.Decision{Allow: !denied, WriteFields: []string{"*"}}
+		decision := c.Decision{Allow: !denied, ReadFields: []string{"*"}, WriteFields: []string{"*"}}
 		if req.Operation == "instance.patch" && req.ResourceID == denyPatch {
 			decision.Allow = false
 		}
 		if req.Operation == "instance.patch" && req.ResourceID == filterPatch {
+			decision.RowFilter = &c.Expression{Op: "eq", Field: "restricted"}
+		}
+		if req.Operation == "instance.read" && req.ResourceID == denyRead {
+			decision.ReadFields = nil
+		}
+		if req.Operation == "instance.read" && req.ResourceID == filterRead {
 			decision.RowFilter = &c.Expression{Op: "eq", Field: "restricted"}
 		}
 		return decision, nil
@@ -708,6 +714,114 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		check(actualRequest("POST", "/metadata/definitions/"+rootID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 200, &publication)
 		if publication.Status != "succeeded" || publication.ChangeKind != c.SchemaFamilyAlterationV1 {
 			t.Fatal("real identity publish failed", publication)
+		}
+	})
+
+	t.Run("abstract conversion preserves descendant choices and requires separate family publication", func(t *testing.T) {
+		old := current(rootID)
+		candidate := cloneLinkDefinition(old.Definition)
+		candidate.Schema.Abstract = false
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
+		check(request("POST", "/metadata/definitions/"+rootID+"/publish", draft.ETag, nil), 422, nil)
+		plan := preview(draft)
+		if plan.ChangeKind != c.SchemaFamilyAbstractV1 {
+			t.Fatal("abstract change did not use dedicated family kind")
+		}
+		setMode("missing")
+		failed := publish(draft, plan)
+		check(failed, 503, nil)
+		op := publication(failed)
+		if !current(rootID).Definition.Schema.Abstract {
+			t.Fatal("incomplete preparation changed root current")
+		}
+		setMode("")
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 200, nil)
+		if current(rootID).Definition.Schema.Abstract {
+			t.Fatal("root did not become concrete")
+		}
+		for _, id := range []string{childID, grandID} {
+			if current(id).Definition.Schema.Abstract {
+				t.Fatal("root abstract flag leaked into descendant choice")
+			}
+		}
+		old = current(rootID)
+		candidate = cloneLinkDefinition(old.Definition)
+		candidate.Schema.Abstract = true
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
+		plan = preview(draft)
+		check(publish(draft, plan), 200, nil)
+		if !current(rootID).Definition.Schema.Abstract {
+			t.Fatal("root did not become abstract")
+		}
+	})
+
+	t.Run("copy instructions are per member and require every source read permission", func(t *testing.T) {
+		old := current(rootID)
+		candidate := cloneLinkDefinition(old.Definition)
+		source := candidate.Schema.Properties[0]
+		target := source
+		target.ID, target.Name, target.BackfillFromFieldID = c.NewID(), "逐表复制内容", source.ID
+		target.Nullable, target.Required, target.Default = true, false, nil
+		candidate.Schema.Properties = append(candidate.Schema.Properties, target)
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
+		stateMu.Lock()
+		denyRead = grandID
+		stateMu.Unlock()
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 403, nil)
+		stateMu.Lock()
+		denyRead, filterRead = "", grandID
+		stateMu.Unlock()
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 403, nil)
+		stateMu.Lock()
+		filterRead = ""
+		stateMu.Unlock()
+		plan := preview(draft)
+		if plan.ChangeKind != c.SchemaFamilyCopyV1 {
+			t.Fatal("copy request did not use its dedicated kind")
+		}
+		stateMu.Lock()
+		denyRead = grandID
+		stateMu.Unlock()
+		check(publish(draft, plan), 403, nil)
+		stateMu.Lock()
+		denyRead = ""
+		stateMu.Unlock()
+		setMode("missing")
+		failed := publish(draft, plan)
+		check(failed, 503, nil)
+		op := publication(failed)
+		manifest := lastReceived()
+		for _, member := range manifest.Members {
+			if len(member.Copies) != 1 || member.Copies[0].TargetFieldID != target.ID || member.Copies[0].SourceFieldID != source.ID {
+				t.Fatal("missing explicit per-member copy instruction")
+			}
+		}
+		stateMu.Lock()
+		denyRead = grandID
+		stateMu.Unlock()
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 403, nil)
+		stateMu.Lock()
+		denyRead = ""
+		stateMu.Unlock()
+		setMode("")
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 200, nil)
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 200, nil)
+		for _, id := range []string{rootID, childID, grandID} {
+			got := current(id)
+			found := false
+			for _, property := range got.Definition.Schema.Properties {
+				if property.ID == target.ID {
+					found = true
+					if id == rootID && property.BackfillFromFieldID != source.ID || id != rootID && (property.BackfillFromFieldID != "" || property.InheritedFrom != rootID) {
+						t.Fatal("copy command incorrectly became an inherited declaration")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("copy target missing in an effective member")
+			}
 		}
 	})
 

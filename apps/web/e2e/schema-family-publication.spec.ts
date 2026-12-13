@@ -1,23 +1,25 @@
 import { expect, test } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 
-for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1']) for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白']) test(`继承族预览与原计划恢复 ${changeKind ?? '追加'} ${width}px ${theme}`, async ({ page }) => {
+for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1', 'copy-v1', 'abstract-v1']) for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白']) test(`继承族预览与原计划恢复 ${changeKind ?? '追加'} ${width}px ${theme}`, async ({ page }) => {
   const fixture = await ontologyFixture(page)
   const root = fixture.current.find(item => item.definition.id === 'notes')!
   if (changeKind === 'removal-v1') root.definition.schema!.properties[0].deprecated = true
   const draft = structuredClone(root); draft.status = 'draft'; draft.hasCurrent = true; draft.etag = 'family-draft'
   if (changeKind === 'metadata-v1') draft.definition.schema!.properties[0].name = '记录标题'
   else if (changeKind === 'alteration-v1') draft.definition.schema!.properties[0].dataType = 'text'
+  else if (changeKind === 'copy-v1') draft.definition.schema!.properties.push({ id: 'new-description', name: '标题副本', dataType: 'string', nullable: true, backfillFromFieldId: root.definition.schema!.properties[0].id })
+  else if (changeKind === 'abstract-v1') draft.definition.schema!.abstract = true
   else if (changeKind === 'retirement-v1') draft.definition.schema!.properties[0].deprecated = true
   else if (changeKind === 'removal-v1') { draft.definition.schema!.droppedFieldIds = [draft.definition.schema!.properties[0].id]; draft.definition.schema!.properties.splice(0, 1) }
   else draft.definition.schema!.properties.push({ id: 'new-description', name: '补充说明', dataType: 'string', nullable: true })
   fixture.drafts.push(draft)
-  const members = ['notes', 'motor', 'pump', 'robot', 'sensor', 'cross-category'].map((id, index) => ({ definitionId: id, name: ['笔记', '电机', '水泵', '机器人', '传感器', '跨分类模型'][index], previousETag: `old-${id}`, etag: `new-${id}`, status: 'preview', statements: changeKind === 'metadata-v1' || changeKind === 'retirement-v1' ? [] : [changeKind === 'removal-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} DROP COLUMN legacy;` : changeKind === 'alteration-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} MODIFY COLUMN title TEXT, DROP INDEX title_index, ADD INDEX title_index (other_field);` : `ALTER TABLE model_${id.replaceAll('-', '_')} ADD COLUMN new_description VARCHAR(255) NULL;`] }))
+  const members = ['notes', 'motor', 'pump', 'robot', 'sensor', 'cross-category'].map((id, index) => ({ definitionId: id, name: ['笔记', '电机', '水泵', '机器人', '传感器', '跨分类模型'][index], previousETag: `old-${id}`, etag: `new-${id}`, status: 'preview', statements: changeKind === 'copy-v1' ? ['ALTER TABLE managed ADD COLUMN copied VARCHAR(255) NULL;', 'UPDATE managed SET copied=source, etag=UUID() WHERE tenant_id=?;'] : changeKind === 'metadata-v1' || changeKind === 'retirement-v1' || changeKind === 'abstract-v1' ? [] : [changeKind === 'removal-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} DROP COLUMN legacy;` : changeKind === 'alteration-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} MODIFY COLUMN title TEXT, DROP INDEX title_index, ADD INDEX title_index (other_field);` : `ALTER TABLE model_${id.replaceAll('-', '_')} ADD COLUMN new_description VARCHAR(255) NULL;`] }))
   const publication = { id: 'family-operation', tenantId: root.definition.tenantId, rootId: 'notes', planETag: 'family-plan', changeKind, status: 'activation_pending', error: '全体定义已提交，等待统一激活', members: members.map(member => ({ ...member, status: 'prepared' })) }
   const imagePrefix = changeKind?.replace('-v1', '') ?? 'family'
   const actions: string[] = []
   let statusReads = 0
-  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: { definitions: ['schema'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'], schemaInheritance: true, schemaFamilyMigrations: true, schemaFamilyChanges: ['safe-additions', 'metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1'], schemaMigrations: { addFields: true, addIndexes: true, fieldAlteration: true, fieldDeprecation: true, destructive: false } } }))
+  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: { definitions: ['schema'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'], schemaInheritance: true, schemaFamilyMigrations: true, schemaFamilyChanges: ['safe-additions', 'metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1', 'copy-v1', 'abstract-v1'], schemaMigrations: { addFields: true, addIndexes: true, fieldAlteration: true, fieldDeprecation: true, destructive: false } } }))
   await page.route('**/api/metadata/definitions/notes/family-*', async route => {
     const request = route.request(), path = new URL(request.url()).pathname
     actions.push(path)
@@ -40,6 +42,14 @@ for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1', 'retirement
   })
   await page.setViewportSize({ width, height: 950 }); await page.goto('/#models/notes', { waitUntil: 'domcontentloaded', timeout: 30000 })
   await page.getByRole('button', { name: theme, exact: true }).click()
+  if (changeKind === 'abstract-v1') {
+    await page.getByRole('tab', { name: '基础信息', exact: true }).click()
+    const abstract = page.getByRole('checkbox', { name: /抽象模型：仅用于复用/ })
+    await expect(abstract).toBeEnabled(); await expect(abstract).toBeChecked()
+    await expect(page.getByRole('combobox', { name: '父模型', exact: true })).toBeDisabled()
+    await abstract.focus(); await expect(abstract).toBeFocused()
+    await page.screenshot({ path: `.cache/abstract-editor-${width}-${theme}.png` })
+  }
   await page.getByRole('button', { name: '预览继承族计划', exact: true }).click()
   let dialog = page.getByRole('dialog', { name: '继承族发布', exact: true })
   await expect(dialog).toContainText('完整影响范围：6 个模型'); await expect(dialog).toContainText('跨分类模型')
@@ -64,6 +74,15 @@ for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1', 'retirement
     await dialog.getByText('1 条存储语句', { exact: true }).first().click()
     await expect(dialog).toContainText('MODIFY COLUMN title TEXT, DROP INDEX title_index')
     await expect(dialog.getByText('仅更新定义，不修改表结构或业务记录', { exact: true })).toHaveCount(0)
+  } else if (changeKind === 'copy-v1') {
+    await expect(dialog.getByText('逐模型复制一次，保留来源字段', { exact: true })).toBeVisible()
+    await expect(dialog).toContainText('后代不继承持续复制规则')
+    await dialog.getByText('2 条存储语句', { exact: true }).first().click()
+    await expect(dialog).toContainText('UPDATE managed SET copied=source')
+  } else if (changeKind === 'abstract-v1') {
+    await expect(dialog.getByText('仅转换根模型的抽象性质', { exact: true })).toBeVisible()
+    await expect(dialog).toContainText('不会自动删除或移动记录')
+    await expect(dialog.getByText('没有存储语句', { exact: true })).toHaveCount(6)
   } else if (changeKind === 'retirement-v1') {
     await expect(dialog.getByText('先退役，保留已有值', { exact: true })).toBeVisible()
     await expect(dialog).toContainText('不能在同一份计划中退役并删除')

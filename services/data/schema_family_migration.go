@@ -97,7 +97,7 @@ func (h *handler) validateFamilyBackend(ctx context.Context, manifest c.SchemaFa
 		if _, err := ddl(item.Definition); err != nil {
 			return err
 		}
-		if _, _, err := schemaFamilyPlanner(manifest.ChangeKind)(item.Previous.Definition, item.Definition); err != nil {
+		if _, _, err := schemaFamilyPlanner(manifest.ChangeKind, item.Copies)(item.Previous.Definition, item.Definition); err != nil {
 			return err
 		}
 		if err := checkFulltextBackend(ctx, h.cfg.Engine.DB(), item.Definition.Schema); err != nil {
@@ -191,7 +191,7 @@ func (h *handler) previewSchemaFamily(ctx context.Context, m c.SchemaFamilyMigra
 		if err = rejectFamilyReservation(ctx, tx, item.Definition.TenantID, item.Definition.ID); err != nil {
 			return result, err
 		}
-		plan, statements, err := schemaFamilyPlanner(m.ChangeKind)(item.Previous.Definition, item.Definition)
+		plan, statements, err := schemaFamilyPlanner(m.ChangeKind, item.Copies)(item.Previous.Definition, item.Definition)
 		if err != nil {
 			return result, err
 		}
@@ -282,7 +282,7 @@ func (h *handler) prepareSchemaFamily(ctx context.Context, m c.SchemaFamilyMigra
 		}
 	}
 	for i, item := range m.Members {
-		statements, err := h.applyPlatformMigrationOnConn(ctx, conn, familyPrepareRequest(item), schemaFamilyPlanner(m.ChangeKind))
+		statements, err := h.applyPlatformMigrationOnConn(ctx, conn, familyPrepareRequest(item), schemaFamilyPlanner(m.ChangeKind, item.Copies))
 		if err != nil {
 			return result, problem(503, "schema_family_incomplete", "继承族迁移未完成，全部成员保持暂停；请使用原清单恢复")
 		}
@@ -339,7 +339,7 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 	// No DDL or durable gate change has occurred. Only this explicitly named
 	// rejection is safe for the coordinator to release its publication guard.
 	for _, item := range m.Members {
-		plan, _, err := schemaFamilyPlanner(m.ChangeKind)(item.Previous.Definition, item.Definition)
+		plan, _, err := schemaFamilyPlanner(m.ChangeKind, item.Copies)(item.Previous.Definition, item.Definition)
 		if err != nil {
 			return "", problem(422, "schema_family_rejected", err.Error())
 		}

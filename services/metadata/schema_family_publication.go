@@ -50,6 +50,10 @@ func schemaFamilyPlanETag(f schemaFamilyPublication) string {
 		version = "schema-family-retirement-v1"
 	} else if f.manifest.ChangeKind == c.SchemaFamilyRemovalV1 {
 		version = "schema-family-removal-v1"
+	} else if f.manifest.ChangeKind == c.SchemaFamilyCopyV1 {
+		version = "schema-family-copy-v1"
+	} else if f.manifest.ChangeKind == c.SchemaFamilyAbstractV1 {
+		version = "schema-family-abstract-v1"
 	}
 	stamp := []any{version, members[0].Definition.TenantID, f.manifest.RootID, f.rootDraft}
 	if f.manifest.ChangeKind != "" {
@@ -57,6 +61,9 @@ func schemaFamilyPlanETag(f schemaFamilyPublication) string {
 	}
 	for _, member := range members {
 		stamp = append(stamp, []any{member.Definition.ID, member.Previous.ETag, member.Previous.Status, member.Digest})
+		if f.manifest.ChangeKind == c.SchemaFamilyCopyV1 {
+			stamp = append(stamp, member.Copies)
+		}
 	}
 	for _, ancestor := range f.ancestors {
 		stamp = append(stamp, []any{ancestor.Definition.ID, ancestor.ETag, ancestor.Status})
@@ -99,6 +106,15 @@ func (h *handler) authorizeFamily(ctx context.Context, p c.Principal, f *schemaF
 		if f.manifest.ChangeKind == c.SchemaFamilyRemovalV1 {
 			raw, _ := json.Marshal(item.Previous.Definition)
 			if err := h.authorizeSchemaDataChange(ctx, p, sql.NullString{String: string(raw), Valid: true}, item.Definition); err != nil {
+				return err
+			}
+		}
+		if f.manifest.ChangeKind == c.SchemaFamilyCopyV1 {
+			sources := map[string]bool{}
+			for _, instruction := range item.Copies {
+				sources[instruction.SourceFieldID] = true
+			}
+			if err := h.authorizeSchemaBackfillSources(ctx, p, item.Definition.ID, sources); err != nil {
 				return err
 			}
 		}
@@ -242,15 +258,27 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	oldSchema.Properties, oldSchema.Indexes, nextSchema.Properties, nextSchema.Indexes = nil, nil, nil, nil
 	// Only a proven removal may change the root's local tombstone list.
 	_, rootRemovalErr := c.ValidateSchemaFamilyRemoval(oldRoot, nextRoot)
+	rootAbstractErr := c.ValidateSchemaFamilyAbstract(oldRoot, nextRoot, true)
 	if rootRemovalErr == nil {
 		oldSchema.DroppedFieldIDs, nextSchema.DroppedFieldIDs = nil, nil
+	}
+	if rootAbstractErr == nil {
+		oldSchema.Abstract, nextSchema.Abstract = false, false
 	}
 	if !reflect.DeepEqual(oldEnvelope, nextEnvelope) || !reflect.DeepEqual(oldSchema, nextSchema) {
 		return f, problem(422, "schema_family_addition_unsupported", "继承族更新不能混合修改模型名称、目录或其他运行配置")
 	}
 	f.rootDraft = root.draftDigest
 	f.manifest = c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: id}
-	if _, err = c.ValidateSchemaFamilyAddition(oldRoot, nextRoot); err != nil {
+	copies := c.SchemaFamilyCopies(oldRoot, nextRoot)
+	if rootAbstractErr == nil {
+		f.manifest.ChangeKind = c.SchemaFamilyAbstractV1
+	} else if len(copies) > 0 {
+		if _, err = c.ValidateSchemaFamilyCopy(oldRoot, nextRoot, copies); err != nil {
+			return f, problem(422, "schema_family_copy_unsupported", err.Error())
+		}
+		f.manifest.ChangeKind = c.SchemaFamilyCopyV1
+	} else if _, err = c.ValidateSchemaFamilyAddition(oldRoot, nextRoot); err != nil {
 		if err = c.ValidateSchemaFamilyMetadata(oldRoot, nextRoot); err != nil {
 			if _, err = c.ValidateSchemaFamilyAlteration(oldRoot, nextRoot); err != nil {
 				if _, err = c.ValidateSchemaFamilyRetirement(oldRoot, nextRoot); err == nil {
@@ -296,7 +324,11 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 			}
 			next[old.ID] = target
 		}
-		if f.manifest.ChangeKind == c.SchemaFamilyMetadataV1 {
+		if f.manifest.ChangeKind == c.SchemaFamilyAbstractV1 {
+			err = c.ValidateSchemaFamilyAbstract(old, target, old.ID == id)
+		} else if f.manifest.ChangeKind == c.SchemaFamilyCopyV1 {
+			_, err = c.ValidateSchemaFamilyCopy(old, target, copies)
+		} else if f.manifest.ChangeKind == c.SchemaFamilyMetadataV1 {
 			err = c.ValidateSchemaFamilyMetadata(old, target)
 		} else if f.manifest.ChangeKind == c.SchemaFamilyAlterationV1 {
 			_, err = c.ValidateSchemaFamilyAlteration(old, target)
@@ -316,7 +348,11 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 		if err = validateReferences(ctx, tx, target, nil); err != nil {
 			return f, err
 		}
-		f.manifest.Members = append(f.manifest.Members, c.SchemaFamilyMigrationMember{OperationID: c.NewID(), Previous: c.CurrentDefinition{Definition: old, ETag: row.currentDigest, Status: row.status}, Definition: target, Digest: digestDefinition(target)})
+		member := c.SchemaFamilyMigrationMember{OperationID: c.NewID(), Previous: c.CurrentDefinition{Definition: old, ETag: row.currentDigest, Status: row.status}, Definition: target, Digest: digestDefinition(target)}
+		if f.manifest.ChangeKind == c.SchemaFamilyCopyV1 {
+			member.Copies = append([]c.SchemaFamilyCopy(nil), copies...)
+		}
+		f.manifest.Members = append(f.manifest.Members, member)
 	}
 	sort.Slice(f.manifest.Members, func(i, j int) bool { return f.manifest.Members[i].Definition.ID < f.manifest.Members[j].Definition.ID })
 	f.manifest.ManifestDigest = c.SchemaFamilyManifestDigest(id, f.manifest.Members, f.manifest.ChangeKind)

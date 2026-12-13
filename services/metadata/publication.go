@@ -322,8 +322,15 @@ func (h *handler) authorizeSchemaDataChange(ctx context.Context, p contracts.Pri
 	if len(sources) == 0 {
 		return nil
 	}
+	return h.authorizeSchemaBackfillSources(ctx, p, candidate.ID, sources)
+}
+
+func (h *handler) authorizeSchemaBackfillSources(ctx context.Context, p contracts.Principal, schemaID string, sources map[string]bool) error {
+	if len(sources) == 0 {
+		return nil
+	}
 	decision, err := h.cfg.Authorizer.Authorize(ctx, p, contracts.AuthorizationRequest{
-		Operation: "instance.read", ResourceID: candidate.ID, Kind: contracts.KindSchema,
+		Operation: "instance.read", ResourceID: schemaID, Kind: contracts.KindSchema,
 	})
 	if err != nil {
 		return problem(503, "authorization_unavailable", "无法确认回填来源读取权限")

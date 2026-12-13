@@ -19,6 +19,7 @@ func familyChangeManifest(t *testing.T, f *subtypeFixture, kind string, mutate f
 	nextRoot := cloneMigrationDefinition(f.root.Definition)
 	mutate(&nextRoot)
 	m := c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: f.root.Definition.ID, ChangeKind: kind}
+	copies := c.SchemaFamilyCopies(f.root.Definition, nextRoot)
 	nextByID := map[string]c.Definition{nextRoot.ID: nextRoot}
 	for _, previous := range append([]c.CurrentDefinition{f.root}, f.children...) {
 		next := nextRoot
@@ -44,7 +45,11 @@ func familyChangeManifest(t *testing.T, f *subtypeFixture, kind string, mutate f
 			}
 		}
 		nextByID[next.ID] = next
-		m.Members = append(m.Members, c.SchemaFamilyMigrationMember{OperationID: c.NewID(), Previous: previous, Definition: next, Digest: digest(next)})
+		member := c.SchemaFamilyMigrationMember{OperationID: c.NewID(), Previous: previous, Definition: next, Digest: digest(next)}
+		if kind == c.SchemaFamilyCopyV1 {
+			member.Copies = append([]c.SchemaFamilyCopy(nil), copies...)
+		}
+		m.Members = append(m.Members, member)
 	}
 	m.ManifestDigest = c.SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind)
 	if err := c.ValidateSchemaFamilyMigration(m); err != nil {

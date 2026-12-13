@@ -13,6 +13,7 @@ type platformMigration struct {
 	alterStatement string
 	refreshETags   bool
 	rebound        []c.Index
+	requireEmpty   bool
 }
 
 func planPlatformMigration(old, next c.Definition) (platformMigration, []string, error) {
@@ -56,6 +57,11 @@ func platformAlterationPlan(next c.Definition, alter c.SchemaAlteration) (platfo
 }
 
 func (plan platformMigration) preflight(ctx context.Context, db schemaCatalog, old c.Definition) error {
+	if plan.requireEmpty {
+		if err := checkSchemaAbstractAdmission(ctx, db, old); err != nil {
+			return err
+		}
+	}
 	addition := plan.SchemaAddition
 	if len(plan.rebound) > 0 {
 		addition.Indexes = plan.rebound

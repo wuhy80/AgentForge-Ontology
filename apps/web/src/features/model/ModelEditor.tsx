@@ -470,7 +470,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         {groupError && <div className="notice notice-error">{groupError}</div>}
         {!record && (!category || !groupsLoading && !groupError && !groups.length) && <div className="notice"><p>{category ? '当前分类还没有分组，请前往「分类与分组」创建分组后再新建定义。' : '请先在顶部选择当前分类，或前往「分类与分组」创建分类和分组。'}</p><button type="button" className="button subtle" onClick={onOrganizations}>前往分类与分组<ArrowRight size={15} /></button></div>}
         {definition.schema && <SchemaClassificationEditor schema={definition.schema} entries={currentEntries ?? entries} categoryId={directoryCategoryId} disabled={disabled} onChange={(schema) => update({ schema })} />}
-        {definition.schema && (inheritanceAvailable || definition.schema.baseSchemaRef || definition.schema.abstract) && <SchemaInheritanceEditor schema={definition.schema} schemaId={definition.id} schemas={inheritanceSchemas} locked={locked} disabled={disabled} onChange={schema => update({ schema })} />}
+        {definition.schema && (inheritanceAvailable || definition.schema.baseSchemaRef || definition.schema.abstract) && <SchemaInheritanceEditor schema={definition.schema} schemaId={definition.id} schemas={inheritanceSchemas} locked={locked} disabled={disabled} allowAbstractChange={lifecycleCapabilities?.schemaFamilyChanges?.includes('abstract-v1')} onChange={schema => update({ schema })} />}
         {definition.schema && <SchemaStorageEditor section="storage" api={api} schema={definition.schema} locked={locked || !!definition.schema.baseSchemaRef || !!definition.schema.abstract} active={active} onSources={onSources} onChange={(schema) => update({ schema })} />}
         </section>
         {definition.schema && <>

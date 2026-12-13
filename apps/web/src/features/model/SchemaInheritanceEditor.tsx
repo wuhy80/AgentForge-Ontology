@@ -13,8 +13,8 @@ export function inheritSchema(schema: Schema, base?: DefinitionRecord): Schema {
   }
 }
 
-export function SchemaInheritanceEditor({ schema, schemaId, schemas, locked, disabled, onChange }: {
-  schema: Schema; schemaId: string; schemas: DefinitionRecord[]; locked: boolean; disabled: boolean; onChange: (value: Schema) => void
+export function SchemaInheritanceEditor({ schema, schemaId, schemas, locked, disabled, allowAbstractChange = false, onChange }: {
+  schema: Schema; schemaId: string; schemas: DefinitionRecord[]; locked: boolean; disabled: boolean; allowAbstractChange?: boolean; onChange: (value: Schema) => void
 }) {
   const candidates = schemas.filter(item => item.definition.id !== schemaId && item.status === 'active' && item.definition.schema?.mode === 'schema_2_db'
     && item.definition.schema.storageLayout === 'single' && !item.definition.schema.storageBinding && !item.definition.schema.ancestorIds?.includes(schemaId))
@@ -27,8 +27,8 @@ export function SchemaInheritanceEditor({ schema, schemaId, schemas, locked, dis
       <option value="">不继承</option>
       {schema.baseSchemaRef && !candidates.some(item => item.definition.id === schema.baseSchemaRef!.id) && <option value={schema.baseSchemaRef.id}>{base?.definition.name ?? '当前父模型（目录不可见）'}</option>}
       {candidates.map(item => <option key={item.definition.id} value={item.definition.id}>{item.definition.name}{item.definition.schema?.abstract ? '（抽象模型）' : ''}</option>)}
-    </select></label><label className="model-checkbox"><input type="checkbox" checked={!!schema.abstract} disabled={locked || disabled || !!schema.storageBinding || schema.mode !== 'schema_2_db'} onChange={event => onChange({ ...schema, abstract: event.target.checked || undefined })} />抽象模型：仅用于复用，不直接创建实例</label></div>
-    {locked && <p className="muted">父模型和抽象设置已生效，当前不支持直接切换。</p>}
+    </select></label><label className="model-checkbox"><input type="checkbox" checked={!!schema.abstract} disabled={locked && !allowAbstractChange || disabled || !!schema.storageBinding || schema.mode !== 'schema_2_db'} onChange={event => onChange({ ...schema, abstract: event.target.checked || undefined })} />抽象模型：仅用于复用，不直接创建实例</label></div>
+    {locked && <p className="muted">{allowAbstractChange ? '父模型保持不变。单独修改抽象设置后保存草稿，再预览继承族计划；转换为抽象模型时，直接实例、未处理导入或记录计算会阻断。' : '父模型和抽象设置已生效，当前不支持直接切换。'}</p>}
     {schema.baseSchemaRef && <p className="muted">已继承 {inherited.length} 个属性。继承项在父模型维护，子模型不能覆盖或删除；权限、流程和已有记录不随继承复制。</p>}
     {!!inherited.length && <details className="schema-inheritance-fields"><summary>核对继承属性与来源</summary><div className="table-wrap"><table aria-label="继承属性"><thead><tr><th>属性</th><th>类型</th><th>声明模型</th></tr></thead><tbody>{inherited.map(field => <tr key={field.id}><td>{field.name}</td><td>{field.dataType}</td><td>{schemas.find(item => item.definition.id === field.inheritedFrom)?.definition.name ?? field.inheritedFrom}</td></tr>)}</tbody></table></div></details>}
     {!!schema.inheritedDroppedFields?.length && <details className="schema-inheritance-fields"><summary>查看继承的永久删除标记</summary><p className="muted">以下字段标识已由声明模型删除，不能在此模型或后代重新使用。标记由服务端生成，只读展示。</p><div className="table-wrap"><table aria-label="继承的永久删除标记"><thead><tr><th>字段 ID</th><th>声明模型</th></tr></thead><tbody>{schema.inheritedDroppedFields.map(field => <tr key={field.fieldId}><td><code>{field.fieldId}</code></td><td>{schemas.find(item => item.definition.id === field.inheritedFrom)?.definition.name ?? field.inheritedFrom}</td></tr>)}</tbody></table></div></details>}

@@ -67,11 +67,31 @@ func platformFamilyAdditionPlan(old, next c.Definition) (platformMigration, []st
 
 type platformMigrationPlanner func(c.Definition, c.Definition) (platformMigration, []string, error)
 
-func schemaFamilyPlanner(kind string) platformMigrationPlanner {
+func schemaFamilyPlanner(kind string, copyInstructions ...[]c.SchemaFamilyCopy) platformMigrationPlanner {
 	return func(old, next c.Definition) (platformMigration, []string, error) {
 		switch kind {
 		case "":
 			return platformFamilyAdditionPlan(old, next)
+		case c.SchemaFamilyAbstractV1:
+			root := old.Schema != nil && next.Schema != nil && old.Schema.Abstract != next.Schema.Abstract
+			if err := c.ValidateSchemaFamilyAbstract(old, next, root); err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_abstract", err.Error())
+			}
+			if err := validateSchema(next); err != nil {
+				return platformMigration{}, nil, err
+			}
+			return platformMigration{requireEmpty: root && next.Schema.Abstract}, []string{}, nil
+		case c.SchemaFamilyCopyV1:
+			var copies []c.SchemaFamilyCopy
+			if len(copyInstructions) == 1 {
+				copies = copyInstructions[0]
+			}
+			addition, err := c.ValidateSchemaFamilyCopy(old, next, copies)
+			if err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_copy", err.Error())
+			}
+			addition, statements, err := platformAdditionStatements(next, addition)
+			return platformMigration{SchemaAddition: addition, refreshETags: len(addition.Properties) > 0}, statements, err
 		case c.SchemaFamilyRetirementV1:
 			if _, err := c.ValidateSchemaFamilyRetirement(old, next); err != nil {
 				return platformMigration{}, nil, problem(422, "unsupported_family_retirement", err.Error())

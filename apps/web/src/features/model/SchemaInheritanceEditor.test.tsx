@@ -32,6 +32,16 @@ it('已发布继承配置锁定，继承属性不开放编辑和删除', async (
   expect(within(table).getByText('继承自 设备')).toBeTruthy()
   expect(within(table).getByRole('button', { name: '编辑对象属性第2项' })).toBeTruthy()
 })
+it('已声明抽象转换能力时只允许编辑抽象选择，父模型仍锁定', async () => {
+  const change = vi.fn()
+  render(<SchemaInheritanceEditor schema={local} schemaId="child" schemas={[base]} locked disabled={false} allowAbstractChange onChange={change} />)
+  expect((screen.getByRole('combobox', { name: '父模型' }) as HTMLSelectElement).disabled).toBe(true)
+  const abstract = screen.getByRole('checkbox', { name: /抽象模型/ }) as HTMLInputElement
+  expect(abstract.disabled).toBe(false)
+  await userEvent.click(abstract)
+  expect(change.mock.lastCall![0].abstract).toBe(true)
+  expect(screen.getByText(/保存草稿，再预览继承族计划/)).toBeTruthy()
+})
 it('模型继承编辑使用Metadata能力和当前态父目录，不依赖业务查询服务', async () => {
   const record: DefinitionRecord = { status: 'draft', etag: 'child', definition: { id: 'child', tenantId: 't', categoryId: 'c', groupId: 'g', kind: 'schema', name: '电机', schema: local } }
   const dataCapabilities = vi.fn().mockRejectedValue(new Error('业务查询暂不可用'))
