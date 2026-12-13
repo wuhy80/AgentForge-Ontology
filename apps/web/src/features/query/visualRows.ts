@@ -73,6 +73,7 @@ export function assertVisualBindings(expected: QuerySpec, actual: QuerySpec) {
     ? [query.aggregate.groupBy ?? [], query.aggregate.measures.map(({ op, field }) => [op, field])]
     : undefined;
   if (JSON.stringify(counts(expected)) !== JSON.stringify(counts(actual))
+    || expected.asOf !== actual.asOf
     || expected.from.schemaId !== actual.from.schemaId || JSON.stringify(scope(expected)) !== JSON.stringify(scope(actual))
     || expected.relation?.linkId !== actual.relation?.linkId || expected.relation?.direction !== actual.relation?.direction || expected.relation?.operator !== actual.relation?.operator
     || expected.relation?.neighborSchemaId && expected.relation.neighborSchemaId !== actual.relation?.neighborSchemaId

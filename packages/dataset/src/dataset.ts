@@ -124,7 +124,8 @@ function relationFilter(input: unknown): RelationFilter {
 }
 function plan(input: unknown, allowCursor = false): QuerySpec {
   const value = record(input);
-  keys(value, ['from', 'where', 'select', 'orderBy', 'aggregate', 'rows', 'relation', 'page']);
+  keys(value, ['asOf', 'from', 'where', 'select', 'orderBy', 'aggregate', 'rows', 'relation', 'page']);
+  const asOf = value.asOf === undefined ? undefined : temporalTime(value.asOf);
   const from = source(value.from);
   const select = array(value.select).map((field) => text(field, '返回字段'));
   if (select.length > 100 || new Set(select).size !== select.length) fail('返回字段最多100项且不能重复');
@@ -170,7 +171,17 @@ function plan(input: unknown, allowCursor = false): QuerySpec {
       }
     }
   }
-  return { from, select, ...(where ? { where } : {}), ...(orderBy?.length ? { orderBy } : {}), ...(grouped ? { aggregate: grouped } : {}), ...(rows ? { rows } : {}), ...(relation ? { relation } : {}), page: { limit: page.limit, ...(cursor ? { cursor } : {}) } };
+  return { ...(asOf ? { asOf } : {}), from, select, ...(where ? { where } : {}), ...(orderBy?.length ? { orderBy } : {}), ...(grouped ? { aggregate: grouped } : {}), ...(rows ? { rows } : {}), ...(relation ? { relation } : {}), page: { limit: page.limit, ...(cursor ? { cursor } : {}) } };
+}
+function temporalTime(input: unknown, code = 'invalid_query'): string {
+  const value = text(input, '业务时点', code);
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|[+-](?:0\d|1\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!m) fail('业务时点须为带时区的时间，最多六位小数', code);
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  if (year < 1000 || month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate() || Number(m[4]) > 23 || Number(m[5]) > 59 || Number(m[6]) > 59) fail('业务时点不合法', code);
+  const base = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}${m[8]}`);
+  if (!Number.isFinite(base.getTime()) || base.getUTCFullYear() < 1000 || base.getUTCFullYear() > 9999) fail('业务时点超出范围', code);
+  return `${base.toISOString().slice(0, 19)}.${(m[7] ?? '').padEnd(6, '0')}Z`;
 }
 function properties(input: unknown): Property[] {
   const fields = array(input, 'invalid_response');
@@ -252,7 +263,9 @@ function result(input: unknown, query: QuerySpec): QueryResult {
   if ((rows?.length ?? aggregateRows?.length ?? data.length) > query.page.limit) fail('查询结果超过每页预算', 'invalid_response');
   const cursor = value.nextCursor === undefined ? undefined : text(value.nextCursor, '分页游标', 'invalid_response');
   if (value.hasMore && !cursor || !value.hasMore && cursor) fail('分页状态与游标不一致', 'invalid_response');
-  return { data, fields, ...(query.aggregate ? { aggregateMode: true, aggregateRows } : {}), ...(rowMode ? { rowMode: true, rows } : {}), hasMore: value.hasMore, ...(cursor ? { nextCursor: cursor } : {}) };
+  const asOf = value.asOf === undefined ? undefined : temporalTime(value.asOf, 'invalid_response');
+  if (query.asOf && asOf !== query.asOf) fail('响应改变或遗漏查询时点', 'invalid_response');
+  return { ...(asOf ? { asOf } : {}), data, fields, ...(query.aggregate ? { aggregateMode: true, aggregateRows } : {}), ...(rowMode ? { rowMode: true, rows } : {}), hasMore: value.hasMore, ...(cursor ? { nextCursor: cursor } : {}) };
 }
 function transport(input: QueryTransport): QueryTransport {
   if (!input || typeof input.bind !== 'function' || typeof input.query !== 'function') fail('需要有效的查询传输');
@@ -294,6 +307,7 @@ export class DataSet {
   }
   orderBy(field: string, direction: 'asc' | 'desc' = 'asc'): DataSet { return new DataSet(this.#transport, { ...this.#plan, orderBy: [{ field, direction }] }); }
   limit(limit: number): DataSet { return new DataSet(this.#transport, { ...this.#plan, page: { limit } }, this.#fields); }
+  asOf(value?: string): DataSet { const { asOf: _old, ...base } = this.#plan; return new DataSet(this.#transport, { ...base, ...(value === undefined ? {} : { asOf: temporalTime(value) }) }); }
   aggregate(grouped: AggregateQuery): DataSet { return new DataSet(this.#transport, { ...this.#plan, select: [], aggregate: grouped }); }
   rows(scope: RowQuery): DataSet { return new DataSet(this.#transport, { ...this.#plan, rows: scope }); }
   async bind(signal?: AbortSignal): Promise<DataSet> {
@@ -311,7 +325,7 @@ export class DataSet {
     if (!query.from.schemaId || this.#plan.from.schemaId && this.#plan.from.schemaId !== query.from.schemaId || !!query.aggregate !== !!this.#plan.aggregate || !!query.rows !== !!this.#plan.rows ||
       relation?.linkId !== expectedRelation?.linkId || relation?.direction !== expectedRelation?.direction || relation?.operator !== expectedRelation?.operator || !!relation?.where !== !!expectedRelation?.where ||
       expectedRelation?.neighborSchemaId && relation?.neighborSchemaId !== expectedRelation.neighborSchemaId ||
-      query.page.limit !== this.#plan.page.limit) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
+      query.page.limit !== this.#plan.page.limit || query.asOf !== this.#plan.asOf) fail('绑定响应改变了查询来源、关联结构、模式或预算', 'invalid_binding');
     const fields = properties(response.fields);
     sameFields(fields, query);
     return new DataSet(this.#transport, query, fields);
@@ -334,6 +348,7 @@ export class DataSet {
       const cursor = snapshot.nextCursor!;
       const query = plan({ ...queryPlan, page: { limit: queryPlan.page.limit, cursor } }, true);
       const next = await invoke(() => this.#transport.query(query, signal), signal);
+      if (snapshot.asOf !== next.asOf) fail('续页改变或遗漏冻结时点', 'invalid_response');
       return this.makePage(next, new Set(seen).add(cursor));
     };
     return Object.freeze({ get result() { return result(snapshot, queryPlan); }, nextPage });

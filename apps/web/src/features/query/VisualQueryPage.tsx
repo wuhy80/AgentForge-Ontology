@@ -7,6 +7,7 @@ import { CSVImportDialog } from './CSVImportDialog';
 import { useSchemaWrites } from './useSchemaWrites';
 import { RelatedInstances } from './RelatedInstances';
 import { aggregateFields, compileQuery, errorMessage, newGroup, propertyValueText } from './query';
+import { QueryTime } from './temporal';
 import type { QueryEditor } from './query';
 import { GroupEditor } from './QueryFilterEditor';
 import { VisualRelations } from './VisualRelations';
@@ -86,6 +87,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
   const [aggregateAvailable, setAggregateAvailable] = useState(false);
   const [rowAggregateAvailable, setRowAggregateAvailable] = useState(false);
   const [relationAvailable, setRelationAvailable] = useState(false);
+  const [temporalAvailable, setTemporalAvailable] = useState(false);
   const [leftAvailable, setLeftAvailable] = useState(false);
   const [aggregateCapabilityError, setAggregateCapabilityError] = useState('');
   const properties = association ? rowQueryModel(association.rows, association.context, true).fields : schema.definition.schema!.properties;
@@ -123,6 +125,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
       if (!controller.signal.aborted) {
         setMappedCSVImports(value.mappedCSVImports === true);
         setMultiSourceCSV(value.multiSourceCSVImports === true);
+        setTemporalAvailable(value.temporalLinks === true);
         setAggregateAvailable(!!value.aggregates);
         setRowAggregateAvailable(value.rowAggregates === true);
         setLeftAvailable(value.leftRowQueries === true);
@@ -277,6 +280,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
         <label className="query-result-mode">结果类型<select aria-label="查询结果类型" value={editor.aggregate ? 'aggregate' : 'detail'} onChange={(event) => { change({ aggregate: event.target.value === 'aggregate' ? { groupBy: [], measures: [{ id: 'm0', op: 'count', name: '记录数量' }] } : undefined, sort: '' }); setDialog(undefined); setRelatedId(undefined); }}><option value="detail">明细记录</option><option value="aggregate" disabled={!canAggregate || !!editor.relation}>分组汇总</option></select></label>
         {!canAggregate && <p className="muted">当前服务或查询范围尚不支持分组汇总。</p>}
         {aggregateCapabilityError && <p className="notice notice-error">汇总能力读取失败：{aggregateCapabilityError}</p>}
+        {(temporalAvailable || editor.asOf !== undefined) && <QueryTime value={editor.asOf} onChange={asOf => change({ asOf })} />}
         {!editor.aggregate && !editor.relation && <VisualRelations api={api} schema={schema} categories={categories} editor={editor} rows={association?.rows} context={association?.context} leftAvailable={leftAvailable} onApply={applyAssociation} onRename={renameRole} onRemove={() => removeAssociation()} onForbidden={forbidden} />}
         {removePending && <div className="notice" role="status"><p>{association?.rows.joins.length === 1 ? '移除后返回单模型对象列表，同一对象只出现一次。现有字段和条件将保留。' : '移除最后一个关联后，仅返回剩余路径的匹配行。现有字段和条件将保留。'}</p><button type="button" className="button" onClick={() => removeAssociation(true)}>确认移除关联</button><button type="button" className="button subtle" onClick={() => setRemovePending(false)}>保留关联</button></div>}
         <section className="query-filter-section"><div className="query-step-title"><span>01</span><h3>筛选条件</h3></div>
@@ -312,6 +316,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
         {editor.aggregate || result?.aggregateMode || association || !writes.allowed('create') ? <span className="muted">{editor.aggregate || result?.aggregateMode ? '分组汇总' : association ? '关联明细 · 只读结果' : '写入能力由当前权限与来源状态决定'}</span> : <button className="button" type="button" onClick={() => setDialog({})}><Plus size={16} />新建实例</button>}
       </div>
       {stale && result && <div className="query-stale" role="status"><span className="query-stale-dot" />结果已过期：配置或数据已改变，请重新运行查询。<span>续页已停用</span></div>}
+      {result?.asOf && <p className="muted temporal-result-time">关系有效时点：{result.asOf}（续页沿用此时点）</p>}
       {!result ? <div className="empty-state query-result-empty"><div className="query-empty-icon"><Database size={27} /></div><h3>{busy ? '正在读取数据' : '准备好后，运行第一次查询'}</h3><p className="muted">{busy ? '你可以取消本次请求并继续调整条件。' : '勾选返回字段，按需添加条件。这里将展示服务端返回的真实结果。'}</p></div>
         : !rowCount ? <div className="empty-state query-result-empty"><Check size={30} /><h3>没有匹配的数据</h3><p className="muted">{association ? '可以调整关联路径或筛选条件后重新运行。' : '可以调整筛选条件后重新运行，或新建一个实例。'}</p></div>
           : result.aggregateMode ? <AggregateResults result={result} /> : result.rowMode ? <><p className="ontology-row-grain muted">每行对应一组匹配对象，同一对象可能出现多次。结果只读。</p><RowResults result={result} query={executed!.spec} /></>

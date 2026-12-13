@@ -107,6 +107,12 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 		if current.Definition.Link.StorageBinding.Mode != "managed" {
 			return nil, nil, problem(422, "transaction_link_storage_unsupported", "关系事务仅支持默认平台 managed Link")
 		}
+		if deletion == nil {
+			request.ValidFrom, request.ValidTo, err = c.NormalizeLinkValidity(current.Definition.Link.Temporal, request.ValidFrom, request.ValidTo)
+			if err != nil {
+				return nil, nil, problem(422, "invalid_link_validity", err.Error())
+			}
+		}
 		plan, err := h.scopedLinkPlan(ctx, p, current, request.ContextID)
 		if err != nil {
 			return nil, nil, err
@@ -263,8 +269,11 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if err != nil {
 			return nil, err
 		}
-		out := c.LinkInstance{ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ContextID: link.request.ContextID, ETag: c.NewID()}
+		out := c.LinkInstance{ValidFrom: link.request.ValidFrom, ValidTo: link.request.ValidTo, ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ContextID: link.request.ContextID, ETag: c.NewID()}
 		if err = checkContextTopology(ctx, tx, link.current.Definition, link.request.ContextID, &topologyEdge{sourceID, targetID}, true); err != nil {
+			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
+		}
+		if err = checkTemporalEdge(ctx, tx, p, link.current.Definition.Link, out); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
 		if err = insertManagedEdge(ctx, tx, p, out, link.current.Definition.Link.Ordered, 0); err != nil {
@@ -304,6 +313,9 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 	for i, link := range creates {
 		history := saved.Links[i]
 		out := history.Result.Instance
+		if out.ValidFrom != link.request.ValidFrom || out.ValidTo != link.request.ValidTo {
+			return nil, problem(500, "idempotency_corrupt", "无法核对原事务关系有效时间")
+		}
 		sourceID, sourceErr := resolveTransactionEndpoint(link.request.Source, link.plan.source.Definition.ID, completed)
 		targetID, targetErr := resolveTransactionEndpoint(link.request.Target, link.plan.target.Definition.ID, completed)
 		if sourceErr != nil || targetErr != nil || !uuidPattern.MatchString(out.ID) || !uuidPattern.MatchString(out.ETag) || sourceID != out.SourceID || targetID != out.TargetID || out.ContextID != link.request.ContextID || history.Result.ClientKey != link.request.ClientKey || out.LinkID != link.current.Definition.ID || history.Source.ID != out.SourceID || history.Target.ID != out.TargetID || history.Source.SchemaID != link.plan.source.Definition.ID || history.Target.SchemaID != link.plan.target.Definition.ID {
@@ -336,6 +348,15 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 		}
 		if actualSourceID != out.SourceID || actualTargetID != out.TargetID || etag != out.ETag {
 			return nil, problem(409, "link_changed", "关系实例已改变，不能交付旧回执")
+		}
+		if link.current.Definition.Link.Temporal {
+			actual := c.LinkInstance{LinkID: out.LinkID, ID: out.ID}
+			if err = readManagedEdgeValidity(ctx, tx, p, &actual, false); err != nil {
+				return nil, err
+			}
+			if actual.ValidFrom != out.ValidFrom || actual.ValidTo != out.ValidTo {
+				return nil, problem(409, "link_changed", "关系有效时间已改变，不能交付旧回执")
+			}
 		}
 		results = append(results, history.Result)
 	}

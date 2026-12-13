@@ -25,6 +25,16 @@ func managedEdgeIndexes(link *c.Link) []edgeIndex {
 		return append(keys, cols...)
 	}
 	indexes := []edgeIndex{{"PRIMARY", []string{"tenant_id", "id"}, true}, {"edge_pair", scope("source_id", "target_id"), true}, {"edge_reverse", scope("target_id", "source_id"), false}}
+	if link.Temporal {
+		indexes = []edgeIndex{{"PRIMARY", []string{"tenant_id", "id"}, true}, {"edge_pair", scope("source_id", "target_id", "valid_from", "id"), false}, {"edge_reverse", scope("target_id", "source_id", "valid_from", "id"), false}}
+		if link.Cardinality == "1:1" || link.Cardinality == "N:1" {
+			indexes = append(indexes, edgeIndex{"edge_source", scope("source_id", "valid_from", "id"), false})
+		}
+		if link.Cardinality == "1:1" || link.Cardinality == "1:N" {
+			indexes = append(indexes, edgeIndex{"edge_target", scope("target_id", "valid_from", "id"), false})
+		}
+		return indexes
+	}
 	if link.Cardinality == "1:1" || link.Cardinality == "N:1" {
 		indexes = append(indexes, edgeIndex{"edge_source", scope("source_id"), true})
 	}
@@ -93,6 +103,11 @@ func (h *handler) linkFactTx(ctx context.Context, p c.Principal, plan *linkPlan,
 func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, ordered bool, position int64) error {
 	fields, marks := "tenant_id,id,source_id,target_id,etag", "?,?,?,?,?"
 	args := []any{p.TenantID, edge.ID, edge.SourceID, edge.TargetID, edge.ETag}
+	if edge.ValidFrom != "" {
+		fields += ",valid_from,valid_to"
+		marks += ",?,?"
+		args = append(args, temporalSQLTime(edge.ValidFrom), temporalSQLEnd(edge.ValidTo))
+	}
 	if ordered {
 		if position == 0 {
 			rows, err := tx.QueryContext(ctx, "SELECT order_key FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND source_id=? ORDER BY order_key DESC LIMIT ? FOR UPDATE", p.TenantID, edge.SourceID, c.MaxOrderedLinkMembers+1)

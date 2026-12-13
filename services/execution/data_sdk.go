@@ -100,6 +100,14 @@ const pythonDataSDK = `def __ontology_data_context():
         identifier(link_id)
         require(type(key) is str and 0 < len(key.encode("utf-8")) <= 128 and all(ord(ch) >= 32 and not 127 <= ord(ch) <= 159 for ch in key) and key not in keys)
         return {"linkId": link_id, "clientKey": key}
+    def validity_copy(value):
+        if value is None:
+            return {}
+        require(type(value) is dict and set(value).issubset({"validFrom", "validTo"}) and "validFrom" in value)
+        require(type(value["validFrom"]) is str and len(value["validFrom"]) > 0)
+        if "validTo" in value:
+            require(type(value["validTo"]) is str)
+        return dict(value)
     class Data:
         def __getattr__(self, name):
             nonlocal poisoned
@@ -113,8 +121,8 @@ const pythonDataSDK = `def __ontology_data_context():
             stage("delete", schema_id, {"id": id, "ifMatch": if_match, "clientKey": client_key})
         def upsert(self, schema_id, match, values, if_match, client_key, conflict_policy="check", value_refs=None):
             stage("upsert", schema_id, {"match": match, "values": values, "ifMatch": if_match, "clientKey": client_key, **({"valueRefs": value_refs} if value_refs is not None else {})}, conflict_policy)
-        def create_link(self, link_id, source, target, client_key):
-            links.append({**link_key(link_id, client_key), "source": endpoint(source), "target": endpoint(target)})
+        def create_link(self, link_id, source, target, client_key, validity=None):
+            links.append({**link_key(link_id, client_key), "source": endpoint(source), "target": endpoint(target), **validity_copy(validity)})
             keys[client_key] = "link"
         def delete_link(self, link_id, id, if_match, client_key):
             deletes.append({**link_key(link_id, client_key), "id": identifier(id), "ifMatch": etag(if_match, True)})
@@ -226,12 +234,17 @@ const __ontologyWriteState = (() => {
       target.push({linkId,clientKey,...fields()}); keys.set(clientKey,'link');
     } catch (failure) { poisoned=true; throw failure; }
   };
+  const validity = value => {
+    const out = object(value);
+    require(Object.keys(out).every(key => ['validFrom','validTo'].includes(key)) && typeof out.validFrom === 'string' && out.validFrom.length > 0 && (out.validTo === undefined || typeof out.validTo === 'string'));
+    return out;
+  };
   const data = Object.freeze({
     create(schema,values,clientKey,valueRefs={}) { stage('create',schema,{values,clientKey,valueRefs}); },
     update(schema,id,values,ifMatch,clientKey,valueRefs={}) { stage('update',schema,{id,values,ifMatch,clientKey,valueRefs}); },
     delete(schema,id,ifMatch,clientKey) { stage('delete',schema,{id,ifMatch,clientKey}); },
     upsert(schema,match,values,ifMatch,clientKey,conflictPolicy='check',valueRefs={}) { stage('upsert',schema,{match,values,ifMatch,clientKey,valueRefs},conflictPolicy); },
-    create_link(linkId,source,target,clientKey) { link(links,linkId,clientKey,()=>({source:endpoint(source),target:endpoint(target)})); },
+    create_link(linkId,source,target,clientKey,time) { link(links,linkId,clientKey,()=>({source:endpoint(source),target:endpoint(target),...(time === undefined ? {} : validity(time))})); },
     delete_link(linkId,id,ifMatch,clientKey) { link(deletes,linkId,clientKey,()=>({id:identifier(id),ifMatch:etag(ifMatch,true)})); },
     bulk_create(schema,items) { bulk('create',schema,items); },
     bulk_update(schema,items) { bulk('update',schema,items); },

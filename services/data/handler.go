@@ -97,6 +97,7 @@ func NewHandler(cfg Config) http.Handler {
 			"importPreview":                   []string{"csv", "xlsx"},
 			"importMatches":                   true,
 			"csvImportLinks":                  true,
+			"temporalLinks":                   true,
 			"savedQuerySnapshots":             h.cfg.Engine != nil && h.cfg.SessionChecker != nil,
 			"stageApprovalSelectors":          []string{"account", "role", "userGroup"},
 			"stageApprovalModes":              []string{"any", "all"},

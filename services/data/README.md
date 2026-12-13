@@ -246,6 +246,9 @@ QuerySpec 目前每页为 1 至 100 条、最多一个业务排序字段并以�
 | `GET/POST/PUT /data/links/{linkId}/order` | [有序成员](../../docs/模块/Link.md#托管有序成员)读取、按位置插入和移动，使用范围强 ETag及完整成员权限 |
 | `GET /data/links/{linkId}/write-capabilities` | 当前关系操作及明确展开的可读、可写、可编辑属性 ID，不读取业务值；实际写入再次校验 |
 | `PUT /data/links/{linkId}/instances/{edgeId}/values` | 强 If-Match 完整替换或清空[托管关系属性](../../docs/模块/Link.md#托管关系属性首批接口)，GET 关系列表按边返回可选 values |
+| `PUT /data/links/{linkId}/instances/{edgeId}/validity` | 强 If-Match 更正时间型边完整 `validFrom/validTo` 区间，保留端点和属性；需要 query/create/delete 与两端当前读取权 |
+
+时间型托管 Link 由 `temporal: true` 声明，新建时设置、发布后锁定，写能力返回同名布尔值。创建边及事务建边显式传 `validFrom` 和可选 `validTo`；列表默认当前有效，可用互斥的 `asOf` 或 `allIntervals=true`，时点模式返回 `asOf` 并在续页保持。普通 QuerySpec 的时点及关系计算语义见 [DataSet](../../docs/数据查询/DataSet.md#关系查询时点)，区间/基数/事件与删除规则唯一维护在[Link](../../docs/模块/Link.md#托管关系有效时间)。新关系表由显式发布创建时间列与索引，无新控制表迁移，不自动修改已有 Link 表。
 | `DELETE /data/links/{linkId}/instances/{id}` | 平台关系移除，携带强 If-Match；不删除对象 |
 
 托管关系在显式发布中建表、核验索引/外键并经持久 gate 激活，普通启动及查询不创建表。业务事务串行检查端点与基数，关系/outbox 原子提交；对象有关联时默认限制删除。外部绑定通过实际目录验证，保留来源系统的维护边界。关系授权为独立 `link.query/create/delete`，已有租户须显式授权；两端实例授权继续检查，不通过读取一页后隐藏行实现。这里不承诺跨服务原子撤权或外部源跨表快照。

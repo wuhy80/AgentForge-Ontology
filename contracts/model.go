@@ -116,6 +116,7 @@ type LinkProperty struct {
 }
 
 type Link struct {
+	Temporal        bool           `json:"temporal,omitempty"`
 	Ordered         bool           `json:"ordered,omitempty"`
 	Properties      []LinkProperty `json:"properties,omitempty"`
 	ContextSchemaID string         `json:"contextSchemaId,omitempty"`
@@ -147,6 +148,8 @@ type LinkStorageBinding struct {
 }
 
 type LinkWriteRequest struct {
+	ValidFrom string                     `json:"validFrom,omitempty"`
+	ValidTo   string                     `json:"validTo,omitempty"`
 	Values    map[string]json.RawMessage `json:"values,omitempty"`
 	ContextID string                     `json:"contextId,omitempty"`
 	SourceID  string                     `json:"sourceId"`
@@ -154,6 +157,8 @@ type LinkWriteRequest struct {
 }
 
 type LinkInstance struct {
+	ValidFrom string                     `json:"validFrom,omitempty"`
+	ValidTo   string                     `json:"validTo,omitempty"`
 	Values    map[string]json.RawMessage `json:"values,omitempty"`
 	ContextID string                     `json:"contextId,omitempty"`
 	ID        string                     `json:"id"`
@@ -255,6 +260,7 @@ type WriteRequest struct {
 }
 
 type QuerySpec struct {
+	AsOf      string          `json:"asOf,omitempty"`
 	From      Source          `json:"from"`
 	Via       *LinkTraversal  `json:"via,omitempty"`
 	Relation  *RelationFilter `json:"relation,omitempty"`
@@ -311,6 +317,7 @@ type Page struct {
 	Cursor string `json:"cursor,omitempty"`
 }
 type QueryResult struct {
+	AsOf          string         `json:"asOf,omitempty"`
 	Data          []Instance     `json:"data"`
 	Fields        []Property     `json:"fields"`
 	RowMode       bool           `json:"rowMode,omitempty"`

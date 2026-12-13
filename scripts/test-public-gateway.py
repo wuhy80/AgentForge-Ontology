@@ -231,6 +231,8 @@ func main() {
             for method, path in [
                 ('PATCH', '/api/data/schemas/model/instances/record'),
                 ('PUT', '/api/data/links/link/instances/edge/values'),
+                ('PUT', '/api/data/links/link/instances/edge/validity'),
+                ('PUT', '/api/ontoapp-ontology/data/links/link/instances/edge/validity'),
                 ('GET', '/api/data/links/link/write-capabilities'),
                 ('GET', '/api/data/links/link/order'),
                 ('POST', '/api/data/links/link/order'),
@@ -277,6 +279,10 @@ func main() {
                 assert status == 200 and value['path'] == '/data/schemas/model/write-capabilities'
                 checks += 1
             for method, path in [('GET','/api/data/transactions'),('PUT','/api/data/transactions/status'),
+                                 ('POST','/api/data/links/link/instances/edge/validity'),
+                                 ('GET','/api/data/links/link/instances/edge/validity'),
+                                 ('PUT','/api/data/links/link/instances/edge/validity/private'),
+                                 ('PUT','/api/ontoapp-ontology/data/links/link/instances/edge/validity/extra'),
                                  ('POST','/api/data/schemas/model/instances/record/history'),
                                  ('PUT','/api/data/schemas/model/instances/record/history/revision'),
                                  ('DELETE','/api/data/schemas/model/instances/record/history/revision'),

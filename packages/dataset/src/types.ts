@@ -38,6 +38,7 @@ export interface RelationFilter {
   readonly neighborSchemaId?: string;
 }
 export interface QuerySpec {
+  readonly asOf?: string;
   readonly from: Source;
   readonly where?: Expression;
   readonly select: readonly string[];
@@ -56,6 +57,7 @@ export interface Instance { readonly id: string; readonly schemaId: string; read
 export interface QueryRowEntity { readonly nodeId: string; readonly schemaId: string; readonly instanceId: string }
 export interface QueryRow { readonly id: string; readonly values: Values; readonly entities: readonly QueryRowEntity[] }
 export interface QueryResult {
+  readonly asOf?: string;
   readonly data: readonly Instance[];
   readonly fields: readonly Property[];
   readonly aggregateMode?: boolean;

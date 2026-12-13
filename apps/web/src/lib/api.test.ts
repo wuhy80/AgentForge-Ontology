@@ -459,6 +459,23 @@ describe('cookie sessions and identity administration', () => {
     expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
+  it('时态边列表和更正保留明确时点、有效期与强ETag', async () => {
+    const fetcher = vi.fn().mockImplementation(async () => json({ data: [], hasMore: false }))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new ApiClient(); api.setCSRFToken('csrf')
+    await api.listLinkInstances('link', 'out', 'source', 'cursor', undefined, undefined, { asOf: '2026-12-01T00:00:00.123456Z' })
+    await api.listLinkInstances('link', 'in', 'target', undefined, undefined, undefined, { allIntervals: true })
+    const validity = { validFrom: '2026-12-01T00:00:00.123456Z', validTo: '2026-12-31T00:00:00.654321Z' }
+    await api.createLinkInstance('link', 'source', 'target', undefined, {}, validity)
+    await api.updateLinkValidity({ id: 'edge', linkId: 'link', sourceId: 'source', targetId: 'target', etag: 'strong' }, validity)
+    expect(new URL(fetcher.mock.calls[0][0], 'http://local').searchParams.get('asOf')).toBe(validity.validFrom)
+    expect(fetcher.mock.calls[1][0]).toContain('allIntervals=true')
+    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({ sourceId: 'source', targetId: 'target', values: {}, ...validity })
+    expect(fetcher.mock.calls[3][0]).toBe('/api/data/links/link/instances/edge/validity')
+    expect(fetcher.mock.calls[3][1].headers).toMatchObject({ 'If-Match': '"strong"', 'X-CSRF-Token': 'csrf' })
+    expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual(validity)
+  })
+
   it('preserves cancellation when loading identity groups', async () => {
     const aborted = new DOMException('cancelled', 'AbortError'), signal = new AbortController().signal
     const fetcher = vi.fn().mockRejectedValue(aborted)

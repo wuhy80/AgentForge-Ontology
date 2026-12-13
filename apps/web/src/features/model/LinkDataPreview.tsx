@@ -4,6 +4,7 @@ import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, Property, QueryResult, QuerySpec } from '../../lib/types'
 import { LinkContextSelector } from '../query/LinkContextSelector'
 import { propertyValueText } from '../query/query'
+import { QueryTime, temporalTime } from '../query/temporal'
 
 export function linkPreviewFields(properties: Property[]) {
   const ordinary = properties.filter((property) => property.dataType !== 'longtext')
@@ -61,6 +62,7 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
   const [busy, setBusy] = useState<'origin' | 'result' | ''>('')
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
+  const [asOf, setAsOf] = useState<string>()
   const originRequest = useRef<AbortController | undefined>(undefined)
   const resultRequest = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => { originRequest.current?.abort(); resultRequest.current?.abort() }, [])
@@ -94,6 +96,7 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
       select: [...fields], page: { limit: 5, ...(cursor ? { cursor } : {}) },
     }
     try {
+      if (asOf !== undefined) query.asOf = temporalTime(asOf)
       const response = await api.query(query, controller.signal)
       if (controller.signal.aborted) return
       setResult(response); setResultPage((page) => cursor ? page + 1 : 1); setStale(false)
@@ -117,10 +120,12 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
       {starts && !starts.data.length && <p className="muted">没有可见的起点记录。</p>}
     </div>
     <div className="link-preview-stage"><strong>2. 查询关联的{destination.definition.name}</strong>
+      {current.definition.link?.temporal && <QueryTime value={asOf} disabled={!!busy} onChange={value => { clearResult(); setAsOf(value) }} />}
       <details className="model-preview-fields"><summary>关联返回字段（已选 {fields.length} 项）</summary><div>{destination.definition.schema!.properties.map((property) => <label key={property.id}><input type="checkbox" aria-label={`关联返回字段：${property.name}`} checked={fields.includes(property.id)} disabled={!!busy} onChange={(event) => selectField(property.id, event.target.checked)} />{property.name}</label>)}</div></details>
       <div className="model-preview-toolbar"><button type="button" className="button primary" disabled={!!busy || !selectedId || !fields.length} onClick={() => void run()}>查询关联记录</button>{busy && <><span role="status"><LoaderCircle size={14} className="model-spin" />正在读取{busy === 'origin' ? '起点' : '关联'}记录…</span><button type="button" className="button subtle" onClick={cancel}>取消读取</button></>}</div>
       {stale && <p className="muted">请重新查询关联记录，旧游标已失效。</p>}
       {result && <>
+        {result.asOf && <p className="muted">关系有效时点：{result.asOf}</p>}
         <div className="table-wrap model-preview-result-table"><table aria-label="关系数据预览"><thead><tr><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}</th>)}</tr></thead><tbody>{result.data.map((item) => <tr key={item.id}><td><code>{item.id}</code></td>{result.fields.map((field) => <td key={field.id}><span className="model-preview-cell">{propertyValueText(field, item.values[field.id])}</span></td>)}</tr>)}</tbody></table></div>
         {!result.data.length && <p className="muted">此起点没有可见的关联记录。</p>}
         <div className="model-preview-toolbar"><span className="muted">关联第 {resultPage} 页 · 本页 {result.data.length} 条</span><button type="button" className="button subtle" disabled={!!busy || stale || !result.hasMore || !result.nextCursor} onClick={() => void run(result.nextCursor)}>关联下一页<ArrowRight size={14} /></button></div>

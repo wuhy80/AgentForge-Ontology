@@ -1,9 +1,10 @@
 import type { Expression, JsonValue, Property, QueryAggregate, QuerySpec, RowQueryNode, Values } from '../../lib/types';
+import { temporalTime } from './temporal';
 
 export type FilterCondition = { id: string; kind: 'condition'; field: string; op: string; raw: string };
 export type FilterGroup = { id: string; kind: 'group'; join: 'and' | 'or'; negated: boolean; children: FilterNode[] };
 export type FilterNode = FilterCondition | FilterGroup;
-export type QueryEditor = { filter: FilterGroup; select: string[]; sort: string; direction: 'asc' | 'desc'; limit: string; aggregate?: QueryAggregate; relation?: QuerySpec['relation'] };
+export type QueryEditor = { filter: FilterGroup; select: string[]; sort: string; direction: 'asc' | 'desc'; limit: string; aggregate?: QueryAggregate; relation?: QuerySpec['relation']; asOf?: string };
 export type FieldDraft = { mode: 'unchanged' | 'omit' | 'value' | 'null'; text: string };
 export type FieldDrafts = Record<string, FieldDraft>;
 
@@ -126,6 +127,7 @@ export function compileQuery(schemaId: string, properties: Property[], editor: Q
   const sort = outputFields.find((property) => property.id === editor.sort);
   if (editor.sort && (!sort || sort.dataType === 'text' || sort.dataType === 'longtext')) throw new Error('当前字段不支持排序');
   return {
+    ...(editor.asOf !== undefined ? { asOf: temporalTime(editor.asOf) } : {}),
     from: { schemaId }, select: editor.aggregate ? [] : [...editor.select], ...(editor.aggregate ? { aggregate: editor.aggregate } : {}), ...(where ? { where } : {}),
     ...(sort ? { orderBy: [{ field: sort.id, direction: editor.direction }] } : {}),
     ...(editor.relation ? { relation: { ...editor.relation } } : {}),

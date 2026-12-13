@@ -53,6 +53,7 @@ func ValidateLinkGrant(operation, resource string, scoped bool, read, write []st
 }
 
 type LinkWriteCapabilities struct {
+	Temporal       bool     `json:"temporal"`
 	LinkID         string   `json:"linkId"`
 	CanQuery       bool     `json:"canQuery"`
 	CanCreate      bool     `json:"canCreate"`

@@ -22,6 +22,7 @@ func isRelationCalculation(f c.Property) bool {
 }
 
 func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, root c.CurrentDefinition, fields []c.Property, implicit bool) ([]relationCalculation, error) {
+	ctx = context.WithValue(ctx, temporalQueryContextKey{}, temporalQueryTime(ctx))
 	var plans []relationCalculation
 	for _, f := range fields {
 		if !isRelationCalculation(f) {
@@ -241,9 +242,14 @@ func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan,
 	}
 	params = append(params, args...)
 	params = append(params, conditionArgs...)
+	temporal, temporalArgs := temporalLinkPredicate(s.link.Definition.Link, "e", s.asOf)
+	if temporal != "" {
+		params = append(params, temporalArgs...)
+		temporal = " AND (" + temporal + ")"
+	}
 	params = append(params, *remaining+1)
 	statement := "SELECT e." + anchor + ",n.id," + column + " FROM " + quote(linkTableName(s.link.Definition.ID)) + " e JOIN " + quote(tableName(s.neighbor.Definition.ID)) +
-		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ") AND (" + filter + ") AND (" + condition + ") LIMIT ?"
+		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ") AND (" + filter + ") AND (" + condition + ")" + temporal + " LIMIT ?"
 	rows, err := tx.QueryContext(ctx, statement, params...)
 	if err != nil {
 		return nil, err

@@ -93,6 +93,8 @@ type TransactionEndpoint struct {
 // TransactionLinkCreate creates a managed Link after all object mutations.
 // Replacement uses explicit LinkDeletes and Links in the same transaction.
 type TransactionLinkCreate struct {
+	ValidFrom string              `json:"validFrom,omitempty"`
+	ValidTo   string              `json:"validTo,omitempty"`
 	ContextID string              `json:"contextId,omitempty"`
 	LinkID    string              `json:"linkId"`
 	ClientKey string              `json:"clientKey"`

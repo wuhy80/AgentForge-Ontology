@@ -378,7 +378,7 @@ func rowKeysAfter(plan *rowQueryPlan, keyArgs []any) (string, []any) {
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
-func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, conditions []string, args []any) (string, []string, []any, error) {
+func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, asOf string, conditions []string, args []any) (string, []string, []any, error) {
 	if plan.federated {
 		return "af_rows", conditions, args, nil
 	}
@@ -442,6 +442,7 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, conditions 
 				toEdge = linkExactColumn(target.table, toEdge, targetKeyColumn)
 			}
 			var edgeTenant string
+			temporal, temporalArgs := temporalLinkPredicate(edge.current.Definition.Link, edgeAlias, asOf)
 			if tenantColumn != "" {
 				column := quoteID(edgeAlias) + "." + quoteID(tenantColumn)
 				mark := "?"
@@ -462,6 +463,10 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, conditions 
 					from += " AND " + edgeTenant
 					predicate.args = append(predicate.args, p.TenantID)
 				}
+				if temporal != "" {
+					from += " AND (" + temporal + ")"
+					predicate.args = append(predicate.args, temporalArgs...)
+				}
 				joinArgs = append(joinArgs, predicate.args...)
 				continue
 			}
@@ -477,6 +482,10 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, conditions 
 				targetIndex = " FORCE INDEX FOR JOIN (PRIMARY)"
 			}
 			from += " JOIN " + tableName + " AS " + quoteID(edgeAlias) + edgeIndex + " ON " + fromEdge + "=" + originKey
+			if temporal != "" {
+				from += " AND (" + temporal + ")"
+				joinArgs = append(joinArgs, temporalArgs...)
+			}
 			from += " JOIN " + rowTableSQL(target) + " AS " + quoteID(target.node.ID) + targetIndex + " ON " + toEdge + "=" + targetKey
 			if edgeTenant != "" {
 				conditions = append(conditions, edgeTenant)
@@ -507,6 +516,9 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, conditions 
 
 func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret string) (rowCompiledQuery, error) {
 	compiled := rowCompiledQuery{Limit: q.Page.Limit}
+	if err := normalizeQueryAsOf(&q); err != nil {
+		return compiled, err
+	}
 	if plan.federated {
 		compiled.needed = map[string]bool{}
 	}
@@ -583,7 +595,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		return compiled, err
 	}
 	conditions, args := []string{"(" + user + ")"}, userArgs
-	from, conditions, args, err := rowQueryFrom(plan, p, q.Aggregate != nil, conditions, args)
+	from, conditions, args, err := rowQueryFrom(plan, p, q.Aggregate != nil, q.AsOf, conditions, args)
 	if err != nil {
 		return compiled, err
 	}

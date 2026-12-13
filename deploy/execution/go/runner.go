@@ -404,6 +404,7 @@ func (data *OntologyData) __ontologyStage(operation,schema string,item OntologyW
     data.__ontologyOperations=append(data.__ontologyOperations,out);data.__ontologyKeys[item.ClientKey]=operation
 }
 type OntologyLinkEndpoint struct { ID string; ClientKey string }
+type OntologyLinkValidity struct { ValidFrom string; ValidTo string }
 func (data *OntologyData) __ontologyEndpoint(v OntologyLinkEndpoint) map[string]string {
     if v.ID!="" { __ontologyRequire(v.ClientKey=="");return map[string]string{"id":__ontologyID(v.ID)} }
     op:=data.__ontologyKeys[v.ClientKey];__ontologyRequire(op=="create"||op=="upsert")
@@ -414,9 +415,11 @@ func (data *OntologyData) __ontologyLinkKey(link,key string) map[string]any {
     for _,ch:=range key { __ontologyRequire(ch>=32 && (ch<127||ch>159)) }
     return map[string]any{"linkId":__ontologyID(link),"clientKey":key}
 }
-func (data *OntologyData) CreateLink(link string, source,target OntologyLinkEndpoint,key string) {
+func (data *OntologyData) CreateLink(link string, source,target OntologyLinkEndpoint,key string,validity ...OntologyLinkValidity) {
     defer func(){if failure:=recover();failure!=nil {data.__ontologyPoisoned=true;panic(failure)}}()
     item:=data.__ontologyLinkKey(link,key);item["source"]=data.__ontologyEndpoint(source);item["target"]=data.__ontologyEndpoint(target)
+    __ontologyRequire(len(validity)<=1)
+    if len(validity)==1 {__ontologyRequire(validity[0].ValidFrom!="");item["validFrom"]=validity[0].ValidFrom;if validity[0].ValidTo!="" {item["validTo"]=validity[0].ValidTo}}
     data.__ontologyLinks=append(data.__ontologyLinks,item);data.__ontologyKeys[key]="link"
 }
 func (data *OntologyData) DeleteLink(link,id,ifMatch,key string) {

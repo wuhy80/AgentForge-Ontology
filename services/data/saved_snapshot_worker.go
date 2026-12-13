@@ -79,8 +79,21 @@ func (h *handler) refreshDueSnapshot(ctx context.Context) error {
 		}
 		return err
 	}
-	_, err = db.ExecContext(ctx, `UPDATE af_data_saved_query_snapshots
- SET result_revision=result_revision+IF(BINARY payload=BINARY ?,0,1),payload=?,failed=FALSE,
- checked_at=UTC_TIMESTAMP(6),due_at=TIMESTAMPADD(MINUTE,interval_minutes,UTC_TIMESTAMP(6)),lease_id=NULL WHERE `+owned, append([]any{payload, payload}, key...)...)
-	return err
+	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		var previous []byte
+		if err := tx.QueryRowContext(ctx, "SELECT payload FROM af_data_saved_query_snapshots WHERE "+owned+" FOR UPDATE", key...).Scan(&previous); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		changed := 0
+		if !sameSnapshotContent(previous, payload) {
+			changed = 1
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE af_data_saved_query_snapshots
+ SET result_revision=result_revision+?,payload=?,failed=FALSE,
+ checked_at=UTC_TIMESTAMP(6),due_at=TIMESTAMPADD(MINUTE,interval_minutes,UTC_TIMESTAMP(6)),lease_id=NULL WHERE `+owned, append([]any{changed, payload}, key...)...)
+		return err
+	})
 }

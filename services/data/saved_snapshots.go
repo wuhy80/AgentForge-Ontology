@@ -17,6 +17,19 @@ const maxSnapshotBytes = 2 << 20
 const snapshotKey = "tenant_id=? AND user_id=? AND template_id=?"
 const snapshotLive = snapshotKey + " AND expires_at>UTC_TIMESTAMP(6)"
 
+// A moving query instant is observation metadata. Recheck current data and
+// authority at a new instant, but report a change only when its content differs.
+func sameSnapshotContent(left, right []byte) bool {
+	var a, b c.QueryResult
+	if json.Unmarshal(left, &a) != nil || json.Unmarshal(right, &b) != nil {
+		return false
+	}
+	a.AsOf, b.AsOf = "", ""
+	aa, errA := json.Marshal(a)
+	bb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(aa, bb)
+}
+
 func (h *handler) savedExecutionQuery(ctx context.Context, p c.Principal, saved c.SavedQuery, params map[string]json.RawMessage) (c.QuerySpec, error) {
 	input, schema, err := h.validateSavedInput(ctx, p, savedQueryInput(saved))
 	if err != nil {
@@ -275,7 +288,7 @@ func (h *handler) savedSnapshotResultHTTP(w http.ResponseWriter, r *http.Request
 	if err == nil {
 		var current []byte
 		current, _, err = h.captureSnapshot(ctx, job)
-		if err == nil && !bytes.Equal(payload, current) {
+		if err == nil && !sameSnapshotContent(payload, current) {
 			err = problem(409, "snapshot_stale", "数据或访问范围已改变，请等待订阅刷新或重新生成快照")
 		}
 	}

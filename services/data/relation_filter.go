@@ -25,6 +25,7 @@ func validateRelationFilter(q c.QuerySpec) error {
 }
 
 type relationFilterPlan struct {
+	asOf                 string
 	link, neighbor, root c.CurrentDefinition
 	linkPlan             *linkPlan
 	neighborDecision     c.Decision
@@ -84,7 +85,7 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if err := validateOntologySQLCapabilities(neighbor.Definition, neighborDecision, c.QuerySpec{Where: f.Where}); err != nil {
 		return nil, err
 	}
-	return &relationFilterPlan{link: link, neighbor: neighbor, root: root, linkPlan: plan,
+	return &relationFilterPlan{asOf: temporalQueryTime(ctx), link: link, neighbor: neighbor, root: root, linkPlan: plan,
 		neighborDecision: neighborDecision, linkDecision: linkDecision, discovery: discovery}, nil
 }
 
@@ -164,7 +165,7 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 		case mapped:
 			predicate, err = externalLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
 		default:
-			predicate, err = managedLinkPredicate(physical, direction, "", plan.neighborDecision, q.Relation.Where)
+			predicate, err = managedLinkPredicate(ctx, physical, direction, "", plan.neighborDecision, q.Relation.Where)
 		}
 		if err != nil {
 			return err

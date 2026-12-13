@@ -28,6 +28,11 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 		if err != nil {
 			return nil, err
 		}
+		if link.current.Definition.Link.Temporal {
+			if err = readManagedEdgeValidity(ctx, tx, p, &out, false); err != nil {
+				return nil, err
+			}
+		}
 		source, err := selectInstance(ctx, tx, link.plan.source.Definition, p.TenantID, out.SourceID, link.sourceDecision.RowFilter, true)
 		if err != nil {
 			return nil, err
@@ -70,6 +75,10 @@ func replayTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal
 	for i, link := range deletes {
 		history := saved.LinkDeletes[i]
 		out := history.Result.Instance
+		from, to, validityErr := c.NormalizeLinkValidity(link.current.Definition.Link.Temporal, out.ValidFrom, out.ValidTo)
+		if validityErr != nil || from != out.ValidFrom || to != out.ValidTo {
+			return nil, problem(500, "idempotency_corrupt", "无法核对原关系删除有效时间")
+		}
 		if out.ContextID != link.request.ContextID || out.ID != link.deletion.ID || out.ETag != bareETag(link.deletion.IfMatch) || out.LinkID != link.current.Definition.ID || history.Result.ClientKey != link.request.ClientKey || !uuidPattern.MatchString(out.SourceID) || !uuidPattern.MatchString(out.TargetID) || history.Source.ID != out.SourceID || history.Target.ID != out.TargetID || history.Source.SchemaID != link.plan.source.Definition.ID || history.Target.SchemaID != link.plan.target.Definition.ID {
 			return nil, problem(500, "idempotency_corrupt", "无法核对原事务关系删除结果")
 		}

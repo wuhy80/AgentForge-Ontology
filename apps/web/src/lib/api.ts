@@ -4,7 +4,7 @@ import type {
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
-  SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
+  SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkValidity, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
@@ -454,10 +454,12 @@ export class ApiClient {
   insertOntologySQLField(request: QueryFieldInsertionRequest, signal?: AbortSignal): Promise<QueryFieldInsertionResult> {
     return this.request('/api/data/query/ontology-sql/insert-field', { method: 'POST', body: request, signal })
   }
-  listLinkInstances(linkId: string, direction: 'out' | 'in', instanceId: string, cursor?: string, signal?: AbortSignal, contextId?: string): Promise<LinkInstancePage> {
+  listLinkInstances(linkId: string, direction: 'out' | 'in', instanceId: string, cursor?: string, signal?: AbortSignal, contextId?: string, temporal?: { asOf?: string; allIntervals?: boolean }): Promise<LinkInstancePage> {
     const params = new URLSearchParams({ direction, instanceId, limit: '100' })
     if (contextId) params.set('contextId', contextId)
     if (cursor) params.set('cursor', cursor)
+    if (temporal?.asOf) params.set('asOf', temporal.asOf)
+    if (temporal?.allIntervals) params.set('allIntervals', 'true')
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances?${params}`, { signal })
   }
   linkOrder(linkId: string, sourceId: string, cursor?: string, signal?: AbortSignal, direction: 'asc' | 'desc' = 'asc'): Promise<LinkOrderPage> {
@@ -471,8 +473,11 @@ export class ApiClient {
   linkWriteCapabilities(linkId: string, signal?: AbortSignal): Promise<LinkWriteCapabilities> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/write-capabilities`, { signal })
   }
-  createLinkInstance(linkId: string, sourceId: string, targetId: string, contextId?: string, values?: LinkValues): Promise<LinkInstance> {
-    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId, ...(values ? { values } : {}), ...(contextId ? { contextId } : {}) } })
+  createLinkInstance(linkId: string, sourceId: string, targetId: string, contextId?: string, values?: LinkValues, validity?: LinkValidity): Promise<LinkInstance> {
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId, ...(values ? { values } : {}), ...(contextId ? { contextId } : {}), ...validity } })
+  }
+  updateLinkValidity(edge: LinkInstance, validity: LinkValidity): Promise<LinkInstance> {
+    return this.request(`/api/data/links/${encodeURIComponent(edge.linkId)}/instances/${encodeURIComponent(edge.id)}/validity`, { method: 'PUT', etag: edge.etag, body: validity })
   }
   linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = [], contextId?: string): Promise<LinkNeighborhood> {
     const params = new URLSearchParams({ instanceId, direction, depth: String(depth), limit: '40' })

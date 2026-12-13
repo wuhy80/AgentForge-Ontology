@@ -23,6 +23,7 @@ func (h *handler) registerLinks(mux *http.ServeMux) {
 	mux.HandleFunc("GET /data/links/{linkId}/neighborhood", h.linkNeighborhood)
 	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.changeLinkInstance)
 	mux.HandleFunc("PUT /data/links/{linkId}/instances/{edgeId}/values", h.changeLinkInstance)
+	mux.HandleFunc("PUT /data/links/{linkId}/instances/{edgeId}/validity", h.changeLinkValidity)
 }
 
 func (h *handler) authorizeLink(ctx context.Context, p c.Principal, operation, id string) (c.Decision, error) {
@@ -129,7 +130,7 @@ func linkAliasFilter(tables []*mappedTable, alias string) func(c.Property) (stri
 	}
 }
 
-func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecision c.Decision, filter *c.Expression) (sqlPredicate, error) {
+func managedLinkPredicate(ctx context.Context, plan *linkPlan, direction, anchor string, originDecision c.Decision, filter *c.Expression) (sqlPredicate, error) {
 	origin, target, err := linkDirection(plan, direction)
 	if err != nil {
 		return sqlPredicate{}, err
@@ -158,6 +159,10 @@ func managedLinkPredicate(plan *linkPlan, direction, anchor string, originDecisi
 	if anchor != "" {
 		where += " AND `af_link_edge`." + quote(fromCol) + "=?"
 		params = append(params, anchor)
+	}
+	if condition, values := temporalLinkPredicate(plan.definition.Link, "af_link_edge", temporalQueryTime(ctx)); condition != "" {
+		where += " AND " + condition
+		params = append(params, values...)
 	}
 	sql := "EXISTS (SELECT 1 FROM " + quote(linkTableName(plan.definition.ID)) + " AS `af_link_edge` JOIN " + quote(tableName(origin.Definition.ID)) + " AS `af_link_origin` ON `af_link_origin`.`tenant_id`=`af_link_edge`.`tenant_id` AND `af_link_origin`.`id`=`af_link_edge`." + quote(fromCol) + " WHERE " + where + " AND `af_link_edge`." + quote(toCol) + "=" + quote(tableName(target.Definition.ID)) + ".`id` AND (" + condition + "))"
 	return sqlPredicate{SQL: sql, Args: append(params, args...)}, nil
@@ -280,7 +285,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			if _, err := selectInstance(ctx, tx, origin.Definition, p.TenantID, via.InstanceID, originDecision.RowFilter, false); err != nil {
 				return err
 			}
-			predicate, err := managedLinkPredicate(plan, via.Direction, via.InstanceID, originDecision, nil)
+			predicate, err := managedLinkPredicate(ctx, plan, via.Direction, via.InstanceID, originDecision, nil)
 			if err != nil {
 				return err
 			}
@@ -452,6 +457,11 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "mapped_link_writes_unsupported", "外部关系映射只开放查询，不能通过平台修改来源关系"))
 		return
 	}
+	request.ValidFrom, request.ValidTo, err = c.NormalizeLinkValidity(current.Definition.Link.Temporal, request.ValidFrom, request.ValidTo)
+	if err != nil {
+		writeError(w, problem(422, "invalid_link_validity", err.Error()))
+		return
+	}
 	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
 	if err != nil {
 		writeError(w, err)
@@ -478,7 +488,7 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	out := c.LinkInstance{Values: request.Values, ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ContextID: contextID, ETag: c.NewID()}
+	out := c.LinkInstance{ValidFrom: request.ValidFrom, ValidTo: request.ValidTo, Values: request.Values, ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ContextID: contextID, ETag: c.NewID()}
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, request.SourceID, sourceDecision.RowFilter, true); err != nil {
 			return err
@@ -487,6 +497,9 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := checkContextTopology(r.Context(), tx, current.Definition, contextID, &topologyEdge{request.SourceID, request.TargetID}, true); err != nil {
+			return err
+		}
+		if err := checkTemporalEdge(r.Context(), tx, p, current.Definition.Link, out); err != nil {
 			return err
 		}
 		if err := insertManagedEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0); err != nil {
@@ -618,6 +631,11 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if current.Definition.Link.Temporal {
+			if err = readManagedEdgeValidity(r.Context(), tx, p, &out, false); err != nil {
+				return err
+			}
+		}
 		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, out.SourceID, sourceDecision.RowFilter, true); err != nil {
 			return err
 		}
@@ -710,7 +728,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 	}
 	parameters := r.URL.Query()
 	for key, values := range parameters {
-		if (key != "direction" && key != "instanceId" && key != "limit" && key != "cursor" && key != "contextId") || len(values) != 1 {
+		if (key != "direction" && key != "instanceId" && key != "limit" && key != "cursor" && key != "contextId" && key != "asOf" && key != "allIntervals") || len(values) != 1 {
 			writeError(w, problem(422, "invalid_link_query", "关系列表包含未知或重复参数"))
 			return
 		}
@@ -736,6 +754,23 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "mapped_link_instances_unsupported", "外部关系只提供对象导航查询，不提供平台关系实例列表"))
 		return
 	}
+	requestedAsOf := parameters.Get("asOf")
+	allIntervals := parameters.Get("allIntervals") == "true"
+	if parameters.Has("allIntervals") && !allIntervals || allIntervals && requestedAsOf != "" || !current.Definition.Link.Temporal && (parameters.Has("asOf") || allIntervals) {
+		writeError(w, problem(422, "invalid_link_time", "有效时间参数只用于时间型关系，全部区间与指定时点不能同时使用"))
+		return
+	}
+	if requestedAsOf != "" {
+		requestedAsOf, err = c.NormalizeTemporalTime(requestedAsOf)
+		if err != nil {
+			writeError(w, problem(422, "invalid_link_time", err.Error()))
+			return
+		}
+	}
+	asOf := requestedAsOf
+	if current.Definition.Link.Temporal && !allIntervals && asOf == "" {
+		asOf = time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	}
 	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
 	if err != nil {
 		writeError(w, err)
@@ -759,9 +794,10 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 	}
 	bound := linkBoundDecision(targetDecision, originDecision, decision, plan, current)
 	fingerprint := digest(struct {
-		Direction, Anchor string
-		Limit             int
-	}{direction, anchor, limit})
+		Direction, Anchor, AsOf string
+		Limit                   int
+		AllIntervals            bool
+	}{direction, anchor, requestedAsOf, limit, allIntervals})
 	lastID := ""
 	if token := parameters.Get("cursor"); token != "" {
 		cursor, e := parseCursor(h.cfg.CursorSecret, token)
@@ -774,6 +810,13 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lastID = cursor.LastID
+		if current.Definition.Link.Temporal && !allIntervals {
+			if cursor.AsOf == "" || requestedAsOf != "" && requestedAsOf != cursor.AsOf {
+				writeError(w, problem(422, "invalid_cursor", "关系时间游标已失效"))
+				return
+			}
+			asOf = cursor.AsOf
+		}
 	}
 	readableFields := make([]string, 0, len(current.Definition.Link.Properties))
 	for _, field := range current.Definition.Link.Properties {
@@ -782,11 +825,12 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := struct {
+		AsOf           string           `json:"asOf,omitempty"`
 		ReadableFields []string         `json:"readableFields"`
 		Data           []c.LinkInstance `json:"data"`
 		NextCursor     string           `json:"nextCursor,omitempty"`
 		HasMore        bool             `json:"hasMore"`
-	}{Data: []c.LinkInstance{}, ReadableFields: readableFields}
+	}{AsOf: asOf, Data: []c.LinkInstance{}, ReadableFields: readableFields}
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, origin.Definition, p.TenantID, anchor, originDecision.RowFilter, false); err != nil {
 			return err
@@ -810,6 +854,9 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		projection := "e.id,e.source_id,e.target_id,e.etag"
+		if current.Definition.Link.Temporal {
+			projection += ",DATE_FORMAT(e.valid_from,'%Y-%m-%dT%H:%i:%s.%fZ'),DATE_FORMAT(e.valid_to,'%Y-%m-%dT%H:%i:%s.%fZ')"
+		}
 		withValues := len(current.Definition.Link.Properties) > 0
 		if withValues {
 			projection += ",e.edge_values"
@@ -817,6 +864,10 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		statement := "SELECT " + projection + " FROM " + quote(linkTableName(current.Definition.ID)) + " AS e JOIN " + quote(tableName(origin.Definition.ID)) + " AS `af_link_origin` ON `af_link_origin`.tenant_id=e.tenant_id AND `af_link_origin`.id=e." + quote(fromCol) + " JOIN " + quote(tableName(target.Definition.ID)) + " AS `af_link_target` ON `af_link_target`.tenant_id=e.tenant_id AND `af_link_target`.id=e." + quote(toCol) + " WHERE e.tenant_id=? AND e." + quote(fromCol) + "=? AND (" + originSQL + ") AND (" + targetSQL + ")"
 		args := append([]any{p.TenantID, anchor}, originArgs...)
 		args = append(args, targetArgs...)
+		if asOf != "" {
+			statement += " AND e.valid_from<=? AND (e.valid_to IS NULL OR e.valid_to>?)"
+			args = append(args, temporalSQLTime(asOf), temporalSQLTime(asOf))
+		}
 		if contextID != "" {
 			statement += " AND e.context_id=?"
 			args = append(args, contextID)
@@ -835,6 +886,10 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 			edge := c.LinkInstance{LinkID: current.Definition.ID, ContextID: contextID}
 			var payload []byte
 			dest := []any{&edge.ID, &edge.SourceID, &edge.TargetID, &edge.ETag}
+			var end sql.NullString
+			if current.Definition.Link.Temporal {
+				dest = append(dest, &edge.ValidFrom, &end)
+			}
 			if withValues {
 				dest = append(dest, &payload)
 			}
@@ -842,6 +897,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 				rows.Close()
 				return err
 			}
+			edge.ValidTo = end.String
 			if len(out.Data) == limit {
 				out.HasMore = true
 				break
@@ -879,7 +935,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if out.HasMore && len(out.Data) > 0 {
-		out.NextCursor, err = signCursor(h.cfg.CursorSecret, pageCursor{Fingerprint: fingerprint, TenantID: p.TenantID, Subject: p.Subject, SchemaID: current.Definition.ID, Digest: current.ETag, Authorization: digest(bound), LastID: out.Data[len(out.Data)-1].ID, Expires: time.Now().Add(time.Hour).Unix()})
+		out.NextCursor, err = signCursor(h.cfg.CursorSecret, pageCursor{AsOf: asOf, Fingerprint: fingerprint, TenantID: p.TenantID, Subject: p.Subject, SchemaID: current.Definition.ID, Digest: current.ETag, Authorization: digest(bound), LastID: out.Data[len(out.Data)-1].ID, Expires: time.Now().Add(time.Hour).Unix()})
 		if err != nil {
 			writeError(w, err)
 			return

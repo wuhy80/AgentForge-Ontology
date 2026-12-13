@@ -355,7 +355,25 @@ func (h *handler) query(w http.ResponseWriter, r *http.Request) {
 
 // All query frontends enter this path. A bound QuerySpec is a query description,
 // never an authorization token: current definitions and decisions are re-read.
-func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySpec) (c.QueryResult, error) {
+func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySpec) (out c.QueryResult, err error) {
+	ctx, req, err = h.freezeQueryTime(ctx, req)
+	if err != nil {
+		return out, err
+	}
+	defer func() {
+		if err != nil {
+			return
+		}
+		out.AsOf = req.AsOf
+		if out.NextCursor != "" && req.AsOf != "" {
+			var cursor pageCursor
+			cursor, err = parseBoundCursor(h.cfg.CursorSecret, out.NextCursor, false)
+			if err == nil {
+				cursor.AsOf = req.AsOf
+				out.NextCursor, err = signCursor(h.cfg.CursorSecret, cursor)
+			}
+		}
+	}()
 	if err := validateRelationFilter(req); err != nil {
 		return c.QueryResult{}, err
 	}

@@ -28,7 +28,7 @@ export function ImportFilePanel({ api, schema, prefix, clientKeys, canLink, disa
     if (!canLink || schema.definition.schema?.storageBinding) return
     const controller = new AbortController()
     void api.schemaLinks(schema.definition.id, controller.signal).then(items => {
-      if (!controller.signal.aborted) setLinks(items.filter(item => item.storageMode === 'managed' && !item.contextSchemaId && !item.ordered && !item.topology))
+      if (!controller.signal.aborted) setLinks(items.filter(item => item.storageMode === 'managed' && !item.temporal && !item.contextSchemaId && !item.ordered && !item.topology))
     }).catch(() => { if (!controller.signal.aborted) setLinks([]) })
     return () => controller.abort()
   }, [api, schema.definition.id, schema.etag, canLink])

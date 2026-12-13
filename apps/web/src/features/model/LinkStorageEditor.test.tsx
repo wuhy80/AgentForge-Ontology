@@ -15,6 +15,22 @@ function schema(id: string, dataSourceId?: string): DefinitionRecord {
 const link: Link = { sourceSchemaId: 'notes', targetSchemaId: 'tags', forwardName: '标记标签', reverseName: '标记笔记', cardinality: 'N:M', onDelete: 'restrict' }
 const schemas = [schema('notes'), schema('tags')]
 
+it('时间型只在新建普通托管关系配置，与成员顺序互斥并在发布后锁定', () => {
+  function Harness({ locked = false }: { locked?: boolean }) {
+    const [value, setValue] = useState<Link>({ ...link, temporal: locked, storageBinding: { mode: 'managed' } })
+    return <LinkStorageEditor api={{} as ApiClient} schemas={schemas} locked={locked} active link={value} onChange={setValue} />
+  }
+  const view = render(<Harness />)
+  fireEvent.click(screen.getByLabelText('记录关系有效时间'))
+  expect((screen.getByLabelText('按来源对象维护成员顺序') as HTMLInputElement).disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: 'junction' } })
+  expect(screen.getByText('请先关闭关系有效时间，再切换存储方式。')).toBeTruthy()
+  view.unmount()
+  render(<Harness locked />)
+  expect((screen.getByLabelText('记录关系有效时间') as HTMLInputElement).disabled).toBe(true)
+  expect(validateLinkStorage({ ...link, temporal: true, ordered: true, storageBinding: { mode: 'managed' } }, schemas)).toContain('有效时间')
+})
+
 describe('Link物理映射', () => {
   it('已生效的纯定义允许补充映射，草稿仍可更改，发布后锁定', async () => {
     const initialRecord: DefinitionRecord = { status: 'active', etag: 'current', definition: { ...schemas[0].definition, id: 'note-tags', kind: 'link', name: '笔记标记标签', schema: undefined, link } }

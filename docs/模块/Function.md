@@ -85,6 +85,8 @@ Execution 在启动前通过 Data 预取授权字段。容器仅收到字段值�
 
 Python 和 JavaScript 使用 `ctx.data.create_link(linkId, source, target, clientKey)` 与 `ctx.data.delete_link(linkId, id, ifMatch, clientKey)`。Go 使用 `ctx.Data.CreateLink(linkId, source, target, clientKey)` 与 `ctx.Data.DeleteLink(linkId, id, ifMatch, clientKey)`，端点类型为 `OntologyLinkEndpoint{ID, ClientKey}`。Python 和 JavaScript 端点为 `{id}` 或 `{clientKey}`，后者指向已暂存的 create 或 upsert 结果。删除使用已知关系实例 ID 和带双引号的强 ETag。
 
+时间型托管关系的创建须显式携带区间：Python/JavaScript 为末尾可选参数 `validity={"validFrom":"2026-12-13T08:00:00+08:00","validTo":"2027-01-01T00:00:00Z"}`；Go 为末尾可选 `OntologyLinkValidity{ValidFrom: "...", ValidTo: "..."}`。开始必填、结束可空，普通关系不接受时间输入。SDK仅复制逻辑输入，不读取当前时间或查询关系；Data仍按当前定义、授权及完整区间重叠约束原子提交。省略区间的旧调用仅适用于普通关系；时间型会明确拒绝。有效期更正当前通过关系事实HTTP入口完成，运行器暂无更正区间计划。语义见[托管关系有效时间](Link.md#托管关系有效时间)。
+
 对象操作与关系增删共用 100 项预算和唯一 clientKey；删除旧边、写对象、创建新边复用同一 Data 事务。根定义与实际实现须分别声明每项关系写入，运行者仍须拥有当前关系操作及两端记录权限。已声明关系参与停用与删除依赖检查。当前记录读取后的单项更新仍限原记录。运行器不返回边 ID 或业务记录，状态恢复使用原计划。Go 部署须同步更新可信运行器镜像。普通边约束见 [Link](Link.md#当前关系数据库实现2026-11-07)。
 
 读取涉及的当前会话、行列授权、声明范围、结果交付和撤权由[权限设计](../权限/权限设计.md)统一确定，不能仅在SDK方法中检查。预取数据是读取时的值，不保证提交时仍有效；读取后写入须沿Data并发凭证及明确的前置条件检查，不把预取、脚本和写计划提交描述为一笔数据库快照事务。对应跨服务身份及隔离协议由[执行与调度](../执行与调度.md)维护。验收需分别覆盖三语言真实容器、真实Data事务、越权/撤权、并发变化和未知提交恢复，不能只以生成JSON计划通过视为完成。

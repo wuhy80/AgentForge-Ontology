@@ -95,6 +95,9 @@ func (h *handler) bindQuery(ctx context.Context, p c.Principal, q c.QuerySpec) (
 // rows. Callers retain their own delivery rechecks and cursor policy.
 func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.QuerySpec) (logicalQueryBinding, error) {
 	var out logicalQueryBinding
+	if err := normalizeQueryAsOf(&q); err != nil {
+		return out, err
+	}
 	raw, err := json.Marshal(q)
 	if err != nil {
 		return out, err

@@ -117,6 +117,7 @@ func TestActiveLinkBindingCanOnlyBeAddedOnceWithoutChangingStructure(t *testing.
 		func(d *c.Definition) { d.Link.TargetSchemaID = "another" },
 		func(d *c.Definition) { d.Link.Cardinality = "1:N" },
 		func(d *c.Definition) { d.Link.OnDelete = "cascade" },
+		func(d *c.Definition) { d.Link.Temporal = true },
 	} {
 		changed := cloneLinkDefinition(next)
 		mutate(&changed)

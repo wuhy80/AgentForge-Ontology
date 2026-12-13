@@ -94,7 +94,7 @@ function QueryModes({ initialDraft, remember, ...props }: Props & { initialDraft
         setMessage(converted ? '已完整转换为可视化查询；参数实参已填入条件。切换后请重新运行。' : '请勾选返回字段，按需添加条件后运行。');
       } else {
         const current = visualDraft.current;
-        if (current && (current.association || current.editor.relation || current.editor.select.length || current.editor.filter.children.length || current.editor.sort)) {
+        if (current && (current.association || current.editor.relation || current.editor.select.length || current.editor.filter.children.length || current.editor.sort || current.editor.asOf !== undefined)) {
           const rowContext = current.association ? await loadRowContext(props.api, current.association.rows, props.categories ?? [], controller.signal) : undefined;
           const context = rowContext ?? await props.api.queryContext({ schemaId: current.schema.definition.id, limit: 1 }, controller.signal);
           if (!active.current || request !== modeRequest.current) return;

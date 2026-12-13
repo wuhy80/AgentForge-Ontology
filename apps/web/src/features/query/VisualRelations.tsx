@@ -107,7 +107,10 @@ export function VisualRelations(props: Props) {
         refreshed = { models: [model], links: [] };
       }
       const model = refreshed.models[0];
-      const query = rows ? compileRowQuery(rows, refreshed, editor) : compileQuery(model.schemaId, model.fields, editor);
+      // Path discovery checks structure; the selected business time remains in
+      // editor and is applied when the completed query actually executes.
+      const structuralEditor = { ...editor, asOf: undefined };
+      const query = rows ? compileRowQuery(rows, refreshed, structuralEditor) : compileQuery(model.schemaId, model.fields, structuralEditor);
       const draft = queryToSQLDraft(query, model, refreshed);
       const request = { text: draft.text, parameters: draft.parameters, defaultCategoryId: schema.definition.categoryId, requestId: crypto.randomUUID() };
       const analysis = await api.analyzeOntologySQL(request, pending.signal);
@@ -137,7 +140,7 @@ export function VisualRelations(props: Props) {
       if (left) {
         for (const edge of added.rows.joins.slice(rows?.joins.length ?? 0)) edge.type = 'left';
       }
-      const expected = compileRowQuery(added.rows, added.context, added.editor);
+      const expected = compileRowQuery(added.rows, added.context, { ...added.editor, asOf: undefined });
       const draft = added.rows.joins.some((edge) => edge.type === 'left') ? queryToSQLDraft(expected, added.context.models[0], added.context) : undefined;
       const request = { text: draft?.text ?? candidate.text, parameters: draft?.parameters ?? proposal.parameters, defaultCategoryId: schema.definition.categoryId, requestId: crypto.randomUUID() };
       const analysis = await api.analyzeOntologySQL(request, pending.signal);

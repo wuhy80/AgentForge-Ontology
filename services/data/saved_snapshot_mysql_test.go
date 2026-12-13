@@ -39,6 +39,16 @@ func TestSavedQuerySnapshotBudgetAndCanceledLease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	due()
+	unchangedWorker := &handler{cfg: f.config, client: f.config.HTTPClient}
+	if err := unchangedWorker.refreshDueSnapshot(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := mutationDecode[c.SavedQuerySnapshot](t, f.own("GET", path, "", nil, 200))
+	if unchanged.ResultRevision != 1 {
+		t.Fatal("observation time alone incremented content revision")
+	}
+	f.own("GET", path+"/result", "", nil, 200)
 	cfg := f.config
 	entered, resume := make(chan struct{}), make(chan struct{})
 	cfg.SessionChecker = savedQueryTestSession(func(ctx context.Context, check c.SessionCheck) (c.Session, error) {

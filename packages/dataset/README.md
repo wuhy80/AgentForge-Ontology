@@ -1,5 +1,7 @@
 # TypeScript DataSet SDK
 
+关系有效时间查询可用 `dataset.asOf('2026-12-13T08:00:00.123456+08:00')` 指定，保留微秒精度；调用 `.asOf()` 恢复运行时当前。构造和绑定不冻结当前时点，执行结果的 `asOf` 表示首个请求的统一时点，续页检查它保持一致。历史查询使用当前对象值及授权，完整语义见[关系查询时点](../../docs/数据查询/DataSet.md#关系查询时点)。
+
 首批SDK位于本目录，包名 `@agentforge/ontology-dataset`，当前仅在仓库内构建，未发布npm。运行时没有第三方依赖；Node.js 22.12+用于构建和测试，浏览器使用现有Cookie会话及内存CSRF。公共查询语义、权限和能力范围唯一见[DataSet](../../docs/数据查询/DataSet.md)。
 
 ```powershell

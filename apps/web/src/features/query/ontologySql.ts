@@ -97,6 +97,7 @@ function literal(value: JsonValue, field: Property): string {
 }
 
 export function queryToSQL(query: QuerySpec, model: QueryContextModel, bindValue: (value: JsonValue, field: Property, op: string) => string = literal, context?: RowQueryContext, relationEntry?: string, neighbor?: QueryContextModel): string {
+  if (query.asOf) throw new Error('指定关系时点的查询请在可视化查询中编辑，文本转换尚未支持。');
   if (query.relation?.where && !neighbor) throw new Error('缺少关联端字段条件的授权目录');
   if (query.relation && (!relationEntry || query.rows || query.aggregate)) throw new Error('关联筛选缺少可用的方向入口');
   if (query.via || query.from.schemaId !== model.schemaId || query.page.cursor || (query.orderBy?.length ?? 0) > 1) throw new Error('此查询不属于可转换的查询');
@@ -219,7 +220,7 @@ export function queryToEditor(query: QuerySpec, model: QueryContextModel, contex
   }
   const node = query.where ? visit(query.where) : newGroup();
   const filter: FilterGroup = node.kind === 'group' ? node : { ...newGroup(), children: [node] };
-  const editor: QueryEditor = { filter, select: [...query.select], sort: query.orderBy?.[0]?.field ?? '', direction: query.orderBy?.[0]?.direction ?? 'asc', limit: String(query.page.limit), ...(query.aggregate ? { aggregate: structuredClone(query.aggregate) } : {}) };
+  const editor: QueryEditor = { filter, select: [...query.select], sort: query.orderBy?.[0]?.field ?? '', direction: query.orderBy?.[0]?.direction ?? 'asc', limit: String(query.page.limit), ...(query.aggregate ? { aggregate: structuredClone(query.aggregate) } : {}), ...(query.asOf ? { asOf: query.asOf } : {}) };
   // Revalidate the complete draft through the existing visual compiler before switching.
   if (query.relation) editor.relation = { ...query.relation };
   if (query.rows) compileRowQuery(query.rows, context!, editor);

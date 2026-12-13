@@ -335,6 +335,7 @@ export interface Enum { values: EnumValue[] }
 export interface LinkProperty { id: string; name: string; dataType: 'string' | 'int64' | 'decimal' | 'boolean' }
 export type LinkValues = Record<string, string | boolean>
 export interface Link {
+  temporal?: boolean
   ordered?: boolean
   properties?: LinkProperty[]
   contextSchemaId?: string
@@ -361,6 +362,7 @@ export interface LinkStorageBinding {
 // sourceSchemaId is the navigation start and targetSchemaId its result,
 // including for the reverse direction returned by Metadata.
 export interface SchemaLink {
+  temporal?: boolean
   ordered?: boolean
   contextSchemaId?: string
   topology?: Link['topology'] | ''
@@ -377,13 +379,15 @@ export interface LinkOrderItem extends LinkInstance { previousEdgeId?: string; n
 export interface LinkOrderPage extends LinkInstancePage { data: LinkOrderItem[]; etag: string; complete: boolean }
 export interface LinkOrderChange { sourceId: string; edgeId?: string; targetId?: string; beforeId?: string; afterId?: string; values?: LinkValues }
 export interface LinkOrderResult { etag: string; instance: LinkInstance }
-export interface LinkInstancePage extends Page<LinkInstance> { readableFields?: string[] }
+export interface LinkInstancePage extends Page<LinkInstance> { readableFields?: string[]; asOf?: string }
 export interface LinkWriteCapabilities {
+  temporal?: boolean
   ordered?: boolean
   linkId: string; canQuery: boolean; canCreate: boolean; canDelete: boolean
   readableFields: string[]; writableFields: string[]; editableFields: string[]
 }
-export interface LinkInstance { values?: LinkValues; contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
+export interface LinkValidity { validFrom: string; validTo?: string }
+export interface LinkInstance { validFrom?: string; validTo?: string; values?: LinkValues; contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
 export interface LinkNeighborhood {
   nodes: { id: string; depth: number }[]
   edges: { sourceId: string; targetId: string; linkId?: string }[]
@@ -513,6 +517,7 @@ export type AggregateOperation = 'count' | 'countDistinct' | 'sum' | 'avg' | 'mi
 export interface AggregateMeasure { id: string; op: AggregateOperation; field?: string; name?: string }
 export interface QueryAggregate { groupBy?: string[]; measures: AggregateMeasure[] }
 export interface QuerySpec {
+  asOf?: string
   from: Source
   via?: LinkTraversal
   relation?: { linkId: string; direction: 'out' | 'in'; operator: 'exists' | 'not_exists'; where?: Expression; neighborSchemaId?: string }
@@ -529,7 +534,7 @@ export interface RowQueryJoin { type?: 'left'; from: string; to: string; linkId:
 export interface RowQuery { nodes: RowQueryNode[]; joins: RowQueryJoin[] }
 export interface QueryRowEntity { nodeId: string; schemaId: string; instanceId: string }
 export interface QueryRow { id: string; values: Values; entities: QueryRowEntity[] }
-export interface QueryResult { data: Instance[]; fields: Property[]; rowMode?: boolean; rows?: QueryRow[]; aggregateMode?: boolean; aggregateRows?: { values: Values }[]; nextCursor?: string; hasMore: boolean }
+export interface QueryResult { asOf?: string; data: Instance[]; fields: Property[]; rowMode?: boolean; rows?: QueryRow[]; aggregateMode?: boolean; aggregateRows?: { values: Values }[]; nextCursor?: string; hasMore: boolean }
 export interface SavedQueryParameter { name: string; dataType: DataType; nullable: boolean; precision?: number; scale?: number; array?: boolean; enumId?: string }
 export interface SavedQueryTemplate { query: QuerySpec; parameters: SavedQueryParameter[] }
 export interface SavedQueryInput extends SavedQueryTemplate { name: string; source: { kind: 'visual' | 'ontology-sql'; text?: string; defaultCategoryId?: string } }
@@ -613,6 +618,7 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  temporalLinks?: boolean
   importPreview?: ('csv' | 'xlsx')[]
   importMatches?: boolean
   csvImportLinks?: boolean

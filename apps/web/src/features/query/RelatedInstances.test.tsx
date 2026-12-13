@@ -27,6 +27,7 @@ function fixture(navigation = out, currentLink = link) {
   const api = {
     linkWriteCapabilities: vi.fn().mockResolvedValue({
       linkId: 'note-tags', canQuery: true, canCreate: true, canDelete: true,
+      temporal: !!currentLink.definition.link?.temporal,
       readableFields: currentLink.definition.link?.properties?.map(p => p.id) ?? [],
       writableFields: currentLink.definition.link?.properties?.map(p => p.id) ?? [],
       editableFields: currentLink.definition.link?.properties?.map(p => p.id) ?? [],
@@ -39,11 +40,41 @@ function fixture(navigation = out, currentLink = link) {
     listLinkInstances: vi.fn().mockResolvedValue({ data: [{ id: 'edge-1', linkId: 'note-tags', sourceId: 'note-1', targetId: 'tag-1', etag: 'edge-current' }], hasMore: true, nextCursor: 'edges-cursor' }),
     createLinkInstance: vi.fn().mockResolvedValue({ id: 'new-edge', etag: 'new-current' }),
     replaceLinkValues: vi.fn(),
+    updateLinkValidity: vi.fn(),
     deleteLinkInstance: vi.fn().mockResolvedValue(undefined),
   }
   const props = { api: api as unknown as ApiClient, schema, instanceId: 'note-1', onClose: vi.fn(), onForbidden: vi.fn() }
   return { api, props }
 }
+
+it('时间型事实范围与有效期更正保留微秒、原边和强凭证，冲突后重新读取', async () => {
+  const temporal = { ...link, definition: { ...link.definition, link: { ...link.definition.link!, temporal: true } } }
+  const { api, props } = fixture({ ...out, temporal: true }, temporal)
+  const edge = { id: 'edge-1', linkId: 'note-tags', sourceId: 'note-1', targetId: 'tag-1', etag: 'edge-v1', validFrom: '2026-12-01T00:00:00.123456Z' }
+  api.listLinkInstances.mockResolvedValue({ data: [edge], asOf: '2026-12-13T00:00:00.000000Z', hasMore: true, nextCursor: 'next' })
+  api.updateLinkValidity.mockRejectedValueOnce(new ApiError(412, 'conflict', '关系已改变'))
+  render(<RelatedInstances {...props} />)
+  fireEvent.click(await screen.findByRole('button', { name: '维护对象关系' }))
+  await waitFor(() => expect((screen.getByText('读取已有关系') as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.change(screen.getByLabelText('关系事实范围'), { target: { value: 'all' } })
+  fireEvent.click(screen.getByText('读取已有关系'))
+  fireEvent.click(await screen.findByText('编辑有效期'))
+  fireEvent.change(screen.getByLabelText('失效时间（可空）'), { target: { value: '2026-12-14T08:00:00.654321+08:00' } })
+  fireEvent.click(screen.getByText('保存有效期'))
+  await screen.findByText('请重新读取已有关系核对有效期，再继续操作。')
+  expect(api.listLinkInstances.mock.calls[0][6]).toEqual({ allIntervals: true })
+  expect(api.updateLinkValidity.mock.calls[0]).toEqual([{ ...edge, validTo: '2026-12-14T08:00:00.654321+08:00' }, { validFrom: edge.validFrom, validTo: '2026-12-14T00:00:00.654321Z' }])
+  expect(screen.queryByText('编辑有效期')).toBeNull()
+  fireEvent.change(screen.getByLabelText('关系事实范围'), { target: { value: 'asOf' } })
+  fireEvent.change(screen.getByLabelText('事实查询时点'), { target: { value: '2026-12-13T08:00:00+08:00' } })
+  fireEvent.click(screen.getByText('读取已有关系'))
+  await screen.findByText('编辑有效期')
+  expect(api.listLinkInstances.mock.calls[1][6]).toEqual({ asOf: '2026-12-13T00:00:00.000000Z' })
+  fireEvent.click(screen.getByText('更多已有关系'))
+  await waitFor(() => expect(api.listLinkInstances).toHaveBeenCalledTimes(3))
+  expect(api.listLinkInstances.mock.calls[2][3]).toBe('next')
+  expect(api.listLinkInstances.mock.calls[2][6]).toEqual(api.listLinkInstances.mock.calls[1][6])
+})
 
 describe('真实关联数据界面', () => {
   it('按 Link 和方向查询，条件及投影作用于返回对象，续页复用已执行的关系查询', async () => {

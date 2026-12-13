@@ -3,6 +3,9 @@ package contracts
 import "fmt"
 
 func ValidateLinkTopology(link *Link) error {
+	if link.Temporal && (link.Ordered || link.Topology != "" || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed") {
+		return fmt.Errorf("有效时间仅支持无顺序、无拓扑、无上下文的托管关系")
+	}
 	if link.Ordered && (link.Topology != "" || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed") {
 		return fmt.Errorf("有序成员需要普通托管关系，以每个来源对象作为顺序范围")
 	}

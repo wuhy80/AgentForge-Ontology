@@ -1,3 +1,7 @@
+.temporal-query, .temporal-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; border: 0; padding: 0; margin: 12px 0; min-width: 0; }
+.temporal-query p, .temporal-fields p { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 640px) { .temporal-query, .temporal-fields { grid-template-columns: minmax(0, 1fr); } }
+
 * {
   box-sizing: border-box;
 }
