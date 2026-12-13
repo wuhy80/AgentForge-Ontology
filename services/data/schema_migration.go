@@ -72,6 +72,12 @@ func schemaFamilyPlanner(kind string) platformMigrationPlanner {
 		switch kind {
 		case "":
 			return platformFamilyAdditionPlan(old, next)
+		case c.SchemaFamilyAlterationV1:
+			alter, err := c.ValidateSchemaFamilyAlteration(old, next)
+			if err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_alteration", err.Error())
+			}
+			return platformAlterationPlan(next, alter)
 		case c.SchemaFamilyMetadataV1:
 			if err := c.ValidateSchemaFamilyMetadata(old, next); err != nil {
 				return platformMigration{}, nil, problem(422, "unsupported_family_metadata", err.Error())

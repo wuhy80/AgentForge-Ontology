@@ -1,6 +1,7 @@
 package data
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,9 +9,28 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+type fieldImpactReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// A family shares this budget across every member, including repeated scans.
+// Exhaustion cannot certify absence of references and therefore blocks change.
+type fieldImpactBudget struct {
+	templates, jobs, bytes int
+	strict                 bool
+}
+
+func newFieldImpactBudget() *fieldImpactBudget {
+	return &fieldImpactBudget{templates: savedQueryImpactBudget, jobs: 32, bytes: 2 * c.MaxDataRequestBytes}
+}
+
 func platformFieldRetirement(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, raw, previous string, next c.Definition) ([]c.FieldRetirementImpact, error) {
+	return platformFieldRetirementBudget(ctx, db, raw, previous, next, newFieldImpactBudget())
+}
+
+func platformFieldRetirementBudget(ctx context.Context, db fieldImpactReader, raw, previous string, next c.Definition, budget *fieldImpactBudget) ([]c.FieldRetirementImpact, error) {
 	var old c.Definition
 	if json.Unmarshal([]byte(raw), &old) != nil || old.Schema == nil || digest(old) != previous {
 		return nil, problem(500, "mapping_corrupt", "无法核对原定义")
@@ -22,15 +42,13 @@ func platformFieldRetirement(ctx context.Context, db interface {
 	// Publication holds the schema gate while scanning. Saved-query writes
 	// that introduce a reference to this schema acquire the same gate.
 	rows, err := db.QueryContext(ctx, `SELECT template_json FROM af_data_saved_queries
- WHERE tenant_id=? ORDER BY user_id,id LIMIT ?`, next.TenantID, savedQueryImpactBudget+1)
+ WHERE tenant_id=? ORDER BY user_id,id LIMIT ?`, next.TenantID, budget.templates+1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	scanned := 0
 	for rows.Next() {
-		scanned++
-		if scanned > savedQueryImpactBudget {
+		if budget.templates == 0 {
 			for i := range impact {
 				impact[i].ScanIncomplete = !impact[i].SavedQuery
 			}
@@ -40,9 +58,24 @@ func platformFieldRetirement(ctx context.Context, db interface {
 		if err := rows.Scan(&encoded); err != nil {
 			return nil, err
 		}
+		budget.templates--
+		budget.bytes -= len(encoded)
+		if budget.bytes < 0 {
+			for i := range impact {
+				impact[i].ScanIncomplete = true
+			}
+			break
+		}
 		var input c.SavedQueryInput
 		if len(encoded) > c.MaxSavedQueryBytes || json.Unmarshal([]byte(encoded), &input) != nil {
 			return nil, problem(500, "saved_query_corrupt", "无法读取保存查询模板")
+		}
+		if budget.strict {
+			decoder := json.NewDecoder(bytes.NewBufferString(encoded))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&input) != nil || savedInputFields(input) != nil {
+				return nil, problem(500, "saved_query_corrupt", "无法确认保存查询模板的受支持字段绑定")
+			}
 		}
 		for i := range impact {
 			impact[i].SavedQuery = impact[i].SavedQuery || savedQueryUsesField(&input.Query, next.ID, impact[i].FieldID)
@@ -54,7 +87,7 @@ func platformFieldRetirement(ctx context.Context, db interface {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	err = checkCSVFieldImpact(ctx, db, old, impact)
+	err = checkCSVFieldImpactBudget(ctx, db, old, impact, budget)
 	return impact, err
 }
 
@@ -63,11 +96,14 @@ func platformFieldRetirement(ctx context.Context, db interface {
 func checkCSVFieldImpact(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, model c.Definition, impact []c.FieldRetirementImpact) error {
-	const jobBudget = 32
+	return checkCSVFieldImpactBudget(ctx, db, model, impact, newFieldImpactBudget())
+}
+
+func checkCSVFieldImpactBudget(ctx context.Context, db fieldImpactReader, model c.Definition, impact []c.FieldRetirementImpact, budget *fieldImpactBudget) error {
 	rows, err := db.QueryContext(ctx, `SELECT next_chunk,total_chunks,schema_id,schema_etag,mapped_target,chunk_data FROM af_data_csv_imports
  WHERE tenant_id=? AND (schema_id=? OR JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?)))
  AND status IN ('queued','pausing','paused','failed') AND expires_at>UTC_TIMESTAMP(6)
- ORDER BY subject_id,id LIMIT ?`, model.TenantID, model.ID, model.ID, jobBudget+1)
+ ORDER BY subject_id,id LIMIT ?`, model.TenantID, model.ID, model.ID, budget.jobs+1)
 	if err != nil {
 		return err
 	}
@@ -87,9 +123,8 @@ func checkCSVFieldImpact(ctx context.Context, db interface {
 			impact[i].ScanIncomplete = true
 		}
 	}
-	bytesLeft := 2 * c.MaxDataRequestBytes
-	for scanned := 0; rows.Next(); scanned++ {
-		if scanned == jobBudget {
+	for rows.Next() {
+		if budget.jobs == 0 {
 			incomplete()
 			break
 		}
@@ -100,8 +135,9 @@ func checkCSVFieldImpact(ctx context.Context, db interface {
 			return err
 		}
 		var chunks [][]c.TransactionOperation
-		bytesLeft -= len(raw)
-		if len(raw) > c.MaxDataRequestBytes || bytesLeft < 0 || json.Unmarshal(raw, &chunks) != nil ||
+		budget.jobs--
+		budget.bytes -= len(raw) + len(plan)
+		if len(raw) > c.MaxDataRequestBytes || budget.bytes < 0 || json.Unmarshal(raw, &chunks) != nil ||
 			len(chunks) != total || first < 0 || first >= total {
 			incomplete()
 			break

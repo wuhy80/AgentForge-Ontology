@@ -177,6 +177,9 @@ func (h *handler) previewSchemaFamily(ctx context.Context, m c.SchemaFamilyMigra
 		return result, err
 	}
 	defer tx.Rollback()
+	if err = checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
+		return result, err
+	}
 	for i, item := range m.Members {
 		gate, err := readFamilyGate(ctx, tx, item, false)
 		if err != nil {
@@ -326,6 +329,13 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 	if !newFamily {
 		return status, tx.Commit()
 	}
+	if err = checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
+		var detail *apiError
+		if errors.As(err, &detail) && detail.status == 422 {
+			return "", problem(422, "schema_family_rejected", detail.message)
+		}
+		return "", err
+	}
 	// No DDL or durable gate change has occurred. Only this explicitly named
 	// rejection is safe for the coordinator to release its publication guard.
 	for _, item := range m.Members {
@@ -380,6 +390,33 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 		return "", problem(503, "schema_family_incomplete", "继承族暂停回执不明，请使用原清单恢复")
 	}
 	return "preparing", nil
+}
+
+// Final admission calls this only after every family gate has been locked.
+// Saved-query/CSV writers acquire those same gates before introducing references.
+func checkSchemaFamilyFieldImpact(ctx context.Context, db fieldImpactReader, m c.SchemaFamilyMigration) error {
+	if m.ChangeKind != c.SchemaFamilyAlterationV1 {
+		return nil
+	}
+	budget := newFieldImpactBudget()
+	budget.strict = true
+	for _, item := range m.Members {
+		raw, _ := json.Marshal(item.Previous.Definition)
+		impact, err := platformFieldRetirementBudget(ctx, db, string(raw), item.Previous.ETag, item.Definition, budget)
+		if err != nil {
+			var detail *apiError
+			if errors.As(err, &detail) && detail.code == "saved_query_corrupt" {
+				return problem(422, "schema_family_impact_unavailable", "保存查询无法读取，不能确认继承族字段影响")
+			}
+			return err
+		}
+		for _, field := range impact {
+			if field.SavedQuery || field.Calculation || field.StageCalculation || field.StageRouting || field.CSVImport || field.Index || field.ScanIncomplete {
+				return problem(422, "schema_family_field_in_use", "继承族字段仍有查询、计算、阶段或导入引用，或影响检查未完成")
+			}
+		}
+	}
+	return nil
 }
 
 func familyMemberOperations(m c.SchemaFamilyMigration) []string {

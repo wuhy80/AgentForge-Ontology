@@ -44,6 +44,8 @@ func schemaFamilyPlanETag(f schemaFamilyPublication) string {
 	version := "schema-family-addition-v1"
 	if f.manifest.ChangeKind == c.SchemaFamilyMetadataV1 {
 		version = "schema-family-metadata-v1"
+	} else if f.manifest.ChangeKind == c.SchemaFamilyAlterationV1 {
+		version = "schema-family-alteration-v1"
 	}
 	stamp := []any{version, members[0].Definition.TenantID, f.manifest.RootID, f.rootDraft}
 	if f.manifest.ChangeKind != "" {
@@ -234,9 +236,13 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	f.manifest = c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: id}
 	if _, err = c.ValidateSchemaFamilyAddition(oldRoot, nextRoot); err != nil {
 		if err = c.ValidateSchemaFamilyMetadata(oldRoot, nextRoot); err != nil {
-			return f, problem(422, "schema_family_change_unsupported", "继承族仅支持安全追加，或字段、索引展示名与同记录虚拟公式输入更新")
+			if _, err = c.ValidateSchemaFamilyAlteration(oldRoot, nextRoot); err != nil {
+				return f, problem(422, "schema_family_change_unsupported", "继承族仅支持安全追加、展示名及虚拟输入更新，或普通列无损扩型与索引字段切换")
+			}
+			f.manifest.ChangeKind = c.SchemaFamilyAlterationV1
+		} else {
+			f.manifest.ChangeKind = c.SchemaFamilyMetadataV1
 		}
-		f.manifest.ChangeKind = c.SchemaFamilyMetadataV1
 	}
 	next := map[string]c.Definition{id: nextRoot}
 	ordered := append([]definitionRow(nil), records...)
@@ -269,6 +275,8 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 		}
 		if f.manifest.ChangeKind == c.SchemaFamilyMetadataV1 {
 			err = c.ValidateSchemaFamilyMetadata(old, target)
+		} else if f.manifest.ChangeKind == c.SchemaFamilyAlterationV1 {
+			_, err = c.ValidateSchemaFamilyAlteration(old, target)
 		} else {
 			_, err = c.ValidateSchemaFamilyAddition(old, target)
 		}
@@ -287,6 +295,9 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	f.manifest.ManifestDigest = c.SchemaFamilyManifestDigest(id, f.manifest.Members, f.manifest.ChangeKind)
 	if err = c.ValidateSchemaFamilyMigration(f.manifest); err != nil {
 		return f, problem(422, "invalid_schema_family", err.Error())
+	}
+	if err = h.metadataSchemaFamilyImpact(ctx, tx, &f, false); err != nil {
+		return f, err
 	}
 	f.planETag = schemaFamilyPlanETag(f)
 	encoded, _ := json.Marshal(f.manifest)
@@ -459,6 +470,11 @@ func (h *handler) beginSchemaFamily(ctx context.Context, p c.Principal, id strin
 		if err = h.authorizeFamily(ctx, p, &f, true); err != nil {
 			return err
 		}
+		// Authorize uses another connection and may read-lock the identity
+		// tenant. Finish it before taking the policy impact write lock below.
+		if err = h.metadataSchemaFamilyImpact(ctx, tx, &f, true); err != nil {
+			return err
+		}
 		raw, _ := json.Marshal(f.pub.candidate)
 		if _, err = tx.ExecContext(ctx, "INSERT INTO af_meta_publications (id,tenant_id,definition_id,candidate_json,candidate_digest,previous_digest,status,error_text) VALUES (?,?,?,?,?,?,'preparing','')", f.pub.p.ID, p.TenantID, id, string(raw), f.pub.digest, f.pub.previous); err != nil {
 			return err
@@ -509,6 +525,9 @@ func (h *handler) commitSchemaFamily(ctx context.Context, p c.Principal, f *sche
 			return err
 		}
 		if err := h.verifyFamilyCurrents(ctx, tx, f, false); err != nil {
+			return err
+		}
+		if err := h.metadataSchemaFamilyImpact(ctx, tx, f, true); err != nil {
 			return err
 		}
 		for _, m := range f.manifest.Members {

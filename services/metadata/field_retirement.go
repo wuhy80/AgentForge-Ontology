@@ -19,12 +19,7 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 	if err != nil {
 		return nil, err
 	}
-	retiring := make(map[string]bool)
-	affected := c.AffectedSchemaFields(old.Schema, next.Schema)
-	for _, field := range affected {
-		retiring[field.ID] = true
-	}
-	if len(retiring) == 0 {
+	if len(c.AffectedSchemaFields(old.Schema, next.Schema)) == 0 {
 		return nil, nil
 	}
 	lock := tx != nil
@@ -38,6 +33,20 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 	definitions, err := readImpactSnapshot(ctx, tx, next.TenantID)
 	if err != nil {
 		return nil, err
+	}
+	return h.metadataFieldRetirementSnapshot(ctx, tx, old, next, definitions, lock)
+}
+
+// The family caller supplies one bounded tenant snapshot with every candidate
+// current overlaid. Policy reads share the same transaction and lock boundary.
+func (h *handler) metadataFieldRetirementSnapshot(ctx context.Context, tx *sql.Tx, old, next c.Definition, definitions []impactDefinition, lock bool) ([]c.FieldRetirementImpact, error) {
+	retiring := make(map[string]bool)
+	affected := c.AffectedSchemaFields(old.Schema, next.Schema)
+	for _, field := range affected {
+		retiring[field.ID] = true
+	}
+	if len(retiring) == 0 {
+		return nil, nil
 	}
 	policies, ok := h.cfg.CallablePolicyReferences.(fieldPolicyReferences)
 	if !ok {
@@ -81,6 +90,35 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 		}
 	}
 	return result, nil
+}
+
+func (h *handler) metadataSchemaFamilyImpact(ctx context.Context, tx *sql.Tx, f *schemaFamilyPublication, lock bool) error {
+	if f.manifest.ChangeKind != c.SchemaFamilyAlterationV1 {
+		return nil
+	}
+	definitions, err := readImpactSnapshot(ctx, tx, f.manifest.Members[0].Definition.TenantID)
+	if err != nil {
+		return err
+	}
+	candidates := make(map[string]c.Definition, len(f.manifest.Members))
+	for _, member := range f.manifest.Members {
+		candidates[member.Definition.ID] = member.Definition
+	}
+	for i := range definitions {
+		if candidate, ok := candidates[definitions[i].d.ID]; ok && definitions[i].summary.View == "current" {
+			definitions[i].d = candidate
+		}
+	}
+	for _, member := range f.manifest.Members {
+		blocked, err := h.metadataFieldRetirementSnapshot(ctx, tx, member.Previous.Definition, member.Definition, definitions, lock)
+		if err != nil {
+			return err
+		}
+		if len(blocked) > 0 {
+			return problem(422, "field_retirement_blocked", "继承族受影响字段仍有当前或草稿引用，请先迁移调用方、计算或权限配置")
+		}
+	}
+	return nil
 }
 
 func calculationRetirementReferences(next c.Definition, definitions []impactDefinition) (map[string]bool, error) {

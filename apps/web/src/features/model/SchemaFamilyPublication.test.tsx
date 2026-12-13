@@ -127,5 +127,36 @@ it('旧能力不宣称定义更新，未知更新类型明确拒绝', async () =
   const dialog = await screen.findByRole('dialog', { name: '继承族发布' })
   await within(dialog).findByText('当前工作台不支持此继承族更新类型，请升级后再核对原操作。')
   expect(dialog.textContent).not.toContain('统一更新字段、索引展示名')
+  expect(dialog.textContent).not.toContain('无损扩型与索引字段切换')
   expect(within(dialog).queryByRole('button', { name: '确认发布整个继承族' })).toBeNull()
+})
+it('扩型计划展示存储语句和记录重读提示，并按原类型恢复', async () => {
+  const alterationMembers = members.map(member => ({ ...member, status: 'preview', statements: [`ALTER TABLE ${member.definitionId} MODIFY COLUMN title TEXT, DROP INDEX old_index, ADD INDEX old_index (other_field)`] }))
+  const publication = { ...failed, changeKind: 'alteration-v1', members: alterationMembers }
+  const { api, completed } = fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'alteration-v1', members: alterationMembers }),
+    publishSchemaFamily: vi.fn().mockRejectedValue(new SchemaFamilyApiError(503, 'pending', '等待恢复', publication)),
+    resumeSchemaFamilyPublication: vi.fn().mockResolvedValue({ ...publication, status: 'succeeded' }) }, undefined, ['safe-additions', 'metadata-v1', 'alteration-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  const dialog = await screen.findByRole('dialog', { name: '继承族发布' })
+  await within(dialog).findByText('无损扩型与索引字段切换', { exact: true })
+  expect(dialog.textContent).toContain('保存修改前请重新读取记录')
+  expect(dialog.textContent).toContain('仅切换索引字段时不轮换记录凭证')
+  expect(dialog.textContent).not.toContain('仅更新定义，不修改表结构或业务记录')
+  await userEvent.click(within(dialog).getAllByText('1 条存储语句')[0])
+  expect(within(dialog).getByText(/ALTER TABLE root MODIFY COLUMN/)).toBeTruthy()
+  await userEvent.click(within(dialog).getByRole('checkbox'))
+  await userEvent.click(within(dialog).getByRole('button', { name: '确认发布整个继承族' }))
+  await within(dialog).findByText('电机等待准备')
+  await userEvent.click(within(dialog).getByRole('button', { name: '继续原计划' }))
+  await waitFor(() => expect(completed).toHaveBeenCalledOnce())
+  expect(api.resumeSchemaFamilyPublication).toHaveBeenCalledWith('operation', 'plan')
+})
+it('扩型恢复拒绝被替换为其他种类的回执，仍保留原操作待核对', async () => {
+  const initial = { draftETag: 'draft', planETag: 'plan', changeKind: 'alteration-v1', publication: { ...failed, changeKind: 'alteration-v1' } }
+  const { completed } = fixture({ resumeSchemaFamilyPublication: vi.fn().mockResolvedValue({ ...failed, changeKind: 'metadata-v1', status: 'succeeded' }) }, initial, ['alteration-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '查看并恢复继承族发布' }))
+  await userEvent.click(screen.getByRole('button', { name: '继续原计划' }))
+  await screen.findByText('继承族更新类型与原计划不匹配，请核对原发布状态。')
+  expect(completed).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: '继续原计划' })).toBeTruthy()
 })

@@ -349,7 +349,7 @@
 .schema-family-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 18px; }
 .schema-family-lookup { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; }
 .schema-family-lookup label { flex: 1; min-width: 0; }
-@media (max-width: 640px) { .schema-family-lookup { align-items: stretch; flex-direction: column; } .schema-family-members { max-height: 330px; } }
+@media (max-width: 640px) { .schema-family-lookup { align-items: stretch; flex-direction: column; } .schema-family-members { max-height: 330px; } .schema-family-members table { min-width: 620px; table-layout: fixed; } .schema-family-members th:first-child { width: 160px; } .schema-family-members th:nth-child(2) { width: 120px; } }
 @media (max-width: 640px) { .model-quality-rule-heading { grid-template-columns: minmax(0, 1fr) auto; } .model-quality-rule-heading > label { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .model-lifecycle-row, .model-lifecycle-row.model-lifecycle-transition { grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); padding-bottom: 15px; }

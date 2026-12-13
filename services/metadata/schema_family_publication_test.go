@@ -29,8 +29,17 @@ func TestSchemaFamilyMetadataKeepsLegacyPlanEncoding(t *testing.T) {
 		t.Fatal("legacy manifest no longer omits empty kind")
 	}
 	f.manifest.ChangeKind = c.SchemaFamilyMetadataV1
+	wantMetadata := familyHash([]any{"schema-family-metadata-v1", "tenant", id, "target", c.SchemaFamilyMetadataV1, []any{id, "previous", "active", "target"}})
+	if schemaFamilyPlanETag(f) != wantMetadata {
+		t.Fatal("metadata-v1 plan encoding changed")
+	}
 	if schemaFamilyPlanETag(f) == want || c.SchemaFamilyManifestDigest(id, f.manifest.Members, f.manifest.ChangeKind) == c.SchemaFamilyManifestDigest(id, f.manifest.Members) {
 		t.Fatal("metadata kind not bound to plan and manifest")
+	}
+	f.manifest.ChangeKind = c.SchemaFamilyAlterationV1
+	wantAlteration := familyHash([]any{"schema-family-alteration-v1", "tenant", id, "target", c.SchemaFamilyAlterationV1, []any{id, "previous", "active", "target"}})
+	if schemaFamilyPlanETag(f) != wantAlteration || wantAlteration == wantMetadata {
+		t.Fatal("alteration-v1 plan kind was not bound")
 	}
 }
 

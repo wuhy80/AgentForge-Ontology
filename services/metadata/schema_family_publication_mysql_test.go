@@ -11,10 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
 // This test uses real Metadata MySQL transactions and request-bound Data
@@ -30,12 +32,12 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	if err = storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
+	if err = storage.Migrate(ctx, engine.DB(), "metadata", append(append([]storage.Migration{}, Migrations...), identity.Migrations...)); err != nil {
 		t.Fatal(err)
 	}
 	tenant := "family-" + c.NewID()
 	defer func() {
-		for _, table := range []string{"af_meta_schema_family_publications", "af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
+		for _, table := range []string{"af_meta_schema_family_publications", "af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards", "af_identity_sessions", "af_identity_audit", "af_identity_roles", "af_identity_users", "af_identity_tenants"} {
 			if _, e := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); e != nil {
 				t.Error(e)
 			}
@@ -72,7 +74,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dataMode, denySubject := "", ""
+	dataMode, denySubject, hiddenReference := "", "", ""
 	prepareCalls, activateCalls := 0, 0
 	var received []c.SchemaFamilyMigration
 	var stateMu sync.Mutex
@@ -137,10 +139,11 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		writeJSON(w, 200, out)
 	}))
 	defer data.Close()
-	app := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), Authorizer: authorizerFunc(func(_ context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+	app := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), CallablePolicyReferences: identity.NewStore(engine.DB(), nil, ""), Authorizer: authorizerFunc(func(_ context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
-		return c.Decision{Allow: !(p.Subject == denySubject && req.ResourceID == childID && req.Operation == "definition.edit")}, nil
+		denied := p.Subject == denySubject && req.ResourceID == childID && req.Operation == "definition.edit" || req.ResourceID == hiddenReference && (req.Operation == "definition.read" || req.Operation == "definition.edit")
+		return c.Decision{Allow: !denied}, nil
 	})})
 	requestAs := func(subject, scope, method, path, etag string, input any) *httptest.ResponseRecorder {
 		var body []byte
@@ -548,5 +551,146 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			}
 		}
 		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", gotRoot.ETag, invalid), 422, nil)
+	})
+
+	t.Run("alteration rechecks all-member hidden references and policies", func(t *testing.T) {
+		oldRoot, oldChild, oldGrand := current(rootID), current(childID), current(grandID)
+		affectedID := oldRoot.Definition.Schema.Properties[0].ID
+		candidate := cloneLinkDefinition(oldRoot.Definition)
+		candidate.Schema.Properties[0].DataType = "text"
+		candidate.Schema.Indexes[0].FieldIDs = []string{left}
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", oldRoot.ETag, candidate), 200, &draft)
+		policy := c.PermissionPolicy{Rules: []c.PermissionRule{{ID: c.NewID(), RoleID: c.NewID(), Operation: "instance.read", Effect: "allow", ResourceID: grandID, ReadFields: []string{affectedID}}}}
+		policyRaw, _ := json.Marshal(policy)
+		setPolicy := func(raw []byte, isDraft bool) {
+			t.Helper()
+			currentPolicy, draftPolicy := any(string(raw)), any(nil)
+			if isDraft {
+				currentPolicy, draftPolicy = `{"rules":[]}`, string(raw)
+			}
+			if _, e := engine.DB().Exec("INSERT INTO af_identity_tenants (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE current_policy=VALUES(current_policy),draft_policy=VALUES(draft_policy)", tenant, strings.Repeat("a", 64), currentPolicy, draftPolicy, strings.Repeat("b", 64)); e != nil {
+				t.Fatal(e)
+			}
+		}
+		plan := preview(draft)
+		if plan.ChangeKind != c.SchemaFamilyAlterationV1 {
+			t.Fatalf("wrong widening plan: %+v", plan)
+		}
+		setPolicy(policyRaw, false)
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
+		check(publish(draft, plan), 422, nil)
+		if guard() != "" {
+			t.Fatal("policy rejection registered an intent")
+		}
+		setPolicy(policyRaw, true)
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
+		setPolicy([]byte(`{"rules":[]}`), false)
+
+		// The caller never requests this function's body. Its private current
+		// and draft reads nevertheless block the grandchild's field widening.
+		hidden := c.Definition{ID: c.NewID(), TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindFunction, Name: "不可泄漏的读取函数", Function: &c.Callable{SideEffects: "none", RecordRead: &c.ActionRecordRead{SchemaID: grandID, FieldIDs: []string{affectedID}}}}
+		stateMu.Lock()
+		hiddenReference = hidden.ID
+		stateMu.Unlock()
+		hiddenRaw, _ := json.Marshal(hidden)
+		if _, e := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", hidden.ID, tenant, hidden.CategoryID, hidden.GroupID, hidden.Kind, hidden.Name, []byte(hidden.Name), string(hiddenRaw), digestDefinition(hidden)); e != nil {
+			t.Fatal(e)
+		}
+		check(request("GET", "/metadata/definitions/"+hidden.ID, "", nil), 404, nil)
+		blocked := request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil)
+		check(blocked, 422, nil)
+		if strings.Contains(blocked.Body.String(), hidden.ID) || strings.Contains(blocked.Body.String(), hidden.Name) {
+			t.Fatal("field impact leaked hidden reference")
+		}
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=NULL,current_digest='',draft_json=?,draft_digest=?,status='draft' WHERE tenant_id=? AND id=?", string(hiddenRaw), digestDefinition(hidden), tenant, hidden.ID); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
+		if _, e := engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, hidden.ID); e != nil {
+			t.Fatal(e)
+		}
+
+		// A reference added directly after registration must also be found at
+		// final commit. Normal policy HTTP additionally uses the pending guard.
+		setMode("missing")
+		failed := publish(draft, preview(draft))
+		check(failed, 503, nil)
+		operation := publication(failed)
+		setPolicy(policyRaw, false)
+		setMode("")
+		path := "/metadata/schema-family-publications/" + operation.ID + "/resume"
+		check(request("POST", path, operation.PlanETag, nil), 503, nil)
+		for _, before := range []c.CurrentDefinition{oldRoot, oldChild, oldGrand} {
+			if current(before.Definition.ID).ETag != before.ETag {
+				t.Fatal("late reference partially committed family")
+			}
+		}
+		setPolicy([]byte(`{"rules":[]}`), false)
+		check(request("POST", path, operation.PlanETag, nil), 200, nil)
+		for _, id := range []string{rootID, childID, grandID} {
+			got := current(id).Definition
+			if got.Schema.Properties[0].ID != affectedID || got.Schema.Properties[0].DataType != "text" || got.Schema.Indexes[0].ID != indexID || got.Schema.Indexes[0].FieldIDs[0] != left {
+				t.Fatal("widening or index binding not propagated")
+			}
+		}
+	})
+
+	t.Run("real identity authorization does not self-deadlock on policy impact", func(t *testing.T) {
+		old := current(rootID)
+		candidate := cloneLinkDefinition(old.Definition)
+		candidate.Schema.Properties[0].DataType = "longtext"
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
+		// A real identity Authorize acquires the tenant policy FOR SHARE on a
+		// second connection. A write-lock impact check must follow it, never
+		// precede it inside the still-open Metadata transaction.
+		if _, e := engine.DB().Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); e != nil {
+			t.Fatal(e)
+		}
+		opa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var input struct {
+				Input struct {
+					Runtime struct {
+						Grant c.Decision `json:"grant"`
+					} `json:"runtime"`
+				} `json:"input"`
+			}
+			if e := json.NewDecoder(r.Body).Decode(&input); e != nil {
+				t.Error(e)
+			}
+			writeJSON(w, 200, map[string]any{"result": input.Input.Runtime.Grant})
+		}))
+		defer opa.Close()
+		accounts := identity.NewStore(engine.DB(), &platform.OPAAuthorizer{URL: opa.URL}, "http://localhost:5173")
+		if e := accounts.Bootstrap(context.Background(), tenant, "admin", "FamilyAlterationFixture!2026"); e != nil {
+			t.Fatal(e)
+		}
+		var adminID string
+		if e := engine.DB().QueryRow("SELECT id FROM af_identity_users WHERE tenant_id=? AND username='admin'", tenant).Scan(&adminID); e != nil {
+			t.Fatal(e)
+		}
+		realApp := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), CallablePolicyReferences: accounts, Authorizer: accounts})
+		actualRequest := func(method, path, etag string, input any) *httptest.ResponseRecorder {
+			var raw []byte
+			if input != nil {
+				raw, _ = json.Marshal(input)
+			}
+			deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+			r = r.WithContext(platform.WithPrincipal(deadline, c.Principal{TenantID: tenant, Subject: adminID}))
+			r.Header.Set("If-Match", etagHeader(etag))
+			out := httptest.NewRecorder()
+			realApp.ServeHTTP(out, r)
+			return out
+		}
+		var plan c.SchemaFamilyPreview
+		check(actualRequest("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 200, &plan)
+		var publication c.SchemaFamilyPublication
+		check(actualRequest("POST", "/metadata/definitions/"+rootID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 200, &publication)
+		if publication.Status != "succeeded" || publication.ChangeKind != c.SchemaFamilyAlterationV1 {
+			t.Fatal("real identity publish failed", publication)
+		}
 	})
 }

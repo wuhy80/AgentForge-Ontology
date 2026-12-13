@@ -93,6 +93,72 @@ func SchemaFamilyManifestDigest(root string, members []SchemaFamilyMigrationMemb
 // virtual arithmetic operands. Empty ChangeKind retains safe-addition semantics.
 const SchemaFamilyMetadataV1 = "metadata-v1"
 
+const SchemaFamilyAlterationV1 = "alteration-v1"
+
+// ValidateSchemaFamilyAlteration permits only lossless ordinary-column widening
+// and index field rebinding. It retains every declaration and storage identity;
+// retirement, drop, additions and metadata changes cannot be mixed in.
+func ValidateSchemaFamilyAlteration(old, next Definition) (SchemaAlteration, error) {
+	bad := fmt.Errorf("继承族结构更新仅支持普通列无损扩型与既有索引字段切换")
+	if old.Schema == nil || next.Schema == nil || len(old.Schema.Properties) != len(next.Schema.Properties) || len(old.Schema.Indexes) != len(next.Schema.Indexes) {
+		return SchemaAlteration{}, bad
+	}
+	a, b := old, next
+	sa, sb := *old.Schema, *next.Schema
+	sa.Properties, sa.Indexes, sb.Properties, sb.Indexes = nil, nil, nil, nil
+	a.Schema, b.Schema = &sa, &sb
+	if !reflect.DeepEqual(a, b) {
+		return SchemaAlteration{}, bad
+	}
+	for i, property := range old.Schema.Properties {
+		other := next.Schema.Properties[i]
+		property.EnumValues, property.EnumETag, other.EnumValues, other.EnumETag = nil, "", nil, ""
+		property.DataType, property.Precision = other.DataType, other.Precision
+		if !reflect.DeepEqual(property, other) {
+			return SchemaAlteration{}, bad
+		}
+	}
+	for i, index := range old.Schema.Indexes {
+		other := next.Schema.Indexes[i]
+		index.FieldIDs = other.FieldIDs
+		if !reflect.DeepEqual(index, other) {
+			return SchemaAlteration{}, bad
+		}
+	}
+	strip := func(d Definition) Definition {
+		s := *d.Schema
+		s.Properties = append([]Property(nil), s.Properties...)
+		s.Indexes = append([]Index(nil), s.Indexes...)
+		for i := range s.Properties {
+			s.Properties[i].InheritedFrom = ""
+		}
+		for i := range s.Indexes {
+			s.Indexes[i].InheritedFrom = ""
+		}
+		d.Schema = &s
+		return d
+	}
+	plan, err := ValidateSchemaAlteration(strip(old), strip(next))
+	if err != nil || len(plan.Dropped) != 0 {
+		return SchemaAlteration{}, bad
+	}
+	for i, field := range plan.Widened {
+		for _, target := range next.Schema.Properties {
+			if target.ID == field.ID {
+				plan.Widened[i] = target
+			}
+		}
+	}
+	for i, index := range plan.Rebound {
+		for _, target := range next.Schema.Indexes {
+			if target.ID == index.ID {
+				plan.Rebound[i] = target
+			}
+		}
+	}
+	return plan, nil
+}
+
 func familyMetadataProperty(p Property) Property {
 	p.Name = ""
 	p.EnumValues, p.EnumETag = nil, ""
@@ -210,7 +276,7 @@ func ValidateSchemaFamilyAddition(old, next Definition) (SchemaAddition, error) 
 // Data additionally compares every Previous with its persisted gate snapshot.
 func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 	bad := fmt.Errorf("继承族迁移清单不完整、身份不一致或摘要不匹配")
-	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
+	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
 		return bad
 	}
 	if raw, err := json.Marshal(m); err != nil || len(raw) > MaxDataRequestBytes {
@@ -230,7 +296,13 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 		tenant = next.TenantID
 		operations[item.OperationID], members[next.ID] = true, item
 		var addition SchemaAddition
-		if m.ChangeKind == SchemaFamilyMetadataV1 {
+		if m.ChangeKind == SchemaFamilyAlterationV1 {
+			alteration, err := ValidateSchemaFamilyAlteration(old, next)
+			if err != nil {
+				return err
+			}
+			addition.Properties, addition.Indexes = alteration.Widened, alteration.Rebound
+		} else if m.ChangeKind == SchemaFamilyMetadataV1 {
 			if err := ValidateSchemaFamilyMetadata(old, next); err != nil {
 				return err
 			}

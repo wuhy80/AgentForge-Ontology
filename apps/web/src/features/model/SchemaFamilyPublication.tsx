@@ -15,7 +15,7 @@ function checkMembers(members: SchemaFamilyMemberResult[], rootId: string) {
     || members.some(item => !item.definitionId || !item.name || !item.etag || !item.previousETag || item.statements && (!Array.isArray(item.statements) || item.statements.some(sql => typeof sql !== 'string')))) throw new Error('继承族响应不完整，请重新核对操作状态。')
 }
 function checkChangeKind(kind?: string) {
-  if (kind && kind !== 'metadata-v1') throw new Error('当前工作台不支持此继承族更新类型，请升级后再核对原操作。')
+  if (kind && !['metadata-v1', 'alteration-v1'].includes(kind)) throw new Error('当前工作台不支持此继承族更新类型，请升级后再核对原操作。')
 }
 
 function MemberPlans({ members }: { members: SchemaFamilyMemberResult[] }) {
@@ -40,6 +40,8 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
   const publication = pending?.publication
   const working = familyInProgress(pending)
   const metadataSupported = supportedChanges.includes('metadata-v1')
+  const alterationSupported = supportedChanges.includes('alteration-v1')
+  const supportedDescription = ['安全追加', ...(metadataSupported ? ['统一更新字段、索引展示名与已有虚拟公式输入'] : []), ...(alterationSupported ? ['无损扩型与索引字段切换'] : [])].join('，或')
   const changeKind = publication?.changeKind ?? pending?.changeKind ?? preview?.changeKind
   const perform = async (work: () => Promise<void>) => { setBusy(true); onBusy(true); setError(''); try { await work() } catch (cause) { if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) setAccessDenied(true); setError(cause instanceof Error ? cause.message : '操作失败，请核对原发布状态。') } finally { setBusy(false); onBusy(false) } }
   function checkPublication(value: SchemaFamilyPublication, redacted = false) {
@@ -114,12 +116,13 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
     <div className="model-section-heading"><div><h3>继承族更新</h3><p className="muted">核对本模型及完整后代范围；全部模型准备完成后统一生效。</p></div>
       <button type="button" className="button" disabled={disabled && !working || busy || dirty && !working} onClick={() => working || publication?.status === 'succeeded' ? setOpen(true) : showPreview()}>{working ? <RefreshCw size={16} /> : <FileCode2 size={16} />}{working ? '查看并恢复继承族发布' : publication?.status === 'succeeded' ? '查看继承族状态' : '预览继承族计划'}</button></div>
     {dirty && <p className="muted">请先保存当前草稿，再预览完整继承族。</p>}
-    {!dirty && record.status !== 'draft' && !working && <p className="muted">{metadataSupported ? '追加属性或索引，或调整本地展示名、虚拟公式输入并保存草稿后，可预览继承族计划。' : '追加属性或索引并保存草稿后，可预览继承族计划。'}</p>}
+    {!dirty && record.status !== 'draft' && !working && <p className="muted">{alterationSupported ? '完成支持范围内的本地属性或索引修改并保存草稿后，可预览继承族计划。' : metadataSupported ? '追加属性或索引，或调整本地展示名、虚拟公式输入并保存草稿后，可预览继承族计划。' : '追加属性或索引并保存草稿后，可预览继承族计划。'}</p>}
     {working && <p className="notice" role="status">{stage(publication?.status)}。编辑已暂停，请继续原计划；关闭窗口不会取消服务端操作。{publication?.id && <code>{publication.id}</code>}</p>}
     <details><summary>读取已有继承族操作</summary><div className="schema-family-lookup"><label>操作 ID<input className="field" value={operationId} onChange={event => setOperationId(event.target.value)} /></label><button type="button" className="button" disabled={busy || !operationId.trim() || dirty} onClick={() => read(operationId.trim())}>读取操作状态</button></div></details>
     {open && <Dialog wide title="继承族发布" onClose={() => setOpen(false)} closeDisabled={busy}>
-      <p className="muted">发布会短暂停止整个继承族的读写。{metadataSupported ? '支持安全追加，或统一更新字段、索引展示名与已有虚拟公式输入；' : '仅支持追加安全字段或索引；'}完整范围由服务端重新授权和核对，不受当前分类筛选限制。</p>
+      <p className="muted">发布会短暂停止整个继承族的读写。{metadataSupported || alterationSupported ? `支持${supportedDescription}；` : '仅支持追加安全字段或索引；'}完整范围由服务端重新授权和核对，不受当前分类筛选限制。</p>
       {changeKind === 'metadata-v1' && <p className="notice" role="status"><strong>仅更新定义，不修改表结构或业务记录</strong><br />展示名与同记录虚拟公式输入将统一生效；实例 ID 和并发凭证保持，已有查询分页需重新运行。整个族仍会短暂停止读写。</p>}
+      {changeKind === 'alteration-v1' && <p className="notice" role="status"><strong>无损扩型与索引字段切换</strong><br />支持范围内的字段扩型会更新已有记录的并发凭证，保存修改前请重新读取记录；仅切换索引字段时不轮换记录凭证。实例 ID 保持，已有查询分页需重新运行。整个族仍会短暂停止读写。</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {preview && previewDraftETag !== record.etag && <p className="notice" role="status">草稿已经变化，请关闭后重新预览完整继承族。</p>}
       {busy && <p className="muted" role="status"><LoaderCircle className="model-spin" size={16} />正在核对继承族操作…</p>}

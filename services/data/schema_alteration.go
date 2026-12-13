@@ -24,6 +24,12 @@ func planPlatformMigration(old, next c.Definition) (platformMigration, []string,
 	if alterErr != nil {
 		return platformMigration{}, nil, err
 	}
+	return platformAlterationPlan(next, alter)
+}
+
+// Callers must validate the allowed old/target delta before compiling SQL.
+// Keeping compilation separate preserves the ordinary single-schema guard.
+func platformAlterationPlan(next c.Definition, alter c.SchemaAlteration) (platformMigration, []string, error) {
 	if err := validateSchema(next); err != nil {
 		return platformMigration{}, nil, err
 	}
@@ -42,7 +48,7 @@ func planPlatformMigration(old, next c.Definition) (platformMigration, []string,
 		clauses = append(clauses, "ADD "+platformIndex(idx))
 	}
 	plan := platformMigration{alterStatement: "ALTER TABLE " + table + " " + strings.Join(clauses, ", "), refreshETags: len(alter.Dropped)+len(alter.Widened) > 0, rebound: alter.Rebound}
-	statements = []string{plan.alterStatement}
+	statements := []string{plan.alterStatement}
 	if plan.refreshETags {
 		statements = append(statements, "UPDATE "+table+" SET `etag`=UUID() WHERE `tenant_id`=?")
 	}

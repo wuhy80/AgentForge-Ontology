@@ -27,13 +27,13 @@ it('继承族错误不接纳普通单模型发布回执', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ error: { code: 'failed', message: '失败' }, publication: { id: 'ordinary', definitionId: 'root' } }, 503)))
   await expect(new ApiClient().publishSchemaFamily('root', 'draft', 'plan')).rejects.toMatchObject({ familyPublication: undefined, publication: undefined })
 })
-it('定义更新类型从预览与状态原样保留，发布仍只提交固定计划摘要', async () => {
-  const result = { id: 'op', tenantId: 't', rootId: 'root', planETag: 'plan', etag: 'plan', changeKind: 'metadata-v1', status: 'prepared', members: [{ definitionId: 'root', name: '设备', previousETag: 'old', etag: 'new', statements: [] }] }
+it.each(['metadata-v1', 'alteration-v1'])('更新类型 %s 从预览与状态原样保留，发布仍只提交固定计划摘要', async changeKind => {
+  const result = { id: 'op', tenantId: 't', rootId: 'root', planETag: 'plan', etag: 'plan', changeKind, status: 'prepared', members: [{ definitionId: 'root', name: '设备', previousETag: 'old', etag: 'new', statements: changeKind === 'alteration-v1' ? ['ALTER TABLE root MODIFY COLUMN title TEXT'] : [] }] }
   const fetcher = vi.fn().mockImplementation(() => Promise.resolve(json(result)))
   vi.stubGlobal('fetch', fetcher)
   const api = new ApiClient()
-  expect((await api.previewSchemaFamily('root', 'draft')).changeKind).toBe('metadata-v1')
-  expect((await api.getSchemaFamilyPublication('op')).changeKind).toBe('metadata-v1')
-  expect((await api.publishSchemaFamily('root', 'draft', 'plan')).changeKind).toBe('metadata-v1')
+  expect((await api.previewSchemaFamily('root', 'draft')).changeKind).toBe(changeKind)
+  expect((await api.getSchemaFamilyPublication('op')).changeKind).toBe(changeKind)
+  expect((await api.publishSchemaFamily('root', 'draft', 'plan')).changeKind).toBe(changeKind)
   expect(JSON.parse(fetcher.mock.lastCall![1].body)).toEqual({ planETag: 'plan' })
 })
