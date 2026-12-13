@@ -250,6 +250,10 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   await page.getByLabel('阶段2办理人标识').fill(account)
   await page.getByLabel('通过流转').selectOption({ label: '批准' })
   await page.getByLabel('退回流转').selectOption({ label: '退回' })
+  await page.getByLabel('阶段2自动催办', { exact: true }).check()
+  await page.getByLabel('阶段2首次催办等待').fill('15')
+  await page.getByLabel('阶段2催办间隔').fill('10')
+  await page.getByLabel('阶段2最多催办次数').fill('4')
 
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
@@ -281,6 +285,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   expect(lifecycle.stages[1].computeFunctionId).toBe('normalize')
   expect(lifecycle.stages[1].computeInputs).toEqual({ 'input-title': 'draft-only-title' })
   expect(lifecycle.stages[1].computeOnUpdate).toBe(true)
+  expect(lifecycle.stages[1].approval).toMatchObject({ reminderAfterMinutes: 15, reminderEveryMinutes: 10, reminderLimit: 4 })
   expect(lifecycle.stages[1].computeOnLinkCreate).toBe(true)
   expect(lifecycle.stages[1].computeOnLinkDelete).toBe(true)
   expect(lifecycle.stages[0].computeOnCreate).toBe(true)
@@ -288,6 +293,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   expect(lifecycle.transitions).toHaveLength(3)
   expect(lifecycle.stages[1].approval).toEqual({
     assignee: account, mode: 'any', approveTransitionId: lifecycle.transitions![1].id, returnTransitionId: lifecycle.transitions![2].id,
+    reminderAfterMinutes: 15, reminderEveryMinutes: 10, reminderLimit: 4,
   })
   expect(lifecycle.transitions![0]).toMatchObject({ name: '提交审核', from: lifecycle.stages[0].id, to: lifecycle.stages[1].id })
 })

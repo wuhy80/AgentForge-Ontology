@@ -376,6 +376,14 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t = t
 		verifyGroupStageApprovals(t, &client, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("AutomaticApprovalReminders", func(t *testing.T) {
+		if os.Getenv("ONTOLOGY_TEST_AUTO_REMINDERS") != "1" {
+			t.Skip("set ONTOLOGY_TEST_AUTO_REMINDERS=1 for the minute-based real worker")
+		}
+		client := *admin
+		client.t = t
+		verifyAutomaticApprovalReminders(t, &client, de.DB(), dataConfig, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("LinkPropertyPermissions", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

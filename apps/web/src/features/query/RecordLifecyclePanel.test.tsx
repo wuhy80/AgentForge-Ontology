@@ -6,6 +6,19 @@ import { RecordLifecyclePanel } from './RecordLifecyclePanel'
 
 afterEach(cleanup)
 
+it('提交人可查看自动催办进度并按当前凭证停止', async () => {
+  const api = {
+    getRecordLifecycle: vi.fn().mockResolvedValue({ stages: [{ id: 'review', name: '审批' }], stageId: 'review', history: [] }),
+    recordApprovals: vi.fn().mockResolvedValue({ data: [{ id: 'task', etag: 'current', assignee: '办理人', submittedAt: '2026-12-13T00:00:00Z', state: 'pending', autoReminder: { status: 'active', sent: 1, limit: 3, canStop: true } }] }),
+    stopApprovalReminders: vi.fn().mockResolvedValue(undefined),
+  }
+  render(<RecordLifecyclePanel api={api as unknown as ApiClient} schemaId="model" recordId="record" />)
+  await userEvent.click(await screen.findByRole('button', { name: /^查看审批记录$/ }))
+  await userEvent.click(await screen.findByRole('button', { name: /^停止第1项自动催办$/ }))
+  await screen.findByText('自动催办：已停止 · 已提醒 1/3 次')
+  expect(api.stopApprovalReminders).toHaveBeenCalledWith('model', 'record', 'task', 'current', expect.any(AbortSignal))
+})
+
 it('催办重试保留幂等键，成功后显示发送间隔', async () => {
   const view = { stages: [{ id: 'review', name: '会签' }], stageId: 'review', transitions: [], history: [] }
   const api = {

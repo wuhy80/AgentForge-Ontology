@@ -112,6 +112,9 @@ func canonicalLifecycle(s *contracts.Schema) error {
 			continue
 		}
 		approval := stage.Approval
+		if !approval.ValidReminderPlan() {
+			return problem(422, "invalid_approval_reminder", "自动催办须设置5分钟至7天的等待/间隔，以及1至20次上限")
+		}
 		approval.Assignee = strings.ToLower(approval.Assignee)
 		approval.AssigneeRoleID = strings.ToLower(approval.AssigneeRoleID)
 		approval.AssigneeUserGroupID = strings.ToLower(approval.AssigneeUserGroupID)
@@ -159,7 +162,7 @@ func preservePublishedApprovals(old, next *contracts.SchemaLifecycle) error {
 			continue
 		}
 		if next == nil || !slices.ContainsFunc(next.Stages, func(candidate contracts.LifecycleStage) bool {
-			return candidate.ID == stage.ID && candidate.Approval != nil && *candidate.Approval == *stage.Approval
+			return candidate.ID == stage.ID && candidate.Approval != nil && candidate.Approval.SameRouting(*stage.Approval)
 		}) {
 			return problem(422, "migration_required", "已发布审批阶段的办理账号与审批流转需要显式迁移")
 		}

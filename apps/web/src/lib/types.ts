@@ -74,6 +74,9 @@ export interface Schema {
 }
 
 export interface StageApproval {
+	reminderAfterMinutes?: number
+	reminderEveryMinutes?: number
+	reminderLimit?: number
   assignee?: string
   assigneeRoleId?: string
   assigneeUserGroupId?: string
@@ -543,6 +546,7 @@ export interface SavedQuerySnapshot {
 export interface DataCapabilities {
   approvalTransfers?: boolean
   approvalReminders?: boolean
+  approvalAutoReminders?: boolean
   approvalDelegations?: boolean
   maxApprovalDelegationDays?: number
   approvalReminderIntervalSeconds?: number

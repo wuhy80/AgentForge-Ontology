@@ -139,6 +139,16 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
             </select>
           </label>
           <p className="muted">进入阶段时确定办理人，排除提交人；候选池最多20人且须有记录读写权限。任一退回会结束本轮审批。</p>
+          <label className="model-lifecycle-initial">
+            <input type="checkbox" aria-label={`阶段${index+1}自动催办`} checked={(stage.approval.reminderLimit??0)>0} disabled={disabled} onChange={event=>updateStage(index,{approval:{...stage.approval!,reminderAfterMinutes:event.target.checked?60:undefined,reminderEveryMinutes:event.target.checked?60:undefined,reminderLimit:event.target.checked?3:undefined}})} />
+            自动催办
+          </label>
+          {(stage.approval.reminderLimit??0)>0 && <>
+            <p className="muted">进入阶段时固定每个待办的提醒计划。修改只影响新待办；提交人可在审批记录中停止已有提醒。</p>
+            <label className="field">首次等待（分钟）<input type="number" min={5} max={10080} aria-label={`阶段${index+1}首次催办等待`} value={stage.approval.reminderAfterMinutes??60} disabled={disabled} onChange={event=>updateStage(index,{approval:{...stage.approval!,reminderAfterMinutes:Number(event.target.value)}})} /></label>
+            <label className="field">重复间隔（分钟）<input type="number" min={5} max={10080} aria-label={`阶段${index+1}催办间隔`} value={stage.approval.reminderEveryMinutes??60} disabled={disabled} onChange={event=>updateStage(index,{approval:{...stage.approval!,reminderEveryMinutes:Number(event.target.value)}})} /></label>
+            <label className="field">最多提醒次数<input type="number" min={1} max={20} aria-label={`阶段${index+1}最多催办次数`} value={stage.approval.reminderLimit??3} disabled={disabled} onChange={event=>updateStage(index,{approval:{...stage.approval!,reminderLimit:Number(event.target.value)}})} /></label>
+          </>}
           {(['approveTransitionId', 'returnTransitionId'] as const).map((key) => <label className="field" key={key}>
             {key === 'approveTransitionId' ? '通过流转' : '退回流转'}
             <select value={stage.approval![key]} disabled={disabled}

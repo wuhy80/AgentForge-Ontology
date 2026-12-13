@@ -83,6 +83,7 @@ func run() error {
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	importDone := make(chan struct{})
+	reminderDone := make(chan struct{})
 	snapshotDone := make(chan struct{})
 	go func() {
 		defer close(snapshotDone)
@@ -96,11 +97,16 @@ func run() error {
 		defer close(importDone)
 		data.RunCSVImportWorker(workerCtx, config)
 	}()
+	go func() {
+		defer close(reminderDone)
+		data.RunApprovalReminderWorker(workerCtx, config)
+	}()
 	defer func() {
 		stopWorker()
 		<-workerDone
 		<-importDone
 		<-snapshotDone
+		<-reminderDone
 	}()
 	return platform.Serve(ctx, addr, protected)
 }

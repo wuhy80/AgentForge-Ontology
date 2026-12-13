@@ -146,6 +146,15 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
           <p className="muted">办理人 {entry.assignee}</p>
           {entry.decidedBy && <p className="muted">实际决定人 {entry.decidedBy}</p>}
           {entry.note && <p>{entry.note}</p>}
+          {entry.autoReminder && <div>
+            <p>自动催办：{({ active: '进行中', completed: '已结束', stopped: '已停止', expired: '已到期' } as Record<string,string>)[entry.autoReminder.status] ?? entry.autoReminder.status} · 已提醒 {entry.autoReminder.sent}/{entry.autoReminder.limit} 次</p>
+            {entry.autoReminder.nextAt && <p className="muted">下次提醒 {new Date(entry.autoReminder.nextAt).toLocaleString('zh-CN')}</p>}
+            {entry.autoReminder.failureCode && <p className="muted">{entry.autoReminder.failureCode === 'authorization_denied' ? '权限已变化，等待重新核对。' : entry.autoReminder.failureCode === 'record_unavailable' ? '记录暂不可访问，稍后重试。' : '提醒暂未送达，稍后重试。'}</p>}
+            {entry.autoReminder.canStop && <button type="button" className="button subtle" disabled={busy} aria-label={`停止第${i+1}项自动催办`} onClick={()=>void act(async signal=>{
+              await api.stopApprovalReminders(schemaId,recordId,entry.id,entry.etag,signal)
+              if(!signal.aborted) setApprovalRecords(current=>current && ({...current,data:current.data.map(item=>item.id===entry.id ? {...item,autoReminder:{...item.autoReminder!,status:'stopped',canStop:false,nextAt:undefined}}:item)}))
+            })}>停止自动催办</button>}
+          </div>}
           {entry.canRemind && <button type="button" className="button" disabled={busy} aria-label={`催办第${i + 1}项审批`} onClick={() => void act(async signal => {
             setReminderStatus('')
             let intent = reminderIntents.current.get(entry.id)

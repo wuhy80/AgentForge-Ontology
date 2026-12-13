@@ -33,6 +33,12 @@ describe('记录流程编辑', () => {
     await userEvent.selectOptions(screen.getByLabelText('阶段2办理人来源'), 'assigneeUserGroupId')
     expect(screen.getByLabelText('阶段2办理人标识')).toHaveProperty('value', '')
     expect(current().stages[1].approval).not.toHaveProperty('assigneeRoleId')
+    await userEvent.click(screen.getByLabelText('阶段2自动催办'))
+    await userEvent.clear(screen.getByLabelText('阶段2首次催办等待'))
+    await userEvent.type(screen.getByLabelText('阶段2首次催办等待'), '15')
+    expect(current().stages[1].approval).toMatchObject({ reminderAfterMinutes: 15, reminderEveryMinutes: 60, reminderLimit: 3 })
+    await userEvent.click(screen.getByLabelText('阶段2自动催办'))
+    expect(current().stages[1].approval).not.toHaveProperty('reminderLimit')
   })
 
   it('未声明时按需创建初始阶段，并补齐阶段和流转', async () => {

@@ -1,6 +1,7 @@
 package data
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -90,45 +91,11 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 			return problem(409, "lifecycle_approval_changed", "审批阶段已改变")
 		}
 		current := lifecycleApprovalFor(d.Schema.Lifecycle, stage)
-		if current == nil || *current != binding.LifecycleApproval {
+		if current == nil || !current.SameRouting(binding.LifecycleApproval) {
 			return problem(409, "lifecycle_approval_changed", "审批流程已改变")
 		}
-		var since sql.NullInt64
-		if err = tx.QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,MAX(created_at),UTC_TIMESTAMP(6)) FROM af_data_approval_reminders WHERE "+commentScope+" AND approval_id=?", p.TenantID, d.ID, target.RecordID, id).Scan(&since); err != nil {
-			return err
-		}
-		if since.Valid && since.Int64 < approvalReminderInterval.Microseconds() {
-			retryAfter = max(1, (approvalReminderInterval.Microseconds()-since.Int64+999999)/1000000)
-			return problem(429, "approval_reminder_cooldown", "同一待办每5分钟可催办一次")
-		}
-		if err = tx.QueryRowContext(ctx, "SELECT UTC_TIMESTAMP(6)").Scan(&at); err != nil {
-			return err
-		}
-		recipient := assignee
-		if binding.delegateActive(at) {
-			recipient = binding.Delegation.Subject
-		}
-		if err = h.checkApprovalVote(ctx, tx, p.TenantID, d, target.RecordID, binding, assignee, recipient); err != nil {
-			return err
-		}
-		noticeID = c.NewID()
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminders (tenant_id,schema_id,entity_id,approval_id,id,actor,assignee,notice_id,request_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, p.Subject, recipient, noticeID, hash, at); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_notices (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,?,?)", p.TenantID, recipient, noticeID, d.ID, target.RecordID, at, approvalReminderNoticeKind); err != nil {
-			return err
-		}
-		if err = h.checkApprovalVote(ctx, tx, p.TenantID, d, target.RecordID, binding, assignee, recipient); err != nil {
-			return err
-		}
-		out = approvalReminderResult(id, noticeID, at)
-		if err = h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID); err != nil {
-			return err
-		}
-		if recipient != assignee {
-			return checkDelegationTime(ctx, tx, binding)
-		}
-		return nil
+		out, retryAfter, err = h.deliverApprovalReminder(ctx, tx, p, d, target.RecordID, id, assignee, binding, input.IdempotencyKey, hash)
+		return err
 	})
 	if err != nil {
 		if retryAfter > 0 {
@@ -139,6 +106,47 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, out)
+}
+
+func (h *handler) deliverApprovalReminder(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, id, assignee string, binding stageApprovalBinding, key, hash string) (c.ApprovalReminderResult, int64, error) {
+	var out c.ApprovalReminderResult
+	var since sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,MAX(created_at),UTC_TIMESTAMP(6)) FROM af_data_approval_reminders WHERE "+commentScope+" AND approval_id=?", p.TenantID, d.ID, record, id).Scan(&since); err != nil {
+		return out, 0, err
+	}
+	if since.Valid && since.Int64 < approvalReminderInterval.Microseconds() {
+		return out, max(1, (approvalReminderInterval.Microseconds()-since.Int64+999999)/1000000), problem(429, "approval_reminder_cooldown", "同一待办每5分钟可催办一次")
+	}
+	var at time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT UTC_TIMESTAMP(6)").Scan(&at); err != nil {
+		return out, 0, err
+	}
+	recipient := assignee
+	if binding.delegateActive(at) {
+		recipient = binding.Delegation.Subject
+	}
+	if err := h.checkApprovalVote(ctx, tx, p.TenantID, d, record, binding, assignee, recipient); err != nil {
+		return out, 0, err
+	}
+	notice := c.NewID()
+	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminders (tenant_id,schema_id,entity_id,approval_id,id,actor,assignee,notice_id,request_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", p.TenantID, d.ID, record, id, key, p.Subject, recipient, notice, hash, at); err != nil {
+		return out, 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_notices (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,?,?)", p.TenantID, recipient, notice, d.ID, record, at, approvalReminderNoticeKind); err != nil {
+		return out, 0, err
+	}
+	if err := h.checkApprovalVote(ctx, tx, p.TenantID, d, record, binding, assignee, recipient); err != nil {
+		return out, 0, err
+	}
+	if err := h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, record); err != nil {
+		return out, 0, err
+	}
+	if recipient != assignee {
+		if err := checkDelegationTime(ctx, tx, binding); err != nil {
+			return out, 0, err
+		}
+	}
+	return approvalReminderResult(id, notice, at), 0, nil
 }
 
 func approvalReminderResult(approval, id string, at time.Time) c.ApprovalReminderResult {

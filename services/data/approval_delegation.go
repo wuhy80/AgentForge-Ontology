@@ -167,7 +167,7 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 			return problem(409, "lifecycle_approval_changed", "审批流程已改变")
 		}
 		current := lifecycleApprovalFor(d.Schema.Lifecycle, stage)
-		if stage != binding.StageID || current == nil || *current != binding.LifecycleApproval {
+		if stage != binding.StageID || current == nil || !current.SameRouting(binding.LifecycleApproval) {
 			return problem(409, "lifecycle_approval_changed", "审批流程已改变")
 		}
 		if input.Operation == "grant" {

@@ -34,12 +34,31 @@ type SchemaLifecycle struct {
 
 // LifecycleApproval routes the assignee's decision through declared transitions.
 type LifecycleApproval struct {
-	Assignee            string `json:"assignee,omitempty"`
-	AssigneeRoleID      string `json:"assigneeRoleId,omitempty"`
-	AssigneeUserGroupID string `json:"assigneeUserGroupId,omitempty"`
-	Mode                string `json:"mode,omitempty"`
-	ApproveTransitionID string `json:"approveTransitionId"`
-	ReturnTransitionID  string `json:"returnTransitionId"`
+	ReminderAfterMinutes int    `json:"reminderAfterMinutes,omitempty"`
+	ReminderEveryMinutes int    `json:"reminderEveryMinutes,omitempty"`
+	ReminderLimit        int    `json:"reminderLimit,omitempty"`
+	Assignee             string `json:"assignee,omitempty"`
+	AssigneeRoleID       string `json:"assigneeRoleId,omitempty"`
+	AssigneeUserGroupID  string `json:"assigneeUserGroupId,omitempty"`
+	Mode                 string `json:"mode,omitempty"`
+	ApproveTransitionID  string `json:"approveTransitionId"`
+	ReturnTransitionID   string `json:"returnTransitionId"`
+}
+
+// SameRouting deliberately excludes the reminder plan, which is frozen for
+// each new task and may be changed for later rounds without invalidating votes.
+func (a LifecycleApproval) SameRouting(b LifecycleApproval) bool {
+	a.ReminderAfterMinutes, a.ReminderEveryMinutes, a.ReminderLimit = 0, 0, 0
+	b.ReminderAfterMinutes, b.ReminderEveryMinutes, b.ReminderLimit = 0, 0, 0
+	return a == b
+}
+
+func (a LifecycleApproval) ValidReminderPlan() bool {
+	if a.ReminderLimit == 0 {
+		return a.ReminderAfterMinutes == 0 && a.ReminderEveryMinutes == 0
+	}
+	return a.ReminderLimit >= 1 && a.ReminderLimit <= 20 && a.ReminderAfterMinutes >= 5 && a.ReminderAfterMinutes <= 10080 &&
+		((a.ReminderLimit == 1 && a.ReminderEveryMinutes == 0) || (a.ReminderEveryMinutes >= 5 && a.ReminderEveryMinutes <= 10080))
 }
 
 const MaxApprovalCandidates = 20

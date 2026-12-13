@@ -112,4 +112,12 @@ delegate_id varbinary(255) NOT NULL,expires_at datetime(6) NOT NULL,note varchar
 request_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,result_etag char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,created_at datetime(6) NOT NULL,
 PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id,id),KEY history(tenant_id,schema_id,entity_id,approval_id,created_at,id),
 FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
+	{ID: "040_data_approval_reminder_jobs", SQL: `CREATE TABLE af_data_approval_reminder_jobs (
+tenant_id varbinary(128) NOT NULL,schema_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+entity_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,approval_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+request_key char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,state varchar(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+next_at datetime(6) NOT NULL,ends_at datetime(6) NOT NULL,interval_minutes int NOT NULL,max_sends int NOT NULL,
+sent int NOT NULL DEFAULT 0,revision bigint NOT NULL DEFAULT 0,last_failure varchar(40) NOT NULL DEFAULT '',
+PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id),KEY due(state,next_at),
+FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

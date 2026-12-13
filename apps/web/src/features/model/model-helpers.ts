@@ -73,6 +73,8 @@ export function validateLifecycle(schema: Schema): string | undefined {
     const selectors = [approval.assignee, approval.assigneeRoleId, approval.assigneeUserGroupId].filter(Boolean)
     if (selectors.length !== 1 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectors[0]!) || stage.id === lifecycle.initialStageId) return '审批阶段需指定一个有效的账号、角色或用户组标识，且不能作为初始阶段。'
     if (approval.mode && !['any', 'all'].includes(approval.mode)) return '审批通过方式须为会签或或签。'
+    const after = approval.reminderAfterMinutes ?? 0, every = approval.reminderEveryMinutes ?? 0, limit = approval.reminderLimit ?? 0
+    if (![after, every, limit].every(Number.isInteger) || (limit === 0 ? after !== 0 || every !== 0 : limit < 1 || limit > 20 || after < 5 || after > 10080 || !((limit === 1 && every === 0) || every >= 5 && every <= 10080))) return '自动催办等待及间隔须为5分钟至7天，次数为1至20；关闭时须清空计划。'
     if (approval.approveTransitionId === approval.returnTransitionId || [approval.approveTransitionId, approval.returnTransitionId].some(id => !transitions.some(move => move.id === id && move.from === stage.id))) return '审批通过与退回须选择两条不同的本阶段流转。'
   }
 }

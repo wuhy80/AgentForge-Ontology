@@ -105,7 +105,7 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		current := lifecycleApprovalFor(d.Schema.Lifecycle, stage)
-		if stage != binding.StageID || current == nil || *current != binding.LifecycleApproval {
+		if stage != binding.StageID || current == nil || !current.SameRouting(binding.LifecycleApproval) {
 			return problem(409, "lifecycle_approval_changed", "审批阶段已改变")
 		}
 		if err = h.checkApprovalMembers(ctx, tx, p.TenantID, d, target.RecordID, binding, []string{p.Subject, input.Assignee}); err != nil {

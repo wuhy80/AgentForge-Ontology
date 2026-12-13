@@ -14,24 +14,25 @@ import (
 )
 
 type recordApproval struct {
-	ID                   string     `json:"id"`
-	ETag                 string     `json:"etag"`
-	CanTransfer          bool       `json:"canTransfer,omitempty"`
-	CanRemind            bool       `json:"canRemind,omitempty"`
-	RemindAfter          *time.Time `json:"remindAfter,omitempty"`
-	DelegateID           string     `json:"delegateId,omitempty"`
-	DelegateUntil        *time.Time `json:"delegateUntil,omitempty"`
-	DecidedBy            string     `json:"decidedBy,omitempty"`
-	CanDelegate          bool       `json:"canDelegate,omitempty"`
-	CanRevokeDelegation  bool       `json:"canRevokeDelegation,omitempty"`
-	RequiresDecisionETag bool       `json:"requiresDecisionETag,omitempty"`
-	Assignee             string     `json:"assignee"`
-	State                string     `json:"state"`
-	Note                 string     `json:"note,omitempty"`
-	SubmittedBy          string     `json:"submittedBy"`
-	SubmittedAt          time.Time  `json:"submittedAt"`
-	DecidedAt            *time.Time `json:"decidedAt,omitempty"`
-	CanDecide            bool       `json:"canDecide"`
+	AutoReminder         *c.ApprovalAutoReminder `json:"autoReminder,omitempty"`
+	ID                   string                  `json:"id"`
+	ETag                 string                  `json:"etag"`
+	CanTransfer          bool                    `json:"canTransfer,omitempty"`
+	CanRemind            bool                    `json:"canRemind,omitempty"`
+	RemindAfter          *time.Time              `json:"remindAfter,omitempty"`
+	DelegateID           string                  `json:"delegateId,omitempty"`
+	DelegateUntil        *time.Time              `json:"delegateUntil,omitempty"`
+	DecidedBy            string                  `json:"decidedBy,omitempty"`
+	CanDelegate          bool                    `json:"canDelegate,omitempty"`
+	CanRevokeDelegation  bool                    `json:"canRevokeDelegation,omitempty"`
+	RequiresDecisionETag bool                    `json:"requiresDecisionETag,omitempty"`
+	Assignee             string                  `json:"assignee"`
+	State                string                  `json:"state"`
+	Note                 string                  `json:"note,omitempty"`
+	SubmittedBy          string                  `json:"submittedBy"`
+	SubmittedAt          time.Time               `json:"submittedAt"`
+	DecidedAt            *time.Time              `json:"decidedAt,omitempty"`
+	CanDecide            bool                    `json:"canDecide"`
 }
 
 func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +74,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			bindings := map[string]stageApprovalBinding{}
-			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,(SELECT MAX(r.created_at) FROM af_data_approval_reminders r WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id) FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?)) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
+			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,(SELECT MAX(r.created_at) FROM af_data_approval_reminders r WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id),(SELECT JSON_OBJECT('status',j.state,'sent',j.sent,'limit',j.max_sends,'nextAt',DATE_FORMAT(j.next_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'failureCode',j.last_failure) FROM af_data_approval_reminder_jobs j WHERE j.tenant_id=a.tenant_id AND j.schema_id=a.schema_id AND j.entity_id=a.entity_id AND j.approval_id=a.id) FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?)) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
 			if err != nil {
 				return err
 			}
@@ -83,8 +84,19 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 				var raw sql.NullString
 				var revision int64
 				var reminded sql.NullTime
-				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision, &reminded); err != nil {
+				var auto sql.NullString
+				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision, &reminded, &auto); err != nil {
 					return err
+				}
+				if auto.Valid {
+					row.AutoReminder = &c.ApprovalAutoReminder{}
+					if err := json.Unmarshal([]byte(auto.String), row.AutoReminder); err != nil {
+						return err
+					}
+					row.AutoReminder.CanStop = row.AutoReminder.Status == "active" && row.SubmittedBy == p.Subject
+					if row.AutoReminder.Status != "active" {
+						row.AutoReminder.NextAt = ""
+					}
 				}
 				row.CanDecide = row.Assignee == p.Subject && row.State == "pending"
 				row.ETag = approvalETag(p.TenantID, d.ID, target.RecordID, row.ID, row.Assignee, row.State, revision)
@@ -117,7 +129,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			rows.Close()
 			remindAccessChecked, remindAllowed := false, false
 			for i := range page {
-				if page[i].CanRemind {
+				if page[i].CanRemind || (page[i].AutoReminder != nil && page[i].AutoReminder.CanStop) {
 					if !remindAccessChecked {
 						accessErr := h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID)
 						if accessErr != nil && !approvalAccessDenied(accessErr) {
@@ -125,7 +137,10 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 						}
 						remindAccessChecked, remindAllowed = true, accessErr == nil
 					}
-					page[i].CanRemind = remindAllowed
+					page[i].CanRemind = page[i].CanRemind && remindAllowed
+					if page[i].AutoReminder != nil {
+						page[i].AutoReminder.CanStop = page[i].AutoReminder.CanStop && remindAllowed
+					}
 				}
 				if binding, ok := bindings[page[i].ID]; ok {
 					if page[i].CanRevokeDelegation {
@@ -236,7 +251,12 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if err != nil || !binding.Valid {
 				return err
 			}
-			return h.applyStageApproval(ctx, tx, r, p, d, target.RecordID, owner, binding.String, input.Decision, input.Note)
+			if err = h.applyStageApproval(ctx, tx, r, p, d, target.RecordID, owner, binding.String, input.Decision, input.Note); err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE af_data_approval_reminder_jobs j JOIN af_data_record_approvals a ON a.tenant_id=j.tenant_id AND a.schema_id=j.schema_id AND a.entity_id=j.entity_id AND a.id=j.approval_id
+ SET j.state='completed',j.revision=j.revision+1 WHERE j.tenant_id=? AND j.schema_id=? AND j.entity_id=? AND j.state='active' AND a.state<>'pending'`, p.TenantID, d.ID, target.RecordID)
+			return err
 		}
 	})
 	if err != nil {
@@ -272,6 +292,9 @@ func stageApprovalPending(ctx context.Context, tx *sql.Tx, tenant, schema, recor
 }
 
 func (h *handler) createStageApproval(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stage string, approval c.LifecycleApproval) error {
+	if !approval.ValidReminderPlan() {
+		return problem(422, "invalid_approval_reminder", "自动催办配置不合法")
+	}
 	if approval.Assignee == p.Subject {
 		return problem(422, "invalid_lifecycle_approval", "提交人不能办理本次审批")
 	}
@@ -292,8 +315,14 @@ func (h *handler) createStageApproval(ctx context.Context, tx *sql.Tx, p c.Princ
 		return err
 	}
 	for _, assignee := range assignees {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note,lifecycle_binding) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),'pending','',?)", p.TenantID, d.ID, record, c.NewID(), assignee, p.Subject, string(raw)); err != nil {
+		id := c.NewID()
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note,lifecycle_binding) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),'pending','',?)", p.TenantID, d.ID, record, id, assignee, p.Subject, string(raw)); err != nil {
 			return err
+		}
+		if approval.ReminderLimit > 0 {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminder_jobs (tenant_id,schema_id,entity_id,approval_id,request_key,state,next_at,ends_at,interval_minutes,max_sends) VALUES (?,?,?,?,?,'active',TIMESTAMPADD(MINUTE,?,UTC_TIMESTAMP(6)),TIMESTAMPADD(DAY,180,UTC_TIMESTAMP(6)),?,?)", p.TenantID, d.ID, record, id, c.NewID(), approval.ReminderAfterMinutes, approval.ReminderEveryMinutes, approval.ReminderLimit); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -312,7 +341,7 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 		return err
 	}
 	approval := lifecycleApprovalFor(d.Schema.Lifecycle, stage)
-	if stage != binding.StageID || approval == nil || *approval != binding.LifecycleApproval {
+	if stage != binding.StageID || approval == nil || !approval.SameRouting(binding.LifecycleApproval) {
 		return problem(409, "lifecycle_approval_changed", "审批阶段配置已改变")
 	}
 	if err := h.checkApprovalVote(ctx, tx, p.TenantID, d, record, binding, owner, p.Subject); err != nil {

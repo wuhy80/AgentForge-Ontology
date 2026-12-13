@@ -1,5 +1,14 @@
 package contracts
 
+type ApprovalAutoReminder struct {
+	Status      string `json:"status"`
+	Sent        int    `json:"sent"`
+	Limit       int    `json:"limit"`
+	NextAt      string `json:"nextAt,omitempty"`
+	FailureCode string `json:"failureCode,omitempty"`
+	CanStop     bool   `json:"canStop,omitempty"`
+}
+
 type ApprovalReminderRequest struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }

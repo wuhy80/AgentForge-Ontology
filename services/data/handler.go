@@ -95,6 +95,7 @@ func NewHandler(cfg Config) http.Handler {
 			"maxStageApprovalCandidates":      c.MaxApprovalCandidates,
 			"approvalTransfers":               true,
 			"approvalReminders":               true,
+			"approvalAutoReminders":           true,
 			"approvalDelegations":             true,
 			"maxApprovalDelegationDays":       30,
 			"approvalReminderIntervalSeconds": int(approvalReminderInterval.Seconds()),
@@ -134,6 +135,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/transfer", h.transferApproval)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/transfers", h.approvalTransferHistory)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/remind", h.remindApproval)
+	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/reminders/stop", h.stopAutoApprovalReminders)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/delegations", h.approvalDelegations)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/delegations", h.approvalDelegations)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/lifecycle", h.recordLifecycle)

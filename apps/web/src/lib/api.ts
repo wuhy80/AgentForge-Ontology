@@ -530,6 +530,10 @@ export class ApiClient {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/remind`, { method: 'POST', etag, body: { idempotencyKey }, signal })
   }
 
+  stopApprovalReminders(schemaId: string, id: string, approvalId: string, etag: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/reminders/stop`, { method: 'POST', etag, signal })
+  }
+
   changeApprovalDelegation(schemaId: string, id: string, approvalId: string, etag: string, body: { operation: 'grant' | 'revoke'; delegateId?: string; expiresAt?: string; note: string; idempotencyKey: string }, signal?: AbortSignal): Promise<{ approvalId: string; etag: string }> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/delegations`, { method: 'POST', etag, body, signal })
   }
@@ -538,7 +542,7 @@ export class ApiClient {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/delegations`, { signal })
   }
 
-  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string; canRemind?: boolean; remindAfter?: string; delegateId?: string; delegateUntil?: string; decidedBy?: string; canDelegate?: boolean; canRevokeDelegation?: boolean; requiresDecisionETag?: boolean }[] }> {
+  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string; canRemind?: boolean; remindAfter?: string; autoReminder?: { status: string; sent: number; limit: number; nextAt?: string; failureCode?: string; canStop?: boolean }; delegateId?: string; delegateUntil?: string; decidedBy?: string; canDelegate?: boolean; canRevokeDelegation?: boolean; requiresDecisionETag?: boolean }[] }> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals`, { signal })
   }
 

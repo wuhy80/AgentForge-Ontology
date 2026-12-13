@@ -132,6 +132,40 @@ func TestStageApprovalSelectorsAndModes(t *testing.T) {
 	}
 }
 
+func TestStageApprovalReminderPlan(t *testing.T) {
+	makeDefinition := func() contracts.Definition {
+		d := lifecycleSchema()
+		back := contracts.NewID()
+		d.Schema.Lifecycle.Transitions = append(d.Schema.Lifecycle.Transitions, contracts.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReview, To: lifecycleDraft})
+		d.Schema.Lifecycle.Stages[1].Approval = &contracts.LifecycleApproval{Assignee: contracts.NewID(), ApproveTransitionID: lifecycleFinish, ReturnTransitionID: back}
+		return d
+	}
+	for _, plan := range [][3]int{{0, 0, 0}, {5, 0, 1}, {60, 60, 3}, {10080, 10080, 20}} {
+		d := makeDefinition()
+		a := d.Schema.Lifecycle.Stages[1].Approval
+		a.ReminderAfterMinutes, a.ReminderEveryMinutes, a.ReminderLimit = plan[0], plan[1], plan[2]
+		if err := canonicalLifecycle(d.Schema); err != nil {
+			t.Fatalf("valid plan %v: %v", plan, err)
+		}
+	}
+	for _, plan := range [][3]int{{5, 0, 0}, {0, 5, 1}, {4, 5, 1}, {5, 4, 2}, {5, 5, 21}, {10081, 5, 1}, {5, 10081, 2}, {5, 0, 2}, {5, 5, -1}} {
+		d := makeDefinition()
+		a := d.Schema.Lifecycle.Stages[1].Approval
+		a.ReminderAfterMinutes, a.ReminderEveryMinutes, a.ReminderLimit = plan[0], plan[1], plan[2]
+		if canonicalLifecycle(d.Schema) == nil {
+			t.Fatalf("invalid plan accepted: %v", plan)
+		}
+	}
+	old := makeDefinition()
+	next := withoutDisplayMetadata(old)
+	next.Schema.Lifecycle.Stages[1].Approval.ReminderAfterMinutes = 60
+	next.Schema.Lifecycle.Stages[1].Approval.ReminderEveryMinutes = 60
+	next.Schema.Lifecycle.Stages[1].Approval.ReminderLimit = 3
+	if err := compatibleUpdate(old, next); err != nil {
+		t.Fatalf("future reminder plan rejected: %v", err)
+	}
+}
+
 func TestLifecycleKeepsStableIDsAndNormalizesNames(t *testing.T) {
 	d := lifecycleSchema()
 	d.Schema.Lifecycle.Stages[1].NotifyAccountIDs = []string{strings.ToUpper(lifecycleDone), lifecycleDraft}

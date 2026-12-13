@@ -303,7 +303,8 @@
 .model-lifecycle-row { display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto; gap: 10px; align-items: end; margin-top: 13px; }
 .model-lifecycle-row.model-lifecycle-transition { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) auto; }
 .model-lifecycle-row > label { min-width: 0; }
-.model-lifecycle-initial { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding-bottom: 9px; white-space: nowrap; }
+.model-editor .model-lifecycle-initial { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding-bottom: 9px; white-space: nowrap; }
+.model-editor .model-lifecycle-initial input { width: auto; flex: none; }
 .model-lifecycle-heading { margin-top: 20px; }
 .model-lifecycle-heading h4 { font-size: 13px; margin: 0; color: var(--ink); font-weight: 600; }
 @media (max-width: 760px) {
