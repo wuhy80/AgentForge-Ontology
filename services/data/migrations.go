@@ -96,4 +96,12 @@ request_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,result_etag
 created_at datetime(6) NOT NULL,
 PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id,id),KEY history(tenant_id,schema_id,entity_id,approval_id,created_at,id),
 FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
+	{ID: "038_data_approval_reminders", SQL: `CREATE TABLE af_data_approval_reminders (
+tenant_id varbinary(128) NOT NULL,schema_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+entity_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,approval_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,actor varbinary(255) NOT NULL,assignee varbinary(255) NOT NULL,
+notice_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+request_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,created_at datetime(6) NOT NULL,
+PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id,id),KEY cooldown(tenant_id,schema_id,entity_id,approval_id,created_at),
+FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

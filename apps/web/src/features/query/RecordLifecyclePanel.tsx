@@ -38,6 +38,8 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
   const [refresh, setRefresh] = useState(0)
   const [transfer, setTransfer] = useState<{ approval: NonNullable<RecordLifecycle['approvals']>[number]; edit: boolean }>()
   const [approvalRecords, setApprovalRecords] = useState<Awaited<ReturnType<ApiClient['recordApprovals']>>>()
+  const [reminderStatus, setReminderStatus] = useState('')
+  const reminderIntents = useRef(new Map<string, { etag: string; key: string }>())
   const actions = useRef<AbortController | null>(null)
   useEffect(() => () => actions.current?.abort(), [])
 
@@ -82,6 +84,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
 
   function reload() {
     setError('')
+    setReminderStatus('')
     setResult(undefined)
     setApprovalRecords(undefined)
     setRefresh((value) => value + 1)
@@ -133,10 +136,26 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       {approvalRecords && <section aria-label="审批记录">
         {!approvalRecords.data.length && <p className="muted">暂无参与的审批。</p>}
         {approvalRecords.data.map((entry, i) => <article key={entry.id} className="query-instance-field">
-          <p>{({ pending: '待办理', approved: '已通过', returned: '已退回', cancelled: '本轮已结束' } as Record<string, string>)[entry.state] ?? entry.state} · {entry.submittedAt}</p>
+          <p>{({ pending: '待办理', approved: '已通过', returned: '已退回', cancelled: '本轮已结束' } as Record<string, string>)[entry.state] ?? entry.state} · {new Date(entry.submittedAt).toLocaleString('zh-CN')}</p>
+          <p className="muted">办理人 {entry.assignee}</p>
           {entry.note && <p>{entry.note}</p>}
+          {entry.canRemind && <button type="button" className="button" disabled={busy} aria-label={`催办第${i + 1}项审批`} onClick={() => void act(async signal => {
+            setReminderStatus('')
+            let intent = reminderIntents.current.get(entry.id)
+            if (!intent || intent.etag !== entry.etag) {
+              intent = { etag: entry.etag, key: crypto.randomUUID() }
+              reminderIntents.current.set(entry.id, intent)
+            }
+            const receipt = await api.remindStageApproval(schemaId, recordId, entry.id, entry.etag, intent.key, signal)
+            if (signal.aborted) return
+            setReminderStatus('已向当前办理人发送站内催办。')
+            setApprovalRecords(current => current && ({ ...current, data: current.data.map(item => item.id === entry.id ? { ...item, canRemind: false, remindAfter: receipt.nextAllowedAt } : item) }))
+            reminderIntents.current.delete(entry.id)
+          })}>发送催办</button>}
+          {entry.state === 'pending' && entry.remindAfter && <p className="muted">下次可催办：{new Date(entry.remindAfter).toLocaleString('zh-CN')}。到时可重新读取审批记录。</p>}
           <button type="button" className="button subtle" aria-label={`查看第${i + 1}项转派轨迹`} onClick={() => setTransfer({ approval: { id: entry.id, etag: entry.etag, canDecide: false }, edit: false })}>转派轨迹</button>
         </article>)}
+        {reminderStatus && <p role="status">{reminderStatus}</p>}
         <p className="muted">仅显示本人参与的最近50项审批。</p>
       </section>}
       <h4>流程历史</h4>

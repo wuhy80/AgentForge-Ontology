@@ -542,6 +542,8 @@ export interface SavedQuerySnapshot {
 
 export interface DataCapabilities {
   approvalTransfers?: boolean
+  approvalReminders?: boolean
+  approvalReminderIntervalSeconds?: number
   stageApprovalSelectors?: ('account' | 'role' | 'userGroup')[]
   stageApprovalModes?: ('any' | 'all')[]
   maxStageApprovalCandidates?: number

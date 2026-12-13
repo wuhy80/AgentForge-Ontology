@@ -526,7 +526,11 @@ export class ApiClient {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/transfers`, { signal })
   }
 
-  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string }[] }> {
+  remindStageApproval(schemaId: string, id: string, approvalId: string, etag: string, idempotencyKey: string, signal?: AbortSignal): Promise<{ id: string; approvalId: string; at: string; nextAllowedAt: string }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/remind`, { method: 'POST', etag, body: { idempotencyKey }, signal })
+  }
+
+  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string; canRemind?: boolean; remindAfter?: string }[] }> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals`, { signal })
   }
 

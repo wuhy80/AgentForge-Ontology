@@ -42,6 +42,31 @@ func verifyGroupStageApprovals(t *testing.T, admin *publicSecurityHTTP, meta, ba
 	if len(first.Approvals) != 1 || first.Approvals[0].Pending != 2 {
 		t.Fatal("missing group approval tasks")
 	}
+	reminderRequest := c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}
+	reminderPath := path + "/approvals/" + first.Approvals[0].ID + "/remind"
+	reminderHeaders := map[string]string{"If-Match": strconv.Quote(first.Approvals[0].ETag)}
+	a.request("POST", reminderPath, reminderRequest, reminderHeaders, 404, nil)
+	var reminder, replay c.ApprovalReminderResult
+	admin.request("POST", reminderPath, reminderRequest, reminderHeaders, 200, &reminder)
+	admin.request("POST", reminderPath, reminderRequest, reminderHeaders, 200, &replay)
+	if reminder != replay {
+		t.Fatal("reminder replay changed receipt")
+	}
+	admin.request("POST", reminderPath, c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}, reminderHeaders, 429, nil)
+	var inbox c.RecordNoticePage
+	a.request("GET", base+"/data/inbox/notifications", nil, nil, 200, &inbox)
+	found := 0
+	for _, notice := range inbox.Data {
+		if notice.ID == reminder.ID && notice.Kind == "approval_reminder" {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatal("reminder missing or delivered twice")
+	}
+	markReminder := base + "/data/inbox/notifications/approval_reminder/" + id + "/" + row.ID + "/" + reminder.ID
+	a.request("PUT", markReminder, nil, nil, 204, nil)
+	a.request("PUT", markReminder, nil, nil, 204, nil)
 	a.request("PUT", path+"/approvals/"+first.Approvals[0].ID, map[string]string{"decision": "approve", "note": "已核对"}, nil, 204, nil)
 	if progress := view(b); progress.StageID != review || progress.Approvals[0].Approved != 1 {
 		t.Fatal("all mode delivered too early")
@@ -50,6 +75,15 @@ func verifyGroupStageApprovals(t *testing.T, admin *publicSecurityHTTP, meta, ba
 		admin.request("PUT", meta+"/metadata/admin/user-groups/"+group.ID, c.UserGroupInput{Name: group.Name, Enabled: true, RoleIDs: group.RoleIDs, UserIDs: members}, map[string]string{"If-Match": strconv.Quote(group.ETag)}, 200, &group)
 	}
 	update([]string{users[1].ID})
+	a = login(tenant, "approval-a")
+	a.t = t
+	a.request("GET", base+"/data/inbox/notifications", nil, nil, 200, &inbox)
+	for _, notice := range inbox.Data {
+		if notice.ID == reminder.ID {
+			t.Fatal("revoked user still sees reminder")
+		}
+	}
+	a.request("PUT", markReminder, nil, nil, 403, nil)
 	b = login(tenant, "approval-b")
 	b.t = t
 	task := view(b).Approvals[0]
@@ -118,6 +152,8 @@ func verifyGroupStageApprovals(t *testing.T, admin *publicSecurityHTTP, meta, ba
 	takeover := login(tenant, "approval-c")
 	takeover.t = t
 	original := view(a).Approvals[0]
+	reminderPath = path + "/approvals/" + original.ID + "/remind"
+	admin.request("POST", reminderPath, c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}, map[string]string{"If-Match": strconv.Quote(original.ETag)}, 200, nil)
 	transferPath := path + "/approvals/" + original.ID + "/transfer"
 	request := c.ApprovalTransferRequest{Assignee: replacement.ID, Note: "交接办理", IdempotencyKey: c.NewID()}
 	var receipt, replayed c.ApprovalTransferResult
@@ -126,6 +162,8 @@ func verifyGroupStageApprovals(t *testing.T, admin *publicSecurityHTTP, meta, ba
 	if receipt != replayed {
 		t.Fatal("public transfer replay changed receipt")
 	}
+	admin.request("POST", reminderPath, c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}, map[string]string{"If-Match": strconv.Quote(original.ETag)}, 412, nil)
+	admin.request("POST", reminderPath, c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}, map[string]string{"If-Match": strconv.Quote(receipt.ETag)}, 429, nil)
 	a.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve"}, nil, 404, nil)
 	var trace struct{ Data []c.ApprovalTransferEvent }
 	a.request("GET", path+"/approvals/"+original.ID+"/transfers", nil, nil, 200, &trace)

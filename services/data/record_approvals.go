@@ -16,6 +16,8 @@ type recordApproval struct {
 	ID          string     `json:"id"`
 	ETag        string     `json:"etag"`
 	CanTransfer bool       `json:"canTransfer,omitempty"`
+	CanRemind   bool       `json:"canRemind,omitempty"`
+	RemindAfter *time.Time `json:"remindAfter,omitempty"`
 	Assignee    string     `json:"assignee"`
 	State       string     `json:"state"`
 	Note        string     `json:"note,omitempty"`
@@ -64,7 +66,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			bindings := map[string]stageApprovalBinding{}
-			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
+			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,(SELECT MAX(r.created_at) FROM af_data_approval_reminders r WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id) FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
 			if err != nil {
 				return err
 			}
@@ -73,11 +75,17 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 				var row recordApproval
 				var raw sql.NullString
 				var revision int64
-				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision); err != nil {
+				var reminded sql.NullTime
+				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision, &reminded); err != nil {
 					return err
 				}
 				row.CanDecide = row.Assignee == p.Subject && row.State == "pending"
 				row.ETag = approvalETag(p.TenantID, d.ID, target.RecordID, row.ID, row.Assignee, row.State, revision)
+				if reminded.Valid {
+					next := reminded.Time.Add(approvalReminderInterval)
+					row.RemindAfter = &next
+				}
+				row.CanRemind = raw.Valid && row.State == "pending" && row.SubmittedBy == p.Subject && (row.RemindAfter == nil || !time.Now().Before(*row.RemindAfter))
 				if row.CanDecide && raw.Valid {
 					var binding stageApprovalBinding
 					if err := json.Unmarshal([]byte(raw.String), &binding); err != nil {
@@ -92,7 +100,18 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			rows.Close()
+			remindAccessChecked, remindAllowed := false, false
 			for i := range page {
+				if page[i].CanRemind {
+					if !remindAccessChecked {
+						accessErr := h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID)
+						if accessErr != nil && !approvalAccessDenied(accessErr) {
+							return accessErr
+						}
+						remindAccessChecked, remindAllowed = true, accessErr == nil
+					}
+					page[i].CanRemind = remindAllowed
+				}
 				if binding, ok := bindings[page[i].ID]; ok {
 					if err := h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, p.Subject); err != nil {
 						if !approvalAccessDenied(err) {
