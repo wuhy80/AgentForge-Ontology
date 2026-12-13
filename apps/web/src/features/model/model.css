@@ -322,6 +322,18 @@
 .model-relation-path > .button { justify-self: start; }
 @media (max-width: 760px) { .model-route-fields { grid-template-columns: minmax(0, 1fr); } }
 .model-lifecycle-heading h4 { font-size: 13px; margin: 0; color: var(--ink); font-weight: 600; }
+.model-quality-editor, .model-quality-check { display: grid; gap: 14px; min-width: 0; }
+.model-quality-check { border-top: 1px solid var(--line); padding-top: 24px; margin-top: 24px; }
+.model-quality-rule { display: grid; gap: 14px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.model-quality-rule legend { color: var(--ink); padding: 0 6px; }
+.model-quality-rule-heading { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.model-quality-field-options { display: flex; flex-wrap: wrap; gap: 12px 20px; min-width: 0; }
+.model-quality-editor .model-checkbox, .model-quality-check .model-checkbox { display: flex; align-items: center; gap: 8px; }
+.model-quality-editor .model-checkbox input, .model-quality-check .model-checkbox input { width: auto; margin: 0; }
+.model-quality-check > .model-quality-field-options { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.model-quality-check > .model-quality-field-options legend { padding: 0 6px; }
+.model-quality-check td code { overflow-wrap: anywhere; white-space: normal; }
+@media (max-width: 640px) { .model-quality-rule-heading { grid-template-columns: minmax(0, 1fr) auto; } .model-quality-rule-heading > label { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .model-lifecycle-row, .model-lifecycle-row.model-lifecycle-transition { grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); padding-bottom: 15px; }
   .model-lifecycle-row > label:not(.model-lifecycle-initial) { grid-column: 1 / -1; }

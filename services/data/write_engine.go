@@ -236,6 +236,9 @@ func mutationBuild(ctx context.Context, store mutationStore, schema *c.Schema, i
 		}
 		out = values
 	}
+	if err := enforceDataQuality(ctx, store.Tx(), schema, out, relevant); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

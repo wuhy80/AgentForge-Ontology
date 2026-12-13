@@ -4,6 +4,7 @@ import { languageLabels, validEntrypoint } from '../../lib/runtime-language'
 import { draftText, parseFieldValue } from '../query/query'
 import { validateRouting } from './lifecycle-routing'
 import { validateRelationCalculation } from './relation-calculation'
+import { validateQualityRules } from './quality-rules'
 
 export const MAX_SCHEMA_PROPERTIES = 100
 export const MAX_SCHEMA_INDEXES = 32
@@ -158,6 +159,8 @@ export function validateDefinition(definition: Definition): string | undefined {
       if (index.type === 'fulltext' && (schema.storageBinding && schema.mode !== 'db_2_schema' || index.unique || index.fieldIds.length !== 1 || !schema.properties.some(field => field.id === index.fieldIds[0] && ['string', 'text', 'longtext'].includes(field.dataType) && !field.calculation && !field.deprecated))) return '全文索引需要默认托管模型或反向单表模型的一个普通文本属性。'
       if (index.type !== 'fulltext' && index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持索引。'
     }
+    const qualityError = validateQualityRules(schema)
+    if (qualityError) return qualityError
     const lifecycleError = validateLifecycle(schema)
     if (lifecycleError) return lifecycleError
   }

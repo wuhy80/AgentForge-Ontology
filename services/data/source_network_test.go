@@ -7,6 +7,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -18,11 +19,18 @@ func testSourceNetworkPolicy(t *testing.T) *SourceNetworkPolicy {
 	ports := []int{23306, 23307, 23308, 25432, 3306, 5432}
 	// A fresh isolated MySQL fixture may use another loopback port. Keep this
 	// test-only allowlist tied to the explicitly configured DSN, never all ports.
-	if cfg, err := mysql.ParseDSN(os.Getenv("MYSQL_TEST_DSN")); err == nil && cfg.Net == "tcp" {
-		if host, rawPort, err := net.SplitHostPort(cfg.Addr); err == nil && net.ParseIP(host).IsLoopback() {
-			if port, err := strconv.Atoi(rawPort); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
-				ports = append(ports, port)
+	for _, name := range []string{"MYSQL_TEST_DSN", "MYSQL_SOURCE_TEST_DSN", "MAPPED_WRITE_TEST_DSN", "MAPPED_SHARED_WRITE_TEST_DSN"} {
+		if cfg, err := mysql.ParseDSN(os.Getenv(name)); err == nil && cfg.Net == "tcp" {
+			if host, rawPort, err := net.SplitHostPort(cfg.Addr); err == nil && net.ParseIP(host).IsLoopback() {
+				if port, err := strconv.Atoi(rawPort); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
+					ports = append(ports, port)
+				}
 			}
+		}
+	}
+	if source, err := url.Parse(os.Getenv("POSTGRES_SOURCE_TEST_DSN")); err == nil && net.ParseIP(source.Hostname()).IsLoopback() {
+		if port, err := strconv.Atoi(source.Port()); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
+			ports = append(ports, port)
 		}
 	}
 	raw, _ := json.Marshal([]sourceNetworkRule{{CIDR: "127.0.0.0/8", Ports: ports, AllowInsecureTLS: true}, {CIDR: "::1/128", Ports: ports, AllowInsecureTLS: true}})

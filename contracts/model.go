@@ -34,15 +34,16 @@ type Definition struct {
 }
 
 type Schema struct {
-	DroppedFieldIDs []string         `json:"droppedFieldIds,omitempty"`
-	Tags            []string         `json:"tags,omitempty"`
-	PanoramaLayer   string           `json:"panoramaLayer,omitempty"`
-	Mode            string           `json:"mode"`
-	StorageLayout   string           `json:"storageLayout"`
-	StorageBinding  *StorageBinding  `json:"storageBinding,omitempty"`
-	Properties      []Property       `json:"properties"`
-	Indexes         []Index          `json:"indexes,omitempty"`
-	Lifecycle       *SchemaLifecycle `json:"lifecycle,omitempty"`
+	DroppedFieldIDs []string          `json:"droppedFieldIds,omitempty"`
+	Tags            []string          `json:"tags,omitempty"`
+	PanoramaLayer   string            `json:"panoramaLayer,omitempty"`
+	Mode            string            `json:"mode"`
+	StorageLayout   string            `json:"storageLayout"`
+	StorageBinding  *StorageBinding   `json:"storageBinding,omitempty"`
+	Properties      []Property        `json:"properties"`
+	Indexes         []Index           `json:"indexes,omitempty"`
+	Lifecycle       *SchemaLifecycle  `json:"lifecycle,omitempty"`
+	QualityRules    []DataQualityRule `json:"qualityRules,omitempty"`
 }
 
 // StorageBinding identifies the primary table that determines entity identity.

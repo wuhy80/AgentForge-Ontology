@@ -9,6 +9,7 @@ import type {
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
   RecordHistoryPage, RecordHistoryDetail, RecordHistoryRestoreRequest, RecordHistoryRestoreResult,
+  DataQualityCatalog, DataQualityCheckRequest, DataQualityCheckResult,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -559,6 +560,12 @@ export class ApiClient {
   }
   getInstance(schemaId: string, id: string, signal?: AbortSignal): Promise<Instance> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}`, { signal })
+  }
+  getDataQuality(schemaId: string, signal?: AbortSignal): Promise<DataQualityCatalog> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/quality`, { signal })
+  }
+  checkDataQuality(schemaId: string, body: DataQualityCheckRequest, signal?: AbortSignal): Promise<DataQualityCheckResult> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/quality/check`, { method: 'POST', body, signal })
   }
   getRecordHistory(schemaId: string, id: string, cursor?: string, signal?: AbortSignal): Promise<RecordHistoryPage> {
     const query = new URLSearchParams({ limit: '10', ...(cursor ? { cursor } : {}) })

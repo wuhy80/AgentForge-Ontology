@@ -81,7 +81,21 @@ export interface Schema {
   indexes?: Index[]
   storageBinding?: StorageBinding
   lifecycle?: SchemaLifecycle
+  qualityRules?: DataQualityRule[]
 }
+
+export interface DataQualityRule {
+  id: string
+  name: string
+  kind: 'assertion' | 'duplicate'
+  condition?: Expression
+  fieldIds?: string[]
+  enforce?: boolean
+}
+export interface DataQualityCatalog { schemaId: string; rules: DataQualityRule[]; fields: Property[] }
+export interface DataQualityCheckRequest { ruleIds?: string[]; limit?: number; cursor?: string }
+export interface DataQualityIssue { instance: Instance; ruleIds: string[] }
+export interface DataQualityCheckResult extends DataQualityCatalog { data: DataQualityIssue[]; checked: number; hasMore: boolean; nextCursor?: string }
 
 export interface StageApproval {
 	reminderAfterMinutes?: number
@@ -546,6 +560,7 @@ export interface QueryPathsResult { requestId: string; textHash: string; candida
 export interface QueryFieldInsertionRequest extends OntologySQLRequest { schemaId: string; fieldId: string; alias?: string; selectionFrom: number; selectionTo: number }
 export interface QueryFieldInsertionResult { requestId: string; textHash: string; text: string; from: number; to: number; diagnostics: SQLDiagnostic[] }
 export interface MetadataCapabilities {
+  dataQuality?: boolean
   callableLifecycle?: 'pure-only'
   writeCallableLifecycle?: boolean
   externalDeclarationLifecycle?: boolean
@@ -593,6 +608,7 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  dataQuality?: boolean
   recordHistory?: boolean
   recordHistoryRestore?: boolean
   approvalTransfers?: boolean

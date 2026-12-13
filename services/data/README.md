@@ -38,10 +38,14 @@ Data 的 JSON 请求体最多 8 MiB（8388608 字节），包括字段名、JSON
 
 ## 已实现接口
 
+[数据质量](../../docs/数据质量.md)提供条件校验、组合重复检查、异常分页和可选写入阻断。配置随当前 Schema 发布，无新增控制表迁移；只对平台和单主表映射执行质量扫描，具体范围与权限见主说明。
+
 | 接口 | 行为 |
 | --- | --- |
 | `GET /healthz`、`GET /readyz` | 进程及数据库连接探针 |
 | `GET /data/capabilities` | 返回当前实际开放能力及限制 |
+| `GET /data/schemas/{schemaId}/quality` | 当前可用质量规则和安全字段目录，仅含全部依赖字段可读的规则 |
+| `POST /data/schemas/{schemaId}/quality/check` | 默认50、最多100条逐批检查；异常列表及续页，重复检测覆盖完整授权域 |
 | `GET/POST /data/sources`、`GET/PUT /data/sources/{id}` | 管理员维护租户数据源；PUT 必须强 If-Match；`view=select` 提供模型作者可选摘要 |
 | `GET /data/sources/{id}/overview` | 当前租户管理员读取真实基础信息及带可用性/范围/口径的指标，数值按字符串返回；完成后复核当前会话、管理员及来源配置ETag，实际统计口径见[数据库管理工作台](../../docs/数据源.md#数据库管理工作台2026-11-08已确认) |
 | `GET /data/source-versions` | 管理员或模型作者读取服务端版本系列和supported/pending状态 |

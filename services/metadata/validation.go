@@ -73,6 +73,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		if err := contracts.ValidateSchemaCopies(s, false); err != nil {
 			return problem(422, "invalid_schema_backfill", err.Error())
 		}
+		if err := canonicalQualityRules(s, assignIDs); err != nil {
+			return err
+		}
 		if err := contracts.ValidateCalculations(s); err != nil {
 			return problem(422, "invalid_calculation", err.Error())
 		}
@@ -493,10 +496,15 @@ func compatibleUpdate(old, next contracts.Definition) error {
 	// disappeared from the definition as unknown and refuses further transitions
 	// from it, so a publication never silently moves an existing record.
 	if a.Schema != nil && b.Schema != nil {
+		if err := contracts.ValidateQualityRules(next.Schema, false); err != nil {
+			return problem(422, "invalid_quality_rule", err.Error())
+		}
 		if err := preservePublishedApprovals(a.Schema.Lifecycle, b.Schema.Lifecycle); err != nil {
 			return err
 		}
 		a.Schema.Lifecycle, b.Schema.Lifecycle = nil, nil
+		// Quality rules are current runtime policy, not physical columns or indexes.
+		a.Schema.QualityRules, b.Schema.QualityRules = nil, nil
 	}
 	if !reflect.DeepEqual(a, b) {
 		if _, err := contracts.ValidateSchemaAddition(a, b); err == nil {

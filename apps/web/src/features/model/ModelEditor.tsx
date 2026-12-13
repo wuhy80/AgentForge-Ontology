@@ -10,6 +10,8 @@ import { SchemaStorageEditor } from './SchemaStorageEditor'
 import { SchemaClassificationEditor } from './SchemaClassificationEditor'
 import { SchemaPropertiesEditor } from './SchemaPropertiesEditor'
 import { SchemaLifecycleEditor } from './SchemaLifecycleEditor'
+import { SchemaQualityEditor } from './SchemaQualityEditor'
+import { DataQualityPanel } from './DataQualityPanel'
 import { ModelDataPreview } from './ModelDataPreview'
 import { ModelWriteOperations } from './ModelWriteOperations'
 import { RelatedDefinitions } from './RelatedDefinitions'
@@ -34,6 +36,7 @@ const schemaTabs = [
   { id: 'properties', label: '属性配置' },
   { id: 'indexes', label: '索引信息' },
   { id: 'lifecycle', label: '记录流程' },
+  { id: 'quality', label: '数据质量' },
   { id: 'links', label: 'Link 信息' },
   { id: 'actions', label: '动作信息' },
   { id: 'data', label: '数据预览' },
@@ -299,7 +302,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       if (definition.schema) {
         const basicError = invalid === '请填写业务名称。' || /分类|分组|建模方向|主数据源|主表|数据库为准/.test(invalid)
         const lifecycleError = /记录流程|阶段|流转/.test(invalid)
-        setTab(/索引/.test(invalid) ? 'indexes' : lifecycleError ? 'lifecycle' : basicError ? 'basics' : 'properties')
+        setTab(/数据质量|重复检查/.test(invalid) ? 'quality' : /索引/.test(invalid) ? 'indexes' : lifecycleError ? 'lifecycle' : basicError ? 'basics' : 'properties')
       }
       return
     }
@@ -467,6 +470,10 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           </section>
           <section className="model-editor-panel" {...panelProps('lifecycle')}>
             <SchemaLifecycleEditor schema={definition.schema} disabled={disabled} functions={currentFunctions} onChange={(schema) => update({ schema })} />
+          </section>
+          <section className="model-editor-panel" {...panelProps('quality')}>
+            <SchemaQualityEditor schema={definition.schema} disabled={disabled} available={lifecycleCapabilities?.dataQuality === true} onChange={(schema) => update({ schema })} />
+            <DataQualityPanel api={api} schemaId={definition.id} active={active && tab === 'quality' && !uncertain} hasCurrent={locked && !suspended} draft={record?.status !== 'active' || dirty} />
           </section>
           <section className="model-editor-panel" {...panelProps('links')}><RelatedDefinitions kind="link" definition={definition} entries={authorizedEntries} currentEntries={currentEntries} categories={categories} /></section>
           <section className="model-editor-panel" {...panelProps('actions')}>

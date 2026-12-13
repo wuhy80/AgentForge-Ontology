@@ -407,6 +407,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreignClient.t = t, t
 		verifyRecordHistory(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("QualityCheck", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyDataQuality(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("SavedQuerySnapshot", func(t *testing.T) {
 		verifyTeamSnapshot(t, ctx, dataConfig, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})

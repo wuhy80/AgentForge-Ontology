@@ -49,6 +49,9 @@ func validateSchema(d c.Definition) error {
 	if err := c.ValidateFulltextIndexes(d.Schema); err != nil {
 		return problem(422, "invalid_fulltext_index", err.Error())
 	}
+	if err := c.ValidateQualityRules(d.Schema, false); err != nil {
+		return problem(422, "invalid_quality_rule", err.Error())
+	}
 	if d.Schema.StorageBinding != nil {
 		for _, p := range d.Schema.Properties {
 			if p.FileKind != "" {
@@ -234,6 +237,7 @@ func ddl(d c.Definition) (string, error) {
 // an explicit additive plan for supported changes and rejects all other DDL.
 func storageSignature(d c.Definition) string {
 	s := *d.Schema
+	s.QualityRules = nil
 	s.Properties = physicalProperties(s.Properties)
 	s.Indexes = append([]c.Index(nil), s.Indexes...)
 	for i := range s.Properties {

@@ -70,6 +70,9 @@ func validateEnumReferences(ctx context.Context, tx *sql.Tx, definition c.Defini
 			}
 		}
 	}
+	if err := c.ValidateQualityRules(resolved.Schema, true); err != nil {
+		return problem(422, "invalid_quality_rule", "数据质量规则的枚举值或条件不合法")
+	}
 	return nil
 }
 

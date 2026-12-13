@@ -8,6 +8,19 @@ const page = (data: unknown[], hasMore = false, nextCursor = '') => json({ data,
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('ApiClient transport and complete directories', () => {
+  it('reads quality rules and submits exact selected rules with CSRF and cursor', async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(json({})))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new ApiClient(), signal = new AbortController().signal
+    api.setCSRFToken('quality-csrf')
+    await api.getDataQuality('schema/id', signal)
+    const body = { ruleIds: ['rule'], limit: 50, cursor: 'next' }
+    await api.checkDataQuality('schema/id', body, signal)
+    expect(fetcher.mock.calls[0]).toEqual(['/api/data/schemas/schema%2Fid/quality', expect.objectContaining({ method: 'GET', signal, credentials: 'same-origin', cache: 'no-store' })])
+    expect(fetcher.mock.calls[1]).toEqual(['/api/data/schemas/schema%2Fid/quality/check', expect.objectContaining({ method: 'POST', signal, headers: expect.objectContaining({ 'X-CSRF-Token': 'quality-csrf' }) })])
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual(body)
+  })
+
   it('reads history and restores with original preconditions, CSRF and exact field intent', async () => {
     const fetcher = vi.fn().mockImplementation(() => Promise.resolve(json({ data: [], hasMore: false })))
     vi.stubGlobal('fetch', fetcher)

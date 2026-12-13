@@ -334,7 +334,9 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 	if events != 8 {
 		t.Fatalf("content transitions and concurrent retries emitted %d events, want 8", events)
 	}
-	renamed.Definition.Schema.Properties[0].DataType = "text"
+	// String-to-text is a supported widening. Use an incompatible conversion
+	// here to keep testing rejection before any Data preparation begins.
+	renamed.Definition.Schema.Properties[0].DataType = "int64"
 	w = request("PUT", "/metadata/definitions/"+id+"/draft", tenant, renamed.ETag, renamed.Definition)
 	check(w, 200)
 	structural := decodeCurrent(w)
