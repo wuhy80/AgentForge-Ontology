@@ -104,4 +104,35 @@ func verifyGroupStageApprovals(t *testing.T, admin *publicSecurityHTTP, meta, ba
 	}
 	admin.request("GET", path, nil, nil, 200, &latest)
 	admin.request("DELETE", path, nil, map[string]string{"If-Match": strconv.Quote(latest.ETag)}, 204, nil)
+
+	// A new group member can explicitly take over one pending seat without
+	// changing the other seats or the frozen round size.
+	var replacement c.User
+	admin.request("POST", meta+"/metadata/admin/users", c.UserInput{Username: "approval-c", DisplayName: "替补办理人", Password: password, Enabled: true}, nil, 201, &replacement)
+	admin.request("POST", base+"/data/schemas/"+roleModel.Definition.ID+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{field: raw("转派记录")}}, nil, 201, &row)
+	path = base + "/data/schemas/" + roleModel.Definition.ID + "/instances/" + row.ID
+	admin.request("POST", path+"/lifecycle/transitions", map[string]string{"transitionId": submit}, nil, 204, nil)
+	update([]string{users[0].ID, users[1].ID, replacement.ID})
+	a = login(tenant, "approval-a")
+	a.t = t
+	takeover := login(tenant, "approval-c")
+	takeover.t = t
+	original := view(a).Approvals[0]
+	transferPath := path + "/approvals/" + original.ID + "/transfer"
+	request := c.ApprovalTransferRequest{Assignee: replacement.ID, Note: "交接办理", IdempotencyKey: c.NewID()}
+	var receipt, replayed c.ApprovalTransferResult
+	a.request("POST", transferPath, request, map[string]string{"If-Match": strconv.Quote(original.ETag)}, 200, &receipt)
+	a.request("POST", transferPath, request, map[string]string{"If-Match": strconv.Quote(original.ETag)}, 200, &replayed)
+	if receipt != replayed {
+		t.Fatal("public transfer replay changed receipt")
+	}
+	a.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve"}, nil, 404, nil)
+	var trace struct{ Data []c.ApprovalTransferEvent }
+	a.request("GET", path+"/approvals/"+original.ID+"/transfers", nil, nil, 200, &trace)
+	if len(trace.Data) != 1 || trace.Data[0].ToAssignee != replacement.ID {
+		t.Fatal("transfer history lost replacement")
+	}
+	takeover.request("PUT", path+"/approvals/"+original.ID, map[string]string{"decision": "approve"}, nil, 204, nil)
+	admin.request("GET", path, nil, nil, 200, &latest)
+	admin.request("DELETE", path, nil, map[string]string{"If-Match": strconv.Quote(latest.ETag)}, 204, nil)
 }

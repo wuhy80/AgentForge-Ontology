@@ -385,3 +385,5 @@
 .search-hit { padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .search-hit p { white-space: pre-wrap; line-height: 1.8; }
 .search-hit mark { background: var(--accent-soft); color: var(--ink); padding: 1px 2px; }
+
+.query-approval-transfer { display: grid; gap: 12px; }

@@ -51,6 +51,8 @@ function DialogContent({ title, description, onClose, children, wide, bottomShee
     const target = focusable().find((el) => el.tagName !== 'BUTTON') ?? dialog.current
     target?.focus()
     function keyDown(event: KeyboardEvent) {
+      const stack = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+      if (stack[stack.length - 1] !== dialog.current) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

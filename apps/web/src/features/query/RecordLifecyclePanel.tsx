@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '../../lib/api'
 import type { Invocation, RecordLifecycle } from '../../lib/types'
 import { errorMessage } from './query'
+import { ApprovalTransferDialog } from './ApprovalTransferDialog'
 
 const statusLabel: Record<string, string> = {
   pending: '等待投递', queued: '等待执行', running: '计算中', succeeded: '已完成',
@@ -35,6 +36,8 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
   const [reviewNote, setReviewNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [transfer, setTransfer] = useState<{ approval: NonNullable<RecordLifecycle['approvals']>[number]; edit: boolean }>()
+  const [approvalRecords, setApprovalRecords] = useState<Awaited<ReturnType<ApiClient['recordApprovals']>>>()
   const actions = useRef<AbortController | null>(null)
   useEffect(() => () => actions.current?.abort(), [])
 
@@ -80,6 +83,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
   function reload() {
     setError('')
     setResult(undefined)
+    setApprovalRecords(undefined)
     setRefresh((value) => value + 1)
   }
 
@@ -103,6 +107,10 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       {view.approvals?.map((approval) => <div className="query-instance-field" key={approval.id}>
         <h4>阶段审批待办</h4>
         {approval.mode && <p className="muted">{approval.mode === 'all' ? '会签' : '或签'} · 已通过 {approval.approved ?? 0} 人 · 待办理 {approval.pending ?? 1} 人</p>}
+        {approval.etag && <div className="query-actions">
+          {approval.canTransfer && <button type="button" className="button" disabled={busy} onClick={() => setTransfer({ approval, edit: true })}>转派</button>}
+          <button type="button" className="button subtle" disabled={busy} onClick={() => setTransfer({ approval, edit: false })}>转派轨迹</button>
+        </div>}
         {approval.canDecide ? <>
           <label>审批意见<textarea className="field" value={reviewNote} maxLength={500}
             onChange={(event) => setReviewNote(event.target.value)} /></label>
@@ -117,6 +125,20 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
           </div>
         </> : <p className="muted">等待办理人处理</p>}
       </div>)}
+      <button type="button" className="button subtle" disabled={busy} onClick={() => void act(async signal => {
+        setApprovalRecords(undefined)
+        const records = await api.recordApprovals(schemaId, recordId, signal)
+        if (!signal.aborted) setApprovalRecords(records)
+      })}>查看审批记录</button>
+      {approvalRecords && <section aria-label="审批记录">
+        {!approvalRecords.data.length && <p className="muted">暂无参与的审批。</p>}
+        {approvalRecords.data.map((entry, i) => <article key={entry.id} className="query-instance-field">
+          <p>{({ pending: '待办理', approved: '已通过', returned: '已退回', cancelled: '本轮已结束' } as Record<string, string>)[entry.state] ?? entry.state} · {entry.submittedAt}</p>
+          {entry.note && <p>{entry.note}</p>}
+          <button type="button" className="button subtle" aria-label={`查看第${i + 1}项转派轨迹`} onClick={() => setTransfer({ approval: { id: entry.id, etag: entry.etag, canDecide: false }, edit: false })}>转派轨迹</button>
+        </article>)}
+        <p className="muted">仅显示本人参与的最近50项审批。</p>
+      </section>}
       <h4>流程历史</h4>
       {view.history.length === 0 && <p className="muted">暂无流程记录</p>}
       {view.history.map((run) => <div className="query-instance-field" key={run.id}>
@@ -145,5 +167,6 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       </div>)}
       {view.truncated && <p className="muted">仅显示最近的流程记录</p>}
     </>}
+    {transfer && <ApprovalTransferDialog api={api} schemaId={schemaId} recordId={recordId} approval={transfer.approval} edit={transfer.edit} onClose={() => setTransfer(undefined)} onTransferred={() => { setTransfer(undefined); reload() }} />}
   </section>
 }

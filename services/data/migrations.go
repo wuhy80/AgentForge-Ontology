@@ -86,4 +86,14 @@ FOREIGN KEY(id) REFERENCES af_data_outbox(id) ON DELETE CASCADE) ENGINE=InnoDB`}
 		ADD COLUMN mapped_pending CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''`},
 	{ID: "033_data_csv_import_pause", SQL: `ALTER TABLE af_data_csv_imports ADD COLUMN control_revision BIGINT NOT NULL DEFAULT 0`},
 	{ID: "034_data_lifecycle_run_event", SQL: `ALTER TABLE af_data_record_lifecycle_runs ADD COLUMN event_type VARCHAR(40) NOT NULL DEFAULT 'record.lifecycle.transitioned'`},
+	{ID: "036_data_approval_revision", SQL: `ALTER TABLE af_data_record_approvals ADD COLUMN revision BIGINT NOT NULL DEFAULT 0`},
+	{ID: "037_data_approval_transfers", SQL: `CREATE TABLE af_data_approval_transfers (
+tenant_id varbinary(128) NOT NULL,schema_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+entity_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,approval_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,actor varbinary(255) NOT NULL,
+from_assignee varbinary(255) NOT NULL,to_assignee varbinary(255) NOT NULL,note varchar(2048) NOT NULL,
+request_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,result_etag char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+created_at datetime(6) NOT NULL,
+PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id,id),KEY history(tenant_id,schema_id,entity_id,approval_id,created_at,id),
+FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

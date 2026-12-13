@@ -10,7 +10,8 @@ import (
 
 func (h *handler) stageApprovalView(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stage string) ([]c.StageApprovalTask, error) {
 	var id, assignee, submitted, state, raw string
-	err := tx.QueryRowContext(ctx, "SELECT id,assignee,submitted_by,state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND lifecycle_binding IS NOT NULL ORDER BY submitted_at DESC,id DESC LIMIT 1", p.TenantID, d.ID, record).Scan(&id, &assignee, &submitted, &state, &raw)
+	var revision int64
+	err := tx.QueryRowContext(ctx, "SELECT id,assignee,submitted_by,state,lifecycle_binding,revision FROM af_data_record_approvals WHERE "+commentScope+" AND lifecycle_binding IS NOT NULL ORDER BY submitted_at DESC,id DESC LIMIT 1", p.TenantID, d.ID, record).Scan(&id, &assignee, &submitted, &state, &raw, &revision)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -24,7 +25,7 @@ func (h *handler) stageApprovalView(ctx context.Context, tx *sql.Tx, p c.Princip
 	if binding.StageID != stage {
 		return nil, nil
 	}
-	task := c.StageApprovalTask{ID: id, Mode: binding.Mode}
+	task := c.StageApprovalTask{ID: id, Mode: binding.Mode, ETag: approvalETag(p.TenantID, d.ID, record, id, assignee, state, revision)}
 	if task.Mode == "" {
 		task.Mode = "any"
 	}
@@ -38,14 +39,15 @@ func (h *handler) stageApprovalView(ctx context.Context, tx *sql.Tx, p c.Princip
 			return nil, nil
 		}
 	} else {
-		rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state FROM af_data_record_approvals WHERE "+commentScope+" AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? ORDER BY id LIMIT 21", p.TenantID, d.ID, record, binding.RoundID)
+		rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,revision FROM af_data_record_approvals WHERE "+commentScope+" AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? ORDER BY id LIMIT 21", p.TenantID, d.ID, record, binding.RoundID)
 		if err != nil {
 			return nil, err
 		}
 		count := 0
 		for rows.Next() {
 			var rowID, who, status string
-			if err = rows.Scan(&rowID, &who, &status); err != nil {
+			var rowRevision int64
+			if err = rows.Scan(&rowID, &who, &status, &rowRevision); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -59,6 +61,7 @@ func (h *handler) stageApprovalView(ctx context.Context, tx *sql.Tx, p c.Princip
 			if who == p.Subject {
 				participant = true
 				task.ID = rowID
+				task.ETag = approvalETag(p.TenantID, d.ID, record, rowID, who, status, rowRevision)
 				canDecide = status == "pending"
 			}
 		}
@@ -75,7 +78,17 @@ func (h *handler) stageApprovalView(ctx context.Context, tx *sql.Tx, p c.Princip
 		}
 	}
 	if !participant {
-		return nil, nil
+		var priorID, priorAssignee, priorState string
+		var priorRevision int64
+		err := tx.QueryRowContext(ctx, "SELECT a.id,a.assignee,a.state,a.revision FROM af_data_record_approvals a WHERE a.tenant_id=? AND a.schema_id=? AND a.entity_id=? AND JSON_UNQUOTE(JSON_EXTRACT(a.lifecycle_binding,'$.roundId'))=? AND EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) ORDER BY a.id LIMIT 1", p.TenantID, d.ID, record, binding.RoundID, p.Subject, p.Subject, p.Subject).Scan(&priorID, &priorAssignee, &priorState, &priorRevision)
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		task.ID = priorID
+		task.ETag = approvalETag(p.TenantID, d.ID, record, priorID, priorAssignee, priorState, priorRevision)
 	}
 	if canDecide {
 		if err = h.checkApprovalMember(ctx, tx, p.TenantID, d, record, binding, p.Subject); err != nil {
@@ -84,6 +97,7 @@ func (h *handler) stageApprovalView(ctx context.Context, tx *sql.Tx, p c.Princip
 			}
 		} else {
 			task.CanDecide = true
+			task.CanTransfer = binding.Assignee == "" && binding.RoundID != ""
 		}
 	}
 	return []c.StageApprovalTask{task}, nil

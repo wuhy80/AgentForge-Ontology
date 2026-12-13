@@ -518,6 +518,18 @@ export class ApiClient {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}`, { method: 'PUT', body: { decision, note }, signal })
   }
 
+  transferStageApproval(schemaId: string, id: string, approvalId: string, etag: string, body: { assignee: string; note: string; idempotencyKey: string }, signal?: AbortSignal): Promise<{ approvalId: string; assignee: string; etag: string }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/transfer`, { method: 'POST', etag, body, signal })
+  }
+
+  approvalTransfers(schemaId: string, id: string, approvalId: string, signal?: AbortSignal): Promise<{ data: { id: string; actor: string; fromAssignee: string; toAssignee: string; note: string; at: string }[]; hasMore: boolean }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}/transfers`, { signal })
+  }
+
+  recordApprovals(schemaId: string, id: string, signal?: AbortSignal): Promise<{ data: { id: string; etag: string; assignee: string; state: string; submittedAt: string; note?: string }[] }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/approvals`, { signal })
+  }
+
   transitionRecord(schemaId: string, id: string, transitionId: string, signal?: AbortSignal): Promise<void> {
     return this.request(`${this.recordLifecyclePath(schemaId, id)}/transitions`, { method: 'POST', body: { transitionId }, signal })
   }

@@ -14,6 +14,8 @@ import (
 
 type recordApproval struct {
 	ID          string     `json:"id"`
+	ETag        string     `json:"etag"`
+	CanTransfer bool       `json:"canTransfer,omitempty"`
 	Assignee    string     `json:"assignee"`
 	State       string     `json:"state"`
 	Note        string     `json:"note,omitempty"`
@@ -62,7 +64,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			bindings := map[string]stageApprovalBinding{}
-			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND (assignee=? OR submitted_by=?) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject)...)
+			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
 			if err != nil {
 				return err
 			}
@@ -70,16 +72,19 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			for rows.Next() {
 				var row recordApproval
 				var raw sql.NullString
-				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw); err != nil {
+				var revision int64
+				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision); err != nil {
 					return err
 				}
 				row.CanDecide = row.Assignee == p.Subject && row.State == "pending"
+				row.ETag = approvalETag(p.TenantID, d.ID, target.RecordID, row.ID, row.Assignee, row.State, revision)
 				if row.CanDecide && raw.Valid {
 					var binding stageApprovalBinding
 					if err := json.Unmarshal([]byte(raw.String), &binding); err != nil {
 						return err
 					}
 					bindings[row.ID] = binding
+					row.CanTransfer = binding.Assignee == ""
 				}
 				page = append(page, row)
 			}
@@ -94,6 +99,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 							return err
 						}
 						page[i].CanDecide = false
+						page[i].CanTransfer = false
 					}
 				}
 			}
@@ -150,7 +156,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if input.Decision == "return" {
 				state = "returned"
 			}
-			_, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state=?,note=?,decided_at=UTC_TIMESTAMP(6) WHERE "+commentScope+" AND id=? AND assignee=?",
+			_, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state=?,note=?,decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND id=? AND assignee=?",
 				append([]any{state, input.Note}, append(args, id, p.Subject)...)...)
 			if err != nil || !binding.Valid {
 				return err
@@ -272,7 +278,7 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state='cancelled',decided_at=UTC_TIMESTAMP(6) WHERE "+commentScope+" AND state='pending' AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?", p.TenantID, d.ID, record, binding.RoundID); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state='cancelled',decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND state='pending' AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?", p.TenantID, d.ID, record, binding.RoundID); err != nil {
 			return err
 		}
 	}

@@ -93,6 +93,7 @@ func NewHandler(cfg Config) http.Handler {
 			"stageApprovalSelectors":     []string{"account", "role", "userGroup"},
 			"stageApprovalModes":         []string{"any", "all"},
 			"maxStageApprovalCandidates": c.MaxApprovalCandidates,
+			"approvalTransfers":          true,
 			"multiSourceCSVImports":      h.cfg.Engine != nil && h.cfg.SessionChecker != nil,
 			"crossSourceRowQueries": map[string]any{
 				"joinTypes": []string{"inner", "left"}, "maxJoins": maxRowQueryJoins, "aggregates": true,
@@ -126,6 +127,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/approvals", h.recordApprovals)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals", h.recordApprovals)
 	mux.HandleFunc("PUT /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}", h.recordApprovals)
+	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/transfer", h.transferApproval)
+	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/approvals/{approvalId}/transfers", h.approvalTransferHistory)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}/lifecycle", h.recordLifecycle)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/transitions", h.recordLifecycle)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/{entityId}/lifecycle/runs/{runId}/retry-notification", h.retryLifecycleNotice)

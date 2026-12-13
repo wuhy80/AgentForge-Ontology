@@ -1,8 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { Dialog } from './Dialog'
 
 describe('Dialog keyboard and focus', () => {
+  it('Escape closes only the nested dialog', () => {
+    const outer = vi.fn(), inner = vi.fn()
+    function Harness() {
+      const [opened, setOpened] = useState(false)
+      return <Dialog title="记录" onClose={outer}><button onClick={() => setOpened(true)}>打开转派</button>{opened && <Dialog title="转派" onClose={() => { inner(); setOpened(false) }}><input aria-label="办理人" /></Dialog>}</Dialog>
+    }
+    const view = render(<Harness />)
+    fireEvent.click(screen.getByText('打开转派'))
+    fireEvent.keyDown(screen.getByLabelText('办理人'), { key: 'Escape' })
+    expect(inner).toHaveBeenCalledOnce(); expect(outer).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: '记录' })).toBeTruthy()
+    view.unmount()
+  })
+
   it('keeps keyboard focus inside the dialog and restores the opener on close', () => {
     const opener = document.createElement('button')
     opener.textContent = '打开编辑器'; document.body.append(opener); opener.focus()

@@ -112,7 +112,7 @@ export interface CSVImportSkippedRow { chunk: number; clientKey: string }
 export interface CSVImportRow { schemaId: string; schemaEtag: string; operation: 'create'; clientKey: string; values: Values }
 
 export interface RecordLifecycle {
-  approvals?: { id: string; canDecide: boolean; mode?: 'any' | 'all'; pending?: number; approved?: number }[]
+  approvals?: { id: string; canDecide: boolean; canTransfer?: boolean; etag?: string; mode?: 'any' | 'all'; pending?: number; approved?: number }[]
   stageId: string
   stageUnknown?: boolean
   stages: LifecycleStage[]
@@ -541,6 +541,7 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  approvalTransfers?: boolean
   stageApprovalSelectors?: ('account' | 'role' | 'userGroup')[]
   stageApprovalModes?: ('any' | 'all')[]
   maxStageApprovalCandidates?: number
