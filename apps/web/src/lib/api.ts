@@ -4,7 +4,7 @@ import type {
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
-  SchemaLink, LinkValues, LinkInstance, LinkNeighborhood,
+  SchemaLink, LinkValues, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
@@ -443,11 +443,14 @@ export class ApiClient {
   insertOntologySQLField(request: QueryFieldInsertionRequest, signal?: AbortSignal): Promise<QueryFieldInsertionResult> {
     return this.request('/api/data/query/ontology-sql/insert-field', { method: 'POST', body: request, signal })
   }
-  listLinkInstances(linkId: string, direction: 'out' | 'in', instanceId: string, cursor?: string, signal?: AbortSignal, contextId?: string): Promise<Page<LinkInstance>> {
+  listLinkInstances(linkId: string, direction: 'out' | 'in', instanceId: string, cursor?: string, signal?: AbortSignal, contextId?: string): Promise<LinkInstancePage> {
     const params = new URLSearchParams({ direction, instanceId, limit: '100' })
     if (contextId) params.set('contextId', contextId)
     if (cursor) params.set('cursor', cursor)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances?${params}`, { signal })
+  }
+  linkWriteCapabilities(linkId: string, signal?: AbortSignal): Promise<LinkWriteCapabilities> {
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/write-capabilities`, { signal })
   }
   createLinkInstance(linkId: string, sourceId: string, targetId: string, contextId?: string, values?: LinkValues): Promise<LinkInstance> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances`, { method: 'POST', body: { sourceId, targetId, ...(values ? { values } : {}), ...(contextId ? { contextId } : {}) } })

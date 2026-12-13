@@ -169,14 +169,22 @@ func ValidatePermissionPolicy(policy contracts.PermissionPolicy) error {
 		if _, err := canonicalFields(rule.WriteFields); err != nil {
 			return err
 		}
-		if rule.Effect == "deny" && (len(rule.ReadFields) > 0 || len(rule.WriteFields) > 0 || rule.RowFilter != nil || rule.NewRowFilter != nil) {
+		if rule.LinkPropertyScope && !strings.HasPrefix(rule.Operation, "link.") {
+			return policyError("关系属性范围仅支持关系操作")
+		}
+		if rule.Effect == "deny" && (rule.LinkPropertyScope || len(rule.ReadFields) > 0 || len(rule.WriteFields) > 0 || rule.RowFilter != nil || rule.NewRowFilter != nil) {
 			return policyError("拒绝规则仅支持整项操作，不支持字段或行条件")
 		}
 		if !strings.HasPrefix(rule.Operation, "instance.") && (rule.RowFilter != nil || rule.NewRowFilter != nil) {
 			return policyError("定义、组织与关系操作不支持行条件")
 		}
-		if (strings.HasPrefix(rule.Operation, "link.") || callableOperation(rule.Operation)) && (!wholeResourceFields(rule.ReadFields) || !wholeResourceFields(rule.WriteFields)) {
-			return policyError("关系及函数动作调用授权以完整资源为单位，不支持字段投影")
+		if strings.HasPrefix(rule.Operation, "link.") {
+			if err := contracts.ValidateLinkGrant(rule.Operation, rule.ResourceID, rule.LinkPropertyScope, rule.ReadFields, rule.WriteFields); err != nil {
+				return policyError(err.Error())
+			}
+		}
+		if callableOperation(rule.Operation) && (!wholeResourceFields(rule.ReadFields) || !wholeResourceFields(rule.WriteFields)) {
+			return policyError("函数动作调用授权以完整资源为单位，不支持字段投影")
 		}
 		if err := validateFilterMode(rule.RowFilter, true); err != nil {
 			return err
@@ -319,16 +327,33 @@ func mergeRuntime(runtime *contracts.RuntimePolicy, request contracts.Authorizat
 		}
 		read, _ := canonicalFields(rule.ReadFields)
 		write, _ := canonicalFields(rule.WriteFields)
-		// Link permissions grant the operation as a whole. Accepted [] and [*]
-		// field lists carry no projection semantics and cannot create a conflict
-		// when two roles grant the same static relation operation.
-		if strings.HasPrefix(request.Operation, "link.") || callableOperation(request.Operation) {
+		scoped := false
+		if strings.HasPrefix(request.Operation, "link.") {
+			if request.Operation == "link.query" {
+				write = nil
+				scoped = rule.LinkPropertyScope || !wholeResourceFields(read)
+				if !scoped || len(read) == 1 && read[0] == "*" {
+					read = nil
+					scoped = false
+				}
+			} else if request.Operation == "link.create" {
+				read = nil
+				scoped = rule.LinkPropertyScope || !wholeResourceFields(write)
+				if !scoped || len(write) == 1 && write[0] == "*" {
+					write = nil
+					scoped = false
+				}
+			} else {
+				read, write = nil, nil
+			}
+		} else if callableOperation(request.Operation) {
 			read, write = nil, nil
 		}
-		if decision.Allow && (strings.Join(read, "\x00") != strings.Join(decision.ReadFields, "\x00") || strings.Join(write, "\x00") != strings.Join(decision.WriteFields, "\x00")) {
+
+		if decision.Allow && (decision.LinkPropertyScope != scoped || strings.Join(read, "\x00") != strings.Join(decision.ReadFields, "\x00") || strings.Join(write, "\x00") != strings.Join(decision.WriteFields, "\x00")) {
 			return contracts.Decision{}, policyError("多角色字段范围不同，无法安全合并权限")
 		}
-		decision.Allow, decision.ReadFields, decision.WriteFields = true, read, write
+		decision.Allow, decision.ReadFields, decision.WriteFields, decision.LinkPropertyScope = true, read, write, scoped
 		oldFilters = append(oldFilters, rule.RowFilter)
 		newFilter := rule.NewRowFilter
 		if newFilter == nil {
@@ -424,7 +449,7 @@ func EvaluateRuntimePolicy(ctx context.Context, opa *OPAAuthorizer, runtime *con
 	}
 	read, _ := canonicalFields(actual.ReadFields)
 	write, _ := canonicalFields(actual.WriteFields)
-	if strings.Join(read, "\x00") != strings.Join(grant.ReadFields, "\x00") || strings.Join(write, "\x00") != strings.Join(grant.WriteFields, "\x00") || expressionKey(actual.RowFilter) != expressionKey(grant.RowFilter) || expressionKey(actual.NewRowFilter) != expressionKey(grant.NewRowFilter) || actual.ContextDigest != grant.ContextDigest || strings.Join(actual.ContextSchemaIDs, "\x00") != strings.Join(grant.ContextSchemaIDs, "\x00") {
+	if actual.LinkPropertyScope != grant.LinkPropertyScope || strings.Join(read, "\x00") != strings.Join(grant.ReadFields, "\x00") || strings.Join(write, "\x00") != strings.Join(grant.WriteFields, "\x00") || expressionKey(actual.RowFilter) != expressionKey(grant.RowFilter) || expressionKey(actual.NewRowFilter) != expressionKey(grant.NewRowFilter) || actual.ContextDigest != grant.ContextDigest || strings.Join(actual.ContextSchemaIDs, "\x00") != strings.Join(grant.ContextSchemaIDs, "\x00") {
 		return denied, errors.New("authorization engine changed authoritative constraints")
 	}
 	return grant, nil

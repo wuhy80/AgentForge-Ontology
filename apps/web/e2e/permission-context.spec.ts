@@ -10,6 +10,9 @@ async function fixture(page: Page) {
     { status: 'active', etag: 'records-current', definition: { id: 'records', tenantId, categoryId: 'category', groupId: 'group', kind: 'schema', name: '业务记录', schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'owner', name: '负责人', dataType: 'uuid' }, { id: 'department', name: '部门', dataType: 'string' }] } } },
     { status: 'active', etag: 'staff-current', definition: { id: 'staff', tenantId, categoryId: 'category', groupId: 'group', kind: 'schema', name: '员工资料', schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'staff-user', name: '对应用户', dataType: 'uuid' }, { id: 'staff-dept', name: '所属部门', dataType: 'string' }], indexes: [{ id: 'staff-user-key', name: '用户唯一', unique: true, fieldIds: ['staff-user'] }] } } },
   ]
+  definitions.push({ status: 'active', etag: 'link', definition: { id: 'relation', tenantId, categoryId: 'category', groupId: 'group', kind: 'link', name: '记录关联',
+    link: { sourceSchemaId: 'records', targetSchemaId: 'records', forwardName: '关联', reverseName: '来源', cardinality: 'N:M', onDelete: 'restrict', storageBinding: { mode: 'managed' },
+      properties: [{ id: '11111111-1111-4111-8111-111111111111', name: '成本', dataType: 'decimal' }] } } })
   let policy: PolicyRecord = { current: { rules: [] }, etag: 'policy-current', state: 'state-current' }
   const saves: PermissionPolicy[] = [], unexpected: string[] = [], errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -87,6 +90,34 @@ for (const width of [1440, 390]) {
     await page.getByRole('button', { name: '使策略生效', exact: true }).click()
     await expect(page.getByText('权限策略已生效。', { exact: true })).toBeVisible()
     await expect(page.getByText('允许此操作', { exact: true })).toHaveCount(0)
+    expect(state.errors).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
+  test(`关系属性权限范围 ${width}px ${theme}`, async ({ page }) => {
+    const state = await fixture(page)
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/#admin')
+    if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
+    await page.getByRole('tab', { name: '权限策略', exact: true }).click()
+    await page.getByRole('button', { name: '添加规则', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '添加权限规则', exact: true })
+    await dialog.getByLabel('业务操作').selectOption('link.query')
+    await dialog.getByLabel('资源范围').selectOption('relation')
+    await dialog.getByLabel('限定关系属性').check()
+    await dialog.getByLabel('成本', { exact: true }).check()
+    await dialog.getByLabel('成本', { exact: true }).focus()
+    await expect(dialog.getByLabel('成本', { exact: true })).toBeFocused()
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await dialog.getByRole('button', { name: '保存规则到编辑区' }).scrollIntoViewIfNeeded()
+    await expect(dialog.getByRole('button', { name: '保存规则到编辑区' })).toBeInViewport()
+    await dialog.screenshot({ path: `.cache/permissions-${width}-${theme}.png` })
+    await dialog.getByRole('button', { name: '保存规则到编辑区' }).click()
+    await page.getByRole('button', { name: '保存策略草稿', exact: true }).click()
+    await expect.poll(() => state.saves.length).toBe(1)
+    expect(state.saves[0].rules[0]).toMatchObject({ linkPropertyScope: true, readFields: ['11111111-1111-4111-8111-111111111111'], writeFields: [] })
     expect(state.errors).toEqual([])
     expect(state.unexpected).toEqual([])
   })

@@ -340,6 +340,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("LinkPropertyPermissions", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyLinkPropertyPermissions(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("RelationCalculation", func(t *testing.T) {
 		verifyRelationCalculation(t, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})

@@ -25,7 +25,9 @@ func rowEdgeProperties(plan *rowQueryPlan) []c.Property {
 		}
 		node := rowNodeByID(plan, edge.join.To)
 		for _, field := range link.Properties {
-			fields = append(fields, rowEdgeProperty(node.node, field))
+			if !edge.decision.LinkPropertyScope && len(edge.decision.ReadFields) == 0 || edgeFieldAllowed(edge.decision.ReadFields, field.ID) {
+				fields = append(fields, rowEdgeProperty(node.node, field))
+			}
 		}
 	}
 	return fields

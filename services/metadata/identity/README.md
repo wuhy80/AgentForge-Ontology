@@ -32,7 +32,7 @@ OAuth 授权服务器端点由 `ONTOLOGY_AUTH_ISSUER` 配置（缺省为工作�
 
 创建用户组，或修改启停状态、角色集合、成员集合，在同一事务更新授权状态、写入 `user_group.create/update` 审计并吊销旧/新成员并集的全部会话。管理员将自己加入组也会吊销自己的旧会话。仅修改名称和说明时保留会话及授权状态，更新 ETag 并记录审计；角色和成员按排序后的集合比较，单纯重排不吊销会话。事务写锁同时约束跨组并发变更，避免分别通过校验后共同突破有效角色或成员组数预算。
 
-`store.CheckSession`可供平台中间件或内部受服务凭据保护的身份接口使用；`store.Authorize`从当前数据库读取启用账号、有效角色和策略，交给`platform.EvaluateRuntimePolicy`验证及OPA求值。拒绝未知操作、角色、跨租户资源、无效定义绑定、未知字段和不匹配值类型；Link支持独立的`link.query/create/delete`静态授权，纯计算调用新增`function.invoke`、`action.invoke`并严格绑定资源类型，不接收参数字段或行条件。调用规则可绑定同租户已有当前态或草稿的对应Function/Action，Link仍须绑定已生效定义；能否执行业务当前态或草稿由Execution分别检查。已有租户不自动补权，Action同时检查绑定Function调用权；完整规则统一见[权限设计](../../../docs/权限/权限设计.md)。实例允许规则支持静态字段及受控行条件，拒绝规则仅支持无条件整操作；不能安全合并的多角色条件显式拒绝。
+`store.CheckSession`可供平台中间件或内部受服务凭据保护的身份接口使用；`store.Authorize`从当前数据库读取启用账号、有效角色和策略，交给`platform.EvaluateRuntimePolicy`验证及OPA求值。拒绝未知操作、角色、跨租户资源、无效定义绑定、未知字段和不匹配值类型；Link支持独立的`link.query/create/delete`授权及[托管关系属性范围](../../../docs/权限/权限设计.md#托管关系属性授权)，纯计算调用新增`function.invoke`、`action.invoke`并严格绑定资源类型，不接收参数字段或行条件。调用规则可绑定同租户已有当前态或草稿的对应Function/Action，Link仍须绑定已生效定义；能否执行业务当前态或草稿由Execution分别检查。已有租户不自动补权，Action同时检查绑定Function调用权；完整规则统一见[权限设计](../../../docs/权限/权限设计.md)。实例允许规则支持静态字段及受控行条件，拒绝规则仅支持无条件整操作；不能安全合并的多角色条件显式拒绝。
 
 2026-11-08新增`Expression.valueRef`，与`value`互斥，支持权威用户属性及指定/用户匹配的平台对象属性；类型见[取值契约](../../../contracts/permission_context.go)，当前来源、资格、预算及一致性唯一见[权限主说明](../../../docs/权限/权限设计.md#权限上下文与动态取值2026-11-08首批已实现)。服务入口显式将`Store.ObjectContext`接到Data的`platform.RemoteObjectContext.Read`，使用`ONTOLOGY_DATA_URL`与服务凭据，不跨服务读私表。未配置对象读取器时对象引用失败，用户引用仍可使用；仅匹配规则在每次授权中解析，不缓存allow。模拟共用实际解析，`contextProtected=true`时不返回解析后的行条件及来源摘要；不把隐藏属性写入错误或审计。该增量保存在既有策略JSON内，不新增平台迁移、不修改已有租户策略。
 

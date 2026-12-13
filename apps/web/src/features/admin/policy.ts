@@ -138,6 +138,10 @@ export function expressionSummary(expression: Expression | null | undefined, pro
   return `${field} ${labels[expression.op] ?? expression.op}${value ? ` ${value}` : ''}`
 }
 
+export function permissionProperties(record?: DefinitionRecord): Property[] {
+  return record?.definition.schema?.properties ?? record?.definition.link?.properties ?? []
+}
+
 export function fieldsSummary(fields: string[] | null | undefined, properties: Property[]): string {
   if (fields?.includes('*')) return '全部字段'
   if (!fields?.length) return '无字段'

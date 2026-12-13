@@ -78,6 +78,10 @@ async function fixture(page: Page, crossSource = false, draftOnly = false) {
       const instance = spec.from.schemaId === 'notes' ? { id: 'note-1', schemaId: 'notes', etag: 'note-current', values: { title: '关系数据库建模' } } : { id: 'tag-1', schemaId: 'tags', etag: 'tag-current', values: { label: '知识图谱' } }
       return reply({ fields, data: !spec.via || edges.length ? [instance] : [], hasMore: false })
     }
+    if (path === '/api/data/links/note-tags/write-capabilities') {
+      const ids = current[2]?.definition.link?.properties?.map(p => p.id) ?? []
+      return reply({ linkId: 'note-tags', canQuery: true, canCreate: true, canDelete: true, readableFields: ids, writableFields: ids, editableFields: ids })
+    }
     if (path === '/api/data/links/note-tags/instances') {
       if (method === 'POST') {
         expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')

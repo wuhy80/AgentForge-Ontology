@@ -130,3 +130,60 @@ func checkTransactionContexts(ctx context.Context, tx *sql.Tx, p c.Principal, li
 	}
 	return nil
 }
+
+func edgeFieldAllowed(fields []string, id string) bool {
+	return fieldAllowed(fields, id)
+}
+
+func filterEdgeValues(values map[string]json.RawMessage, fields []string) {
+	for id := range values {
+		if !edgeFieldAllowed(fields, id) {
+			delete(values, id)
+		}
+	}
+}
+
+// The caller has locked this tenant's edge, checked both endpoints and
+// matched the edge ETag. Preserve fields outside the editable intersection.
+func replaceEdgeValues(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, link *c.Link, read, write []string, input map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	var payload []byte
+	if err := tx.QueryRowContext(ctx, "SELECT edge_values FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND id=?", p.TenantID, edge.ID).Scan(&payload); err != nil {
+		return nil, err
+	}
+	existing := map[string]json.RawMessage{}
+	if len(payload) > 0 {
+		if err := json.Unmarshal(payload, &existing); err != nil {
+			return nil, err
+		}
+		if existing == nil || validateEdgeValues(link, existing) != nil {
+			return nil, problem(409, "source_drift", "关系属性与当前定义不一致")
+		}
+	}
+	editable := false
+	for _, field := range link.Properties {
+		id := field.ID
+		if !edgeFieldAllowed(read, id) {
+			continue
+		}
+		value, supplied := input[id]
+		if !edgeFieldAllowed(write, id) {
+			if supplied {
+				var before, after any
+				if json.Unmarshal(existing[id], &before) != nil || json.Unmarshal(value, &after) != nil || before != after {
+					return nil, problem(403, "forbidden_field", "无权修改该关系属性")
+				}
+			}
+			continue
+		}
+		editable = true
+		if supplied {
+			existing[id] = value
+		} else {
+			delete(existing, id)
+		}
+	}
+	if !editable {
+		return nil, problem(403, "forbidden_field", "没有可编辑的关系属性")
+	}
+	return existing, nil
+}

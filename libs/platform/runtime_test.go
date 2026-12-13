@@ -300,3 +300,29 @@ func TestRuntimeWithRealOPA(t *testing.T) {
 		t.Fatalf("actual OPA no-resource allow failed: %#v %v", decision, err)
 	}
 }
+
+func TestOPARejectsLinkScopeRemoval(t *testing.T) {
+	r := rule("scoped-link", "link.query")
+	r.ReadFields, r.WriteFields = nil, nil
+	r.LinkPropertyScope = true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Input struct {
+				Runtime struct {
+					Grant c.Decision `json:"grant"`
+				} `json:"runtime"`
+			} `json:"input"`
+		}
+		if json.NewDecoder(req.Body).Decode(&body) != nil {
+			t.Error("invalid request")
+		}
+		grant := body.Input.Runtime.Grant
+		grant.LinkPropertyScope = false
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": grant})
+	}))
+	defer server.Close()
+	_, err := EvaluateRuntimePolicy(context.Background(), &OPAAuthorizer{URL: server.URL}, runtime(r), c.Principal{TenantID: "tenant", Subject: "user"}, c.AuthorizationRequest{Operation: "link.query", ResourceID: r.ResourceID, Kind: c.KindLink})
+	if err == nil {
+		t.Fatal("OPA widened an explicit empty property scope")
+	}
+}

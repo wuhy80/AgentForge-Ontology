@@ -152,7 +152,13 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 		id := fmt.Sprintf("n%d", index+1)
 		scope.Plan.Nodes = append(scope.Plan.Nodes, c.RowQueryNode{ID: id, Alias: join.Alias, SchemaID: target.Definition.ID})
 		scope.Plan.Joins = append(scope.Plan.Joins, c.RowQueryJoin{Type: join.Type, From: origin.ID, To: id, LinkID: selected.link.Current.Definition.ID, Direction: selected.direction})
-		scope.Nodes = append(scope.Nodes, ontologySQLScopeNode{ID: id, Alias: join.Alias, Current: target, Decision: targetDecision, EdgeFields: selected.link.Current.Definition.Link.Properties})
+		node := ontologySQLScopeNode{ID: id, Alias: join.Alias, Current: target, Decision: targetDecision}
+		for _, field := range selected.link.Current.Definition.Link.Properties {
+			if edgeFieldAllowed(selected.link.ReadFields, field.ID) {
+				node.EdgeFields = append(node.EdgeFields, field)
+			}
+		}
+		scope.Nodes = append(scope.Nodes, node)
 	}
 	for _, node := range scope.Nodes {
 		if err := h.recheckEnums(r.Context(), node.Current); err != nil {

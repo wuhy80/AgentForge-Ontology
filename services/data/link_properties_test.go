@@ -174,6 +174,17 @@ func TestMySQLRowEdgeProperties(t *testing.T) {
 	f.authorize = func(r c.AuthorizationRequest) c.Decision {
 		d := f.decision
 		if r.ResourceID == link.ID && r.Operation == "link.query" {
+			d.LinkPropertyScope = true
+			d.ReadFields = []string{flag}
+		}
+		return d
+	}
+	f.own("POST", "/data/query/bind", "", q, 422)
+	f.own("POST", "/data/query", "", q, 422)
+	f.own("POST", path, "", request, 422)
+	f.authorize = func(r c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		if r.ResourceID == link.ID && r.Operation == "link.query" {
 			d.Allow = false
 		}
 		return d
@@ -181,4 +192,78 @@ func TestMySQLRowEdgeProperties(t *testing.T) {
 	f.own("POST", path, "", request, 403)
 	f.own("POST", "/data/query/bind", "", q, 403)
 	f.own("POST", "/data/query", "", q, 403)
+}
+
+func TestMySQLLinkPropertyAuthorization(t *testing.T) {
+	f := newTransactionFixture(t)
+	visible, readonly, secret := c.NewID(), c.NewID(), c.NewID()
+	link := f.addLinkDefinition(t, "N:M", "dag",
+		c.LinkProperty{ID: visible, Name: "备注", DataType: "string"},
+		c.LinkProperty{ID: readonly, Name: "审批", DataType: "boolean"},
+		c.LinkProperty{ID: secret, Name: "成本", DataType: "decimal"})
+	a, b := f.create("ROOT"), f.create("CHILD")
+	base := "/data/links/" + link.Definition.ID
+	request := func(method, path string, body any, etag string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, base+path, bytes.NewReader(mustMutationJSON(t, body)))
+		r = r.WithContext(platform.WithPrincipal(r.Context(), f.p))
+		if etag != "" {
+			r.Header.Set("If-Match", etag)
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s: %d want %d %s", method, path, w.Code, want, w.Body)
+		}
+		return w
+	}
+	all := map[string]json.RawMessage{visible: raw("原备注"), readonly: raw(false), secret: raw("9007199254740993.001")}
+	first := request("POST", "/instances", c.LinkWriteRequest{SourceID: a.ID, TargetID: b.ID, Values: all}, "", 201)
+	edge := mutationDecode[c.LinkInstance](t, first)
+	set := func(read, write []string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.policy["link.query"] = c.Decision{Allow: true, State: "scoped", LinkPropertyScope: true, ReadFields: read}
+		f.policy["link.create"] = c.Decision{Allow: true, State: "scoped", LinkPropertyScope: true, WriteFields: write}
+		f.policy["link.delete"] = c.Decision{Allow: true, State: "scoped"}
+	}
+	set([]string{visible, readonly}, []string{visible})
+	caps := mutationDecode[c.LinkWriteCapabilities](t, request("GET", "/write-capabilities", nil, "", 200))
+	if len(caps.ReadableFields) != 2 || len(caps.WritableFields) != 1 || len(caps.EditableFields) != 1 || caps.EditableFields[0] != visible {
+		t.Fatal("wrong property capability")
+	}
+	page := request("GET", "/instances?direction=out&limit=10&instanceId="+a.ID, nil, "", 200)
+	if bytes.Contains(page.Body.Bytes(), []byte(secret)) || bytes.Contains(page.Body.Bytes(), []byte("9007199254740993")) {
+		t.Fatal("hidden property leaked")
+	}
+	path := "/instances/" + edge.ID + "/values"
+	body := map[string]any{"values": map[string]any{visible: "新备注", readonly: false}}
+	update := request("PUT", path, body, first.Header().Get("ETag"), 200)
+	if bytes.Contains(update.Body.Bytes(), []byte(secret)) {
+		t.Fatal("update leaked hidden property")
+	}
+	tag := update.Header().Get("ETag")
+	request("PUT", path, map[string]any{"values": map[string]string{secret: "1"}}, tag, 403)
+	request("PUT", path, map[string]any{"values": map[string]any{readonly: true}}, tag, 403)
+	update = request("PUT", path, map[string]any{"values": map[string]string{}}, tag, 200)
+	var stored []byte
+	if err := f.engine.DB().QueryRow("SELECT edge_values FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND id=?", f.p.TenantID, edge.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]json.RawMessage
+	if json.Unmarshal(stored, &values) != nil || len(values) != 2 || string(values[secret]) != string(all[secret]) || string(values[readonly]) != "false" {
+		t.Fatalf("clear changed protected values: %s", stored)
+	}
+	set(nil, nil)
+	page = request("GET", "/instances?direction=out&limit=10&instanceId="+a.ID, nil, "", 200)
+	var out struct{ Data []c.LinkInstance }
+	if json.Unmarshal(page.Body.Bytes(), &out) != nil || len(out.Data) != 1 || len(out.Data[0].Values) != 0 {
+		t.Fatal("empty read grant leaked values")
+	}
+	caps = mutationDecode[c.LinkWriteCapabilities](t, request("GET", "/write-capabilities", nil, "", 200))
+	if len(caps.ReadableFields) != 0 || len(caps.WritableFields) != 0 {
+		t.Fatal("empty scope became wildcard")
+	}
+	request("PUT", path, map[string]any{"values": map[string]string{}}, update.Header().Get("ETag"), 403)
+	request("POST", "/instances", c.LinkWriteRequest{SourceID: b.ID, TargetID: a.ID, Values: all}, "", 403)
 }

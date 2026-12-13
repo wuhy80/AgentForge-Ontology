@@ -227,6 +227,7 @@ QuerySpec 目前每页为 1 至 100 条、最多一个业务排序字段并以�
 | --- | --- |
 | `GET /data/links/{linkId}/instances?direction=out&instanceId=...&limit=25` | 平台关系记录分页，游标通过 `cursor` 传回，结果只包含可访问的两端 |
 | `POST /data/links/{linkId}/instances` | 平台关系新增，正文为 `sourceId/targetId`，可带 `values`，返回关系及 ETag；重复边拒绝 |
+| `GET /data/links/{linkId}/write-capabilities` | 当前关系操作及明确展开的可读、可写、可编辑属性 ID，不读取业务值；实际写入再次校验 |
 | `PUT /data/links/{linkId}/instances/{edgeId}/values` | 强 If-Match 完整替换或清空[托管关系属性](../../docs/模块/Link.md#托管关系属性首批接口)，GET 关系列表按边返回可选 values |
 | `DELETE /data/links/{linkId}/instances/{id}` | 平台关系移除，携带强 If-Match；不删除对象 |
 

@@ -3,7 +3,7 @@ import { Plus, Save, Trash2, X } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import type { DefinitionRecord, Organization, PermissionRule, Property, Role } from '../../lib/types'
 import { availableOperators, errorMessage, newCondition, newGroup } from '../query/query'
-import { compilePermissionFilter, filterFromExpression, operations, operationResources, resourceName, userAttributeOptions } from './policy'
+import { compilePermissionFilter, filterFromExpression, operations, operationResources, resourceName, permissionProperties, userAttributeOptions } from './policy'
 import type { PermissionFilterCondition, PermissionFilterGroup, PermissionFilterNode } from './policy'
 import { adjustContextReference, ContextValueInput } from './ContextValueInput'
 
@@ -60,6 +60,7 @@ export function RuleDialog({ rule, roles, definitions, categories, onClose, onSa
   const [effect, setEffect] = useState<'allow' | 'deny'>(rule?.effect ?? 'allow')
   const [operation, setOperation] = useState(rule?.operation ?? 'instance.query')
   const [resourceId, setResourceId] = useState(rule?.resourceId ?? '')
+  const [linkPropertyScope, setLinkPropertyScope] = useState(rule?.linkPropertyScope || !!(rule?.operation.startsWith('link.') && [...rule.readFields, ...rule.writeFields].some(field => field !== '*')))
   const [readFields, setReadFields] = useState(rule?.readFields ?? [])
   const [writeFields, setWriteFields] = useState(rule?.writeFields ?? [])
   const [initialFilters] = useState(() => {
@@ -73,12 +74,14 @@ export function RuleDialog({ rule, roles, definitions, categories, onClose, onSa
   const instanceOperation = operation.startsWith('instance.')
   const candidates = operationResources(operation, definitions)
   const selected = candidates.find((item) => item.definition.id === resourceId)
-  const properties = selected?.definition.schema?.properties ?? []
+  const properties = permissionProperties(selected)
+  const linkFields = ['link.query', 'link.create'].includes(operation)
+  const scopedLink = linkFields && linkPropertyScope && resourceId !== '*'
   const canCondition = effect === 'allow' && instanceOperation && resourceId !== '*' && properties.length > 0
   const canNewCondition = canCondition && ['instance.create', 'instance.patch', 'instance.upsert', 'instance.upsert.overwrite'].includes(operation)
 
   function changeResource(value: string) {
-    setResourceId(value); setReadFields([]); setWriteFields([]); setRowFilter(newGroup()); setNewRowFilter(newGroup()); setFilterError(''); setError('')
+    setResourceId(value); setLinkPropertyScope(false); setReadFields([]); setWriteFields([]); setRowFilter(newGroup()); setNewRowFilter(newGroup()); setFilterError(''); setError('')
   }
   function save() {
     try {
@@ -91,10 +94,10 @@ export function RuleDialog({ rule, roles, definitions, categories, onClose, onSa
       const where = dataAllow && resourceId !== '*' ? compilePermissionFilter(rowFilter, properties, definitions) : undefined
       const next = dataAllow && resourceId !== '*' && ['instance.create', 'instance.patch', 'instance.upsert', 'instance.upsert.overwrite'].includes(operation) ? compilePermissionFilter(newRowFilter, properties, definitions) : undefined
       const allowedFields = new Set(properties.map((property) => property.id))
-      if (dataAllow && resourceId !== '*' && [...readFields, ...writeFields].some((field) => field !== '*' && !allowedFields.has(field))) throw new Error('字段已失效，请重新选择')
-      onSave({ id: rule?.id ?? crypto.randomUUID(), roleId, effect, operation, resourceId,
-        readFields: dataAllow ? resourceId === '*' ? readFields.includes('*') ? ['*'] : [] : readFields : [],
-        writeFields: dataAllow ? resourceId === '*' ? writeFields.includes('*') ? ['*'] : [] : writeFields : [],
+      if ((dataAllow || scopedLink) && resourceId !== '*' && [...readFields, ...writeFields].some((field) => field !== '*' && !allowedFields.has(field))) throw new Error('字段已失效，请重新选择')
+      onSave({ ...(scopedLink && effect === 'allow' ? { linkPropertyScope: true } : {}), id: rule?.id ?? crypto.randomUUID(), roleId, effect, operation, resourceId,
+        readFields: scopedLink && effect === 'allow' && operation === 'link.query' ? readFields : dataAllow ? resourceId === '*' ? readFields.includes('*') ? ['*'] : [] : readFields : [],
+        writeFields: scopedLink && effect === 'allow' && operation === 'link.create' ? writeFields : dataAllow ? resourceId === '*' ? writeFields.includes('*') ? ['*'] : [] : writeFields : [],
         ...(where ? { rowFilter: where } : {}), ...(next ? { newRowFilter: next } : {}) })
     } catch (reason) { setError(errorMessage(reason)) }
   }
@@ -111,6 +114,16 @@ export function RuleDialog({ rule, roles, definitions, categories, onClose, onSa
           {!operation.startsWith('organization.') && candidates.map((item) => <option key={item.definition.id} value={item.definition.id}>{resourceName(item.definition.id, definitions, categories)}</option>)}
         </select></label></div>
       {effect === 'deny' ? <div className="notice">拒绝规则作用于整个操作，不附加字段或行条件。</div>
+        : linkFields ? <section>
+          <p className="notice">关系操作仍检查两端对象的访问权限。属性范围只影响此关系的属性值。</p>
+          {resourceId !== '*' && <label className="admin-check"><input type="checkbox" checked={linkPropertyScope}
+            onChange={event => { setLinkPropertyScope(event.target.checked); setReadFields([]); setWriteFields([]) }} />限定关系属性</label>}
+          {scopedLink ? <>
+            <FieldSelection title={operation === 'link.query' ? '可读关系属性' : '可写关系属性'} fields={operation === 'link.query' ? readFields : writeFields}
+              properties={properties} onChange={operation === 'link.query' ? setReadFields : setWriteFields} />
+            <p className="muted">未选择属性时不授予任何属性。修改已有关系时只更新同时可读、可写的属性，其他值保留。</p>
+          </> : <p className="muted">全部关系属性。已有规则保持此范围。</p>}
+        </section>
         : !instanceOperation ? <div className="notice">{operation.endsWith('.invoke') ? '调用按整个操作授权，不支持字段或行条件。运行动作还需拥有其绑定函数的运行权限。' : operation.startsWith('link.') ? '关系按整个操作授权；查询和维护关系时仍独立检查两端对象的数据权限。' : '定义及组织管理按整个操作授权，无需选择字段或行条件。'}</div>
           : <><div className="form-grid"><FieldSelection title="可读字段" fields={readFields} properties={resourceId === '*' ? [] : properties} onChange={setReadFields} /><FieldSelection title="可写字段" fields={writeFields} properties={resourceId === '*' ? [] : properties.filter((property) => !property.readOnly)} onChange={setWriteFields} /></div>
             {resourceId === '*' && <p className="muted">全部资源范围仅支持“全部字段”或“无字段”，不支持行条件。</p>}

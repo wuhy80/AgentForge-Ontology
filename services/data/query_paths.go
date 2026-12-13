@@ -16,10 +16,11 @@ const maxQueryPathCandidates = 20
 const maxQueryPathExpansions = 500
 
 type sqlAuthorizedLink struct {
-	Current  c.CurrentDefinition
-	Category string
-	Source   c.QueryContextModel
-	Target   c.QueryContextModel
+	ReadFields []string
+	Current    c.CurrentDefinition
+	Category   string
+	Source     c.QueryContextModel
+	Target     c.QueryContextModel
 }
 
 // The graph stays on the server. Directory requests use the caller's identity,
@@ -115,7 +116,8 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 			if discovery.RowFilter != nil || discovery.NewRowFilter != nil {
 				return nil, problem(422, "unsupported_authorization", "关系定义目录不支持行条件授权")
 			}
-			if _, e = h.authorizeLink(r.Context(), p, "link.query", d.ID); e != nil {
+			grant, e := h.authorizeLink(r.Context(), p, "link.query", d.ID)
+			if e != nil {
 				if hiddenSQLSource(e) {
 					continue
 				}
@@ -146,7 +148,7 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 			if validateLinkSources(d.Link.StorageBinding, from, to) != nil {
 				continue
 			}
-			result = append(result, sqlAuthorizedLink{Current: current, Category: categories[d.CategoryID], Source: *source, Target: *target})
+			result = append(result, sqlAuthorizedLink{ReadFields: grant.ReadFields, Current: current, Category: categories[d.CategoryID], Source: *source, Target: *target})
 		}
 		if !list.HasMore {
 			for _, current := range modelDefinitions {

@@ -198,6 +198,17 @@ describe('ApiClient writes and errors', () => {
     expect(fetcher.mock.calls[2][1]).toMatchObject({ method: 'POST', body: JSON.stringify({ sourceId: 'source', targetId: 'target' }), headers: { 'X-CSRF-Token': 'session-csrf' } })
     expect(fetcher.mock.calls[3][1]).toMatchObject({ method: 'DELETE', headers: { 'X-CSRF-Token': 'session-csrf', 'If-Match': '"edge-etag"' } })
   })
+  it('关系能力和属性替换保留转义、上下文与强 ETag', async () => {
+    const fetcher = vi.fn().mockImplementation(() => json({ linkId: 'link/id', readableFields: [], writableFields: [], editableFields: [] }))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new ApiClient()
+    api.setCSRFToken('test-csrf')
+    await api.linkWriteCapabilities('link/id')
+    await api.replaceLinkValues({ id: 'edge/id', linkId: 'link/id', etag: 'current', sourceId: 'a', targetId: 'b' }, {}, 'context&id')
+    expect(fetcher.mock.calls[0][0]).toBe('/api/data/links/link%2Fid/write-capabilities')
+    expect(fetcher.mock.calls[1][0]).toBe('/api/data/links/link%2Fid/instances/edge%2Fid/values?contextId=context%26id')
+    expect(fetcher.mock.calls[1][1]).toMatchObject({ method: 'PUT', body: '{"values":{}}', headers: { 'If-Match': '"current"', 'X-CSRF-Token': 'test-csrf' } })
+  })
   it('quotes strong If-Match once and accepts an empty 204 response', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetcher)

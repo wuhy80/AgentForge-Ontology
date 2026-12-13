@@ -207,6 +207,8 @@ func main() {
                 checks += 1
             for method, path in [
                 ('PATCH', '/api/data/schemas/model/instances/record'),
+                ('PUT', '/api/data/links/link/instances/edge/values'),
+                ('GET', '/api/data/links/link/write-capabilities'),
                 ('PUT', '/api/metadata/definitions/model/draft'),
                 ('DELETE', '/api/metadata/definitions/model/draft'),
                 ('DELETE', '/api/metadata/admin/policy/draft'),

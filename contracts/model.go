@@ -331,14 +331,15 @@ type AuthorizationRequest struct {
 
 // Empty field lists grant no fields. Only an explicit "*" grants all fields.
 type Decision struct {
-	Allow            bool        `json:"allow"`
-	ReadFields       []string    `json:"readFields"`
-	WriteFields      []string    `json:"writeFields"`
-	RowFilter        *Expression `json:"rowFilter,omitempty"`
-	NewRowFilter     *Expression `json:"newRowFilter,omitempty"`
-	State            string      `json:"state"`
-	ContextDigest    string      `json:"contextDigest,omitempty"`
-	ContextSchemaIDs []string    `json:"contextSchemaIds,omitempty"`
+	LinkPropertyScope bool        `json:"linkPropertyScope,omitempty"`
+	Allow             bool        `json:"allow"`
+	ReadFields        []string    `json:"readFields"`
+	WriteFields       []string    `json:"writeFields"`
+	RowFilter         *Expression `json:"rowFilter,omitempty"`
+	NewRowFilter      *Expression `json:"newRowFilter,omitempty"`
+	State             string      `json:"state"`
+	ContextDigest     string      `json:"contextDigest,omitempty"`
+	ContextSchemaIDs  []string    `json:"contextSchemaIds,omitempty"`
 }
 
 type Error struct {

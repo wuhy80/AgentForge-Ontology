@@ -296,6 +296,11 @@ export interface SchemaLink {
   targetSchemaId: string
   cardinality: Link['cardinality']
 }
+export interface LinkInstancePage extends Page<LinkInstance> { readableFields?: string[] }
+export interface LinkWriteCapabilities {
+  linkId: string; canQuery: boolean; canCreate: boolean; canDelete: boolean
+  readableFields: string[]; writableFields: string[]; editableFields: string[]
+}
 export interface LinkInstance { values?: LinkValues; contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
 export interface LinkNeighborhood {
   nodes: { id: string; depth: number }[]
@@ -598,6 +603,7 @@ export interface UserGroupInput {
 }
 export interface UserGroup extends UserGroupInput { id: string; etag: string }
 export interface PermissionRule {
+  linkPropertyScope?: boolean
   id: string
   roleId: string
   effect: 'allow' | 'deny'
@@ -612,6 +618,7 @@ export interface PermissionPolicy { rules: PermissionRule[] }
 export interface PolicyRecord { current: PermissionPolicy; draft?: PermissionPolicy | null; etag: string; state: string; canDiscardDraft?: boolean }
 export interface AuditRecord { id: string; actorId: string; operation: string; targetId: string; createdAt: string }
 export interface Decision {
+  linkPropertyScope?: boolean
   allow: boolean
   readFields: string[]
   writeFields: string[]

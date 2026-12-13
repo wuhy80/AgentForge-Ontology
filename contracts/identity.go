@@ -75,15 +75,16 @@ type UserGroupInput struct {
 }
 
 type PermissionRule struct {
-	ID           string      `json:"id"`
-	RoleID       string      `json:"roleId"`
-	Effect       string      `json:"effect"`
-	Operation    string      `json:"operation"`
-	ResourceID   string      `json:"resourceId"`
-	ReadFields   []string    `json:"readFields"`
-	WriteFields  []string    `json:"writeFields"`
-	RowFilter    *Expression `json:"rowFilter,omitempty"`
-	NewRowFilter *Expression `json:"newRowFilter,omitempty"`
+	LinkPropertyScope bool        `json:"linkPropertyScope,omitempty"`
+	ID                string      `json:"id"`
+	RoleID            string      `json:"roleId"`
+	Effect            string      `json:"effect"`
+	Operation         string      `json:"operation"`
+	ResourceID        string      `json:"resourceId"`
+	ReadFields        []string    `json:"readFields"`
+	WriteFields       []string    `json:"writeFields"`
+	RowFilter         *Expression `json:"rowFilter,omitempty"`
+	NewRowFilter      *Expression `json:"newRowFilter,omitempty"`
 }
 
 type PermissionPolicy struct {

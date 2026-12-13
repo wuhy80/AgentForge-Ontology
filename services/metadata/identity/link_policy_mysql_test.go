@@ -28,7 +28,7 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 	seed := func(kind c.Kind, tenant, status string) c.Definition {
 		d := c.Definition{ID: c.NewID(), TenantID: tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: kind, Name: "关系权限-" + c.NewID()}
 		if kind == c.KindLink {
-			d.Link = &c.Link{SourceSchemaID: c.NewID(), TargetSchemaID: c.NewID(), ForwardName: "关联", ReverseName: "被关联", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}
+			d.Link = &c.Link{Properties: []c.LinkProperty{{ID: c.NewID(), Name: "备注", DataType: "string"}}, SourceSchemaID: c.NewID(), TargetSchemaID: c.NewID(), ForwardName: "关联", ReverseName: "被关联", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}
 		} else {
 			d.Schema = &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "名称", DataType: "string"}}}
 		}
@@ -57,6 +57,22 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 	for _, operation := range []string{"link.query", "link.create", "link.delete"} {
 		candidate.Rules = append(candidate.Rules, c.PermissionRule{ID: c.NewID(), RoleID: roleID, Effect: "allow", Operation: operation, ResourceID: link.ID, ReadFields: []string{"*"}})
 	}
+	for i := range candidate.Rules {
+		r := &candidate.Rules[i]
+		if r.ResourceID != link.ID {
+			continue
+		}
+		switch r.Operation {
+		case "link.query":
+			r.ReadFields = []string{foreign.Link.Properties[0].ID}
+			f.check(f.request("PUT", "/metadata/admin/policy", &f.admin, policy.ETag, candidate), 422)
+			r.ReadFields = []string{link.Link.Properties[0].ID}
+			r.LinkPropertyScope = true
+		case "link.create":
+			r.WriteFields = []string{link.Link.Properties[0].ID}
+			r.LinkPropertyScope = true
+		}
+	}
 	w := f.request("PUT", "/metadata/admin/policy", &f.admin, policy.ETag, candidate)
 	f.check(w, 200)
 	draft := groupDecode[c.PolicyRecord](t, w)
@@ -72,6 +88,16 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 		f.expectDecision(worker, c.AuthorizationRequest{Operation: operation, ResourceID: link.ID, Kind: c.KindLink}, true)
 	}
 	f.expectDecision(worker, c.AuthorizationRequest{Operation: "instance.query", ResourceID: schema.ID, Kind: c.KindSchema}, false)
+	for _, op := range []string{"link.query", "link.create"} {
+		decision, err := f.store.Authorize(context.Background(), c.Principal{TenantID: f.tenant, Subject: worker.ID}, c.AuthorizationRequest{Operation: op, ResourceID: link.ID, Kind: c.KindLink})
+		fields := decision.ReadFields
+		if op == "link.create" {
+			fields = decision.WriteFields
+		}
+		if err != nil || !decision.Allow || len(fields) != 1 || fields[0] != link.Link.Properties[0].ID {
+			t.Fatalf("lost Link field scope for %s: %v", op, err)
+		}
+	}
 	// Re-running bootstrap may not add or reset permissions on existing tenants.
 	before := f.policy()
 	if err := f.store.Bootstrap(context.Background(), f.tenant, "admin", groupTestPassword); err != nil {

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight, Check, Link2, LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import { ApiClient, ApiError } from '../../lib/api'
-import type { DefinitionRecord, Instance, LinkInstance, LinkProperty, LinkValues, Page, QueryResult, QuerySpec, SchemaLink } from '../../lib/types'
+import type { DefinitionRecord, Instance, LinkInstance, LinkProperty, LinkValues, LinkWriteCapabilities, LinkInstancePage, QueryResult, QuerySpec, SchemaLink } from '../../lib/types'
 import { availableOperators, compileQuery, errorMessage, newCondition, newGroup, propertyValueText } from './query'
 import type { QueryEditor } from './query'
 import { LinkContextSelector } from './LinkContextSelector'
@@ -162,8 +162,8 @@ function RelationshipQuery({ api, model, navigation, instanceId, contextId, onFo
   </>
 }
 
-function EdgeFields({ properties, values, onChange }: {
-  properties: LinkProperty[]; values: LinkValues; onChange: (next: LinkValues) => void
+function EdgeFields({ properties, values, editable, onChange }: {
+  properties: LinkProperty[]; values: LinkValues; editable?: string[]; onChange: (next: LinkValues) => void
 }) {
   const prefix = useId()
   function set(property: LinkProperty, value: string) {
@@ -174,7 +174,7 @@ function EdgeFields({ properties, values, onChange }: {
   }
   return <div className="edge-fields">{properties.map(property =>
     <label className="field" key={property.id}>{property.name}
-      <ValueInput property={property} id={`${prefix}-${property.id}`} value={String(values[property.id] ?? '')}
+      <ValueInput disabled={editable !== undefined && !editable.includes(property.id)} property={property} id={`${prefix}-${property.id}`} value={String(values[property.id] ?? '')}
         onChange={value => set(property, value)} />
     </label>)}</div>
 }
@@ -187,7 +187,8 @@ function ManagedRelations({ properties, api, navigation, instanceId, contextId, 
 }) {
   const [editing, setEditing] = useState<LinkInstance>()
   const [draft, setDraft] = useState<LinkValues>({})
-  const [edges, setEdges] = useState<Page<LinkInstance>>()
+  const [access, setAccess] = useState<LinkWriteCapabilities>()
+  const [edges, setEdges] = useState<LinkInstancePage>()
   const [candidates, setCandidates] = useState<QueryResult>()
   const [candidateSpec, setCandidateSpec] = useState<QuerySpec>()
   const [selected, setSelected] = useState('')
@@ -199,9 +200,19 @@ function ManagedRelations({ properties, api, navigation, instanceId, contextId, 
   const alive = useRef(true)
   const request = useRef<AbortController | undefined>(undefined)
   useEffect(() => { alive.current = true; return () => { alive.current = false; request.current?.abort() } }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    api.linkWriteCapabilities(navigation.linkRef.id, controller.signal).then(value => {
+      if (!controller.signal.aborted) setAccess(value)
+    }).catch(cause => { if (!controller.signal.aborted) report(cause) })
+    return () => controller.abort()
+  }, [api, navigation.linkRef.id])
+  const readable = properties.filter(field => (edges?.readableFields ?? access?.readableFields ?? []).includes(field.id))
+  const writable = properties.filter(field => access?.writableFields.includes(field.id))
+  const editable = readable.filter(field => access?.editableFields.includes(field.id)).map(field => field.id)
   function report(cause: unknown) {
     setError(errorMessage(cause))
-    if (cause instanceof ApiError && [401, 403].includes(cause.status)) { setEdges(undefined); setCandidates(undefined); setEditing(undefined); setDraft({}); onForbidden(cause.status === 403 ? permissionMessage(cause.message) : cause.message) }
+    if (cause instanceof ApiError && [401, 403].includes(cause.status)) { setAccess(undefined); setEdges(undefined); setCandidates(undefined); setEditing(undefined); setDraft({}); onForbidden(cause.status === 403 ? permissionMessage(cause.message) : cause.message) }
   }
   async function readEdges(cursor?: string) {
     request.current?.abort()
@@ -226,7 +237,7 @@ function ManagedRelations({ properties, api, navigation, instanceId, contextId, 
     finally { if (!controller.signal.aborted) setLoading(false) }
   }
   async function write(edge?: LinkInstance, replace = false) {
-    if (writing || !edge && !selected) return
+    if (writing || !access || !edge && !selected) return
     setWriting(true); onWriting(true); setError(''); setNotice('')
     try {
       if (edge && replace) {
@@ -263,26 +274,26 @@ function ManagedRelations({ properties, api, navigation, instanceId, contextId, 
   return <section className="query-related-manage" aria-label="维护对象关系">
     <h3>维护对象关系</h3><p className="muted">添加或移除关联，不会删除两端对象。只显示当前有权访问的实例。</p>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status"><Check size={15} />{notice}</div>}
-    <fieldset disabled={writing || loading} className="query-related-manage-fields"><div className="query-related-toolbar"><button type="button" className="button" onClick={() => void readCandidates()}><RefreshCw size={14} />读取可关联对象</button>{candidates?.hasMore && <button type="button" className="button" disabled={!candidates.nextCursor} onClick={() => void readCandidates(candidates.nextCursor)}>更多可关联对象</button>}</div>
+    <fieldset disabled={writing || loading || !access} className="query-related-manage-fields"><div className="query-related-toolbar"><button type="button" className="button" disabled={!access?.canCreate} onClick={() => void readCandidates()}><RefreshCw size={14} />读取可关联对象</button>{candidates?.hasMore && <button type="button" className="button" disabled={!candidates.nextCursor} onClick={() => void readCandidates(candidates.nextCursor)}>更多可关联对象</button>}</div>
       {candidates && <div className="query-related-add"><label className="field">选择{target.definition.name}<select aria-label="选择要关联的对象" value={selected} onChange={(event) => { setSelected(event.target.value); setDraft({}) }}><option value="">{candidates.data.length ? '选择对象' : '本页没有可关联对象'}</option>{candidates.data.map((instance) => <option key={instance.id} value={instance.id}>{candidateLabel(instance)}</option>)}</select></label>
-        {selected && properties.length > 0 && <EdgeFields properties={properties} values={draft} onChange={setDraft} />}
-        <button type="button" className="button primary" disabled={!selected} onClick={() => void write()}><Plus size={14} />添加关系</button></div>}
-      <div className="query-related-toolbar"><button type="button" className="button" onClick={() => void readEdges()}><RefreshCw size={14} />读取已有关系</button>{edges?.hasMore && <button type="button" className="button" disabled={!edges.nextCursor} onClick={() => void readEdges(edges.nextCursor)}>更多已有关系</button>}</div>
-      {edges && <div className="table-wrap"><table aria-label="已有关系"><thead><tr><th>关联对象 ID</th>{properties.length > 0 && <th>关系属性</th>}<th>操作</th></tr></thead><tbody>{edges.data.map((edge) => <tr key={edge.id}><td><code>{navigation.direction === 'out' ? edge.targetId : edge.sourceId}</code></td>
-        {properties.length > 0 && <td>{properties.map(property => {
+        {selected && writable.length > 0 && <EdgeFields properties={writable} values={draft} onChange={setDraft} />}
+        <button type="button" className="button primary" disabled={!selected || !access?.canCreate} onClick={() => void write()}><Plus size={14} />添加关系</button></div>}
+      <div className="query-related-toolbar"><button type="button" className="button" disabled={!access?.canQuery} onClick={() => void readEdges()}><RefreshCw size={14} />读取已有关系</button>{edges?.hasMore && <button type="button" className="button" disabled={!edges.nextCursor} onClick={() => void readEdges(edges.nextCursor)}>更多已有关系</button>}</div>
+      {edges && <div className="table-wrap"><table aria-label="已有关系"><thead><tr><th>关联对象 ID</th>{readable.length > 0 && <th>关系属性</th>}<th>操作</th></tr></thead><tbody>{edges.data.map((edge) => <tr key={edge.id}><td><code>{navigation.direction === 'out' ? edge.targetId : edge.sourceId}</code></td>
+        {readable.length > 0 && <td>{readable.map(property => {
           const value = edge.values?.[property.id]
           return <div key={property.id}>{property.name} · {typeof value === 'boolean' ? value ? '是' : '否' : value ?? '—'}</div>
         })}</td>}
-        <td>{properties.length > 0 && <button type="button" className="button" onClick={() => { setNotice(''); setConfirmRemove(undefined); setEditing(edge) }}>编辑属性</button>}
-        <button type="button" className="button subtle" onClick={() => { setEditing(undefined); setConfirmRemove(edge) }}><Trash2 size={14} />移除关系</button></td></tr>)}</tbody></table>{!edges.data.length && <p className="muted">暂无可见关系。</p>}</div>}
+        <td>{editable.length > 0 && <button type="button" className="button" onClick={() => { setNotice(''); setConfirmRemove(undefined); setEditing(edge) }}>编辑属性</button>}
+        <button type="button" className="button subtle" disabled={!access?.canDelete} onClick={() => { setEditing(undefined); setConfirmRemove(edge) }}><Trash2 size={14} />移除关系</button></td></tr>)}</tbody></table>{!edges.data.length && <p className="muted">暂无可见关系。</p>}</div>}
       {editing && <section className="edge-editor" aria-label="编辑关系属性">
         <h3>编辑关系属性</h3>
         <p className="muted">关联对象 <code>{navigation.direction === 'out' ? editing.targetId : editing.sourceId}</code> · 保存时清除留空的属性。</p>
-        <EdgeFields properties={properties} values={editing.values ?? {}} onChange={values => setEditing({ ...editing, values })} />
+        <EdgeFields properties={readable} editable={editable} values={editing.values ?? {}} onChange={values => setEditing({ ...editing, values })} />
         <div className="query-related-toolbar">
           <button type="button" className="button primary" onClick={() => void write(editing, true)}>保存属性</button>
           <button type="button" className="button" onClick={() => setEditing(undefined)}>取消</button>
-          <button type="button" className="button subtle" onClick={() => setEditing({ ...editing, values: {} })}>清空属性</button>
+          <button type="button" className="button subtle" onClick={() => setEditing({ ...editing, values: Object.fromEntries(Object.entries(editing.values ?? {}).filter(([id]) => !editable.includes(id))) })}>清空属性</button>
         </div>
       </section>}
       {confirmRemove && <div className="notice" role="alert"><p>确认移除与对象 {navigation.direction === 'out' ? confirmRemove.targetId : confirmRemove.sourceId} 的关系？</p><div className="query-related-toolbar"><button type="button" className="button" onClick={() => void write(confirmRemove)}>确认移除关系</button><button type="button" className="button subtle" onClick={() => setConfirmRemove(undefined)}>保留关系</button></div></div>}

@@ -58,3 +58,59 @@ func TestLinkPoliciesRequireSeparateStaticRelationGrants(t *testing.T) {
 		t.Fatal("unsupported relation operations advertised")
 	}
 }
+
+func TestScopedLinkGrantsStaySeparate(t *testing.T) {
+	id := c.NewID()
+	r := rule("limited", "link.query")
+	r.ReadFields = []string{id}
+	r.WriteFields = nil
+	request := c.AuthorizationRequest{Operation: "link.query", Kind: c.KindLink, ResourceID: r.ResourceID}
+	decision, err := mergeRuntime(runtime(r), request)
+	if err != nil || !decision.Allow || len(decision.ReadFields) != 1 || decision.ReadFields[0] != id {
+		t.Fatalf("lost read scope: %v", err)
+	}
+	other := r
+	other.ID, other.RoleID, other.ReadFields = "other", "other", nil
+	if _, err := mergeRuntime(runtime(r, other), request); err == nil {
+		t.Fatal("conflicting grants widened")
+	}
+	for _, op := range []string{"link.create", "link.delete"} {
+		r.Operation = op
+		if ValidatePermissionPolicy(c.PermissionPolicy{Rules: []c.PermissionRule{r}}) == nil {
+			t.Fatal("wrong operation accepted read scope")
+		}
+	}
+	r.Operation = "link.query"
+	r.ResourceID = "*"
+	if ValidatePermissionPolicy(c.PermissionPolicy{Rules: []c.PermissionRule{r}}) == nil {
+		t.Fatal("wildcard scoped grant")
+	}
+}
+
+func TestEmptyLinkPropertyGrantIsExplicit(t *testing.T) {
+	r := rule("empty", "link.query")
+	r.ReadFields = nil
+	r.WriteFields = nil
+	r.LinkPropertyScope = true
+	d, err := mergeRuntime(runtime(r), c.AuthorizationRequest{Operation: r.Operation, ResourceID: r.ResourceID, Kind: c.KindLink})
+	if err != nil || !d.Allow || !d.LinkPropertyScope || len(d.ReadFields) != 0 {
+		t.Fatalf("empty scope changed: %v", err)
+	}
+	r.LinkPropertyScope = false
+	d, err = mergeRuntime(runtime(r), c.AuthorizationRequest{Operation: r.Operation, ResourceID: r.ResourceID, Kind: c.KindLink})
+	if err != nil || d.LinkPropertyScope {
+		t.Fatal("legacy grant changed")
+	}
+}
+
+func TestEquivalentAllLinkScopesMerge(t *testing.T) {
+	legacy := rule("legacy", "link.query")
+	legacy.ReadFields, legacy.WriteFields = nil, nil
+	explicit := legacy
+	explicit.ID, explicit.RoleID = "explicit", "another"
+	explicit.ReadFields, explicit.LinkPropertyScope = []string{"*"}, true
+	decision, err := mergeRuntime(runtime(legacy, explicit), c.AuthorizationRequest{Operation: "link.query", ResourceID: legacy.ResourceID, Kind: c.KindLink})
+	if err != nil || !decision.Allow || decision.LinkPropertyScope {
+		t.Fatalf("equivalent grants conflict: %v", err)
+	}
+}

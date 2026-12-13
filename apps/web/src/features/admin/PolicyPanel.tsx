@@ -4,7 +4,7 @@ import { ApiClient, ApiError } from '../../lib/api'
 import { Dialog } from '../../components/Dialog'
 import type { DefinitionRecord, Organization, PermissionRule, PolicyRecord, Role, SimulationResult, User, UserGroup } from '../../lib/types'
 import { errorMessage } from '../query/query'
-import { canonicalPolicy, expressionSummary, fieldsSummary, operationName, operations, operationResources, resourceName } from './policy'
+import { canonicalPolicy, expressionSummary, fieldsSummary, operationName, operations, operationResources, permissionProperties, resourceName } from './policy'
 import { RuleDialog } from './RuleDialog'
 
 const emptyGroups: UserGroup[] = []
@@ -18,7 +18,7 @@ function Simulation({ api, record, users, groups, definitions, categories, onFor
   const [busy, setBusy] = useState(false)
   const request = useRef<AbortController | undefined>(undefined)
   const candidates = operationResources(operation, definitions)
-  const properties = definitions.find((item) => item.definition.id === resourceId)?.definition.schema?.properties ?? []
+  const properties = permissionProperties(definitions.find((item) => item.definition.id === resourceId))
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => {
     request.current?.abort(); setResult(undefined); setError(''); setBusy(false)
@@ -48,6 +48,8 @@ function Simulation({ api, record, users, groups, definitions, categories, onFor
     </div><div className="admin-inline admin-simulation-run"><p className="muted">编辑区未保存的规则不参与模拟。</p><button type="button" className="button" disabled={busy || !userId} onClick={() => void run()}>{busy ? <LoaderCircle size={16} className="admin-spin" /> : <FlaskConical size={16} />}模拟授权</button></div>
       {error && <div className="notice notice-error" role="alert">{error}<p>当前不支持将多角色中不同的字段或行条件组合为一份授权，请调整角色规则后重试。</p></div>}
       {result && <div className={`admin-simulation-result ${result.decision.allow ? 'is-allowed' : 'is-denied'}`} role="status"><div className="admin-inline"><ShieldCheck size={19} /><strong>{result.decision.allow ? '允许此操作' : '拒绝此操作'}</strong><span>{result.reason}</span></div>
+        {result.decision.allow && ['link.query', 'link.create'].includes(operation) && <p>关系属性 · {result.decision.linkPropertyScope || [...result.decision.readFields, ...result.decision.writeFields].some(field => field !== '*')
+          ? fieldsSummary(operation === 'link.query' ? result.decision.readFields : result.decision.writeFields, properties) : '全部属性'}</p>}
         {result.decision.allow && operation.startsWith('instance.') && <dl><div><dt>可读字段</dt><dd>{fieldsSummary(result.decision.readFields, properties)}</dd></div><div><dt>可写字段</dt><dd>{fieldsSummary(result.decision.writeFields, properties)}</dd></div><div><dt>读取 / 原行条件</dt><dd>{result.contextProtected ? '含动态上下文，实际取值不回显' : expressionSummary(result.decision.rowFilter, properties, definitions)}</dd></div><div><dt>新行条件</dt><dd>{result.contextProtected ? '含动态上下文，实际取值不回显' : result.decision.newRowFilter ? expressionSummary(result.decision.newRowFilter, properties, definitions) : '沿用原行条件'}</dd></div></dl>}
       </div>}
     </div>
@@ -96,10 +98,11 @@ export function PolicyPanel({ api, record, roles, users, groups = emptyGroups, d
       {conflict && <button type="button" className="button" onClick={onReload}><RefreshCw size={16} />重新读取策略（放弃本地修改）</button>}
       {!shown.length ? <div className="empty-state admin-rule-empty"><ShieldCheck size={30} /><h3>{viewCurrent ? '生效策略暂无规则' : '从一条角色规则开始'}</h3><p className="muted">没有匹配允许规则的业务请求将被拒绝。</p>{!roles.length && <p className="muted">请先到角色标签创建角色。</p>}</div>
         : <div className="admin-rules">{shown.map((rule) => {
-          const properties = definitions.find((item) => item.definition.id === rule.resourceId)?.definition.schema?.properties ?? []
+          const properties = permissionProperties(definitions.find((item) => item.definition.id === rule.resourceId))
           return <article className="admin-rule-card" key={rule.id}><div className="admin-rule-top"><span className={`badge ${rule.effect === 'deny' ? 'admin-badge-deny' : 'admin-badge-allow'}`}>{rule.effect === 'deny' ? '拒绝' : '允许'}</span><strong>{roles.find((role) => role.id === rule.roleId)?.name ?? '不可见角色'}</strong><span className="muted">{operationName(rule.operation)}</span>
             {!viewCurrent && <div className="admin-inline"><button className="icon-button" type="button" aria-label={`编辑规则：${operationName(rule.operation)}`} disabled={busy || conflict} onClick={() => setDialog({ rule })}><Pencil size={15} /></button><button className="icon-button" type="button" aria-label={`移除规则：${operationName(rule.operation)}`} disabled={busy || conflict} onClick={() => setRules(rules.filter((item) => item.id !== rule.id))}><Trash2 size={15} /></button></div>}</div>
             <p className="admin-rule-resource">{resourceName(rule.resourceId, definitions, categories)}</p>
+            {rule.effect === 'allow' && ['link.query', 'link.create'].includes(rule.operation) && <p>关系属性 · {rule.linkPropertyScope || [...rule.readFields, ...rule.writeFields].some(field => field !== '*') ? fieldsSummary(rule.operation === 'link.query' ? rule.readFields : rule.writeFields, properties) : '全部属性'}</p>}
             {rule.effect === 'allow' && rule.operation.startsWith('instance.') && <dl><div><dt>可读 / 可写</dt><dd>{fieldsSummary(rule.readFields, properties)} / {fieldsSummary(rule.writeFields, properties)}</dd></div><div><dt>原行条件</dt><dd>{expressionSummary(rule.rowFilter, properties, definitions)}</dd></div><div><dt>新行条件</dt><dd>{rule.newRowFilter ? expressionSummary(rule.newRowFilter, properties, definitions) : '沿用原行条件'}</dd></div></dl>}
           </article>
         })}</div>}

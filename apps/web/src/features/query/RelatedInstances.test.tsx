@@ -25,6 +25,12 @@ function deferred<T>() {
 }
 function fixture(navigation = out, currentLink = link) {
   const api = {
+    linkWriteCapabilities: vi.fn().mockResolvedValue({
+      linkId: 'note-tags', canQuery: true, canCreate: true, canDelete: true,
+      readableFields: currentLink.definition.link?.properties?.map(p => p.id) ?? [],
+      writableFields: currentLink.definition.link?.properties?.map(p => p.id) ?? [],
+      editableFields: currentLink.definition.link?.properties?.map(p => p.id) ?? [],
+    }),
     schemaLinks: vi.fn().mockResolvedValue([navigation]),
     getCurrent: vi.fn().mockImplementation(async (id) => id === 'note-tags' ? currentLink : id === 'notes' ? schema : target),
     query: vi.fn().mockResolvedValue(result),
@@ -91,12 +97,14 @@ describe('真实关联数据界面', () => {
     render(<RelatedInstances {...props} schema={target} instanceId="tag-1" />)
     fireEvent.click(await screen.findByRole('checkbox', { name: '关联字段：标题' }))
     fireEvent.click(screen.getByRole('button', { name: '维护对象关系' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: '读取可关联对象' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: '读取可关联对象' }))
     await screen.findByLabelText('选择要关联的对象')
     expect(api.query.mock.calls[0][0]).toEqual({ from: { schemaId: 'notes' }, select: ['title'], page: { limit: 25 } })
     fireEvent.change(screen.getByLabelText('选择要关联的对象'), { target: { value: 'note-1' } })
     fireEvent.click(screen.getByRole('button', { name: '添加关系' }))
     await waitFor(() => expect(api.createLinkInstance).toHaveBeenCalledWith('note-tags', 'note-1', 'tag-1'))
+    await waitFor(() => expect((screen.getByRole('button', { name: '读取已有关系' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: '读取已有关系' }))
     await screen.findByRole('table', { name: '已有关系' })
     expect(api.listLinkInstances.mock.calls[0].slice(0, 4)).toEqual(['note-tags', 'in', 'tag-1', undefined])
@@ -126,6 +134,7 @@ describe('真实关联数据界面', () => {
     fireEvent.click(screen.getByRole('button', { name: '查询关联对象' }))
     await screen.findByText('知识图谱')
     fireEvent.click(screen.getByRole('button', { name: '维护对象关系' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: '读取可关联对象' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: '读取可关联对象' }))
     await screen.findByLabelText('选择要关联的对象')
     fireEvent.change(screen.getByLabelText('选择要关联的对象'), { target: { value: 'tag-1' } })
@@ -154,6 +163,7 @@ it('关系属性保留精确小数和否，清空使用新回执，冲突后丢�
   api.replaceLinkValues.mockResolvedValueOnce({ ...edge, etag: 'v2' }).mockRejectedValueOnce(new ApiError(412, 'conflict', '已改变'))
   render(<RelatedInstances {...props} />)
   fireEvent.click(await screen.findByRole('button', { name: '维护对象关系' }))
+  await waitFor(() => expect((screen.getByText('读取已有关系') as HTMLButtonElement).disabled).toBe(false))
   fireEvent.click(screen.getByText('读取已有关系'))
   fireEvent.click(await screen.findByText('编辑属性'))
   expect((screen.getByLabelText('数量') as HTMLInputElement).value).toBe(values.amount)
@@ -170,4 +180,26 @@ it('关系属性保留精确小数和否，清空使用新回执，冲突后丢�
   expect(api.replaceLinkValues.mock.calls[1][0].etag).toBe('v2')
   expect(api.replaceLinkValues.mock.calls[1][1]).toEqual(values)
   expect(screen.queryByText('编辑属性')).toBeNull()
+})
+
+it('属性表单隐藏无权读取字段，清空时保留可读但只读的值', async () => {
+  const propsList = [{ id: 'note', name: '备注', dataType: 'string' as const }, { id: 'cost', name: '成本', dataType: 'decimal' as const }, { id: 'flag', name: '审核', dataType: 'boolean' as const }]
+  const { api, props } = fixture(out, { ...link, definition: { ...link.definition, link: { ...link.definition.link!, properties: propsList } } })
+  api.linkWriteCapabilities.mockResolvedValue({ linkId: 'note-tags', canQuery: true, canCreate: true, canDelete: true,
+    readableFields: ['note', 'flag'], writableFields: ['note'], editableFields: ['note'] })
+  const edge = { id: 'edge-1', linkId: 'note-tags', sourceId: 'note-1', targetId: 'tag-1', etag: 'v1', values: { note: '原备注', flag: false } }
+  api.listLinkInstances.mockResolvedValue({ data: [edge], readableFields: ['note', 'flag'], hasMore: false })
+  api.replaceLinkValues.mockResolvedValue({ ...edge, values: { flag: false }, etag: 'v2' })
+  render(<RelatedInstances {...props} />)
+  fireEvent.click(await screen.findByRole('button', { name: '维护对象关系' }))
+  await waitFor(() => expect((screen.getByText('读取已有关系') as HTMLButtonElement).disabled).toBe(false))
+  await waitFor(() => expect((screen.getByText('读取已有关系') as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByText('读取已有关系'))
+  fireEvent.click(await screen.findByText('编辑属性'))
+  expect(screen.queryByLabelText('成本')).toBeNull()
+  expect((screen.getByLabelText('审核') as HTMLInputElement).disabled).toBe(true)
+  fireEvent.click(screen.getByText('清空属性'))
+  fireEvent.click(screen.getByText('保存属性'))
+  await waitFor(() => expect(api.replaceLinkValues).toHaveBeenCalled())
+  expect(api.replaceLinkValues.mock.calls[0][1]).toEqual({ flag: false })
 })

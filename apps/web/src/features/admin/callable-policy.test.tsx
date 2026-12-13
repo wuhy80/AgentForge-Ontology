@@ -32,3 +32,24 @@ describe('调用权限表单', () => {
     expect(screen.getByText(/还需拥有其绑定函数的运行权限/)).toBeTruthy()
   })
 })
+
+it('关系属性范围可为空，切换操作不携带旧字段', () => {
+  const link: DefinitionRecord = { ...definitions[0], definition: { ...definitions[0].definition, id: 'link', kind: 'link' as const,
+    schema: undefined, link: { sourceSchemaId: 'schema', targetSchemaId: 'schema', forwardName: '关联', reverseName: '来源',
+      cardinality: 'N:M', onDelete: 'restrict', properties: [{ id: 'cost', name: '成本', dataType: 'decimal' as const }] } } }
+  const onSave = vi.fn()
+  render(<RuleDialog roles={[{ id: 'role', name: '用户', description: '', etag: '' }]} definitions={[link]} categories={[]} onClose={vi.fn()} onSave={onSave} />)
+  fireEvent.change(screen.getByLabelText('业务操作'), { target: { value: 'link.query' } })
+  fireEvent.change(screen.getByLabelText('资源范围'), { target: { value: 'link' } })
+  fireEvent.click(screen.getByLabelText('限定关系属性'))
+  fireEvent.click(screen.getByText('保存规则到编辑区'))
+  expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ linkPropertyScope: true, readFields: [] }))
+  fireEvent.click(screen.getByLabelText('成本'))
+  fireEvent.click(screen.getByText('保存规则到编辑区'))
+  expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ linkPropertyScope: true, readFields: ['cost'] }))
+  fireEvent.change(screen.getByLabelText('业务操作'), { target: { value: 'link.delete' } })
+  fireEvent.change(screen.getByLabelText('资源范围'), { target: { value: 'link' } })
+  fireEvent.click(screen.getByText('保存规则到编辑区'))
+  expect(onSave.mock.lastCall![0]).not.toHaveProperty('linkPropertyScope')
+  expect(onSave.mock.lastCall![0].readFields).toEqual([])
+})

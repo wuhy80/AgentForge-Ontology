@@ -321,6 +321,32 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 		}
 		if !instance {
 			if strings.HasPrefix(rule.Operation, "link.") || rule.Operation == "function.invoke" || rule.Operation == "action.invoke" {
+				if strings.HasPrefix(rule.Operation, "link.") && (rule.LinkPropertyScope || !wildcardFields(rule.ReadFields) || !wildcardFields(rule.WriteFields)) {
+					var raw string
+					err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='link' AND status='active' AND current_json IS NOT NULL", tenant, rule.ResourceID).Scan(&raw)
+					if err == sql.ErrNoRows {
+						return problem(422, "invalid_policy_resource", "属性授权需要同租户的已生效关系")
+					}
+					if err != nil {
+						return err
+					}
+					var d contracts.Definition
+					if json.Unmarshal([]byte(raw), &d) != nil || d.Link == nil || d.ID != rule.ResourceID || d.TenantID != tenant || contracts.ValidateLinkProperties(d.Link) != nil {
+						return problem(422, "invalid_policy_resource", "关系定义不可用")
+					}
+					ids := map[string]bool{"*": true}
+					for _, field := range d.Link.Properties {
+						ids[field.ID] = true
+					}
+					for _, fields := range [][]string{rule.ReadFields, rule.WriteFields} {
+						for _, id := range fields {
+							if !ids[id] {
+								return problem(422, "invalid_policy_field", "关系属性不属于当前关系")
+							}
+						}
+					}
+					continue
+				}
 				kind := "link"
 				if rule.Operation == "function.invoke" {
 					kind = "function"

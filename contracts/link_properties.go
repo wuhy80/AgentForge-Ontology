@@ -29,3 +29,35 @@ func ValidateLinkProperties(l *Link) error {
 	}
 	return nil
 }
+
+// Link grants predating property support used both [] and ["*"] for the
+// entire operation. Explicit property UUIDs or LinkPropertyScope narrow grants.
+func ValidateLinkGrant(operation, resource string, scoped bool, read, write []string) error {
+	if scoped && (resource == "*" || operation != "link.query" && operation != "link.create") {
+		return fmt.Errorf("属性范围仅支持具体关系的查询或建立")
+	}
+	for i, fields := range [][]string{read, write} {
+		if len(fields) == 0 || len(fields) == 1 && fields[0] == "*" {
+			continue
+		}
+		if resource == "*" || len(fields) > 16 || i == 0 && operation != "link.query" || i == 1 && operation != "link.create" {
+			return fmt.Errorf("仅具体关系的查询可限定可读属性，建立可限定可写属性")
+		}
+		for _, id := range fields {
+			if !definitionUUID.MatchString(id) {
+				return fmt.Errorf("关系授权需要有效属性标识")
+			}
+		}
+	}
+	return nil
+}
+
+type LinkWriteCapabilities struct {
+	LinkID         string   `json:"linkId"`
+	CanQuery       bool     `json:"canQuery"`
+	CanCreate      bool     `json:"canCreate"`
+	CanDelete      bool     `json:"canDelete"`
+	ReadableFields []string `json:"readableFields"`
+	WritableFields []string `json:"writableFields"`
+	EditableFields []string `json:"editableFields"`
+}

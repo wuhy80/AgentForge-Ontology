@@ -16,6 +16,7 @@ import (
 func (h *handler) registerLinks(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/links/{linkId}/instances", h.createLinkInstance)
 	mux.HandleFunc("GET /data/links/{linkId}/instances", h.listLinkInstances)
+	mux.HandleFunc("GET /data/links/{linkId}/write-capabilities", h.linkWriteCapabilities)
 	mux.HandleFunc("GET /data/links/{linkId}/neighborhood", h.linkNeighborhood)
 	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.changeLinkInstance)
 	mux.HandleFunc("PUT /data/links/{linkId}/instances/{edgeId}/values", h.changeLinkInstance)
@@ -27,13 +28,17 @@ func (h *handler) authorizeLink(ctx context.Context, p c.Principal, operation, i
 		return decision, err
 	}
 	if decision.RowFilter != nil || decision.NewRowFilter != nil {
-		return decision, problem(422, "unsupported_link_policy", "当前 Link 仅支持整关系静态授权，不能忽略关系行条件")
+		return decision, problem(422, "unsupported_link_policy", "当前 Link 不支持关系行条件")
 	}
-	for _, fields := range [][]string{decision.ReadFields, decision.WriteFields} {
-		for _, field := range fields {
-			if field != "*" {
-				return decision, problem(422, "unsupported_link_policy", "当前 Link 不支持关系属性权限")
-			}
+	if err := c.ValidateLinkGrant(operation, id, decision.LinkPropertyScope, decision.ReadFields, decision.WriteFields); err != nil {
+		return decision, problem(422, "unsupported_link_policy", err.Error())
+	}
+	if !decision.LinkPropertyScope {
+		if len(decision.ReadFields) == 0 {
+			decision.ReadFields = []string{"*"}
+		}
+		if len(decision.WriteFields) == 0 {
+			decision.WriteFields = []string{"*"}
 		}
 	}
 	return decision, nil
@@ -460,6 +465,12 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	for id := range request.Values {
+		if !edgeFieldAllowed(decision.WriteFields, id) {
+			writeError(w, problem(403, "forbidden_field", "无权写入关系属性"))
+			return
+		}
+	}
 	if err := validateEdgeValues(current.Definition.Link, request.Values); err != nil {
 		writeError(w, err)
 		return
@@ -546,9 +557,14 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated c.LinkInstance
-	var createDecision c.Decision
+	var createDecision, readDecision c.Decision
 	replace := r.Method == http.MethodPut
 	if replace {
+		readDecision, err = h.authorizeLink(r.Context(), p, "link.query", current.Definition.ID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 		createDecision, err = h.authorizeLink(r.Context(), p, "link.create", current.Definition.ID)
 		if err != nil {
 			writeError(w, err)
@@ -569,6 +585,13 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		for id := range body.Values {
+			if !edgeFieldAllowed(readDecision.ReadFields, id) {
+				writeError(w, problem(403, "forbidden_field", "无权访问关系属性"))
+				return
+			}
+		}
+
 		updated.Values = body.Values
 	}
 	plan, err := h.scopedLinkPlan(r.Context(), p, current, contextID)
@@ -602,7 +625,10 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			return problem(412, "precondition_failed", "关系实例已改变，请重新读取")
 		}
 		if replace {
-			out.Values = updated.Values
+			out.Values, err = replaceEdgeValues(r.Context(), tx, p, out, current.Definition.Link, readDecision.ReadFields, createDecision.WriteFields, updated.Values)
+			if err != nil {
+				return err
+			}
 			out.ETag = c.NewID()
 			payload, err := json.Marshal(out.Values)
 			if err != nil {
@@ -617,6 +643,10 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			if err := h.recheckLink(r.Context(), p, "link.create", out.LinkID, createDecision); err != nil {
 				return err
 			}
+			if err := h.recheckLink(r.Context(), p, "link.query", out.LinkID, readDecision); err != nil {
+				return err
+			}
+			filterEdgeValues(out.Values, readDecision.ReadFields)
 			updated = out
 		} else {
 			if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, etag); err != nil {
@@ -742,11 +772,18 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		}
 		lastID = cursor.LastID
 	}
+	readableFields := make([]string, 0, len(current.Definition.Link.Properties))
+	for _, field := range current.Definition.Link.Properties {
+		if edgeFieldAllowed(decision.ReadFields, field.ID) {
+			readableFields = append(readableFields, field.ID)
+		}
+	}
 	out := struct {
-		Data       []c.LinkInstance `json:"data"`
-		NextCursor string           `json:"nextCursor,omitempty"`
-		HasMore    bool             `json:"hasMore"`
-	}{Data: []c.LinkInstance{}}
+		ReadableFields []string         `json:"readableFields"`
+		Data           []c.LinkInstance `json:"data"`
+		NextCursor     string           `json:"nextCursor,omitempty"`
+		HasMore        bool             `json:"hasMore"`
+	}{Data: []c.LinkInstance{}, ReadableFields: readableFields}
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, origin.Definition, p.TenantID, anchor, originDecision.RowFilter, false); err != nil {
 			return err
@@ -816,6 +853,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
+			filterEdgeValues(edge.Values, decision.ReadFields)
 			out.Data = append(out.Data, edge)
 		}
 		if err = rows.Err(); err != nil {
