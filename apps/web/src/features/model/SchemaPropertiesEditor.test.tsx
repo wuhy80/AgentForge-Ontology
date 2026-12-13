@@ -33,6 +33,23 @@ function fixture() {
 }
 
 describe('对象属性列表与编辑对话框', () => {
+  it('草稿退役不能同笔移除，只有上一当前态已退役字段可生成本地删除计划', async () => {
+    const { api } = fixture()
+    const previous: Schema = { mode: 'schema_2_db', storageLayout: 'single', properties: [{ id: 'legacy', name: '旧字段', dataType: 'string' }, { id: 'keep', name: '保留字段', dataType: 'string' }] }
+    const draft = { ...previous, properties: previous.properties.map(field => field.id === 'legacy' ? { ...field, deprecated: true } : field) }
+    const onChange = vi.fn()
+    const common = { api: api as unknown as ApiClient, schema: draft, onChange, locked: true, allowAppend: true, fieldDeprecation: true, fieldAlteration: true, disabled: false, active: true, draft: true, maxProperties: 32 }
+    const view = render(<SchemaPropertiesEditor {...common} publishedFields={previous.properties} />)
+    await userEvent.click(screen.getByRole('button', { name: '编辑对象属性第1项' }))
+    expect(screen.queryByRole('button', { name: '将此字段加入删除计划' })).toBeNull()
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }))
+    view.rerender(<SchemaPropertiesEditor {...common} publishedFields={draft.properties} />)
+    await userEvent.click(screen.getByRole('button', { name: '编辑对象属性第1项' }))
+    expect(screen.getByText(/不会清除变更历史或备份/)).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: '将此字段加入删除计划' }))
+    expect(onChange.mock.lastCall![0]).toMatchObject({ properties: [{ id: 'keep' }], droppedFieldIds: ['legacy'] })
+    expect(onChange.mock.lastCall![0].inheritedDroppedFields).toBeUndefined()
+  })
   it('默认只展示摘要，打开单项才读取该属性的表列与实际映射', async () => {
     const { api, props } = fixture()
     render(<SchemaPropertiesEditor {...props} currentId="notes" currentETag="current" />)

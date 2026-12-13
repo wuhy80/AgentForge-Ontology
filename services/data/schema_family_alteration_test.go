@@ -11,15 +11,20 @@ import (
 )
 
 func familyAlterationManifest(t *testing.T, f *subtypeFixture, mutate func(*c.Definition)) c.SchemaFamilyMigration {
+	return familyChangeManifest(t, f, c.SchemaFamilyAlterationV1, mutate)
+}
+
+func familyChangeManifest(t *testing.T, f *subtypeFixture, kind string, mutate func(*c.Definition)) c.SchemaFamilyMigration {
 	t.Helper()
 	nextRoot := cloneMigrationDefinition(f.root.Definition)
 	mutate(&nextRoot)
-	m := c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: f.root.Definition.ID, ChangeKind: c.SchemaFamilyAlterationV1}
+	m := c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: f.root.Definition.ID, ChangeKind: kind}
 	nextByID := map[string]c.Definition{nextRoot.ID: nextRoot}
 	for _, previous := range append([]c.CurrentDefinition{f.root}, f.children...) {
 		next := nextRoot
 		if previous.Definition.ID != m.RootID {
 			local := cloneMigrationDefinition(previous.Definition)
+			local.Schema.InheritedDroppedFields = nil
 			local.Schema.Properties, local.Schema.Indexes = nil, nil
 			for _, field := range previous.Definition.Schema.Properties {
 				if field.InheritedFrom == "" {

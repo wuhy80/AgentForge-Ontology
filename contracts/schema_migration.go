@@ -125,7 +125,7 @@ func ValidateSchemaCopies(schema *Schema, initial bool) error {
 		// A completed copy retains the identity of its source after an explicit
 		// physical drop. ValidateSchemaAddition still requires a live source
 		// when admitting a new backfill.
-		historical := slices.Contains(schema.DroppedFieldIDs, field.BackfillFromFieldID)
+		historical := slices.Contains(EffectiveDroppedFieldIDs(schema), field.BackfillFromFieldID)
 		if initial || schema.StorageBinding != nil || schema.Mode != "schema_2_db" ||
 			schema.StorageLayout != "single" || !historical && !CanCopySchemaField(fields[field.BackfillFromFieldID], field) {
 			return fmt.Errorf("复制回填仅适用于已生效托管单表追加的兼容属性")

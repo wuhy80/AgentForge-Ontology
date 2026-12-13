@@ -46,6 +46,10 @@ func schemaFamilyPlanETag(f schemaFamilyPublication) string {
 		version = "schema-family-metadata-v1"
 	} else if f.manifest.ChangeKind == c.SchemaFamilyAlterationV1 {
 		version = "schema-family-alteration-v1"
+	} else if f.manifest.ChangeKind == c.SchemaFamilyRetirementV1 {
+		version = "schema-family-retirement-v1"
+	} else if f.manifest.ChangeKind == c.SchemaFamilyRemovalV1 {
+		version = "schema-family-removal-v1"
 	}
 	stamp := []any{version, members[0].Definition.TenantID, f.manifest.RootID, f.rootDraft}
 	if f.manifest.ChangeKind != "" {
@@ -92,6 +96,12 @@ func (h *handler) authorizeFamily(ctx context.Context, p c.Principal, f *schemaF
 				return err
 			}
 		}
+		if f.manifest.ChangeKind == c.SchemaFamilyRemovalV1 {
+			raw, _ := json.Marshal(item.Previous.Definition)
+			if err := h.authorizeSchemaDataChange(ctx, p, sql.NullString{String: string(raw), Valid: true}, item.Definition); err != nil {
+				return err
+			}
+		}
 	}
 	for _, ancestor := range f.ancestors {
 		if err := h.authorize(ctx, p, "definition.read", ancestor.Definition.ID, c.KindSchema); err != nil {
@@ -111,6 +121,7 @@ func localFamilyDefinition(d c.Definition) c.Definition {
 	var out c.Definition
 	_ = json.Unmarshal(raw, &out)
 	out.Schema.AncestorIDs = nil
+	out.Schema.InheritedDroppedFields = nil
 	fields := out.Schema.Properties[:0]
 	for _, field := range out.Schema.Properties {
 		if field.InheritedFrom == "" {
@@ -229,6 +240,11 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	oldEnvelope.Schema, nextEnvelope.Schema = nil, nil
 	oldSchema, nextSchema := *oldRoot.Schema, *nextRoot.Schema
 	oldSchema.Properties, oldSchema.Indexes, nextSchema.Properties, nextSchema.Indexes = nil, nil, nil, nil
+	// Only a proven removal may change the root's local tombstone list.
+	_, rootRemovalErr := c.ValidateSchemaFamilyRemoval(oldRoot, nextRoot)
+	if rootRemovalErr == nil {
+		oldSchema.DroppedFieldIDs, nextSchema.DroppedFieldIDs = nil, nil
+	}
 	if !reflect.DeepEqual(oldEnvelope, nextEnvelope) || !reflect.DeepEqual(oldSchema, nextSchema) {
 		return f, problem(422, "schema_family_addition_unsupported", "继承族更新不能混合修改模型名称、目录或其他运行配置")
 	}
@@ -237,9 +253,16 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	if _, err = c.ValidateSchemaFamilyAddition(oldRoot, nextRoot); err != nil {
 		if err = c.ValidateSchemaFamilyMetadata(oldRoot, nextRoot); err != nil {
 			if _, err = c.ValidateSchemaFamilyAlteration(oldRoot, nextRoot); err != nil {
-				return f, problem(422, "schema_family_change_unsupported", "继承族仅支持安全追加、展示名及虚拟输入更新，或普通列无损扩型与索引字段切换")
+				if _, err = c.ValidateSchemaFamilyRetirement(oldRoot, nextRoot); err == nil {
+					f.manifest.ChangeKind = c.SchemaFamilyRetirementV1
+				} else if rootRemovalErr == nil {
+					f.manifest.ChangeKind = c.SchemaFamilyRemovalV1
+				} else {
+					return f, problem(422, "schema_family_change_unsupported", "继承族变更不在当前支持范围，请分别预览追加、定义更新、扩型、退役或移除计划")
+				}
+			} else {
+				f.manifest.ChangeKind = c.SchemaFamilyAlterationV1
 			}
-			f.manifest.ChangeKind = c.SchemaFamilyAlterationV1
 		} else {
 			f.manifest.ChangeKind = c.SchemaFamilyMetadataV1
 		}
@@ -277,6 +300,10 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 			err = c.ValidateSchemaFamilyMetadata(old, target)
 		} else if f.manifest.ChangeKind == c.SchemaFamilyAlterationV1 {
 			_, err = c.ValidateSchemaFamilyAlteration(old, target)
+		} else if f.manifest.ChangeKind == c.SchemaFamilyRetirementV1 {
+			_, err = c.ValidateSchemaFamilyRetirement(old, target)
+		} else if f.manifest.ChangeKind == c.SchemaFamilyRemovalV1 {
+			_, err = c.ValidateSchemaFamilyRemoval(old, target)
 		} else {
 			_, err = c.ValidateSchemaFamilyAddition(old, target)
 		}
@@ -295,6 +322,9 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	f.manifest.ManifestDigest = c.SchemaFamilyManifestDigest(id, f.manifest.Members, f.manifest.ChangeKind)
 	if err = c.ValidateSchemaFamilyMigration(f.manifest); err != nil {
 		return f, problem(422, "invalid_schema_family", err.Error())
+	}
+	if err = h.authorizeFamily(ctx, p, &f, false); err != nil {
+		return f, err
 	}
 	if err = h.metadataSchemaFamilyImpact(ctx, tx, &f, false); err != nil {
 		return f, err

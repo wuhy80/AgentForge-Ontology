@@ -15,7 +15,7 @@ function checkMembers(members: SchemaFamilyMemberResult[], rootId: string) {
     || members.some(item => !item.definitionId || !item.name || !item.etag || !item.previousETag || item.statements && (!Array.isArray(item.statements) || item.statements.some(sql => typeof sql !== 'string')))) throw new Error('继承族响应不完整，请重新核对操作状态。')
 }
 function checkChangeKind(kind?: string) {
-  if (kind && !['metadata-v1', 'alteration-v1'].includes(kind)) throw new Error('当前工作台不支持此继承族更新类型，请升级后再核对原操作。')
+  if (kind && !['metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1'].includes(kind)) throw new Error('当前工作台不支持此继承族更新类型，请升级后再核对原操作。')
 }
 
 function MemberPlans({ members }: { members: SchemaFamilyMemberResult[] }) {
@@ -33,6 +33,7 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
   const [preview, setPreview] = useState<SchemaFamilyPreview>()
   const [previewDraftETag, setPreviewDraftETag] = useState('')
   const [confirmed, setConfirmed] = useState(false)
+  const [removalConfirmed, setRemovalConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [accessDenied, setAccessDenied] = useState(!!pending?.publication && pending.publication.members.length === 0)
@@ -41,7 +42,9 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
   const working = familyInProgress(pending)
   const metadataSupported = supportedChanges.includes('metadata-v1')
   const alterationSupported = supportedChanges.includes('alteration-v1')
-  const supportedDescription = ['安全追加', ...(metadataSupported ? ['统一更新字段、索引展示名与已有虚拟公式输入'] : []), ...(alterationSupported ? ['无损扩型与索引字段切换'] : [])].join('，或')
+  const retirementSupported = supportedChanges.includes('retirement-v1')
+  const removalSupported = supportedChanges.includes('removal-v1')
+  const supportedDescription = ['安全追加', ...(metadataSupported ? ['统一更新字段、索引展示名与已有虚拟公式输入'] : []), ...(alterationSupported ? ['无损扩型与索引字段切换'] : []), ...(retirementSupported ? ['退役普通字段'] : []), ...(removalSupported ? ['移除已退役普通列'] : [])].join('，或')
   const changeKind = publication?.changeKind ?? pending?.changeKind ?? preview?.changeKind
   const perform = async (work: () => Promise<void>) => { setBusy(true); onBusy(true); setError(''); try { await work() } catch (cause) { if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) setAccessDenied(true); setError(cause instanceof Error ? cause.message : '操作失败，请核对原发布状态。') } finally { setBusy(false); onBusy(false) } }
   function checkPublication(value: SchemaFamilyPublication, redacted = false) {
@@ -57,7 +60,7 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
     setAccessDenied(redacted)
     onPending({ ...original, publication: redacted ? { ...value, members: [], error: undefined } : value })
     if (!redacted && value.status === 'succeeded') {
-      setOpen(false); setPreview(undefined); setConfirmed(false)
+      setOpen(false); setPreview(undefined); setConfirmed(false); setRemovalConfirmed(false)
       await onCompleted()
     }
   }
@@ -68,7 +71,7 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
   }
   function showPreview() {
     onPending(undefined)
-    setOpen(true); setPreview(undefined); setConfirmed(false)
+    setOpen(true); setPreview(undefined); setConfirmed(false); setRemovalConfirmed(false)
     void perform(async () => {
       const value = await api.previewSchemaFamily(record.definition.id, record.etag)
       if (value.rootId !== record.definition.id || !value.etag) throw new Error('继承族计划身份不匹配，请重新预览。')
@@ -80,7 +83,7 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
     })
   }
   function publish() {
-    if (!preview || !confirmed || dirty || busy || previewDraftETag !== record.etag) return
+    if (!preview || !confirmed || preview.changeKind === 'removal-v1' && !removalConfirmed || dirty || busy || previewDraftETag !== record.etag) return
     const intent: FamilyPending = { draftETag: record.etag, planETag: preview.etag, changeKind: preview.changeKind }
     onPending(intent)
     void perform(async () => {
@@ -88,7 +91,7 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
       catch (cause) {
         if (cause instanceof SchemaFamilyApiError && cause.familyPublication) await acceptFailure(cause, intent)
         else if (cause instanceof ApiError && [400, 409, 412, 422, 428].includes(cause.status) && beforeRegistration.has(cause.code)) {
-          onPending(undefined); setPreview(undefined); setConfirmed(false)
+          onPending(undefined); setPreview(undefined); setConfirmed(false); setRemovalConfirmed(false)
         }
         throw cause
       }
@@ -116,24 +119,27 @@ export function SchemaFamilyPublicationPanel({ api, record, pending, disabled, d
     <div className="model-section-heading"><div><h3>继承族更新</h3><p className="muted">核对本模型及完整后代范围；全部模型准备完成后统一生效。</p></div>
       <button type="button" className="button" disabled={disabled && !working || busy || dirty && !working} onClick={() => working || publication?.status === 'succeeded' ? setOpen(true) : showPreview()}>{working ? <RefreshCw size={16} /> : <FileCode2 size={16} />}{working ? '查看并恢复继承族发布' : publication?.status === 'succeeded' ? '查看继承族状态' : '预览继承族计划'}</button></div>
     {dirty && <p className="muted">请先保存当前草稿，再预览完整继承族。</p>}
-    {!dirty && record.status !== 'draft' && !working && <p className="muted">{alterationSupported ? '完成支持范围内的本地属性或索引修改并保存草稿后，可预览继承族计划。' : metadataSupported ? '追加属性或索引，或调整本地展示名、虚拟公式输入并保存草稿后，可预览继承族计划。' : '追加属性或索引并保存草稿后，可预览继承族计划。'}</p>}
+    {!dirty && record.status !== 'draft' && !working && <p className="muted">{alterationSupported || retirementSupported || removalSupported ? '完成支持范围内的本地属性或索引修改并保存草稿后，可预览继承族计划。' : metadataSupported ? '追加属性或索引，或调整本地展示名、虚拟公式输入并保存草稿后，可预览继承族计划。' : '追加属性或索引并保存草稿后，可预览继承族计划。'}</p>}
     {working && <p className="notice" role="status">{stage(publication?.status)}。编辑已暂停，请继续原计划；关闭窗口不会取消服务端操作。{publication?.id && <code>{publication.id}</code>}</p>}
     <details><summary>读取已有继承族操作</summary><div className="schema-family-lookup"><label>操作 ID<input className="field" value={operationId} onChange={event => setOperationId(event.target.value)} /></label><button type="button" className="button" disabled={busy || !operationId.trim() || dirty} onClick={() => read(operationId.trim())}>读取操作状态</button></div></details>
     {open && <Dialog wide title="继承族发布" onClose={() => setOpen(false)} closeDisabled={busy}>
-      <p className="muted">发布会短暂停止整个继承族的读写。{metadataSupported || alterationSupported ? `支持${supportedDescription}；` : '仅支持追加安全字段或索引；'}完整范围由服务端重新授权和核对，不受当前分类筛选限制。</p>
+      <p className="muted">发布会短暂停止整个继承族的读写。{metadataSupported || alterationSupported || retirementSupported || removalSupported ? `支持${supportedDescription}；` : '仅支持追加安全字段或索引；'}完整范围由服务端重新授权和核对，不受当前分类筛选限制。</p>
       {changeKind === 'metadata-v1' && <p className="notice" role="status"><strong>仅更新定义，不修改表结构或业务记录</strong><br />展示名与同记录虚拟公式输入将统一生效；实例 ID 和并发凭证保持，已有查询分页需重新运行。整个族仍会短暂停止读写。</p>}
       {changeKind === 'alteration-v1' && <p className="notice" role="status"><strong>无损扩型与索引字段切换</strong><br />支持范围内的字段扩型会更新已有记录的并发凭证，保存修改前请重新读取记录；仅切换索引字段时不轮换记录凭证。实例 ID 保持，已有查询分页需重新运行。整个族仍会短暂停止读写。</p>}
+      {changeKind === 'retirement-v1' && <p className="notice" role="status"><strong>先退役，保留已有值</strong><br />本次仅标记普通字段退役，不移除列或已有值，记录并发凭证保持。只有上一当前定义中已退役的字段，才可另存草稿申请移除；不能在同一份计划中退役并删除。整个族仍会短暂停止读写。</p>}
+      {changeKind === 'removal-v1' && <p className="notice notice-error" role="status"><strong>永久移除已退役普通列</strong><br />将从全部受影响模型永久移除业务列及其中的值，不能撤回。不会清除变更历史或备份中的既有内容；删除标识将永久保留，不能复用。记录并发凭证会更新，保存前请重新读取；失败后只能继续原计划。</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {preview && previewDraftETag !== record.etag && <p className="notice" role="status">草稿已经变化，请关闭后重新预览完整继承族。</p>}
       {busy && <p className="muted" role="status"><LoaderCircle className="model-spin" size={16} />正在核对继承族操作…</p>}
       {publication && <div className="notice"><strong>{stage(publication.status)}</strong><p>操作 ID：<code>{publication.id}</code></p>{!accessDenied && publication.error && <p>{publication.error}</p>}</div>}
       {(working || publication) && <p className="muted">恢复会使用原操作及原计划，不会重新创建迁移，也不会只放行准备完成的模型。</p>}
       {!accessDenied && (publication?.members || preview?.members) && <><p>完整影响范围：{(publication?.members || preview!.members).length} 个模型</p><MemberPlans members={publication?.members || preview!.members} /></>}
-      {!working && !publication && preview && <label className="schema-family-confirm"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />我已核对完整影响范围，确认统一发布以上模型</label>}
+      {!working && !publication && preview && <><label className="schema-family-confirm"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />我已核对完整影响范围，确认统一发布以上模型</label>
+        {changeKind === 'removal-v1' && <label className="schema-family-confirm"><input type="checkbox" checked={removalConfirmed} onChange={event => setRemovalConfirmed(event.target.checked)} />我确认永久移除全部受影响模型中的这些列和值，并理解此操作不能撤回</label>}</>}
       <div className="model-inline-actions schema-family-actions"><button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>关闭</button>
         {publication?.id && <button type="button" className="button" disabled={busy} onClick={() => read()}>刷新状态</button>}
         {working ? <button type="button" className="button primary" disabled={busy} onClick={resume}><RefreshCw size={16} />继续原计划</button>
-          : !publication && preview && <button type="button" className="button primary" disabled={busy || !confirmed || dirty || disabled || previewDraftETag !== record.etag} onClick={publish}><Send size={16} />确认发布整个继承族</button>}
+          : !publication && preview && <button type="button" className={`button ${changeKind === 'removal-v1' ? 'danger' : 'primary'}`} disabled={busy || !confirmed || changeKind === 'removal-v1' && !removalConfirmed || dirty || disabled || previewDraftETag !== record.etag} onClick={publish}><Send size={16} />{changeKind === 'removal-v1' ? '确认移除整个继承族的列' : '确认发布整个继承族'}</button>}
       </div>
     </Dialog>}
   </section>

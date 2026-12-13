@@ -43,3 +43,24 @@ it('模型继承编辑使用Metadata能力和当前态父目录，不依赖业�
   expect(within(parent).getByRole('option', { name: '设备（抽象模型）' })).toBeTruthy()
   expect(dataCapabilities).not.toHaveBeenCalled()
 })
+it('父历史删除标记预览保留原声明来源，只读展示且移除父选择时不转为本地删除', async () => {
+  const parent = structuredClone(base)
+  parent.definition.schema!.droppedFieldIds = ['parent-gone']
+  parent.definition.schema!.inheritedDroppedFields = [{ fieldId: 'ancestor-gone', inheritedFrom: 'ancestor' }]
+  const inherited = inheritSchema(local, parent)
+  expect(inherited.inheritedDroppedFields).toEqual([{ fieldId: 'ancestor-gone', inheritedFrom: 'ancestor' }, { fieldId: 'parent-gone', inheritedFrom: 'base' }])
+  expect(inherited.droppedFieldIds).toBeUndefined()
+  const ancestor = { ...base, definition: { ...base.definition, id: 'ancestor', name: '基础资产' } }
+  render(<SchemaInheritanceEditor schema={inherited} schemaId="child" schemas={[parent, ancestor]} locked disabled={false} onChange={vi.fn()} />)
+  await userEvent.click(screen.getByText('查看继承的永久删除标记'))
+  const table = screen.getByRole('table', { name: '继承的永久删除标记' })
+  expect(within(table).getByText('ancestor-gone')).toBeTruthy()
+  expect(within(table).getByText('基础资产')).toBeTruthy()
+  expect(within(table).getByText('设备')).toBeTruthy()
+  expect(within(table).queryByRole('button')).toBeNull()
+  expect(within(table).queryByRole('textbox')).toBeNull()
+  const detached = inheritSchema(inherited)
+  expect(detached.inheritedDroppedFields).toBeUndefined()
+  expect(detached.droppedFieldIds).toBeUndefined()
+  expect(parent.definition.schema!.inheritedDroppedFields).toEqual([{ fieldId: 'ancestor-gone', inheritedFrom: 'ancestor' }])
+})

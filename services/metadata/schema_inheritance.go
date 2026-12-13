@@ -22,6 +22,9 @@ func validateCompiledInheritance(d c.Definition) error {
 	if s == nil {
 		return nil
 	}
+	if err := c.ValidateInheritedDroppedFields(s); err != nil {
+		return problem(422, "invalid_schema_inheritance", err.Error())
+	}
 	if (s.Abstract || s.BaseSchemaRef != nil) && (s.Mode != "schema_2_db" || s.StorageLayout != "single" || s.StorageBinding != nil) {
 		return problem(422, "invalid_schema_inheritance", "抽象及继承模型仅支持平台托管单表")
 	}
@@ -140,7 +143,7 @@ func guardSchemaInheritanceUpdate(ctx context.Context, tx *sql.Tx, old, next c.D
 	if !reflect.DeepEqual(a.BaseSchemaRef, b.BaseSchemaRef) || a.Abstract != b.Abstract || !reflect.DeepEqual(a.AncestorIDs, b.AncestorIDs) {
 		return problem(422, "inheritance_migration_required", "已发布模型的基类或抽象性质变更需要继承族迁移")
 	}
-	if reflect.DeepEqual(a.Properties, b.Properties) && reflect.DeepEqual(a.Indexes, b.Indexes) && reflect.DeepEqual(a.DroppedFieldIDs, b.DroppedFieldIDs) && a.Mode == b.Mode && a.StorageLayout == b.StorageLayout && reflect.DeepEqual(a.StorageBinding, b.StorageBinding) {
+	if reflect.DeepEqual(a.Properties, b.Properties) && reflect.DeepEqual(a.Indexes, b.Indexes) && reflect.DeepEqual(a.DroppedFieldIDs, b.DroppedFieldIDs) && reflect.DeepEqual(a.InheritedDroppedFields, b.InheritedDroppedFields) && a.Mode == b.Mode && a.StorageLayout == b.StorageLayout && reflect.DeepEqual(a.StorageBinding, b.StorageBinding) {
 		return nil
 	}
 	var count int

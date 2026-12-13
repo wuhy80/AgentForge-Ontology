@@ -72,6 +72,23 @@ func schemaFamilyPlanner(kind string) platformMigrationPlanner {
 		switch kind {
 		case "":
 			return platformFamilyAdditionPlan(old, next)
+		case c.SchemaFamilyRetirementV1:
+			if _, err := c.ValidateSchemaFamilyRetirement(old, next); err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_retirement", err.Error())
+			}
+			if err := validateSchema(next); err != nil {
+				return platformMigration{}, nil, err
+			}
+			if storageSignature(old) != storageSignature(next) {
+				return platformMigration{}, nil, problem(422, "unsupported_family_retirement", "字段退役不能改变物理结构")
+			}
+			return platformMigration{}, []string{}, nil
+		case c.SchemaFamilyRemovalV1:
+			alter, err := c.ValidateSchemaFamilyRemoval(old, next)
+			if err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_removal", err.Error())
+			}
+			return platformAlterationPlan(next, alter)
 		case c.SchemaFamilyAlterationV1:
 			alter, err := c.ValidateSchemaFamilyAlteration(old, next)
 			if err != nil {

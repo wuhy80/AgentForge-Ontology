@@ -160,3 +160,36 @@ it('扩型恢复拒绝被替换为其他种类的回执，仍保留原操作待�
   expect(completed).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: '继续原计划' })).toBeTruthy()
 })
+it('退役保留值并说明必须在后续计划移除，不要求数据移除确认', async () => {
+  const retiredMembers = members.map(member => ({ ...member, statements: [] }))
+  fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'retirement-v1', members: retiredMembers }) }, undefined, ['safe-additions', 'retirement-v1', 'removal-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  const dialog = await screen.findByRole('dialog', { name: '继承族发布' })
+  await within(dialog).findByText('先退役，保留已有值')
+  expect(dialog.textContent).toContain('不能在同一份计划中退役并删除')
+  expect(dialog.textContent).toContain('记录并发凭证保持')
+  expect(within(dialog).getAllByRole('checkbox')).toHaveLength(1)
+})
+it('移除需要独立且默认未勾选的不可撤回确认，原操作恢复无需重复发布', async () => {
+  const removalMembers = members.map(member => ({ ...member, statements: [`ALTER TABLE ${member.definitionId} DROP COLUMN legacy`] }))
+  const publication = { ...failed, changeKind: 'removal-v1', members: removalMembers }
+  const { api, completed } = fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'removal-v1', members: removalMembers }),
+    publishSchemaFamily: vi.fn().mockRejectedValue(new SchemaFamilyApiError(503, 'pending', '等待恢复', publication)),
+    resumeSchemaFamilyPublication: vi.fn().mockResolvedValue({ ...publication, status: 'succeeded' }) }, undefined, ['safe-additions', 'retirement-v1', 'removal-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  const dialog = await screen.findByRole('dialog', { name: '继承族发布' })
+  await within(dialog).findByText('永久移除已退役普通列')
+  expect(dialog.textContent).toContain('不会清除变更历史或备份中的既有内容')
+  const confirmations = within(dialog).getAllByRole('checkbox') as HTMLInputElement[]
+  expect(confirmations.every(input => !input.checked)).toBe(true)
+  const publish = within(dialog).getByRole('button', { name: '确认移除整个继承族的列' }) as HTMLButtonElement
+  expect(publish.disabled).toBe(true)
+  await userEvent.click(confirmations[0]); expect(publish.disabled).toBe(true)
+  await userEvent.click(confirmations[1]); expect(publish.disabled).toBe(false)
+  await userEvent.click(publish)
+  await within(dialog).findByText('电机等待准备')
+  await userEvent.click(within(dialog).getByRole('button', { name: '继续原计划' }))
+  await waitFor(() => expect(completed).toHaveBeenCalledOnce())
+  expect(api.resumeSchemaFamilyPublication).toHaveBeenCalledWith('operation', 'plan')
+  expect(api.publishSchemaFamily).toHaveBeenCalledOnce()
+})

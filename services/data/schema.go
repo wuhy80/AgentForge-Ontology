@@ -241,6 +241,7 @@ func ddl(d c.Definition) (string, error) {
 func storageSignature(d c.Definition) string {
 	s := *d.Schema
 	s.QualityRules = nil
+	s.InheritedDroppedFields = nil
 	s.Properties = physicalProperties(s.Properties)
 	s.Indexes = append([]c.Index(nil), s.Indexes...)
 	for i := range s.Properties {

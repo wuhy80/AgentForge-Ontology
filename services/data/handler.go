@@ -100,7 +100,7 @@ func NewHandler(cfg Config) http.Handler {
 			"temporalLinks":                   true,
 			"schemaInheritance":               true,
 			"schemaFamilyMigrations":          true,
-			"schemaFamilyChanges":             []string{"safe-additions", c.SchemaFamilyMetadataV1, c.SchemaFamilyAlterationV1},
+			"schemaFamilyChanges":             []string{"safe-additions", c.SchemaFamilyMetadataV1, c.SchemaFamilyAlterationV1, c.SchemaFamilyRetirementV1, c.SchemaFamilyRemovalV1},
 			"subtypeQueries":                  true,
 			"savedQuerySnapshots":             h.cfg.Engine != nil && h.cfg.SessionChecker != nil,
 			"stageApprovalSelectors":          []string{"account", "role", "userGroup"},

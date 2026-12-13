@@ -6,10 +6,11 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
   const fixture = await ontologyFixture(page)
   const root = fixture.current.find(item => item.definition.id === 'notes')!
   root.definition.schema!.abstract = true
+  root.definition.schema!.droppedFieldIds = ['legacy-notes-field']
   root.definition.schema!.properties = [{ id: 'notes-title', name: '标题', dataType: 'string', required: true }]
   root.definition.schema!.indexes = [{ id: 'notes-title-index', name: '标题索引', fieldIds: ['notes-title'], unique: false }]
   const child = (id: string, name: string): DefinitionRecord => ({ ...structuredClone(root), etag: `${id}-current`, definition: { ...structuredClone(root.definition), id, name,
-    schema: { ...structuredClone(root.definition.schema!), abstract: false, baseSchemaRef: { id: 'notes' }, ancestorIds: ['notes'], properties: [
+    schema: { ...structuredClone(root.definition.schema!), droppedFieldIds: undefined, inheritedDroppedFields: [{ fieldId: 'legacy-notes-field', inheritedFrom: 'notes' }], abstract: false, baseSchemaRef: { id: 'notes' }, ancestorIds: ['notes'], properties: [
       { ...root.definition.schema!.properties[0], inheritedFrom: 'notes' }, { id: `${id}-power`, name: '功率', dataType: 'decimal', precision: 18, scale: 3, nullable: true },
     ], indexes: root.definition.schema!.indexes!.map(index => ({ ...index, inheritedFrom: 'notes' })) } } })
   fixture.current.push(child('motor', '电机'), child('pump', '水泵'))
@@ -61,6 +62,12 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
   const skipLink = await page.getByRole('link', { name: '跳转到主要内容', exact: true }).boundingBox()
   expect(skipLink && skipLink.y + skipLink.height).toBeLessThanOrEqual(0)
   await page.screenshot({ path: `.cache/inheritance-model-${width}-${theme}.png` })
+  const deletedFields = editor.getByText('查看继承的永久删除标记', { exact: true })
+  await deletedFields.click(); await deletedFields.focus(); await expect(deletedFields).toBeFocused()
+  const markerTable = editor.getByRole('table', { name: '继承的永久删除标记' })
+  await expect(markerTable).toContainText('legacy-notes-field'); await expect(markerTable).toContainText('笔记')
+  await expect(markerTable.getByRole('button')).toHaveCount(0); await expect(markerTable.getByRole('textbox')).toHaveCount(0)
+  await page.screenshot({ path: `.cache/inheritance-markers-${width}-${theme}.png` })
   await page.goto('/#query'); await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
   await page.getByRole('checkbox', { name: '标题', exact: true }).check()
   await page.getByRole('checkbox', { name: '包含子类型', exact: true }).check()

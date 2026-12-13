@@ -17,6 +17,9 @@ func validateInheritanceRuntime(d c.Definition) error {
 	if s == nil {
 		return nil
 	}
+	if err := c.ValidateInheritedDroppedFields(s); err != nil {
+		return problem(422, "invalid_inherited_drops", err.Error())
+	}
 	if (s.BaseSchemaRef != nil || s.Abstract) && (s.StorageBinding != nil || s.Mode != "schema_2_db" || s.StorageLayout != "single") {
 		return problem(422, "inheritance_storage_unsupported", "继承和抽象类型仅支持平台托管单表")
 	}

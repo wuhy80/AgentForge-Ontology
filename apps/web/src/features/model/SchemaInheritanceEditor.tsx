@@ -3,10 +3,11 @@ import type { DefinitionRecord, Schema } from '../../lib/types'
 export function inheritSchema(schema: Schema, base?: DefinitionRecord): Schema {
   const properties = schema.properties.filter(field => !field.inheritedFrom)
   const indexes = (schema.indexes ?? []).filter(index => !index.inheritedFrom)
-  if (!base?.definition.schema) return { ...schema, baseSchemaRef: undefined, ancestorIds: undefined, properties, indexes }
+  if (!base?.definition.schema) return { ...schema, baseSchemaRef: undefined, ancestorIds: undefined, inheritedDroppedFields: undefined, properties, indexes }
   const parent = base.definition.schema
   return {
     ...schema, baseSchemaRef: { id: base.definition.id }, ancestorIds: [...parent.ancestorIds ?? [], base.definition.id],
+    inheritedDroppedFields: [...parent.inheritedDroppedFields ?? [], ...(parent.droppedFieldIds ?? []).map(fieldId => ({ fieldId, inheritedFrom: base.definition.id }))].sort((a, b) => a.fieldId.localeCompare(b.fieldId)),
     properties: [...parent.properties.map(field => ({ ...structuredClone(field), backfillFromFieldId: undefined, inheritedFrom: field.inheritedFrom || base.definition.id })), ...properties],
     indexes: [...(parent.indexes ?? []).map(index => ({ ...structuredClone(index), inheritedFrom: index.inheritedFrom || base.definition.id })), ...indexes],
   }
@@ -30,5 +31,6 @@ export function SchemaInheritanceEditor({ schema, schemaId, schemas, locked, dis
     {locked && <p className="muted">父模型和抽象设置已生效，当前不支持直接切换。</p>}
     {schema.baseSchemaRef && <p className="muted">已继承 {inherited.length} 个属性。继承项在父模型维护，子模型不能覆盖或删除；权限、流程和已有记录不随继承复制。</p>}
     {!!inherited.length && <details className="schema-inheritance-fields"><summary>核对继承属性与来源</summary><div className="table-wrap"><table aria-label="继承属性"><thead><tr><th>属性</th><th>类型</th><th>声明模型</th></tr></thead><tbody>{inherited.map(field => <tr key={field.id}><td>{field.name}</td><td>{field.dataType}</td><td>{schemas.find(item => item.definition.id === field.inheritedFrom)?.definition.name ?? field.inheritedFrom}</td></tr>)}</tbody></table></div></details>}
+    {!!schema.inheritedDroppedFields?.length && <details className="schema-inheritance-fields"><summary>查看继承的永久删除标记</summary><p className="muted">以下字段标识已由声明模型删除，不能在此模型或后代重新使用。标记由服务端生成，只读展示。</p><div className="table-wrap"><table aria-label="继承的永久删除标记"><thead><tr><th>字段 ID</th><th>声明模型</th></tr></thead><tbody>{schema.inheritedDroppedFields.map(field => <tr key={field.fieldId}><td><code>{field.fieldId}</code></td><td>{schemas.find(item => item.definition.id === field.inheritedFrom)?.definition.name ?? field.inheritedFrom}</td></tr>)}</tbody></table></div></details>}
   </section>
 }

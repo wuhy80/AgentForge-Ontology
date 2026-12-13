@@ -1,20 +1,23 @@
 import { expect, test } from '@playwright/test'
 import { ontologyFixture } from './fixtures/ontology'
 
-for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1']) for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白']) test(`继承族预览与原计划恢复 ${changeKind ?? '追加'} ${width}px ${theme}`, async ({ page }) => {
+for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1']) for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白']) test(`继承族预览与原计划恢复 ${changeKind ?? '追加'} ${width}px ${theme}`, async ({ page }) => {
   const fixture = await ontologyFixture(page)
   const root = fixture.current.find(item => item.definition.id === 'notes')!
+  if (changeKind === 'removal-v1') root.definition.schema!.properties[0].deprecated = true
   const draft = structuredClone(root); draft.status = 'draft'; draft.hasCurrent = true; draft.etag = 'family-draft'
   if (changeKind === 'metadata-v1') draft.definition.schema!.properties[0].name = '记录标题'
   else if (changeKind === 'alteration-v1') draft.definition.schema!.properties[0].dataType = 'text'
+  else if (changeKind === 'retirement-v1') draft.definition.schema!.properties[0].deprecated = true
+  else if (changeKind === 'removal-v1') { draft.definition.schema!.droppedFieldIds = [draft.definition.schema!.properties[0].id]; draft.definition.schema!.properties.splice(0, 1) }
   else draft.definition.schema!.properties.push({ id: 'new-description', name: '补充说明', dataType: 'string', nullable: true })
   fixture.drafts.push(draft)
-  const members = ['notes', 'motor', 'pump', 'robot', 'sensor', 'cross-category'].map((id, index) => ({ definitionId: id, name: ['笔记', '电机', '水泵', '机器人', '传感器', '跨分类模型'][index], previousETag: `old-${id}`, etag: `new-${id}`, status: 'preview', statements: changeKind === 'metadata-v1' ? [] : [changeKind === 'alteration-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} MODIFY COLUMN title TEXT, DROP INDEX title_index, ADD INDEX title_index (other_field);` : `ALTER TABLE model_${id.replaceAll('-', '_')} ADD COLUMN new_description VARCHAR(255) NULL;`] }))
+  const members = ['notes', 'motor', 'pump', 'robot', 'sensor', 'cross-category'].map((id, index) => ({ definitionId: id, name: ['笔记', '电机', '水泵', '机器人', '传感器', '跨分类模型'][index], previousETag: `old-${id}`, etag: `new-${id}`, status: 'preview', statements: changeKind === 'metadata-v1' || changeKind === 'retirement-v1' ? [] : [changeKind === 'removal-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} DROP COLUMN legacy;` : changeKind === 'alteration-v1' ? `ALTER TABLE model_${id.replaceAll('-', '_')} MODIFY COLUMN title TEXT, DROP INDEX title_index, ADD INDEX title_index (other_field);` : `ALTER TABLE model_${id.replaceAll('-', '_')} ADD COLUMN new_description VARCHAR(255) NULL;`] }))
   const publication = { id: 'family-operation', tenantId: root.definition.tenantId, rootId: 'notes', planETag: 'family-plan', changeKind, status: 'activation_pending', error: '全体定义已提交，等待统一激活', members: members.map(member => ({ ...member, status: 'prepared' })) }
-  const imagePrefix = changeKind === 'alteration-v1' ? 'alteration' : changeKind === 'metadata-v1' ? 'metadata' : 'family'
+  const imagePrefix = changeKind?.replace('-v1', '') ?? 'family'
   const actions: string[] = []
   let statusReads = 0
-  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: { definitions: ['schema'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'], schemaInheritance: true, schemaFamilyMigrations: true, schemaFamilyChanges: ['safe-additions', 'metadata-v1', 'alteration-v1'], schemaMigrations: { addFields: true, addIndexes: true, fieldAlteration: true, destructive: false } } }))
+  await page.route('**/api/metadata/capabilities', route => route.fulfill({ json: { definitions: ['schema'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'], schemaInheritance: true, schemaFamilyMigrations: true, schemaFamilyChanges: ['safe-additions', 'metadata-v1', 'alteration-v1', 'retirement-v1', 'removal-v1'], schemaMigrations: { addFields: true, addIndexes: true, fieldAlteration: true, fieldDeprecation: true, destructive: false } } }))
   await page.route('**/api/metadata/definitions/notes/family-*', async route => {
     const request = route.request(), path = new URL(request.url()).pathname
     actions.push(path)
@@ -61,10 +64,25 @@ for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1']) for (const
     await dialog.getByText('1 条存储语句', { exact: true }).first().click()
     await expect(dialog).toContainText('MODIFY COLUMN title TEXT, DROP INDEX title_index')
     await expect(dialog.getByText('仅更新定义，不修改表结构或业务记录', { exact: true })).toHaveCount(0)
+  } else if (changeKind === 'retirement-v1') {
+    await expect(dialog.getByText('先退役，保留已有值', { exact: true })).toBeVisible()
+    await expect(dialog).toContainText('不能在同一份计划中退役并删除')
+    await expect(dialog.getByText('没有存储语句', { exact: true })).toHaveCount(6)
+  } else if (changeKind === 'removal-v1') {
+    await expect(dialog.getByText('永久移除已退役普通列', { exact: true })).toBeVisible()
+    await expect(dialog).toContainText('不会清除变更历史或备份中的既有内容')
+    await dialog.getByText('1 条存储语句', { exact: true }).first().click()
+    await expect(dialog).toContainText('DROP COLUMN legacy')
   }
-  const confirm = dialog.getByRole('button', { name: '确认发布整个继承族', exact: true })
+  const confirm = dialog.getByRole('button', { name: changeKind === 'removal-v1' ? '确认移除整个继承族的列' : '确认发布整个继承族', exact: true })
   await expect(confirm).toBeDisabled()
-  await dialog.getByRole('checkbox').check()
+  await expect(dialog.getByRole('checkbox', { name: '我已核对完整影响范围，确认统一发布以上模型', exact: true })).not.toBeChecked()
+  await dialog.getByRole('checkbox', { name: '我已核对完整影响范围，确认统一发布以上模型', exact: true }).check()
+  if (changeKind === 'removal-v1') {
+    const removalConfirm = dialog.getByRole('checkbox', { name: '我确认永久移除全部受影响模型中的这些列和值，并理解此操作不能撤回', exact: true })
+    await expect(removalConfirm).not.toBeChecked(); await expect(confirm).toBeDisabled()
+    await removalConfirm.check()
+  }
   await confirm.focus(); await expect(confirm).toBeFocused()
   await dialog.screenshot({ path: `.cache/${imagePrefix}-preview-${width}-${theme}.png` })
   await page.keyboard.press('Enter')
@@ -89,6 +107,8 @@ for (const changeKind of [undefined, 'metadata-v1', 'alteration-v1']) for (const
   await expect(page.getByRole('dialog', { name: '继承族发布', exact: true })).toHaveCount(0)
   if (changeKind === 'metadata-v1') await expect(page.getByRole('table', { name: '对象属性列表', exact: true })).toContainText('记录标题')
   if (changeKind === 'alteration-v1') await expect(page.getByRole('table', { name: '对象属性列表', exact: true }).getByRole('row', { name: /标题.*长文本/ })).toBeVisible()
+  if (changeKind === 'retirement-v1') await expect(page.getByRole('table', { name: '对象属性列表', exact: true })).toContainText('已退役')
+  if (changeKind === 'removal-v1') await expect(page.getByRole('table', { name: '对象属性列表', exact: true }).getByText('标题', { exact: true })).toHaveCount(0)
   expect(actions.filter(path => path.endsWith('/family-publish'))).toHaveLength(1)
   expect(actions.filter(path => path.endsWith('/resume'))).toHaveLength(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

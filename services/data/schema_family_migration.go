@@ -395,7 +395,7 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 // Final admission calls this only after every family gate has been locked.
 // Saved-query/CSV writers acquire those same gates before introducing references.
 func checkSchemaFamilyFieldImpact(ctx context.Context, db fieldImpactReader, m c.SchemaFamilyMigration) error {
-	if m.ChangeKind != c.SchemaFamilyAlterationV1 {
+	if m.ChangeKind != c.SchemaFamilyAlterationV1 && m.ChangeKind != c.SchemaFamilyRetirementV1 && m.ChangeKind != c.SchemaFamilyRemovalV1 {
 		return nil
 	}
 	budget := newFieldImpactBudget()

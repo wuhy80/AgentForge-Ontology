@@ -270,16 +270,22 @@ func (h *handler) authorizeSchemaDataChange(ctx context.Context, p contracts.Pri
 	if candidate.Schema == nil {
 		return nil
 	}
-	if len(candidate.Schema.DroppedFieldIDs) > 0 {
-		if !currentJSON.Valid {
-			return problem(422, "invalid_schema_drop", "首次发布不能移除字段")
-		}
+	if !currentJSON.Valid && len(candidate.Schema.DroppedFieldIDs) > 0 {
+		return problem(422, "invalid_schema_drop", "首次发布不能移除字段")
+	}
+	if len(contracts.EffectiveDroppedFieldIDs(candidate.Schema)) > 0 && currentJSON.Valid {
 		current, err := parseDefinition(currentJSON)
 		if err != nil {
 			return err
 		}
-		previous := len(current.Schema.DroppedFieldIDs)
-		if previous < len(candidate.Schema.DroppedFieldIDs) {
+		previous := contracts.EffectiveDroppedFieldIDs(current.Schema)
+		var added []string
+		for _, id := range contracts.EffectiveDroppedFieldIDs(candidate.Schema) {
+			if !slices.Contains(previous, id) {
+				added = append(added, id)
+			}
+		}
+		if len(added) > 0 {
 			decision, err := h.cfg.Authorizer.Authorize(ctx, p, contracts.AuthorizationRequest{Operation: "instance.patch", ResourceID: candidate.ID, Kind: contracts.KindSchema})
 			if err != nil {
 				return problem(503, "authorization_unavailable", "无法确认物理删除字段的修改权限")
@@ -287,7 +293,7 @@ func (h *handler) authorizeSchemaDataChange(ctx context.Context, p contracts.Pri
 			if !decision.Allow || decision.RowFilter != nil || decision.NewRowFilter != nil {
 				return problem(403, "field_drop_forbidden", "物理删除需要该字段的全记录修改权限")
 			}
-			for _, id := range candidate.Schema.DroppedFieldIDs[previous:] {
+			for _, id := range added {
 				if !slices.Contains(decision.WriteFields, "*") && !slices.Contains(decision.WriteFields, id) {
 					return problem(403, "field_drop_forbidden", "物理删除需要该字段的全记录修改权限")
 				}

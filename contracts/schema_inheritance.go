@@ -50,6 +50,9 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 	}
 	s := out.Schema
 	if s.BaseSchemaRef == nil {
+		if err := compileInheritedDrops(s, nil); err != nil {
+			return Definition{}, err
+		}
 		if len(s.AncestorIDs) > 0 {
 			return Definition{}, fmt.Errorf("无基类模型不能指定祖先链")
 		}
@@ -89,6 +92,9 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 		return Definition{}, fmt.Errorf("祖先链由服务端生成，不能覆盖")
 	}
 	s.AncestorIDs = ancestors
+	if err := compileInheritedDrops(s, base); err != nil {
+		return Definition{}, err
+	}
 	fields := make([]Property, 0, len(base.Schema.Properties)+len(s.Properties))
 	fieldByID := map[string]Property{}
 	names := map[string]bool{}
@@ -169,6 +175,9 @@ func CompileSchemaInheritance(d Definition, base *Definition) (Definition, error
 	s.Indexes = indexes
 	if len(s.Indexes) == 0 {
 		s.Indexes = nil
+	}
+	if err := ValidateInheritedDroppedFields(s); err != nil {
+		return Definition{}, err
 	}
 	return out, nil
 }

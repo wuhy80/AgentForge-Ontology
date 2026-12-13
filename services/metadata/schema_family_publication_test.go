@@ -41,6 +41,13 @@ func TestSchemaFamilyMetadataKeepsLegacyPlanEncoding(t *testing.T) {
 	if schemaFamilyPlanETag(f) != wantAlteration || wantAlteration == wantMetadata {
 		t.Fatal("alteration-v1 plan kind was not bound")
 	}
+	for _, entry := range []struct{ kind, version string }{{c.SchemaFamilyRetirementV1, "schema-family-retirement-v1"}, {c.SchemaFamilyRemovalV1, "schema-family-removal-v1"}} {
+		f.manifest.ChangeKind = entry.kind
+		want := familyHash([]any{entry.version, "tenant", id, "target", entry.kind, []any{id, "previous", "active", "target"}})
+		if schemaFamilyPlanETag(f) != want {
+			t.Fatalf("%s did not bind its independent plan", entry.kind)
+		}
+	}
 }
 
 func TestSchemaFamilyMetadataRejectsDDLInAcknowledgement(t *testing.T) {

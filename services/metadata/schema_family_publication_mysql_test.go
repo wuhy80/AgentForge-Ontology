@@ -74,7 +74,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dataMode, denySubject, hiddenReference := "", "", ""
+	dataMode, denySubject, hiddenReference, denyPatch, filterPatch := "", "", "", "", ""
 	prepareCalls, activateCalls := 0, 0
 	var received []c.SchemaFamilyMigration
 	var stateMu sync.Mutex
@@ -91,6 +91,16 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		defer stateMu.Unlock()
 		if r.Header.Get("X-Tenant-ID") != tenant || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("f", 32) {
 			t.Error("missing service identity")
+		}
+		if r.URL.Path == "/internal/publications/prepare" {
+			var input c.PrepareRequest
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			writeJSON(w, 200, c.PrepareResult{OperationID: input.OperationID, Status: "prepared"})
+			return
+		}
+		if r.URL.Path == "/internal/publications/activate" {
+			writeJSON(w, 200, map[string]string{"status": "ready"})
+			return
 		}
 		var m c.SchemaFamilyMigration
 		if e := json.NewDecoder(r.Body).Decode(&m); e != nil {
@@ -128,7 +138,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		out := c.SchemaFamilyMigrationResult{OperationID: m.OperationID, Status: status}
 		for _, item := range m.Members {
 			statements := []string{"ALTER TABLE <managed> ADD COLUMN <field>"}
-			if m.ChangeKind == c.SchemaFamilyMetadataV1 {
+			if m.ChangeKind == c.SchemaFamilyMetadataV1 || m.ChangeKind == c.SchemaFamilyRetirementV1 {
 				statements = []string{}
 			}
 			out.Members = append(out.Members, c.SchemaFamilyMemberResult{DefinitionID: item.Definition.ID, Name: "untrusted name", PreviousETag: item.Previous.ETag, ETag: item.Digest, Status: status, Statements: statements})
@@ -143,7 +153,14 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		denied := p.Subject == denySubject && req.ResourceID == childID && req.Operation == "definition.edit" || req.ResourceID == hiddenReference && (req.Operation == "definition.read" || req.Operation == "definition.edit")
-		return c.Decision{Allow: !denied}, nil
+		decision := c.Decision{Allow: !denied, WriteFields: []string{"*"}}
+		if req.Operation == "instance.patch" && req.ResourceID == denyPatch {
+			decision.Allow = false
+		}
+		if req.Operation == "instance.patch" && req.ResourceID == filterPatch {
+			decision.RowFilter = &c.Expression{Op: "eq", Field: "restricted"}
+		}
+		return decision, nil
 	})})
 	requestAs := func(subject, scope, method, path, etag string, input any) *httptest.ResponseRecorder {
 		var body []byte
@@ -691,6 +708,165 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		check(actualRequest("POST", "/metadata/definitions/"+rootID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 200, &publication)
 		if publication.Status != "succeeded" || publication.ChangeKind != c.SchemaFamilyAlterationV1 {
 			t.Fatal("real identity publish failed", publication)
+		}
+	})
+
+	t.Run("retirement then removal reserves inherited identity permanently", func(t *testing.T) {
+		old := current(rootID)
+		candidate := cloneLinkDefinition(old.Definition)
+		removedID := ""
+		for i := range candidate.Schema.Properties {
+			if candidate.Schema.Properties[i].Name == "追加一" {
+				removedID = candidate.Schema.Properties[i].ID
+				candidate.Schema.Properties[i].Deprecated = true
+			}
+		}
+		if removedID == "" {
+			t.Fatal("missing ordinary field fixture")
+		}
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
+		var retainedPolicy string
+		if e := engine.DB().QueryRow("SELECT current_policy FROM af_identity_tenants WHERE tenant_id=?", tenant).Scan(&retainedPolicy); e != nil {
+			t.Fatal(e)
+		}
+		blockedPolicy, _ := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{{ID: c.NewID(), RoleID: c.NewID(), Operation: "instance.read", Effect: "allow", ResourceID: grandID, ReadFields: []string{removedID}}}})
+		if _, e := engine.DB().Exec("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", string(blockedPolicy), tenant); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
+		if _, e := engine.DB().Exec("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", retainedPolicy, tenant); e != nil {
+			t.Fatal(e)
+		}
+		retirement := preview(draft)
+		if retirement.ChangeKind != c.SchemaFamilyRetirementV1 {
+			t.Fatal("retirement kind missing")
+		}
+		for _, member := range retirement.Members {
+			if len(member.Statements) != 0 {
+				t.Fatal("retirement unexpectedly has DDL")
+			}
+		}
+		check(publish(draft, retirement), 200, nil)
+		for _, id := range []string{rootID, childID, grandID} {
+			found := false
+			for _, property := range current(id).Definition.Schema.Properties {
+				if property.ID == removedID {
+					found = property.Deprecated
+				}
+			}
+			if !found {
+				t.Fatal("retirement not propagated")
+			}
+		}
+		old = current(rootID)
+		candidate = cloneLinkDefinition(old.Definition)
+		fields := candidate.Schema.Properties[:0]
+		for _, property := range candidate.Schema.Properties {
+			if property.ID != removedID {
+				fields = append(fields, property)
+			}
+		}
+		candidate.Schema.Properties = fields
+		candidate.Schema.DroppedFieldIDs = append(candidate.Schema.DroppedFieldIDs, removedID)
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
+		dependent := c.Definition{ID: c.NewID(), TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindFunction, Name: "孙类退役读取占用", Function: &c.Callable{SideEffects: "none", RecordRead: &c.ActionRecordRead{SchemaID: grandID, FieldIDs: []string{removedID}}}}
+		dependentRaw, _ := json.Marshal(dependent)
+		if _, e := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", dependent.ID, tenant, dependent.CategoryID, dependent.GroupID, dependent.Kind, dependent.Name, []byte(dependent.Name), string(dependentRaw), digestDefinition(dependent)); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
+		if _, e := engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, dependent.ID); e != nil {
+			t.Fatal(e)
+		}
+		stateMu.Lock()
+		denyPatch = grandID
+		stateMu.Unlock()
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 403, nil)
+		stateMu.Lock()
+		denyPatch = ""
+		filterPatch = grandID
+		stateMu.Unlock()
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 403, nil)
+		stateMu.Lock()
+		filterPatch = ""
+		stateMu.Unlock()
+		plan := preview(draft)
+		if plan.ChangeKind != c.SchemaFamilyRemovalV1 {
+			t.Fatal("removal kind missing")
+		}
+		stateMu.Lock()
+		denyPatch = grandID
+		stateMu.Unlock()
+		check(publish(draft, plan), 403, nil)
+		stateMu.Lock()
+		denyPatch = ""
+		stateMu.Unlock()
+		setMode("missing")
+		failed := publish(draft, plan)
+		check(failed, 503, nil)
+		op := publication(failed)
+		stateMu.Lock()
+		denyPatch = grandID
+		stateMu.Unlock()
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 403, nil)
+		stateMu.Lock()
+		denyPatch = ""
+		stateMu.Unlock()
+		setMode("")
+		trigger := "family_drop_" + strings.ReplaceAll(c.NewID(), "-", "")
+		if _, e := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' AND NEW.event_type='definition.activated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='removal audit fault'; END IF; END", trigger, tenant, grandID)); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 503, nil)
+		for _, id := range []string{rootID, childID, grandID} {
+			if len(c.EffectiveDroppedFieldIDs(current(id).Definition.Schema)) != 0 {
+				t.Fatal("failed audit partially switched tombstones")
+			}
+		}
+		if _, e := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 200, nil)
+		for _, id := range []string{rootID, childID, grandID} {
+			got := current(id)
+			if id == rootID {
+				if len(got.Definition.Schema.DroppedFieldIDs) != 1 {
+					t.Fatal("root local tombstone missing")
+				}
+			} else if len(got.Definition.Schema.DroppedFieldIDs) != 0 || len(got.Definition.Schema.InheritedDroppedFields) != 1 || got.Definition.Schema.InheritedDroppedFields[0].InheritedFrom != rootID {
+				t.Fatal("derived tombstone origin not preserved")
+			}
+			reused := cloneLinkDefinition(got.Definition)
+			reused.Schema.Properties = append(reused.Schema.Properties, c.Property{ID: removedID, Name: "试图复用", DataType: "string", Nullable: true})
+			check(request("PUT", "/metadata/definitions/"+id+"/draft", got.ETag, reused), 422, nil)
+		}
+		newChild := c.Definition{Kind: c.KindSchema, CategoryID: category2, GroupID: group2, Name: "删除后新建子类", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", BaseSchemaRef: &c.SchemaReference{ID: childID}, Properties: []c.Property{{ID: c.NewID(), Name: "本地记录名", DataType: "string", Nullable: true}}}}
+		var created c.CurrentDefinition
+		check(request("POST", "/metadata/definitions", "", newChild), 201, &created)
+		if len(created.Definition.Schema.InheritedDroppedFields) != 1 || created.Definition.Schema.InheritedDroppedFields[0].InheritedFrom != rootID {
+			t.Fatal("new descendant lost historical tombstone")
+		}
+		check(request("POST", "/metadata/definitions/"+created.Definition.ID+"/publish", created.ETag, nil), 200, nil)
+		newChild.Name = "禁止本地预约祖先字段"
+		newChild.Schema.DroppedFieldIDs = []string{removedID}
+		check(request("POST", "/metadata/definitions", "", newChild), 422, nil)
+
+		// A legacy child that reused an ID now reserved by its parent must not
+		// cause automatic current rewriting or silently drop the local column.
+		parent := current(rootID)
+		legacyConflict := cloneLinkDefinition(parent.Definition)
+		childLocal := current(childID).Definition.Schema.Properties
+		conflictID := childLocal[len(childLocal)-1].ID
+		legacyConflict.Schema.DroppedFieldIDs = append(legacyConflict.Schema.DroppedFieldIDs, conflictID)
+		raw, _ := json.Marshal(legacyConflict)
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(legacyConflict), tenant, rootID); e != nil {
+			t.Fatal(e)
+		}
+		legacyChild := current(childID)
+		check(request("PUT", "/metadata/definitions/"+childID+"/draft", legacyChild.ETag, legacyChild.Definition), 422, nil)
+		if current(childID).ETag != legacyChild.ETag {
+			t.Fatal("legacy conflict changed current")
 		}
 	})
 }

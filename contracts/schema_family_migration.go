@@ -276,7 +276,7 @@ func ValidateSchemaFamilyAddition(old, next Definition) (SchemaAddition, error) 
 // Data additionally compares every Previous with its persisted gate snapshot.
 func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 	bad := fmt.Errorf("继承族迁移清单不完整、身份不一致或摘要不匹配")
-	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
+	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 && m.ChangeKind != SchemaFamilyAlterationV1 && m.ChangeKind != SchemaFamilyRetirementV1 && m.ChangeKind != SchemaFamilyRemovalV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
 		return bad
 	}
 	if raw, err := json.Marshal(m); err != nil || len(raw) > MaxDataRequestBytes {
@@ -296,7 +296,19 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 		tenant = next.TenantID
 		operations[item.OperationID], members[next.ID] = true, item
 		var addition SchemaAddition
-		if m.ChangeKind == SchemaFamilyAlterationV1 {
+		if m.ChangeKind == SchemaFamilyRetirementV1 {
+			fields, err := ValidateSchemaFamilyRetirement(old, next)
+			if err != nil {
+				return err
+			}
+			addition.Properties = fields
+		} else if m.ChangeKind == SchemaFamilyRemovalV1 {
+			plan, err := ValidateSchemaFamilyRemoval(old, next)
+			if err != nil {
+				return err
+			}
+			addition.Properties = plan.Dropped
+		} else if m.ChangeKind == SchemaFamilyAlterationV1 {
 			alteration, err := ValidateSchemaFamilyAlteration(old, next)
 			if err != nil {
 				return err

@@ -181,7 +181,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
             </select></label>}
           </div>
           {ordinary && published.deprecated && <section><h3>物理删除</h3>
-            <p className="muted">保存并发布这份草稿后，数据库将永久移除此列及其历史值。</p>
+            <p className="muted">保存并发布这份草稿后，将永久移除业务列及其中的值，不能撤回；不会清除变更历史或备份中的既有内容。</p>
             <button type="button" className="button danger" disabled={schema.properties.length <= 1 || schema.indexes?.some((index) => index.fieldIds.includes(published.id))}
               onClick={() => {
                 onChange({ ...schema, properties: schema.properties.filter((field) => field.id !== published.id), droppedFieldIds: [...schema.droppedFieldIds ?? [], published.id] })

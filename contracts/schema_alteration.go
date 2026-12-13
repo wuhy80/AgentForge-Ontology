@@ -16,6 +16,9 @@ type SchemaAlteration struct {
 }
 
 func validateDroppedFields(s *Schema, initial bool) error {
+	if err := ValidateInheritedDroppedFields(s); err != nil {
+		return err
+	}
 	if len(s.DroppedFieldIDs) == 0 {
 		return nil
 	}

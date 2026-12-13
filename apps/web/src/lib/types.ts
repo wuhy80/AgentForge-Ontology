@@ -78,6 +78,7 @@ export interface Schema {
   abstract?: boolean
   ancestorIds?: string[]
   droppedFieldIds?: string[]
+  inheritedDroppedFields?: { fieldId: string; inheritedFrom: string }[]
   tags?: string[]
   panoramaLayer?: 'L1' | 'L2' | 'L3'
   mode: string

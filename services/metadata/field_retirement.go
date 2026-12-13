@@ -93,7 +93,7 @@ func (h *handler) metadataFieldRetirementSnapshot(ctx context.Context, tx *sql.T
 }
 
 func (h *handler) metadataSchemaFamilyImpact(ctx context.Context, tx *sql.Tx, f *schemaFamilyPublication, lock bool) error {
-	if f.manifest.ChangeKind != c.SchemaFamilyAlterationV1 {
+	if f.manifest.ChangeKind != c.SchemaFamilyAlterationV1 && f.manifest.ChangeKind != c.SchemaFamilyRetirementV1 && f.manifest.ChangeKind != c.SchemaFamilyRemovalV1 {
 		return nil
 	}
 	definitions, err := readImpactSnapshot(ctx, tx, f.manifest.Members[0].Definition.TenantID)
