@@ -5,6 +5,8 @@ $names=@('GOCACHE','GOWORK','MYSQL_TEST_DSN','MYSQL_SOURCE_TEST_DSN','POSTGRES_S
 $prior=@{}
 foreach($name in $names){$prior[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 try {
+    & python (Join-Path $repoRoot 'scripts/build-help.py') --check
+    if($LASTEXITCODE -ne 0){throw 'Help catalogue check failed'}
     if($SourceIntegration -or $ExecutionIntegration){$Integration=$true}
     $env:GOCACHE=Join-Path $repoRoot '.cache/go-build'
     $env:GOWORK='off'

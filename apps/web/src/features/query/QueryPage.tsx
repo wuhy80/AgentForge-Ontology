@@ -13,6 +13,7 @@ import type { SQLDraftMemory, SQLWorkspaceHandle, VisualConversion } from './Ont
 import { SavedQueries } from './SavedQueries';
 import { visualRowSavedTemplate, visualSavedTemplate } from './saved-query-template';
 import { FulltextSearch } from './FulltextSearch';
+import { KnowledgeSearch } from './KnowledgeSearch';
 import './query.css';
 
 type Props = { api: ApiClient; categoryId: string; schemas: DefinitionRecord[]; categories?: Organization[]; initialSchemaId?: string; selectionRequest?: number; onModel: () => void };
@@ -22,6 +23,7 @@ function clientKey(api: ApiClient) { if (!clients.has(api)) clients.set(api, ++s
 
 export function QueryPage(props: Props) {
   const [searching, setSearching] = useState(false);
+  const [knowledge, setKnowledge] = useState(false);
   const session = useRef<{ api: ApiClient; drafts: Map<string, SQLDraftMemory> }>({ api: props.api, drafts: new Map() });
   if (session.current.api !== props.api) session.current = { api: props.api, drafts: new Map() };
   const remember = useCallback((categoryId: string, draft: SQLDraftMemory) => {
@@ -29,7 +31,7 @@ export function QueryPage(props: Props) {
     drafts.delete(categoryId); drafts.set(categoryId, draft);
     if (drafts.size > 8) drafts.delete(drafts.keys().next().value!);
   }, []);
-  return <><div className="query-related-toolbar"><button type="button" className="button" onClick={() => setSearching(!searching)}>{searching ? '返回数据查询' : '全文检索'}</button></div>{searching ? <FulltextSearch key={props.categoryId} api={props.api} categoryId={props.categoryId} /> : <QueryModes key={`${clientKey(props.api)}:${props.categoryId}`} {...props} initialDraft={session.current.drafts.get(props.categoryId)} remember={remember} />}</>;
+  return <><div className="query-related-toolbar"><button type="button" className="button" onClick={() => { setKnowledge(false); setSearching(!searching) }}>{searching ? '返回数据查询' : '全文检索'}</button><button type="button" className="button" onClick={() => { setSearching(false); setKnowledge(!knowledge) }}>{knowledge ? '返回数据查询' : '语义与知识问答'}</button></div>{knowledge ? <KnowledgeSearch key={`${clientKey(props.api)}:${props.categoryId}`} api={props.api} categoryId={props.categoryId} onKeyword={() => { setKnowledge(false); setSearching(true) }} /> : searching ? <FulltextSearch key={props.categoryId} api={props.api} categoryId={props.categoryId} /> : <QueryModes key={`${clientKey(props.api)}:${props.categoryId}`} {...props} initialDraft={session.current.drafts.get(props.categoryId)} remember={remember} />}</>;
 }
 
 function QueryModes({ initialDraft, remember, ...props }: Props & { initialDraft?: SQLDraftMemory; remember: (categoryId: string, draft: SQLDraftMemory) => void }) {

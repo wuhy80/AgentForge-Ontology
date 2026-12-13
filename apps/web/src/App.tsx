@@ -40,8 +40,9 @@ import { JobsPage } from './features/execution/JobsPage'
 
 const QueryPage = lazy(() => import('./features/query/QueryPage').then((module) => ({ default: module.QueryPage })))
 const OntologyPage = lazy(() => import('./features/ontology/OntologyPage').then((module) => ({ default: module.OntologyPage })))
+const HelpPage = lazy(() => import('./features/help/HelpPage').then((module) => ({ default: module.HelpPage })))
 
-type View = 'overview' | 'ontology' | 'panorama' | 'organizations' | 'sources' | 'models' | 'query' | 'admin' | 'settings' | 'oauth' | 'jobs'
+type View = 'overview' | 'ontology' | 'panorama' | 'organizations' | 'sources' | 'models' | 'query' | 'admin' | 'settings' | 'oauth' | 'jobs' | 'help'
 type Identity = { tenantId: string; subject: string; expiresAt: number }
 type Session = { keyLogin?: boolean; api: ApiClient; identity: Identity; metadata: MetadataCapabilities; data?: DataCapabilities; account: AccountSession }
 const kindNames = { schema: '对象类型', enum: '枚举', link: '关系', action: '操作', function: '函数' }
@@ -72,7 +73,7 @@ const navGroups: { name: string; items: NavItem[] }[] = [
 function currentView(route = window.location.hash.slice(1)): View {
   const hash = route.split(/[/?]/)[0]
   if (hash === 'connections') return 'settings'
-  return hash === 'panorama' || hash === 'ontology' || hash === 'organizations' || hash === 'sources' || hash === 'models' || hash === 'query' || hash === 'admin' || hash === 'settings' || hash === 'oauth' || hash === 'jobs' ? hash : 'overview'
+  return hash === 'panorama' || hash === 'ontology' || hash === 'organizations' || hash === 'sources' || hash === 'models' || hash === 'query' || hash === 'admin' || hash === 'settings' || hash === 'oauth' || hash === 'jobs' || hash === 'help' ? hash : 'overview'
 }
 
 function Brand({ light = false }: { light?: boolean }) {
@@ -311,7 +312,7 @@ export function App() {
 function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnecting }: { session: Session; onDisconnect: () => Promise<void>; onAccountUpdated: (account: AccountSession) => void; notice: string; disconnecting: boolean }) {
   const [route, setRoute] = useState(() => window.location.hash.slice(1))
   const requestedView = currentView(route)
-  const view = session.keyLogin && requestedView !== 'ontology' ? 'panorama' : requestedView
+  const view = session.keyLogin && requestedView !== 'ontology' && requestedView !== 'help' ? 'panorama' : requestedView
   const queryVisited = useRef(view === 'query')
   if (view === 'query') queryVisited.current = true
   const routeRef = useRef(route)
@@ -331,7 +332,6 @@ function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnect
   const [initialSchemaId, setInitialSchemaId] = useState<string>()
   const [selectionRequest, setSelectionRequest] = useState(0)
   const [draftDirectoryDenied, setDraftDirectoryDenied] = useState(false)
-  const [help, setHelp] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const requests = useRef(0)
   const controller = useRef<AbortController | null>(null)
@@ -449,7 +449,7 @@ function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnect
   const schemas = scopedCurrent.filter((record) => record.definition.kind === 'schema')
   const modelKind = modelRouteKind(route, entries)
   const isCurrentNav = (item: NavItem) => view === item.view && (!item.kind || item.kind === modelKind)
-  const title = navGroups.flatMap((group) => group.items).find(isCurrentNav)?.name ?? (view === 'oauth' ? '应用授权' : '工作空间')
+  const title = navGroups.flatMap((group) => group.items).find(isCurrentNav)?.name ?? (view === 'oauth' ? '应用授权' : view === 'help' ? '帮助中心' : '工作空间')
   return (
     <div className="app-layout">
       <a
@@ -510,16 +510,16 @@ function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnect
           </button>
         </div>
         <div className="sidebar-bottom">
-          <button
-            type="button"
+          <a
+            href="#help/getting-started"
             className="nav-item"
-            aria-label="使用指引"
-            onClick={() => setHelp((previous) => !previous)}
-            aria-expanded={help}
+            aria-label="帮助中心"
+            aria-current={view === 'help' ? 'page' : undefined}
+            onClick={event => { event.preventDefault(); navigate('help/getting-started') }}
           >
             <BookOpen size={18} />
-            <span>使用指引</span>
-          </button>
+            <span>帮助中心</span>
+          </a>
           <div className="sidebar-version">
             <span className="live-dot" /> 本地开发环境<span>0.1</span>
           </div>
@@ -563,32 +563,6 @@ function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnect
         <main id="main-content" className="main-content" aria-labelledby="workspace-view" tabIndex={-1}>
           {notice && <div className="notice notice-error" role="alert">{notice}</div>}
           {passwordOpen && <ChangePassword api={session.api} onUpdated={onAccountUpdated} onClose={() => setPasswordOpen(false)} />}
-          {help && (
-            <div className="help-panel card">
-              <div>
-                <span className="eyebrow">QUICK START</span>
-                <h2>三步，开始使用你的业务本体</h2>
-              </div>
-              <ol>
-                <li>
-                  <strong>组织模型</strong>在“分类与分组”维护目录，顶部选择当前分类后定义对象。
-                </li>
-                <li>
-                  <strong>检查并生效</strong>保存草稿，预览结构后应用定义。
-                </li>
-                <li>
-                  <strong>探索数据</strong>创建实例，选择字段与条件，显式运行查询。
-                </li>
-              </ol>
-              <p className="muted">函数支持无副作用的 Python 计算，动作可绑定函数运行；关系事实与受限同库查询已开放。事件、定时调度、分表和数据或外部写入动作尚未开放。</p>
-              <p><a className="button subtle" href="/help/ontology-frontend.html" target="_blank" rel="noopener noreferrer">
-                <BookOpen size={16} />前端选型对比（新窗口）
-              </a></p>
-              <button className="button subtle" type="button" onClick={() => setHelp(false)}>
-                收起指引
-              </button>
-            </div>
-          )}
           {error && (
             <div className="notice notice-error workspace-error" role="alert">
               <span>{error}</span>
@@ -652,6 +626,7 @@ function Workspace({ session, onDisconnect, onAccountUpdated, notice, disconnect
                 <SourcesPage api={session.api} administrator={session.account.user.administrator} active={view === 'sources'} />
               </section>}
               {view === 'settings' && <ConnectionsPage api={session.api} />}
+              {view === 'help' && <Suspense fallback={<p className="muted">正在加载帮助中心…</p>}><HelpPage api={session.api} route={route} /></Suspense>}
               <section hidden={view !== 'query'}>
                 <DialogScope active={view === 'query'}>
                   {queryVisited.current && <Suspense fallback={<p className="muted">正在加载数据查询…</p>}><QueryPage

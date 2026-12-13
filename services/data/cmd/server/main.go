@@ -70,6 +70,10 @@ func run() error {
 	}
 	config.WorkerContext = ctx
 	config.ExecutionURL = os.Getenv("ONTOLOGY_EXECUTION_URL")
+	config.Semantic, err = data.SemanticConfigFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	app := data.NewHandler(config)
 	addr := os.Getenv("ONTOLOGY_LISTEN")
 	if addr == "" {

@@ -13,6 +13,8 @@ import type {
   ImportPreview, ImportMatches, ImportLinkCreate, JsonValue,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
+import type { HelpStatus, HelpAnswer } from './help'
+import type { SemanticRequest, SemanticResult, KnowledgeAnswer } from './semantic'
 
 export class ApiError extends Error {
   readonly status: number
@@ -52,7 +54,7 @@ function definitionRequest(definition: DefinitionInput): DefinitionInput {
   const property = ({ enumValues: _values, enumEtag: _etag, ...input }: PropertyInput): PropertyInput => input
   return {
     ...definition,
-    ...(definition.schema ? { schema: { ...definition.schema, ancestorIds: undefined, inheritedDroppedFields: undefined, properties: definition.schema.properties.filter(field => !field.inheritedFrom).map(property), indexes: definition.schema.indexes?.filter(index => !index.inheritedFrom) } } : {}),
+    ...(definition.schema ? { schema: { ...definition.schema, ancestorIds: undefined, inheritedDroppedFields: undefined, retainedDeclarations: undefined, properties: definition.schema.properties.filter(field => !field.inheritedFrom).map(property), indexes: definition.schema.indexes?.filter(index => !index.inheritedFrom) } } : {}),
     ...(definition.action ? { action: { ...definition.action, input: definition.action.input?.map(property), output: definition.action.output?.map(property) } } : {}),
     ...(definition.function ? { function: { ...definition.function, input: definition.function.input?.map(property), output: definition.function.output?.map(property) } } : {}),
   }
@@ -135,6 +137,10 @@ export class ApiClient {
   }
 
   setCSRFToken(token: string): void { this.csrfToken = token }
+  helpStatus(signal?: AbortSignal): Promise<HelpStatus> { return this.request('/api/metadata/help', { signal }) }
+  askHelp(question: string, revision: string, signal?: AbortSignal): Promise<HelpAnswer> { return this.request('/api/metadata/help/ask', { method: 'POST', body: { question, revision }, signal }) }
+  semanticSearch(input: SemanticRequest, signal?: AbortSignal): Promise<SemanticResult> { return this.request('/api/data/semantic-search', { method: 'POST', body: input, signal }) }
+  askKnowledge(input: SemanticRequest, signal?: AbortSignal): Promise<KnowledgeAnswer> { return this.request('/api/data/knowledge/ask', { method: 'POST', body: input, signal }) }
   executionCapabilities(signal?: AbortSignal): Promise<ExecutionCapabilities> { return this.request('/api/execution/capabilities', { signal }) }
   invoke(definitionId: string, input: Values, idempotencyKey: string, signal?: AbortSignal): Promise<Invocation> {
     return this.request('/api/execution/invocations', { method: 'POST', body: { definitionId, input }, idempotencyKey, signal })

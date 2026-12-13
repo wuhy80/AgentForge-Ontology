@@ -160,7 +160,8 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Cleanup(metaServer.Close)
 	checker := &platform.RemoteSessionChecker{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}
 	authorizer := &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}
-	dataConfig := data.Config{Engine: de, Authorizer: authorizer, SessionChecker: checker, MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client()}
+	semanticFixture := newSemanticInferenceFixture(t)
+	dataConfig := data.Config{Engine: de, Authorizer: authorizer, SessionChecker: checker, MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client(), Semantic: semanticFixture.config}
 	var mappedSource *c.DataSourceInput
 	var postgresSource *c.DataSourceInput
 	csvDSN := os.Getenv("ONTOLOGY_TEST_CSV_SOURCE_DSN")
@@ -274,7 +275,8 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	draftImpact := &draftImpactTransport{RoundTripper: transport, checked: make(chan struct{}), resume: make(chan struct{})}
 	familyReceipts := &familyReceiptTransport{RoundTripper: draftImpact}
 	metadataClient := &http.Client{Transport: familyReceipts, Timeout: client.Timeout}
-	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient}))
+	helpFixture := newHelpInferenceFixture(t)
+	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient, Help: helpFixture.service}))
 	login := func(id, username string) *publicSecurityHTTP {
 		browser := &publicSecurityHTTP{t: t, client: client}
 		var session c.Session
@@ -310,6 +312,21 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("GET", definitionURL(draft.Definition.ID), nil, nil, 200, &current)
 		return current
 	}
+	t.Run("HelpAssistant", func(t *testing.T) {
+		browser := login(tenant, "admin")
+		browser.t = t
+		verifyHelpAssistant(t, browser, metaServer.URL, helpFixture)
+	})
+	t.Run("HelpExamples", func(t *testing.T) {
+		browser := *admin
+		browser.t = t
+		verifyHelpExamples(t, ctx, dataConfig, &browser, dataServer.URL, publish)
+	})
+	t.Run("SemanticSearch", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifySemanticSearch(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish, semanticFixture)
+	})
 	t.Run("ExternalQueryBinding", func(t *testing.T) {
 		client := *admin
 		client.t = t

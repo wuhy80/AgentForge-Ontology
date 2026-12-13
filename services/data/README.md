@@ -239,6 +239,12 @@ QuerySpec 目前每页为 1 至 100 条、最多一个业务排序字段并以�
 
 Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保留原始ID与声明来源；抽象模型拒绝直接实例写入。`schemaInheritance/subtypeQueries` 能力对应显式 `QuerySpec.includeSubtypes`，使用私有族目录重新授权后执行全局查询，结果保留实际具体SchemaID。该能力不扩大Link端点或Action绑定。当前定义/迁移边界见[单继承首批实施](../../docs/模块/Schema.md#单继承首批实施)，全局排序、聚合、权限与分页见[包含子类型的查询](../../docs/数据查询/DataSet.md#包含子类型的查询)。
 
+### 语义检索与知识问答
+
+显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。默认平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
+
+### 继承族协调
+
 `schemaFamilyMigrations` 对应私有 `POST /internal/schema-families/preview`、`prepare`、`activate`，仅接受服务身份、明确租户和完整 `SchemaFamilyMigration`。每个成员具有固定旧/新摘要和独立操作ID，全体 gate 同时暂停/恢复，逐表复用可恢复追加执行器。显式控制表迁移为 `043_data_schema_families`、`044_data_schema_family_members`；普通发布、恢复、重建或搬迁不能接管被预留成员。公开协议、范围和失败语义统一见[继承族安全追加](../../docs/发布与迁移.md#继承族安全追加)，私有协调接口不进入公网白名单。
 
 `schemaFamilyChanges` 增加 `metadata-v1`，对应[展示名及虚拟公式更新](../../docs/发布与迁移.md#继承族展示名与虚拟公式更新)。该种类独立校验、持久保存，核对所有旧/目标表后只更新 gate/准备证据；没有 DDL、业务行更新或实例 ETag 轮换。旧缺省清单仍走安全追加，未知种类拒绝，不能通过 planner 回退扩大执行范围。

@@ -141,4 +141,11 @@ family_operation_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 member_operation_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 PRIMARY KEY(tenant_id,definition_id),UNIQUE KEY member_operation(tenant_id,member_operation_id),
 FOREIGN KEY(tenant_id,family_operation_id) REFERENCES af_data_schema_families(tenant_id,operation_id)) ENGINE=InnoDB`},
+	{ID: "045_data_semantic_vectors", SQL: `CREATE TABLE af_data_semantic_vectors (
+tenant_id varbinary(128) NOT NULL,schema_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+entity_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,field_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+chunk_index int NOT NULL,provider_key char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+content_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,vector_json mediumtext NOT NULL,
+updated_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+PRIMARY KEY(tenant_id,schema_id,entity_id,field_id,chunk_index,provider_key)) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

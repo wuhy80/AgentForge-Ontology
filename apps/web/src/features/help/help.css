@@ -1,0 +1,63 @@
+.help-center { max-width: 1600px; margin: 0 auto; }
+.help-heading { display: flex; justify-content: space-between; align-items: end; gap: 24px; border-bottom: 1px solid var(--line); padding: 2px 0 26px; margin-bottom: 24px; }
+.help-heading h1 { margin: 7px 0 10px; font-size: 30px; letter-spacing: -.7px; }
+.help-heading p { margin: 0; }
+.help-kicker { display: flex; align-items: center; gap: 8px; color: var(--primary); font-size: 13px; }
+.help-search { width: min(360px, 40%); }
+.help-search label, .help-ai label { display: block; margin-bottom: 8px; color: var(--ink); font-weight: 600; font-size: 13px; }
+.help-search > div { position: relative; }
+.help-search svg { position: absolute; left: 11px; top: 13px; color: var(--muted); pointer-events: none; }
+.help-search input { width: 100%; padding-left: 36px; }
+.help-layout { display: grid; grid-template-columns: 185px minmax(0, 1fr) 270px; gap: 30px; align-items: start; }
+.help-navigation { position: sticky; top: 20px; max-height: calc(100vh - 80px); overflow-y: auto; padding-right: 8px; }
+.help-navigation summary { display: none; }
+.help-navigation h2, .help-aside h2 { color: var(--ink); font-size: 13px; margin: 0 0 12px; }
+.help-navigation h2 { margin-top: 25px; }
+.help-navigation details > div:first-of-type h2 { margin-top: 0; }
+.help-navigation a, .help-aside nav a { display: block; color: var(--muted); line-height: 1.6; padding: 6px 8px; text-decoration: none; font-size: 13px; border-radius: var(--radius); }
+.help-navigation a[aria-current='page'] { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.help-navigation a:hover, .help-aside nav a:hover { color: var(--primary); background: var(--surface-subtle); }
+.help-article { min-width: 0; max-width: 78ch; padding: 0 0 40px; color: var(--ink); line-height: 1.85; }
+.help-article p { margin: 12px 0; }
+.help-path { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: 12px; }
+.help-article .help-title { font-size: 27px; line-height: 1.45; margin: 12px 0; }
+.help-summary { color: var(--muted); font-size: 15px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.help-section { margin-top: 30px; }
+.help-section h3 { margin: 0 0 12px; font-size: 19px; scroll-margin-top: 30px; }
+.help-section h3 a { text-decoration: none; color: inherit; }
+.help-section h3 a:hover { color: var(--primary); }
+.help-article a, .help-answer a { color: var(--primary); text-underline-offset: 3px; }
+.help-article ol, .help-article ul { padding-left: 23px; }
+.help-article li { padding-left: 5px; margin: 10px 0; }
+.help-article pre { overflow-x: auto; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--editor); color: var(--ink); font-size: 13px; line-height: 1.8; }
+.help-article pre code { white-space: pre; }
+.help-article figure { margin: 24px 0; }
+.help-image { width: 100%; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; cursor: zoom-in; display: block; }
+.help-image img { width: 100%; max-height: 540px; object-fit: contain; display: block; background: var(--surface); }
+.help-image > span { display: flex; gap: 6px; align-items: center; justify-content: center; border-top: 1px solid var(--line); font: inherit; font-size: 12px; padding: 7px; color: var(--muted); }
+.help-article figcaption, .help-zoom figcaption { color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 9px; }
+.help-aside { min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
+.help-aside nav { margin-bottom: 25px; }
+.help-ai h2 { display: flex; gap: 8px; align-items: center; font-size: 15px; }
+.help-ai p { line-height: 1.75; font-size: 13px; }
+.help-ai textarea { width: 100%; resize: vertical; min-height: 110px; }
+.help-ai form button { margin: 10px 5px 0 0; }
+.help-ai .notice { padding: 11px; }
+.help-answer { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 14px; overflow-wrap: anywhere; }
+.help-answer h3 { font-size: 14px; }
+.help-answer blockquote { margin: 16px 0; border-left: 2px solid var(--primary); padding-left: 12px; }
+.help-answer blockquote p { white-space: pre-line; }
+.help-answer a { display: inline-flex; align-items: start; gap: 5px; font-size: 12px; }
+.help-answer details a { display: block; margin: 9px 0; }
+.help-related { margin-top: 35px; border-top: 1px solid var(--line); padding-top: 18px; }
+.help-related h3 { font-size: 15px; margin-top: 0; }
+.help-related > a { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; text-decoration: none; }
+.help-related > small { display: block; margin-top: 20px; }
+.help-results > a { display: block; text-decoration: none; border-bottom: 1px solid var(--line); padding: 16px 0; }
+.help-results small, .help-results p { color: var(--muted); }
+.help-results h3 { display: flex; gap: 12px; align-items: center; font-size: 18px; margin: 5px 0; }
+.help-results p { font-size: 13px; margin-bottom: 0; }
+.help-zoom { margin: 0; min-width: 0; overflow: auto; max-height: 78vh; }
+.help-zoom img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+@media(max-width: 1250px) { .help-layout { grid-template-columns: 170px minmax(0, 1fr); gap: 24px; } .help-aside { grid-column: 2; border-left: 0; border-top: 1px solid var(--line); padding: 22px 0; } .help-aside nav { display: none; } }
+@media(max-width: 700px) { .help-heading { display: block; padding-bottom: 20px; margin-bottom: 18px; } .help-heading h1 { font-size: 26px; } .help-heading p { line-height: 1.7; } .help-search { width: 100%; margin-top: 18px; } .help-layout { display: flex; flex-direction: column; gap: 22px; } .help-navigation { width: 100%; position: static; max-height: none; padding: 0; } .help-navigation summary { display: block; cursor: pointer; padding: 10px 0; font-weight: 600; border-bottom: 1px solid var(--line); } .help-navigation details > div { display: inline-block; width: 49%; vertical-align: top; padding-right: 8px; } .help-navigation h2, .help-navigation details > div:first-of-type h2 { margin-top: 16px; } .help-navigation a { padding: 6px 0; } .help-article, .help-aside { width: 100%; } .help-article { padding-bottom: 0; } .help-article .help-title { font-size: 23px; } .help-section h3 { font-size: 18px; } .help-aside { margin-top: 12px; } }

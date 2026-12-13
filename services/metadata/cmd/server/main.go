@@ -15,6 +15,7 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/helpdocs"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
@@ -65,7 +66,11 @@ func run() error {
 	if *bootstrap {
 		return accounts.Bootstrap(ctx, os.Getenv("ONTOLOGY_BOOTSTRAP_TENANT"), os.Getenv("ONTOLOGY_BOOTSTRAP_USERNAME"), os.Getenv("ONTOLOGY_BOOTSTRAP_PASSWORD"))
 	}
-	app := metadata.NewHandler(metadata.Config{Engine: e, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: os.Getenv("ONTOLOGY_DATA_URL"), ExecutionURL: os.Getenv("ONTOLOGY_EXECUTION_URL"), ServiceToken: service})
+	help, err := helpdocs.New(helpdocs.Config{Provider: os.Getenv("ONTOLOGY_HELP_AI_PROVIDER"), BaseURL: os.Getenv("ONTOLOGY_HELP_AI_BASE_URL"), Endpoint: os.Getenv("ONTOLOGY_HELP_AI_ENDPOINT"), Model: os.Getenv("ONTOLOGY_HELP_AI_MODEL"), APIKey: os.Getenv("ONTOLOGY_HELP_AI_API_KEY")})
+	if err != nil {
+		return err
+	}
+	app := metadata.NewHandler(metadata.Config{Engine: e, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: os.Getenv("ONTOLOGY_DATA_URL"), ExecutionURL: os.Getenv("ONTOLOGY_EXECUTION_URL"), ServiceToken: service, Help: help})
 	mux := http.NewServeMux()
 	mux.Handle("/metadata/auth/", accounts.NewHandler())
 	mux.Handle("/metadata/admin/", accounts.NewHandler())

@@ -15,6 +15,7 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/helpdocs"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
@@ -29,6 +30,7 @@ type Config struct {
 	ExecutionURL string
 	ServiceToken string
 	HTTPClient   *http.Client
+	Help         *helpdocs.Service
 }
 
 type handler struct {
@@ -66,6 +68,8 @@ func NewHandler(cfg Config) http.Handler {
 		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
 	mux.HandleFunc("GET /metadata/capabilities", h.wrap(h.capabilities))
+	mux.HandleFunc("GET /metadata/help", h.wrap(h.helpStatus))
+	mux.HandleFunc("POST /metadata/help/ask", h.wrap(h.askHelp))
 	mux.HandleFunc("GET /metadata/callables", h.wrap(h.listCallables))
 	mux.HandleFunc("GET /metadata/callables/{id}", h.wrap(h.describeCallable))
 	mux.HandleFunc("POST /metadata/categories", h.wrap(h.createCategory))

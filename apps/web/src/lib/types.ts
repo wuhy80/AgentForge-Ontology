@@ -630,6 +630,8 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  semanticSearch?: boolean
+  knowledgeAnswers?: boolean
   schemaInheritance?: boolean
   schemaFamilyMigrations?: boolean
   schemaFamilyChanges?: string[]

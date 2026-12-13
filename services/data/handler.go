@@ -31,6 +31,7 @@ type Config struct {
 	HTTPClient          *http.Client
 	DataSourceKey       string
 	SourceNetworkPolicy *SourceNetworkPolicy
+	Semantic            *SemanticConfig
 }
 
 type handler struct {
@@ -76,6 +77,7 @@ func NewHandler(cfg Config) http.Handler {
 	h.registerRecordHistory(mux)
 	h.registerDataQuality(mux)
 	h.registerImportPreview(mux)
+	h.registerSemanticSearch(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -94,6 +96,8 @@ func NewHandler(cfg Config) http.Handler {
 		writeJSON(w, 200, map[string]any{"backend": "mysql", "recordNotifications": true, "recordHistory": true, "recordHistoryRestore": true, "recordFollows": true, "recordApprovals": true, "recordLifecycle": true, "schemaModes": []string{"schema_2_db", "db_2_schema"}, "layouts": []string{"single"}, "operations": []string{"create", "read", "patch", "update", "delete", "upsert", "bulk_create", "bulk_update", "bulk_delete", "bulk_upsert", "query"}, "sourceDrivers": []string{"mysql", "postgresql"}, "mappedOperations": []string{"read", "query"}, "mappedUpdates": "nullable-fields-and-indexes", "maxMappedTables": maxMappedTables, "crossSourceProjection": true, "crossSourceConditions": false, "crossSourceTransactions": false, "dataTypes": []string{"string", "text", "longtext", "uuid", "int64", "decimal", "boolean", "timestamp"}, "maxTextBytes": c.MaxTextBytes, "maxLongTextBytes": c.MaxLongTextBytes, "maxRequestBytes": c.MaxDataRequestBytes, "maxResponseBytes": c.MaxDataResponseBytes, "maxConcurrentRequests": c.MaxDataConcurrentRequests, "maxQueuedRequests": c.MaxDataQueuedRequests, "maxQueueWaitMS": c.MaxDataQueueWaitMS, "maxPageSize": 100, "maxSortFields": 1, "links": true, "linkStorageModes": []string{"managed", "junction", "foreign_key"}, "linkDirections": []string{"out", "in"}, "maxLinkHops": 1, "rowQueries": true, "rowAggregates": true, "leftRowQueries": true, "relationFilter": "managed-one-hop", "mappedRelationFilter": true, "crossSourceRelationFilter": "bounded-junction", "maxCrossSourceRelationEdges": crossSourceLinkKeyLimit,
 			"mappedCSVImports":                h.cfg.Engine != nil && h.cfg.SessionChecker != nil,
 			"dataQuality":                     true,
+			"semanticSearch":                  h.cfg.Semantic != nil,
+			"knowledgeAnswers":                h.cfg.Semantic != nil && h.cfg.Semantic.Answer != (ModelEndpoint{}),
 			"importPreview":                   []string{"csv", "xlsx"},
 			"importMatches":                   true,
 			"csvImportLinks":                  true,
