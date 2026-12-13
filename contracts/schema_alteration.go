@@ -111,7 +111,7 @@ func ValidateSchemaAlteration(old, next Definition) (SchemaAlteration, error) {
 	}
 	for _, idx := range b.Indexes {
 		prior, ok := indexes[idx.ID]
-		if !ok || prior.Unique != idx.Unique {
+		if !ok || prior.Unique != idx.Unique || prior.Type != idx.Type {
 			return out, unsupported
 		}
 		delete(indexes, idx.ID)

@@ -211,6 +211,8 @@ func main() {
                 ('GET', '/api/data/links/link/write-capabilities'),
                 ('GET', '/api/data/links/link/order'),
                 ('POST', '/api/data/links/link/order'),
+                ('POST', '/api/data/search'),
+                ('POST', '/api/data/schemas/model/search-index/rebuild'),
                 ('PUT', '/api/data/links/link/order'),
                 ('PUT', '/api/metadata/definitions/model/draft'),
                 ('DELETE', '/api/metadata/definitions/model/draft'),

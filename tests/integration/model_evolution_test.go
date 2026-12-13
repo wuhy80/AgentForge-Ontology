@@ -345,6 +345,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreignClient.t = t, t
 		verifyOrderedMembers(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("FulltextSearch", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyFulltextSearch(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("LinkPropertyPermissions", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

@@ -16,6 +16,7 @@ type QueryContextModel struct {
 }
 
 type QueryContextField struct {
+	Searchable bool             `json:"searchable,omitempty"`
 	Calculated bool             `json:"calculated,omitempty"`
 	Deprecated bool             `json:"deprecated,omitempty"`
 	FileKind   FilePropertyKind `json:"fileKind,omitempty"`

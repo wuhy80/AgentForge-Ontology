@@ -31,6 +31,37 @@ function fixture(kind: 'schema' | 'enum' = 'schema') {
 }
 
 describe('已生效定义安全增量', () => {
+  it('长文本可配置单字段全文索引，并显式确认重建当前索引', async () => {
+    const { api, current, props } = fixture()
+    current.definition.schema!.properties.push({ id: 'body', name: '正文', dataType: 'longtext', nullable: true })
+    const rebuild = vi.fn().mockResolvedValue({ status: 'ready' })
+    Object.assign(api, { rebuildSearchIndex: rebuild })
+    const view = render(<ModelEditor {...props} />)
+    await userEvent.click(screen.getByRole('tab', { name: '索引信息' }))
+    await userEvent.click(screen.getByRole('button', { name: '添加索引' }))
+    await userEvent.type(screen.getByLabelText('索引2名称'), '正文全文')
+    const row = screen.getByLabelText('索引2名称').closest('.model-index-row')!
+    await userEvent.selectOptions(within(row as HTMLElement).getByLabelText('类型'), 'fulltext')
+    await userEvent.selectOptions(screen.getByLabelText('索引2第一个属性'), 'body')
+    expect(screen.getByLabelText('索引2第二个属性').matches(':disabled')).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
+    expect(api.saveDraft.mock.calls[0][1].schema.indexes[1]).toMatchObject({ type: 'fulltext', fieldIds: ['body'], unique: false })
+    view.unmount()
+    current.definition.schema!.indexes!.push({ id: 'fulltext', name: '正文全文', type: 'fulltext', fieldIds: ['body'], unique: false })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      render(<ModelEditor {...props} />)
+      await userEvent.click(screen.getByRole('tab', { name: '索引信息' }))
+      await userEvent.click(screen.getByRole('button', { name: '重建全文索引' }))
+      expect(rebuild).not.toHaveBeenCalled()
+      confirm.mockReturnValue(true)
+      await userEvent.click(screen.getByRole('button', { name: '重建全文索引' }))
+      expect(await screen.findByText('全文索引已重建。')).toBeTruthy()
+      expect(rebuild).toHaveBeenCalledWith('model', 'current')
+    } finally { confirm.mockRestore() }
+  })
+
   it('旧后端没有显式迁移能力时保持当前平台结构锁定', async () => {
     const { api, props } = fixture()
     api.metadataCapabilities.mockResolvedValue({})

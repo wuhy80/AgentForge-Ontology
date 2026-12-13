@@ -55,6 +55,7 @@ export interface Property {
   calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply' | 'count' | 'sum'; relation?: { linkId: string; direction: 'out' | 'in'; neighborSchemaId: string; fieldId?: string }; args: { fieldId: string }[] } }
 }
 export interface Index {
+  type?: 'fulltext'
   id: string
   name: string
   unique: boolean
@@ -476,6 +477,7 @@ export interface OntologySQLCompletions { requestId: string; textHash: string; i
 export interface OntologySQLFormat { requestId: string; textHash: string; text: string; diagnostics: SQLDiagnostic[] }
 export interface OntologySQLResult extends QueryResult { query: QuerySpec; requestId: string; textHash: string }
 export interface QueryContextField extends Property {
+  searchable?: boolean
   calculated?: boolean
   filterable: boolean
   sortable: boolean
@@ -635,3 +637,6 @@ export interface Decision {
 }
 export interface SimulationRequest { userId: string; request: { operation: string; resourceId: string }; draft: boolean }
 export interface SimulationResult { decision: Decision; reason: string; contextProtected?: boolean }
+
+export interface FulltextSearchRequest { text: string; schemaIds: string[]; categoryId?: string; limit: number; cursor?: string }
+export interface FulltextSearchResult { data: { schemaId: string; schemaName: string; id: string; fields: { fieldId: string; name: string; fragments: { text: string; match: boolean }[] }[] }[]; hasMore: boolean; nextCursor?: string }

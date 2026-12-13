@@ -61,6 +61,10 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if err := checkFulltextBackend(r.Context(), h.cfg.Engine.DB(), req.Definition.Schema); err != nil {
+		writeError(w, err)
+		return
+	}
 	var signature, status, previous, raw string
 	err = h.cfg.Engine.DB().QueryRowContext(r.Context(), "SELECT storage_signature,status,digest,definition FROM af_data_gates WHERE tenant_id=? AND definition_id=?", tenant, req.Definition.ID).Scan(&signature, &status, &previous, &raw)
 	if err == nil {
@@ -303,6 +307,9 @@ func verifyTable(ctx context.Context, db schemaCatalog, d c.Definition) error {
 	expectedIndexes := map[string]index{"PRIMARY": {true, []string{"tenant_id", "id"}}}
 	for _, idx := range d.Schema.Indexes {
 		fields := []string{"tenant_id"}
+		if idx.Type == "fulltext" {
+			fields = nil
+		}
 		for _, id := range idx.FieldIDs {
 			fields = append(fields, columnName(id))
 		}
@@ -317,7 +324,7 @@ func verifyTable(ctx context.Context, db schemaCatalog, d c.Definition) error {
 			return fmt.Errorf("physical index does not match validated definition")
 		}
 	}
-	return nil
+	return verifyFulltextTable(ctx, db, d)
 }
 
 func (h *handler) checkBackend(ctx context.Context) error {

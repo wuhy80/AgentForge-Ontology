@@ -46,6 +46,9 @@ func validateSchema(d c.Definition) error {
 	if err := c.ValidateSchemaCopies(d.Schema, false); err != nil {
 		return problem(422, "invalid_schema_backfill", err.Error())
 	}
+	if err := c.ValidateFulltextIndexes(d.Schema); err != nil {
+		return problem(422, "invalid_fulltext_index", err.Error())
+	}
 	if d.Schema.StorageBinding != nil {
 		for _, p := range d.Schema.Properties {
 			if p.FileKind != "" {
@@ -144,7 +147,7 @@ func validateSchema(d c.Definition) error {
 		seen := map[string]bool{}
 		for _, id := range idx.FieldIDs {
 			p, ok := findProperty(s, id)
-			if !ok || seen[id] || p.DataType == "text" || p.DataType == "longtext" {
+			if !ok || seen[id] || idx.Type != "fulltext" && (p.DataType == "text" || p.DataType == "longtext") {
 				return problem(422, "invalid_index", "索引字段不存在、重复或不支持索引")
 			}
 			seen[id] = true
@@ -222,15 +225,7 @@ func ddl(d c.Definition) (string, error) {
 	}
 	cols = append(cols, "PRIMARY KEY (`tenant_id`,`id`)")
 	for _, idx := range d.Schema.Indexes {
-		fields := []string{"`tenant_id`"}
-		for _, id := range idx.FieldIDs {
-			fields = append(fields, quote(columnName(id)))
-		}
-		kind := "KEY "
-		if idx.Unique {
-			kind = "UNIQUE KEY "
-		}
-		cols = append(cols, kind+quote(physical("ix_", idx.ID))+" ("+strings.Join(fields, ",")+")")
+		cols = append(cols, platformIndex(idx))
 	}
 	return "CREATE TABLE " + quote(tableName(d.ID)) + " (" + strings.Join(cols, ",") + ") ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin", nil
 }

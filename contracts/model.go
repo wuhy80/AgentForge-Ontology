@@ -92,6 +92,7 @@ type Property struct {
 }
 
 type Index struct {
+	Type     string   `json:"type,omitempty"`
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Unique   bool     `json:"unique"`

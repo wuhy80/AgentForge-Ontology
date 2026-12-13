@@ -371,3 +371,7 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 团队查询模板可生成个人结果快照，或按原浏览器会话授权周期刷新。启用前显式应用迁移 `035_data_saved_query_snapshots`。API、到期与预算见[团队模板的个人快照与订阅](../../docs/数据查询/DataSet.md#团队模板的个人快照与订阅)。
 
 托管树与 DAG 的单跳导航、边维护、对象事务及有界邻域支持业务上下文实例。参数与预算见[Link](../../docs/模块/Link.md#业务上下文内的拓扑)。
+
+## 全文检索入口
+
+默认托管单表新增 `POST /data/search` 与 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明，沿正常预览/发布生效。协议、限制和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。本批无新平台表迁移，未接入显式来源、QuerySpec 或 SDK。

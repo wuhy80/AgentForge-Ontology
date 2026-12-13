@@ -84,7 +84,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [groups, setGroups] = useState<Organization[]>([])
   const [groupsLoading, setGroupsLoading] = useState(false)
   const [groupError, setGroupError] = useState('')
-  const [busy, setBusy] = useState<'save' | 'preview' | 'publish' | 'reload' | 'lifecycle' | 'delete' | ''>('')
+  const [busy, setBusy] = useState<'save' | 'preview' | 'publish' | 'reload' | 'lifecycle' | 'delete' | 'rebuild' | ''>('')
   const [storageRecoveryAvailable, setStorageRecoveryAvailable] = useState(false)
   const [lifecyclePreviewAvailable, setLifecyclePreviewAvailable] = useState(false)
   const [lifecycleCapabilities, setLifecycleCapabilities] = useState<MetadataCapabilities>()
@@ -312,6 +312,16 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       try { await onSaved(saved) } catch { setMessage('草稿已保存，目录刷新失败；可稍后刷新目录。') }
     } catch (cause) { report(cause) } finally { setBusy('') }
   }
+  async function rebuildSearchIndex() {
+    if (!record || busy || dirty) return
+    if (!window.confirm('重建期间此模型会暂时停止读写，完成后恢复。确认重建全文索引？')) return
+    setBusy('rebuild'); setError(''); setMessage('')
+    try {
+      await api.rebuildSearchIndex(record.definition.id, record.etag)
+      setMessage('全文索引已重建。')
+    } catch (cause) { report(cause) }
+    finally { setBusy('') }
+  }
   async function showPreview() {
     if (!record || dirty) return
     setBusy('preview'); setError(''); setMessage(''); setPreview(undefined)
@@ -442,14 +452,15 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           <section className="model-editor-panel" {...panelProps('properties')}>
           <SchemaPropertiesEditor api={api} schema={definition.schema} locked={locked} allowAppend={allowAppend} copyBackfill={!!schemaMigrations?.copyBackfill} fieldDeprecation={!!schemaMigrations?.fieldDeprecation} virtualOperandSwitch={!!schemaMigrations?.virtualOperandSwitch} storedCalculation={!!schemaMigrations?.storedCalculation} relationCalculation={!!schemaMigrations?.relationCalculation} currentPropertyIds={currentPropertyIds} publishedFields={currentRecord?.definition.schema?.properties} fieldAlteration={!!schemaMigrations?.fieldAlteration && !definition.schema.storageBinding} enums={currentEnums} disabled={disabled} active={active && tab === 'properties'} currentId={locked ? definition.id : undefined} currentETag={currentRecord?.etag ?? currentSchema?.etag} draft={record?.status !== 'active' || dirty} maxProperties={MAX_SCHEMA_PROPERTIES} onChange={(schema) => update({ schema })} />
           </section>
-          <section className="model-editor-panel" {...panelProps('indexes')}><div className="model-section-heading"><div><h3>索引</h3><p className="muted">最多 {MAX_SCHEMA_INDEXES} 个普通或唯一索引，每个索引最多组合两个属性。长文本和超长文本不支持索引。</p></div>{(!locked || allowIndexAppend) && <button type="button" className="button subtle" disabled={!definition.schema.properties.some((property) => property.id && !property.calculation && property.dataType !== 'text' && property.dataType !== 'longtext') || (definition.schema.indexes?.length ?? 0) >= MAX_SCHEMA_INDEXES} onClick={() => update({ schema: { ...definition.schema!, indexes: [...definition.schema!.indexes ?? [], { id: '', name: '', unique: false, fieldIds: [] }] } })}><Plus size={15} />添加索引</button>}</div>
+          <section className="model-editor-panel" {...panelProps('indexes')}><div className="model-section-heading"><div><h3>索引</h3><p className="muted">最多 {MAX_SCHEMA_INDEXES} 个索引。普通或唯一索引最多组合两个属性；全文索引选择单个文本属性，支持中文检索。</p></div>{(!locked || allowIndexAppend) && <button type="button" className="button subtle" disabled={!definition.schema.properties.some((property) => property.id && !property.calculation) || (definition.schema.indexes?.length ?? 0) >= MAX_SCHEMA_INDEXES} onClick={() => update({ schema: { ...definition.schema!, indexes: [...definition.schema!.indexes ?? [], { id: '', name: '', unique: false, fieldIds: [] }] } })}><Plus size={15} />添加索引</button>}</div>
             {definition.schema.properties.some((property) => !property.id) && <div className="notice model-index-hint">新增属性需先保存草稿，再在此选择属性建立索引。</div>}
+            {record?.status === 'active' && definition.schema.indexes?.some(index => index.type === 'fulltext') && <button type="button" className="button" disabled={!!busy || dirty} onClick={() => void rebuildSearchIndex()}>{busy === 'rebuild' ? '正在重建…' : '重建全文索引'}</button>}
             {(definition.schema.indexes ?? []).length === 0 && <div className="model-inline-empty">尚未设置索引。</div>}
             {(definition.schema.indexes ?? []).map((index, position) => { const indexLocked = locked && (!allowIndexAppend || currentIndexIds.includes(index.id)); return <div className="model-index-row" key={index.id || `new-index-${position}`}>
               <label>索引名称<input className="field" value={index.name} aria-label={`索引${position + 1}名称`} onChange={(event) => updateIndex(position, { name: event.target.value })} placeholder="例如：设备编码唯一" /></label>
-              <label>类型<select className="field" disabled={indexLocked} value={index.unique ? 'unique' : 'normal'} onChange={(event) => updateIndex(position, { unique: event.target.value === 'unique' })}><option value="normal">普通索引</option><option value="unique">唯一索引</option></select></label>
-              <label>第一个属性<select className="field" disabled={indexLocked && (!schemaMigrations?.fieldAlteration || !!definition.schema?.storageBinding)} aria-label={`索引${position + 1}第一个属性`} value={index.fieldIds[0] ?? ''} onChange={(event) => updateIndex(position, { fieldIds: [event.target.value, ...index.fieldIds.slice(1)].filter(Boolean) })}><option value="">选择属性</option>{definition.schema!.properties.filter((property) => property.id && !property.calculation && property.dataType !== 'text' && property.dataType !== 'longtext').map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
-              <label>第二个属性<select className="field" disabled={indexLocked && (!schemaMigrations?.fieldAlteration || !!definition.schema?.storageBinding) || !index.fieldIds[0]} aria-label={`索引${position + 1}第二个属性`} value={index.fieldIds[1] ?? ''} onChange={(event) => updateIndex(position, { fieldIds: [index.fieldIds[0], event.target.value].filter(Boolean) })}><option value="">不组合</option>{definition.schema!.properties.filter((property) => property.id && !property.calculation && property.id !== index.fieldIds[0] && property.dataType !== 'text' && property.dataType !== 'longtext').map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
+              <label>类型<select className="field" disabled={indexLocked} value={index.type === 'fulltext' ? 'fulltext' : index.unique ? 'unique' : 'normal'} onChange={(event) => updateIndex(position, { unique: event.target.value === 'unique', type: event.target.value === 'fulltext' ? 'fulltext' : undefined, fieldIds: event.target.value === 'fulltext' ? index.fieldIds.slice(0, 1) : index.type === 'fulltext' ? [] : index.fieldIds })}><option value="normal">普通索引</option><option value="unique">唯一索引</option>{!definition.schema?.storageBinding && <option value="fulltext">全文索引</option>}</select></label>
+              <label>第一个属性<select className="field" disabled={indexLocked && (!schemaMigrations?.fieldAlteration || !!definition.schema?.storageBinding)} aria-label={`索引${position + 1}第一个属性`} value={index.fieldIds[0] ?? ''} onChange={(event) => updateIndex(position, { fieldIds: [event.target.value, ...index.fieldIds.slice(1)].filter(Boolean) })}><option value="">选择属性</option>{definition.schema!.properties.filter((property) => property.id && !property.calculation && (index.type === 'fulltext' ? ['string', 'text', 'longtext'].includes(property.dataType) : property.dataType !== 'text' && property.dataType !== 'longtext')).map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
+              <label>第二个属性<select className="field" disabled={index.type === 'fulltext' || indexLocked && (!schemaMigrations?.fieldAlteration || !!definition.schema?.storageBinding) || !index.fieldIds[0]} aria-label={`索引${position + 1}第二个属性`} value={index.fieldIds[1] ?? ''} onChange={(event) => updateIndex(position, { fieldIds: [index.fieldIds[0], event.target.value].filter(Boolean) })}><option value="">不组合</option>{definition.schema!.properties.filter((property) => property.id && !property.calculation && property.id !== index.fieldIds[0] && property.dataType !== 'text' && property.dataType !== 'longtext').map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
               {!indexLocked && <button type="button" className="button subtle model-icon-button" aria-label={`删除索引${position + 1}`} onClick={() => update({ schema: { ...definition.schema!, indexes: definition.schema!.indexes!.filter((_, offset) => offset !== position) } })}><Trash2 size={16} /></button>}
             </div>})}
           </section>

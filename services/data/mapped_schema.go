@@ -28,6 +28,11 @@ func mappedName(value string) bool {
 // facts and unique association keys are checked against the authoritative catalog.
 func validateMappedDefinition(d c.Definition) error {
 	s := d.Schema
+	if s != nil {
+		if err := c.ValidateFulltextIndexes(s); err != nil {
+			return problem(422, "invalid_fulltext_index", err.Error())
+		}
+	}
 	if s == nil || s.StorageBinding == nil || (s.Mode != "schema_2_db" && s.Mode != "db_2_schema") {
 		return problem(422, "invalid_mapping", "映射 Schema 必须声明建模方向及主表绑定")
 	}

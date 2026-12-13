@@ -140,7 +140,8 @@ export function validateDefinition(definition: Definition): string | undefined {
       names.add(name)
       if (index.fieldIds.length < 1 || index.fieldIds.length > 2 || new Set(index.fieldIds).size !== index.fieldIds.length || index.fieldIds.some((id) => !definition.schema!.properties.some((property) => property.id && property.id === id))) return '每个索引请选择 1–2 个不同的已保存属性。'
       if (index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && property.calculation))) return '计算属性不支持索引。'
-      if (index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持索引。'
+      if (index.type === 'fulltext' && (schema.storageBinding || index.unique || index.fieldIds.length !== 1 || !schema.properties.some(field => field.id === index.fieldIds[0] && ['string', 'text', 'longtext'].includes(field.dataType) && !field.calculation && !field.deprecated))) return '全文索引需要默认托管模型的一个普通文本属性。'
+      if (index.type !== 'fulltext' && index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持索引。'
     }
     const lifecycleError = validateLifecycle(schema)
     if (lifecycleError) return lifecycleError

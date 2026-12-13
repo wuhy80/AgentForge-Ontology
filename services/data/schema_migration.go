@@ -33,6 +33,9 @@ func platformColumn(p c.Property, nullable bool) string {
 }
 
 func platformIndex(idx c.Index) string {
+	if idx.Type == "fulltext" {
+		return "FULLTEXT INDEX " + quote(physical("ix_", idx.ID)) + " (" + quote(columnName(idx.FieldIDs[0])) + ") WITH PARSER ngram"
+	}
 	kind := "INDEX "
 	if idx.Unique {
 		kind = "UNIQUE INDEX "
@@ -155,6 +158,9 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 	if err = h.checkBackend(ctx); err != nil {
 		return result, err
 	}
+	if err := checkFulltextBackend(ctx, h.cfg.Engine.DB(), req.Definition.Schema); err != nil {
+		return result, err
+	}
 	initial, ready, migration, resumed := false, false, false, false
 	signature := storageSignature(req.Definition)
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
@@ -259,7 +265,7 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 		var exists int
 		err = h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?", tableName(req.Definition.ID)).Scan(&exists)
 		if err == nil && exists == 0 {
-			_, err = h.cfg.Engine.DB().ExecContext(ctx, statement)
+			err = h.createPlatformTable(ctx, req.Definition, statement)
 		}
 		if err != nil {
 			return result, problem(503, "publication_incomplete", "建表未完成，请使用原请求恢复")
@@ -279,6 +285,13 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 		return nil, err
 	}
 	defer conn.Close()
+	if hasFulltext(req.Definition.Schema) {
+		restore, e := fulltextSession(ctx, conn)
+		if e != nil {
+			return nil, e
+		}
+		defer restore()
+	}
 	var database string
 	if err = conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
 		return nil, err

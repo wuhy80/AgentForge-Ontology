@@ -1,5 +1,5 @@
 import type {
-  DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, ScheduleRequest, ScheduleSummary, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
+  FulltextSearchRequest, FulltextSearchResult, DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, ScheduleRequest, ScheduleSummary, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
   WriteCapabilities, UpsertRequest, WriteResult, BulkWriteRequest, BulkWriteResult, WriteOperation,
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
@@ -419,6 +419,12 @@ export class ApiClient {
   bulkWrite(schemaId: string, operation: Extract<WriteOperation, `bulk_${string}`>, input: BulkWriteRequest, signal?: AbortSignal): Promise<BulkWriteResult> {
     const path = { bulk_create: 'bulk-create', bulk_update: 'bulk-update', bulk_delete: 'bulk-delete', bulk_upsert: 'bulk-upsert' }[operation]
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${path}`, { method: 'POST', body: input, signal })
+  }
+  rebuildSearchIndex(schemaId: string, etag: string): Promise<{ schemaId: string; status: string }> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/search-index/rebuild`, { method: 'POST', etag, body: {} })
+  }
+  search(input: FulltextSearchRequest, signal?: AbortSignal): Promise<FulltextSearchResult> {
+    return this.request('/api/data/search', { method: 'POST', body: input, signal })
   }
   queryContext(filters: { categoryId?: string; schemaId?: string; search?: string; cursor?: string; limit?: number }, signal?: AbortSignal): Promise<QueryContext> {
     const params = new URLSearchParams()

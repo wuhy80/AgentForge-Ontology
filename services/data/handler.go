@@ -146,6 +146,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances/bulk-upsert", h.bulkWriteHTTP("upsert"))
 	mux.HandleFunc("GET /data/schemas/{schemaId}/write-capabilities", h.writeCapabilitiesHTTP)
 	mux.HandleFunc("POST /data/query", h.query)
+	mux.HandleFunc("POST /data/search", h.searchHTTP)
+	mux.HandleFunc("POST /data/schemas/{schemaId}/search-index/rebuild", h.rebuildSearchIndex)
 	mux.HandleFunc("POST /data/query/bind", h.bindQueryHTTP)
 	return withDataBudgets(mux)
 }

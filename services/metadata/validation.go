@@ -112,6 +112,9 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 		for _, p := range s.Properties {
 			fields[p.ID] = p
 		}
+		if err := contracts.ValidateFulltextIndexes(s); err != nil {
+			return problem(422, "invalid_fulltext_index", err.Error())
+		}
 		names := map[string]bool{}
 		ids := map[string]bool{}
 		for i := range s.Indexes {
@@ -135,7 +138,7 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 				if !ok || seen[id] {
 					return problem(400, "invalid_index", "索引引用未知或重复属性")
 				}
-				if field.DataType == "text" || field.DataType == "longtext" {
+				if idx.Type != "fulltext" && (field.DataType == "text" || field.DataType == "longtext") {
 					return problem(422, "invalid_index", "text / longtext 属性不支持索引")
 				}
 				seen[id] = true
