@@ -1,0 +1,394 @@
+package integration_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	data "github.com/wuhy80/AgentForge-Ontology/services/data"
+	"github.com/wuhy80/AgentForge-Ontology/services/execution"
+	gateway "github.com/wuhy80/AgentForge-Ontology/services/mcp"
+	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
+)
+
+// Actual installed DSH Cordis plugin and independent TypeScript MCP client,
+// against real identity, OPA, typed tables, execution store and Python Docker.
+// No model inference, existing account, production service or credential file.
+func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
+	mdsn, ddsn, edsn := os.Getenv("ONTOLOGY_TEST_METADATA_DSN"), os.Getenv("ONTOLOGY_TEST_DATA_DSN"), os.Getenv("ONTOLOGY_TEST_EXECUTION_DSN")
+	opa, installed := os.Getenv("ONTOLOGY_TEST_OPA_URL"), os.Getenv("ONTOLOGY_TEST_DSH_PACKAGE")
+	if mdsn == "" || ddsn == "" || edsn == "" || opa == "" || installed == "" || os.Getenv("EXECUTION_TEST_DOCKER") != "1" {
+		t.Skip("set isolated three ONTOLOGY_TEST_*_DSN values, ONTOLOGY_TEST_OPA_URL, ONTOLOGY_TEST_DSH_PACKAGE and EXECUTION_TEST_DOCKER=1")
+	}
+	if !filepath.IsAbs(installed) {
+		t.Fatal("ONTOLOGY_TEST_DSH_PACKAGE must point to the installed dsh package.json")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	open := func(dsn string) *storage.Engine {
+		e, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 10, MaxIdle: 3})
+		if err != nil {
+			t.Fatal("open isolated MCP client database")
+		}
+		t.Cleanup(func() { _ = e.Close() })
+		return e
+	}
+	me, de, ee := open(mdsn), open(ddsn), open(edsn)
+	for _, set := range []struct {
+		e          *storage.Engine
+		name       string
+		migrations []storage.Migration
+	}{
+		{me, "metadata", append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)},
+		{de, "data", data.Migrations}, {ee, "execution", execution.Migrations},
+	} {
+		if storage.Migrate(ctx, set.e.DB(), set.name, set.migrations) != nil {
+			t.Fatal("explicit isolated MCP fixture migration")
+		}
+	}
+	tenant, foreign := "mcp-clients-"+c.NewID(), "mcp-foreign-"+c.NewID()
+	t.Cleanup(func() {
+		for _, id := range []string{tenant, foreign} {
+			cleanupOntologyTenant(t, me, de, id)
+			for _, table := range []string{"af_data_record_history", "af_data_record_lifecycles", "af_data_record_lifecycle_runs"} {
+				if _, err := de.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", id); err != nil {
+					t.Error("clean MCP data evidence")
+				}
+			}
+			for _, table := range []string{"af_execution_invocations", "af_execution_job_admissions"} {
+				if _, err := ee.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", id); err != nil {
+					t.Error("clean MCP execution evidence")
+				}
+			}
+			for _, table := range []string{"af_identity_access_connections", "af_identity_oauth_codes", "af_identity_user_group_members", "af_identity_user_groups", "af_identity_sessions", "af_identity_audit", "af_identity_users", "af_identity_roles", "af_identity_tenants"} {
+				if _, err := me.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", id); err != nil {
+					t.Error("clean MCP fixture identity")
+				}
+			}
+		}
+	})
+	const password = "McpRealClientsFixture!2026"
+	accounts := identity.NewStore(me.DB(), &platform.OPAAuthorizer{URL: opa}, executionOrigin)
+	for _, id := range []string{tenant, foreign} {
+		if accounts.Bootstrap(ctx, id, "admin", password) != nil {
+			t.Fatal("bootstrap isolated MCP client tenant")
+		}
+	}
+	metaMux, execMux, mcpMux := http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
+	metaServer := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, true, accounts, metaMux))
+	t.Cleanup(metaServer.Close)
+	execServer := httptest.NewTLSServer(execMux)
+	t.Cleanup(execServer.Close)
+	mcpServer := httptest.NewServer(mcpMux)
+	t.Cleanup(mcpServer.Close)
+	if accounts.ConfigureExternal(mcpServer.URL, mcpServer.URL+"/mcp") != nil {
+		t.Fatal("configure isolated MCP resource")
+	}
+	checker := &platform.RemoteSessionChecker{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}
+	authorizer := &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}
+	dataServer := httptest.NewTLSServer(platform.ProtectSessionRoutes(serviceToken, false, checker, data.NewHandler(data.Config{
+		Engine: de, Authorizer: authorizer, SessionChecker: checker, MetadataURL: metaServer.URL, ExecutionURL: execServer.URL,
+		ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client(),
+	})))
+	t.Cleanup(dataServer.Close)
+	roots := x509.NewCertPool()
+	for _, server := range []*httptest.Server{metaServer, dataServer, execServer} {
+		roots.AddCert(server.Certificate())
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	metaMux.Handle("/metadata/auth/", accounts.NewHandler())
+	metaMux.Handle("/metadata/admin/", accounts.NewHandler())
+	metaMux.Handle("POST /internal/identity/session", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
+		var check c.SessionCheck
+		if json.NewDecoder(r.Body).Decode(&check) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		result, err := accounts.CheckSession(r.Context(), check)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		platform.WriteJSON(w, 200, result)
+	}))
+	metaMux.Handle("POST /internal/authorization/decision", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
+		var check c.AuthorizationCheck
+		if json.NewDecoder(r.Body).Decode(&check) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		result, err := accounts.Authorize(r.Context(), check.Principal, check.Request)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		platform.WriteJSON(w, 200, result)
+	}))
+	metadataApp := metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts,
+		DataURL: dataServer.URL, ExecutionURL: execServer.URL, ServiceToken: serviceToken, HTTPClient: client})
+	metaMux.Handle("POST /internal/metadata/query-directory", metadata.NewQueryDirectoryHandler(serviceToken, accounts, metadataApp))
+	metaMux.Handle("/", metadataApp)
+	image := os.Getenv("ONTOLOGY_PYTHON_IMAGE")
+	if image == "" {
+		image = "python:3.12-alpine"
+	}
+	runner := &execution.DockerRunner{Isolation: "trusted", Image: image, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY")}
+	if _, err := runner.Ready(ctx); err != nil {
+		t.Fatal("isolated Python image unavailable")
+	}
+	execMux.Handle("/", platform.ProtectSessionRoutes(serviceToken, false, checker, execution.NewHandler(execution.Config{
+		Store: &execution.SQLStore{DB: ee.DB()}, Authorizer: authorizer, SessionChecker: checker,
+		Metadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: client}, Runner: runner, ServiceToken: serviceToken,
+	})))
+	mcpApp, err := gateway.NewHandler(gateway.Config{MetadataURL: metaServer.URL, DataURL: dataServer.URL, ExecutionURL: execServer.URL,
+		ResourceURL: mcpServer.URL + "/mcp", AuthIssuer: mcpServer.URL, SessionChecker: checker, HTTPClient: client})
+	if err != nil {
+		t.Fatal("create isolated MCP gateway")
+	}
+	var gatewayUnavailable atomic.Bool
+	var protocolMu sync.Mutex
+	protocols := map[string]string{}
+	mcpMux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gatewayUnavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == "/mcp" {
+			raw, _ := io.ReadAll(io.LimitReader(r.Body, gateway.MaxRequestBytes+1))
+			r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var request struct {
+				Method string
+				Params struct {
+					Meta       map[string]json.RawMessage `json:"_meta"`
+					ClientInfo struct{ Name string }
+				}
+			}
+			if json.Unmarshal(raw, &request) == nil && (request.Method == "initialize" || request.Method == "server/discover") {
+				clientName := request.Params.ClientInfo.Name
+				var modernClient struct{ Name string }
+				_ = json.Unmarshal(request.Params.Meta["io.modelcontextprotocol/clientInfo"], &modernClient)
+				if modernClient.Name != "" {
+					clientName = modernClient.Name
+				}
+				response := httptest.NewRecorder()
+				mcpApp.ServeHTTP(response, r)
+				var result struct {
+					Result struct {
+						ProtocolVersion   string
+						SupportedVersions []string
+					}
+				}
+				if response.Code == 200 && json.Unmarshal(response.Body.Bytes(), &result) == nil {
+					version := result.Result.ProtocolVersion
+					if request.Method == "server/discover" {
+						_ = json.Unmarshal(request.Params.Meta["io.modelcontextprotocol/protocolVersion"], &version)
+						if !slices.Contains(result.Result.SupportedVersions, version) {
+							version = ""
+						}
+					}
+					protocolMu.Lock()
+					protocols[clientName] = version
+					protocolMu.Unlock()
+				}
+				for key, values := range response.Header() {
+					w.Header()[key] = values
+				}
+				w.WriteHeader(response.Code)
+				_, _ = w.Write(response.Body.Bytes())
+				return
+			}
+		}
+		mcpApp.ServeHTTP(w, r)
+	}))
+	login := func(id, username string) (*executionHTTP, c.Session) {
+		browser := &executionHTTP{t: t, client: client}
+		var session c.Session
+		headers := browser.request("POST", metaServer.URL+"/metadata/auth/login", c.LoginRequest{Tenant: id, Username: username, Password: password}, nil, 200, &session)
+		response := http.Response{Header: headers}
+		browser.cookies, browser.csrf = response.Cookies(), session.CSRFToken
+		return browser, session
+	}
+	admin, _ := login(tenant, "admin")
+	foreignAdmin, _ := login(foreign, "admin")
+	var category, group c.Organization
+	admin.request("POST", metaServer.URL+"/metadata/categories", map[string]string{"name": "MCP客户端验收"}, nil, 201, &category)
+	admin.request("POST", metaServer.URL+"/metadata/groups", map[string]string{"name": "客户端隔离", "categoryId": category.ID}, nil, 201, &group)
+	code, zone, secret, count, amount := c.NewID(), c.NewID(), c.NewID(), c.NewID(), c.NewID()
+	definition := c.Definition{Kind: c.KindSchema, Name: "受限笔记", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{
+		{ID: code, Name: "公开编码", DataType: "string", Required: true}, {ID: zone, Name: "所属区域", DataType: "string", Required: true},
+		{ID: secret, Name: "隐藏机密", DataType: "string", Nullable: true}, {ID: count, Name: "精确整数", DataType: "int64", Required: true},
+		{ID: amount, Name: "精确金额", DataType: "decimal", Precision: 24, Scale: 3, Required: true},
+	}}}
+	model := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, definition)
+	definition.ID, definition.Name = "", "未授权模型"
+	hidden := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, definition)
+	var foreignCategory, foreignGroup c.Organization
+	foreignAdmin.request("POST", metaServer.URL+"/metadata/categories", map[string]string{"name": "另一租户"}, nil, 201, &foreignCategory)
+	foreignAdmin.request("POST", metaServer.URL+"/metadata/groups", map[string]string{"name": "另组", "categoryId": foreignCategory.ID}, nil, 201, &foreignGroup)
+	foreignModel := publishExecutionDefinition(foreignAdmin, metaServer.URL, foreignCategory.ID, foreignGroup.ID, definition)
+	makeRow := func(browser *executionHTTP, schema, area string) c.Instance {
+		var row c.Instance
+		browser.request("POST", dataServer.URL+"/data/schemas/"+schema+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{
+			code: raw("客户端记录"), zone: raw(area), secret: raw("fixture-hidden-value"), count: raw("9007199254740993"), amount: raw("123456789012345678.901"),
+		}}, nil, 201, &row)
+		return row
+	}
+	visible, invisible := makeRow(admin, model.Definition.ID, "allowed"), makeRow(admin, model.Definition.ID, "hidden")
+	foreignRow := makeRow(foreignAdmin, foreignModel.Definition.ID, "allowed")
+	action := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindAction, Name: "字符计数", Action: &c.Callable{
+		Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}}, SideEffects: "none",
+		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {'字符数': str(len(inputs['正文']))}\n"},
+	}})
+	var role c.Role
+	var user c.User
+	admin.request("POST", metaServer.URL+"/metadata/admin/roles", c.RoleInput{Name: "MCP受限用户"}, nil, 201, &role)
+	admin.request("POST", metaServer.URL+"/metadata/admin/users", c.UserInput{Username: "limited", Password: password, DisplayName: "客户端用户", Enabled: true, RoleIDs: []string{role.ID}}, nil, 201, &user)
+	var policy c.PolicyRecord
+	admin.request("GET", metaServer.URL+"/metadata/admin/policy", nil, nil, 200, &policy)
+	rules := append([]c.PermissionRule(nil), policy.Current.Rules...)
+	rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "definition.read", ResourceID: "*"})
+	for _, op := range []string{"instance.query", "instance.read"} {
+		rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: op, ResourceID: model.Definition.ID,
+			ReadFields: []string{code, zone, count, amount}, RowFilter: &c.Expression{Op: "eq", Field: zone, Value: raw("allowed")}})
+	}
+	rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "action.invoke", ResourceID: action.Definition.ID})
+	savePolicy := func(next []c.PermissionRule) {
+		var latest c.PolicyRecord
+		admin.request("GET", metaServer.URL+"/metadata/admin/policy", nil, nil, 200, &latest)
+		headers := admin.request("PUT", metaServer.URL+"/metadata/admin/policy", c.PermissionPolicy{Rules: next}, map[string]string{"If-Match": `"` + latest.ETag + `"`}, 200, nil)
+		admin.request("POST", metaServer.URL+"/metadata/admin/policy/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
+	}
+	savePolicy(rules)
+	var credential c.AccessConnectionCreated
+	var credentialOwner *executionHTTP
+	createCredential := func() {
+		credentialOwner, _ = login(tenant, "limited")
+		credentialOwner.request("POST", metaServer.URL+"/metadata/auth/connections", c.AccessConnectionInput{Name: "隔离真实MCP客户端", Scopes: []string{gateway.ScopeDiscover, gateway.ScopeQuery, gateway.ScopeInvoke}, ExpiresInSeconds: 3600}, nil, 201, &credential)
+	}
+	createCredential()
+	var direct c.QueryResult
+	credentialOwner.request("POST", dataServer.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: model.Definition.ID}, Select: []string{code, count, amount}, Page: c.Page{Limit: 10}}, nil, 200, &direct)
+	if len(direct.Data) != 1 || direct.Data[0].ID != visible.ID || string(direct.Data[0].Values[count]) != `"9007199254740993"` || string(direct.Data[0].Values[amount]) != `"123456789012345678.901"` {
+		t.Fatal("direct public Data query fixture differs from MCP client expectations")
+	}
+	node := os.Getenv("ONTOLOGY_TEST_NODE")
+	if node == "" {
+		node = "node"
+	}
+	command := exec.CommandContext(ctx, node, filepath.Join("..", "..", "scripts", "mcp-real-clients.mjs"))
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal("create MCP client input")
+	}
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal("create MCP client output")
+	}
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if command.Start() != nil {
+		t.Fatal("start real Node MCP clients")
+	}
+	defer func() {
+		_ = stdin.Close()
+		if command.ProcessState == nil {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+		}
+	}()
+	encoder := json.NewEncoder(stdin)
+	if encoder.Encode(map[string]any{"dshPackage": installed, "endpoint": mcpServer.URL + "/mcp", "token": credential.AccessToken,
+		"category": category.ID, "schema": model.Definition.ID, "hiddenSchema": hidden.Definition.ID, "code": code, "secret": secret,
+		"count": count, "amount": amount, "secretValue": "fixture-hidden-value", "visible": visible.ID, "invisible": invisible.ID,
+		"foreignSchema": foreignModel.Definition.ID, "foreignRow": foreignRow.ID, "action": action.Definition.ID,
+		"actionInput": action.Definition.Action.Input[0].ID, "actionOutput": action.Definition.Action.Output[0].ID}) != nil {
+		t.Fatal("configure real MCP client fixture")
+	}
+	complete := false
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		var event struct {
+			Event    string `json:"event"`
+			Checks   int    `json:"checks"`
+			DSH, SDK string
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			t.Fatal("real MCP client emitted non-protocol output (redacted)")
+		}
+		switch event.Event {
+		case "interrupt-gateway":
+			gatewayUnavailable.Store(true)
+		case "restore-gateway":
+			gatewayUnavailable.Store(false)
+		case "revoke-policy":
+			savePolicy(slices.DeleteFunc(append([]c.PermissionRule(nil), rules...), func(rule c.PermissionRule) bool { return rule.RoleID == role.ID }))
+		case "restore-policy":
+			savePolicy(rules)
+		case "revoke-credential":
+			credentialOwner.request("DELETE", metaServer.URL+"/metadata/auth/connections/"+credential.Connection.ID, nil, nil, 204, nil)
+		case "rotate-credential":
+			createCredential()
+		case "complete":
+			if event.Checks < 40 || event.DSH == "" || event.SDK == "" {
+				t.Fatal("incomplete real-client evidence")
+			}
+			t.Logf("DSH MCP client %s, independent TypeScript client %s: %d checks", event.DSH, event.SDK, event.Checks)
+			complete = true
+			continue
+		default:
+			t.Fatal("unknown MCP client fixture event")
+		}
+		response := map[string]any{"ok": true}
+		if event.Event == "rotate-credential" {
+			response["token"] = credential.AccessToken
+		}
+		if encoder.Encode(response) != nil {
+			t.Fatal("reply to MCP client fixture")
+		}
+	}
+	_ = stdin.Close()
+	err = command.Wait()
+	if err != nil || scanner.Err() != nil || !complete {
+		// Driver suppresses error bodies and credentials; no stderr echo here.
+		t.Fatal("real MCP client verification failed; driver stage: " + safeMCPDriverStage(stderr.String()))
+	}
+	protocolMu.Lock()
+	defer protocolMu.Unlock()
+	for _, clientName := range []string{"dsh-mcp-client", "ontology-typescript-client-acceptance"} {
+		if !slices.Contains([]string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}, protocols[clientName]) {
+			t.Errorf("client %s did not negotiate supported protocol", clientName)
+		}
+		t.Logf("actual %s discovery/initialize negotiated MCP %s", clientName, protocols[clientName])
+	}
+	credentialOwner.request("DELETE", metaServer.URL+"/metadata/auth/connections/"+credential.Connection.ID, nil, nil, 204, nil)
+}
+
+func safeMCPDriverStage(stderr string) string {
+	for _, stage := range []string{"startup", "baseline", "service-outage", "policy-revocation", "policy-restoration", "credential-revocation", "credential-rotation", "done"} {
+		if bytes.Contains([]byte(stderr), []byte("verification failed at "+stage+"\n")) {
+			return stage
+		}
+	}
+	return "startup (details redacted)"
+}

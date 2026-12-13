@@ -33,6 +33,15 @@ func tool(name, title, description string, schema map[string]any, readonly bool)
 }
 func ptr(v bool) *bool { return &v }
 func objectSchema(properties map[string]any, required ...string) map[string]any {
+	// JSON Schema permits absent/empty properties and required, never null.
+	// Strict clients (including DSH's TypeScript SDK) validate tools/list before
+	// registering any tools and reject a nil Go map/slice encoded as JSON null.
+	if properties == nil {
+		properties = map[string]any{}
+	}
+	if required == nil {
+		required = []string{}
+	}
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 }
 func stringProperty(description string) map[string]any {
@@ -45,7 +54,7 @@ func integerProperty(description string) map[string]any {
 func (g *gateway) addDiscoverTools(s *mcp.Server) {
 	s.AddTool(tool("get_context", "读取当前上下文", "返回当前账号、连接范围和已授权的本体能力。", objectSchema(nil), true), g.contextTool)
 	s.AddTool(tool("list_categories", "列出分类", "按当前账号授权列出可用分类。", objectSchema(map[string]any{"after": stringProperty("cursor"), "limit": integerProperty("page size")}), true), g.categoriesTool)
-	s.AddTool(tool("list_models", "列出模型", "列出当前账号可查询的对象类型、字段和授权上下文。", objectSchema(map[string]any{"categoryId": stringProperty("category ID"), "schemaId": stringProperty("schema ID"), "search": stringProperty("name search"), "cursor": stringProperty("query cursor"), "limit": integerProperty("page size")}), true), g.modelsTool)
+	s.AddTool(tool("list_models", "列出模型", "列出当前账号可查询的对象类型、字段和授权上下文。", objectSchema(map[string]any{"categoryId": stringProperty("category ID"), "schemaId": stringProperty("schema ID"), "search": stringProperty("name search"), "cursor": stringProperty("query cursor"), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "page size"}}), true), g.modelsTool)
 	s.AddTool(tool("describe_model", "查看模型", "读取当前授权下单个模型的字段能力，不返回物理映射。", objectSchema(map[string]any{"schemaId": stringProperty("schema ID")}, "schemaId"), true), g.describeModelTool)
 	s.AddTool(tool("list_callables", "列出可调用定义", "列出当前授权且可执行的纯计算操作和函数。", objectSchema(map[string]any{"kind": stringProperty("action or function"), "categoryId": stringProperty("category ID"), "after": stringProperty("cursor"), "limit": integerProperty("page size")}), true), g.callablesTool)
 	s.AddTool(tool("describe_callable", "查看可调用定义", "读取当前授权下的调用签名，不返回源码或制品。", objectSchema(map[string]any{"definitionId": stringProperty("definition ID")}, "definitionId"), true), g.describeCallableTool)
