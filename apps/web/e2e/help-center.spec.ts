@@ -50,6 +50,7 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
       await image.scrollIntoViewIfNeeded()
       await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
     }
+    if (['query', 'evolution'].includes(topic.id)) await help.getByRole('article').screenshot({ path: `.cache/help-${topic.id}-${width}-${theme}.png` })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
   }
   fail = true
