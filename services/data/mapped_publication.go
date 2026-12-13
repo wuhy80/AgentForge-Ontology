@@ -387,6 +387,11 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		}
 		var operation, currentDigest, raw, status string
 		err := tx.QueryRowContext(ctx, "SELECT operation_id,digest,definition,status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &currentDigest, &raw, &status)
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			if reserved := rejectFamilyReservation(ctx, tx, req.Definition.TenantID, req.Definition.ID); reserved != nil {
+				return reserved
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			if req.PreviousDigest != "" {
 				return problem(409, "publication_conflict", "旧映射不存在")

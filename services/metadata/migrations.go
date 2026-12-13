@@ -65,4 +65,16 @@ var Migrations = []storage.Migration{
 	{ID: "007_publication_intent_reuse", SQL: `ALTER TABLE af_meta_publications
  DROP INDEX uq_publication_intent,
  ADD INDEX ix_publication_intent (tenant_id,definition_id,candidate_digest)`},
+	{ID: "008_schema_family_publications", SQL: `CREATE TABLE af_meta_schema_family_publications (
+ tenant_id VARBINARY(128) NOT NULL,
+ operation_id VARCHAR(36) NOT NULL,
+ root_id VARCHAR(36) NOT NULL,
+ plan_etag CHAR(64) NOT NULL,
+ root_draft_digest CHAR(64) NOT NULL,
+ manifest_json LONGTEXT NOT NULL,
+ ancestors_json LONGTEXT NOT NULL,
+ actor VARBINARY(255) NOT NULL,
+ PRIMARY KEY (tenant_id,operation_id),
+ KEY ix_family_root (tenant_id,root_id,plan_etag)
+) ENGINE=InnoDB`},
 }

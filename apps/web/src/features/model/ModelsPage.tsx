@@ -213,7 +213,7 @@ export function ModelsPage({ api, categoryId, categories, entries, currentEntrie
         setError('定义不属于当前分类，请切换顶部分类后重新打开。')
         return
       }
-      if (waiting && latest.etag !== waiting.record.etag) {
+      if (waiting && !waiting.family && latest.etag !== waiting.record.etag) {
         clearPending(id)
         setError('待恢复内容已改变，已清除旧草稿缓存。请重新读取当前定义核对发布状态。')
         return

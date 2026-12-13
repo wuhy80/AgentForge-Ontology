@@ -1,0 +1,29 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { ApiClient, SchemaFamilyApiError } from './api'
+
+afterEach(() => vi.unstubAllGlobals())
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+it('继承族独立协议固定草稿和计划凭证，并独立读取失败恢复回执', async () => {
+  const publication = { id: 'operation', rootId: 'root/id', tenantId: 't', status: 'prepare_failed', members: [] }
+  const fetcher = vi.fn().mockResolvedValueOnce(json({ rootId: 'root/id', etag: 'plan', members: [] }))
+    .mockResolvedValueOnce(json({ error: { code: 'prepare_failed', message: '准备失败' }, publication }, 503))
+    .mockResolvedValueOnce(json(publication)).mockResolvedValueOnce(json({ ...publication, status: 'succeeded' }))
+  vi.stubGlobal('fetch', fetcher)
+  const api = new ApiClient(); api.setCSRFToken('csrf')
+  await api.previewSchemaFamily('root/id', 'draft')
+  try { await api.publishSchemaFamily('root/id', 'draft', 'plan'); expect.fail('应返回独立族恢复错误') } catch (cause) {
+    expect(cause).toBeInstanceOf(SchemaFamilyApiError)
+    expect(cause).toMatchObject({ publication: undefined, familyPublication: publication })
+  }
+  await api.getSchemaFamilyPublication('operation')
+  await api.resumeSchemaFamilyPublication('operation', 'plan')
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(['/api/metadata/definitions/root%2Fid/family-preview', '/api/metadata/definitions/root%2Fid/family-publish', '/api/metadata/schema-family-publications/operation', '/api/metadata/schema-family-publications/operation/resume'])
+  for (const index of [0, 1, 3]) expect(fetcher.mock.calls[index][1]).toMatchObject({ method: 'POST', headers: { 'X-CSRF-Token': 'csrf', 'If-Match': index === 3 ? '"plan"' : '"draft"' }, credentials: 'same-origin', redirect: 'error' })
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ planETag: 'plan' })
+  expect(fetcher.mock.calls[0][1].body).toBeUndefined()
+  expect(fetcher.mock.calls[3][1].body).toBeUndefined()
+})
+it('继承族错误不接纳普通单模型发布回执', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ error: { code: 'failed', message: '失败' }, publication: { id: 'ordinary', definitionId: 'root' } }, 503)))
+  await expect(new ApiClient().publishSchemaFamily('root', 'draft', 'plan')).rejects.toMatchObject({ familyPublication: undefined, publication: undefined })
+})

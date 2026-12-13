@@ -52,6 +52,20 @@ func platformAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, e
 	if err != nil {
 		return addition, nil, problem(422, "unsupported_migration", err.Error())
 	}
+	return platformAdditionStatements(next, addition)
+}
+
+func platformFamilyAdditionPlan(old, next c.Definition) (platformMigration, []string, error) {
+	addition, err := c.ValidateSchemaFamilyAddition(old, next)
+	if err != nil {
+		return platformMigration{}, nil, problem(422, "unsupported_family_migration", err.Error())
+	}
+	addition, statements, err := platformAdditionStatements(next, addition)
+	return platformMigration{SchemaAddition: addition, refreshETags: len(addition.Properties) > 0}, statements, err
+}
+
+func platformAdditionStatements(next c.Definition, addition c.SchemaAddition) (c.SchemaAddition, []string, error) {
+	var err error
 	if err = validateSchema(next); err != nil {
 		return addition, nil, err
 	}
@@ -166,6 +180,11 @@ func (h *handler) preparePlatform(ctx context.Context, req c.PrepareRequest) (c.
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		var oldDigest, oldSignature, oldOperation, status, previous, raw string
 		err := tx.QueryRowContext(ctx, "SELECT digest,storage_signature,operation_id,status,previous_digest,definition FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", req.Definition.TenantID, req.Definition.ID).Scan(&oldDigest, &oldSignature, &oldOperation, &status, &previous, &raw)
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			if reserved := rejectFamilyReservation(ctx, tx, req.Definition.TenantID, req.Definition.ID); reserved != nil {
+				return reserved
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			if err := c.ValidateSchemaCopies(req.Definition.Schema, true); err != nil {
 				return problem(422, "invalid_schema_backfill", err.Error())
@@ -311,13 +330,19 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
+	return h.applyPlatformAdditionOnConn(ctx, conn, req, false)
+}
+
+// The caller owns the per-schema advisory lock on this physical connection.
+// Family preparation holds every member lock until the entire set is prepared.
+func (h *handler) applyPlatformAdditionOnConn(ctx context.Context, conn *sql.Conn, req c.PrepareRequest, family bool) ([]string, error) {
 	var operation, currentDigest, status string
-	if err = conn.QueryRowContext(ctx, "SELECT operation_id,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &currentDigest, &status); err != nil || operation != req.OperationID || currentDigest != req.Digest {
+	if err := conn.QueryRowContext(ctx, "SELECT operation_id,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &currentDigest, &status); err != nil || operation != req.OperationID || currentDigest != req.Digest || (status != "preparing" && status != "prepared") {
 		return nil, fmt.Errorf("schema migration no longer owns admission")
 	}
 	var raw, target string
 	var backfilled bool
-	if err = conn.QueryRowContext(ctx, "SELECT previous_definition,target_digest,backfilled FROM af_data_schema_migrations WHERE tenant_id=? AND operation_id=? AND definition_id=?", req.Definition.TenantID, req.OperationID, req.Definition.ID).Scan(&raw, &target, &backfilled); err != nil || target != req.Digest {
+	if err := conn.QueryRowContext(ctx, "SELECT previous_definition,target_digest,backfilled FROM af_data_schema_migrations WHERE tenant_id=? AND operation_id=? AND definition_id=?", req.Definition.TenantID, req.OperationID, req.Definition.ID).Scan(&raw, &target, &backfilled); err != nil || target != req.Digest {
 		return nil, fmt.Errorf("migration evidence unavailable")
 	}
 	var old c.Definition
@@ -325,6 +350,9 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 		return nil, fmt.Errorf("migration origin does not match")
 	}
 	plan, statements, err := planPlatformMigration(old, req.Definition)
+	if family {
+		plan, statements, err = platformFamilyAdditionPlan(old, req.Definition)
+	}
 	if err != nil {
 		return nil, err
 	}

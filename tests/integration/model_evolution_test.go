@@ -272,7 +272,8 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		executionURL = server.URL
 	}
 	draftImpact := &draftImpactTransport{RoundTripper: transport, checked: make(chan struct{}), resume: make(chan struct{})}
-	metadataClient := &http.Client{Transport: draftImpact, Timeout: client.Timeout}
+	familyReceipts := &familyReceiptTransport{RoundTripper: draftImpact}
+	metadataClient := &http.Client{Transport: familyReceipts, Timeout: client.Timeout}
 	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient}))
 	login := func(id, username string) *publicSecurityHTTP {
 		browser := &publicSecurityHTTP{t: t, client: client}
@@ -367,6 +368,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t
 		verifySchemaInheritance(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
+	t.Run("SchemaFamilyMigration", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifySchemaFamilyMigration(t, ctx, me.DB(), de.DB(), familyReceipts, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
 	t.Run("OrderedMembers", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider

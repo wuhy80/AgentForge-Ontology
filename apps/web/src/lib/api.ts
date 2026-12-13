@@ -1,7 +1,7 @@
 import type {
   FulltextSearchRequest, FulltextSearchResult, DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, ScheduleRequest, ScheduleSummary, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
   WriteCapabilities, UpsertRequest, WriteResult, BulkWriteRequest, BulkWriteResult, WriteOperation,
-  Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
+  Organization, Page, Preview, Publication, SchemaFamilyPreview, SchemaFamilyPublication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
   SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkValidity, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
@@ -28,8 +28,15 @@ export class ApiError extends Error {
   }
 }
 
+export class SchemaFamilyApiError extends ApiError {
+  constructor(status: number, code: string, message: string, readonly familyPublication?: SchemaFamilyPublication) {
+    super(status, code, message)
+    this.name = 'SchemaFamilyApiError'
+  }
+}
+
 export interface DefinitionFilters { categoryId?: string; kind?: Kind; view?: 'current' | 'draft' }
-type RequestOptions = { method?: string; body?: unknown; rawBody?: Blob; contentType?: string; etag?: string; ifNoneMatch?: boolean; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number }
+type RequestOptions = { method?: string; body?: unknown; rawBody?: Blob; contentType?: string; etag?: string; ifNoneMatch?: boolean; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number; schemaFamily?: boolean }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function strongETag(value: string): string {
@@ -113,6 +120,11 @@ export class ApiClient {
       const detail = isObject(envelope.error) ? envelope.error : envelope
       const code = typeof detail.code === 'string' ? detail.code : `http_${response.status}`
       const message = typeof detail.message === 'string' ? detail.message : `请求失败（HTTP ${response.status}），请核对服务状态`
+      if (options.schemaFamily) {
+        const family = isObject(envelope.publication) && typeof envelope.publication.id === 'string' && typeof envelope.publication.rootId === 'string' && Array.isArray(envelope.publication.members)
+          ? envelope.publication as unknown as SchemaFamilyPublication : undefined
+        throw new SchemaFamilyApiError(response.status, code, message, family)
+      }
       const publication = isObject(envelope.publication) && typeof envelope.publication.id === 'string'
         ? envelope.publication as unknown as Publication : undefined
       throw new ApiError(response.status, code, message, publication)
@@ -336,6 +348,18 @@ export class ApiClient {
   }
   publish(id: string, etag: string): Promise<Publication> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/publish`, { method: 'POST', etag })
+  }
+  previewSchemaFamily(id: string, etag: string, signal?: AbortSignal): Promise<SchemaFamilyPreview> {
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/family-preview`, { method: 'POST', etag, signal, schemaFamily: true })
+  }
+  publishSchemaFamily(id: string, draftETag: string, planETag: string): Promise<SchemaFamilyPublication> {
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/family-publish`, { method: 'POST', etag: draftETag, body: { planETag }, schemaFamily: true })
+  }
+  getSchemaFamilyPublication(id: string, signal?: AbortSignal): Promise<SchemaFamilyPublication> {
+    return this.request(`/api/metadata/schema-family-publications/${encodeURIComponent(id)}`, { signal, schemaFamily: true })
+  }
+  resumeSchemaFamilyPublication(id: string, planETag: string): Promise<SchemaFamilyPublication> {
+    return this.request(`/api/metadata/schema-family-publications/${encodeURIComponent(id)}/resume`, { method: 'POST', etag: planETag, schemaFamily: true })
   }
   previewDraftDeletion(id: string, etag: string): Promise<void> {
     return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/delete-preview`, { etag, expectedStatus: 204 })

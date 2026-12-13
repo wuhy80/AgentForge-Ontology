@@ -42,6 +42,11 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 		}
 		var raw, digest, status string
 		err := tx.QueryRowContext(ctx, statement, tenant, id).Scan(&raw, &digest, &status)
+		if err == nil {
+			if reserved := rejectFamilyReservation(ctx, tx, tenant, id); reserved != nil {
+				return reserved
+			}
+		}
 		if err == sql.ErrNoRows || err == nil && (digest != command.Digest || status != "ready" && status != "lifecycle_paused") {
 			return problem(409, "mapping_unavailable", "定义存储未就绪或已改变")
 		}

@@ -1,0 +1,439 @@
+package metadata
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+)
+
+// This test uses real Metadata MySQL transactions and request-bound Data
+// acknowledgements. Concrete table DDL is tested separately by Data/integration.
+func TestMySQLSchemaFamilyPublication(t *testing.T) {
+	dsn := os.Getenv("METADATA_TEST_DSN")
+	if dsn == "" {
+		t.Skip("METADATA_TEST_DSN required")
+	}
+	ctx := context.Background()
+	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 12, MaxIdle: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err = storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
+		t.Fatal(err)
+	}
+	tenant := "family-" + c.NewID()
+	defer func() {
+		for _, table := range []string{"af_meta_schema_family_publications", "af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
+			if _, e := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); e != nil {
+				t.Error(e)
+			}
+		}
+	}()
+	category, group := c.NewID(), c.NewID()
+	category2, group2 := c.NewID(), c.NewID()
+	for _, entry := range []struct{ id, kind, parent, name string }{{category, "category", "", "根目录"}, {group, "group", category, "根分组"}, {category2, "category", "", "派生目录"}, {group2, "group", category2, "派生分组"}} {
+		if _, err = engine.DB().Exec("INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,?,?,?,?)", entry.id, tenant, entry.kind, entry.parent, entry.name, []byte(entry.name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rootID, childID, grandID := "10"+c.NewID()[2:], "20"+c.NewID()[2:], "30"+c.NewID()[2:]
+	root := c.Definition{ID: rootID, TenantID: tenant, CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "抽象基类", Schema: &c.Schema{Abstract: true, Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "公共字段", DataType: "string", Nullable: true}}}}
+	child := c.Definition{ID: childID, TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindSchema, Name: "保密后代", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", BaseSchemaRef: &c.SchemaReference{ID: root.ID}, Properties: []c.Property{{ID: c.NewID(), Name: "子类字段", DataType: "string", Nullable: true}}}}
+	child, err = c.CompileSchemaInheritance(child, &root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grand := c.Definition{ID: grandID, TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindSchema, Name: "孙类", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", BaseSchemaRef: &c.SchemaReference{ID: child.ID}, Properties: []c.Property{{ID: c.NewID(), Name: "孙类字段", DataType: "string", Nullable: true}}}}
+	grand, err = c.CompileSchemaInheritance(grand, &child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []c.Definition{root, child, grand} {
+		raw, _ := json.Marshal(d)
+		if _, err = engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", d.ID, tenant, d.CategoryID, d.GroupID, d.Kind, d.Name, []byte(d.Name), string(raw), digestDefinition(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dataMode, denySubject := "", ""
+	prepareCalls, activateCalls := 0, 0
+	var received []c.SchemaFamilyMigration
+	var stateMu sync.Mutex
+	setMode := func(mode string) { stateMu.Lock(); defer stateMu.Unlock(); dataMode = mode }
+	setDeny := func(subject string) { stateMu.Lock(); defer stateMu.Unlock(); denySubject = subject }
+	counts := func() (int, int) { stateMu.Lock(); defer stateMu.Unlock(); return prepareCalls, activateCalls }
+	lastReceived := func() c.SchemaFamilyMigration {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return received[len(received)-1]
+	}
+	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if r.Header.Get("X-Tenant-ID") != tenant || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("f", 32) {
+			t.Error("missing service identity")
+		}
+		var m c.SchemaFamilyMigration
+		if e := json.NewDecoder(r.Body).Decode(&m); e != nil {
+			t.Error(e)
+		}
+		if e := c.ValidateSchemaFamilyMigration(m); e != nil {
+			t.Errorf("invalid submitted manifest: %v", e)
+		}
+		status := "preview"
+		switch r.URL.Path {
+		case "/internal/schema-families/preview":
+		case "/internal/schema-families/prepare":
+			prepareCalls++
+			received = append(received, m)
+			status = "prepared"
+			if dataMode == "reject" {
+				writeJSON(w, 422, c.Error{Code: "schema_family_rejected", Message: "preflight only"})
+				return
+			}
+			if dataMode == "revoke" {
+				denySubject = "author"
+			}
+		case "/internal/schema-families/activate":
+			activateCalls++
+			status = "ready"
+			if dataMode == "activation" {
+				w.WriteHeader(503)
+				return
+			}
+		default:
+			t.Error("unexpected path: " + r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		out := c.SchemaFamilyMigrationResult{OperationID: m.OperationID, Status: status}
+		for _, item := range m.Members {
+			out.Members = append(out.Members, c.SchemaFamilyMemberResult{DefinitionID: item.Definition.ID, Name: "untrusted name", PreviousETag: item.Previous.ETag, ETag: item.Digest, Status: status, Statements: []string{"ALTER TABLE <managed> ADD COLUMN <field>"}})
+		}
+		if dataMode == "missing" && status == "prepared" {
+			out.Members = out.Members[:len(out.Members)-1]
+		}
+		writeJSON(w, 200, out)
+	}))
+	defer data.Close()
+	app := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), Authorizer: authorizerFunc(func(_ context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return c.Decision{Allow: !(p.Subject == denySubject && req.ResourceID == childID && req.Operation == "definition.edit")}, nil
+	})})
+	requestAs := func(subject, scope, method, path, etag string, input any) *httptest.ResponseRecorder {
+		var body []byte
+		if input != nil {
+			body, _ = json.Marshal(input)
+		}
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r = r.WithContext(platform.WithPrincipal(r.Context(), c.Principal{TenantID: scope, Subject: subject}))
+		if etag != "" {
+			r.Header.Set("If-Match", etagHeader(etag))
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w
+	}
+	request := func(method, path, etag string, input any) *httptest.ResponseRecorder {
+		return requestAs("author", tenant, method, path, etag, input)
+	}
+	check := func(w *httptest.ResponseRecorder, status int, out any) {
+		t.Helper()
+		if w.Code != status {
+			t.Fatalf("status %d want %d: %s", w.Code, status, w.Body)
+		}
+		if out != nil {
+			if e := json.Unmarshal(w.Body.Bytes(), out); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	current := func(id string) c.CurrentDefinition {
+		t.Helper()
+		var out c.CurrentDefinition
+		check(request("GET", "/metadata/definitions/"+id, "", nil), 200, &out)
+		return out
+	}
+	addDraft := func(name string) c.CurrentDefinition {
+		t.Helper()
+		old := current(rootID)
+		d := old.Definition
+		d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: name, DataType: "string", Nullable: true})
+		var out c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, d), 200, &out)
+		return out
+	}
+	preview := func(draft c.CurrentDefinition) c.SchemaFamilyPreview {
+		t.Helper()
+		var out c.SchemaFamilyPreview
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 200, &out)
+		if len(out.Members) != 3 || out.Members[1].Name != "保密后代" {
+			t.Fatalf("incomplete preview %+v", out)
+		}
+		return out
+	}
+	publish := func(draft c.CurrentDefinition, plan c.SchemaFamilyPreview) *httptest.ResponseRecorder {
+		return request("POST", "/metadata/definitions/"+rootID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag})
+	}
+	guard := func() string {
+		var active string
+		if e := engine.DB().QueryRow("SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=?", tenant).Scan(&active); e != nil {
+			t.Fatal(e)
+		}
+		return active
+	}
+	publication := func(w *httptest.ResponseRecorder) c.SchemaFamilyPublication {
+		var out struct {
+			Publication c.SchemaFamilyPublication `json:"publication"`
+		}
+		if e := json.Unmarshal(w.Body.Bytes(), &out); e != nil {
+			t.Fatal(e)
+		}
+		return out.Publication
+	}
+
+	t.Run("preview and whole-family commit", func(t *testing.T) {
+		draft := addDraft("追加一")
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", "", nil), 428, nil)
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", strings.Repeat("a", 64), nil), 412, nil)
+		plan := preview(draft)
+		prepares, _ := counts()
+		if plan.ETag != preview(draft).ETag || prepares != 0 || guard() != "" {
+			t.Fatal("preview changed state or nondeterministic plan")
+		}
+		var out c.SchemaFamilyPublication
+		check(publish(draft, plan), 200, &out)
+		prepares, activations := counts()
+		if out.Status != "succeeded" || guard() != "" || prepares != 1 || activations != 1 {
+			t.Fatalf("bad completion %+v", out)
+		}
+		for _, id := range []string{rootID, childID, grandID} {
+			got := current(id)
+			found := false
+			for _, field := range got.Definition.Schema.Properties {
+				if field.Name == "追加一" {
+					found = true
+					if id != rootID && field.InheritedFrom != rootID {
+						t.Fatal("lost original declaring identity")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("member did not switch")
+			}
+		}
+		check(publish(draft, plan), 200, nil)
+		prepares, activations = counts()
+		if prepares != 1 || activations != 1 {
+			t.Fatal("completed replay ran Data again")
+		}
+		var events int
+		if e := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND (id=? OR event_type='definition.activated')", tenant, out.ID).Scan(&events); e != nil || events != 4 {
+			t.Fatalf("duplicate or missing family audit: %d %v", events, e)
+		}
+		check(requestAs("author", "another-tenant", "GET", "/metadata/schema-family-publications/"+out.ID, "", nil), 404, nil)
+	})
+
+	t.Run("hidden draft disabled and stale context", func(t *testing.T) {
+		draft := addDraft("追加二")
+		setDeny("author")
+		w := request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil)
+		check(w, 403, nil)
+		if strings.Contains(w.Body.String(), childID) || strings.Contains(w.Body.String(), "保密后代") {
+			t.Fatal("hidden member leaked")
+		}
+		setDeny("")
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=current_json,draft_digest=current_digest WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 409, nil)
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='',status='disabled' WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 409, nil)
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
+			t.Fatal(e)
+		}
+		plan := preview(draft)
+		altered := current(childID).Definition
+		altered.Description = "external current changed"
+		raw, _ := json.Marshal(altered)
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(altered), tenant, childID); e != nil {
+			t.Fatal(e)
+		}
+		check(publish(draft, plan), 409, nil)
+		check(publish(draft, preview(draft)), 200, nil)
+	})
+
+	t.Run("audit failure rolls back every member", func(t *testing.T) {
+		draft, oldChild, oldGrand := addDraft("追加三"), current(childID), current(grandID)
+		oldRoot := current(rootID)
+		plan := preview(draft)
+		trigger := "family_fail_" + strings.ReplaceAll(c.NewID(), "-", "")
+		if _, e := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' AND NEW.event_type='definition.activated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='family audit fault'; END IF; END", trigger, tenant, grandID)); e != nil {
+			t.Fatal(e)
+		}
+		dropped := false
+		defer func() {
+			if !dropped {
+				_, _ = engine.DB().Exec("DROP TRIGGER `" + trigger + "`")
+			}
+		}()
+		w := publish(draft, plan)
+		check(w, 503, nil)
+		out := publication(w)
+		if out.ID == "" || guard() != out.ID {
+			t.Fatal("failure lost persistent intent")
+		}
+		for _, old := range []c.CurrentDefinition{oldRoot, oldChild, oldGrand} {
+			if current(old.Definition.ID).ETag != old.ETag {
+				t.Fatal("partially committed family")
+			}
+		}
+		check(request("POST", "/metadata/definitions/"+rootID+"/publish", draft.ETag, nil), 409, nil)
+		if _, e := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); e != nil {
+			t.Fatal(e)
+		}
+		dropped = true
+		check(request("POST", "/metadata/schema-family-publications/"+out.ID+"/resume", plan.ETag, nil), 200, nil)
+		if guard() != "" {
+			t.Fatal("recovery did not release guard")
+		}
+	})
+
+	t.Run("activation acknowledgement loss", func(t *testing.T) {
+		draft := addDraft("追加四")
+		plan := preview(draft)
+		setMode("activation")
+		w := publish(draft, plan)
+		check(w, 503, nil)
+		out := publication(w)
+		if out.Status != "activation_pending" || current(rootID).ETag != draft.ETag || guard() != out.ID {
+			t.Fatal("commit and activation phases not separated")
+		}
+		before, _ := counts()
+		setMode("")
+		check(request("POST", "/metadata/schema-family-publications/"+out.ID+"/resume", plan.ETag, nil), 200, nil)
+		after, _ := counts()
+		if after != before || guard() != "" {
+			t.Fatal("activation retry prepared data again")
+		}
+	})
+
+	t.Run("incomplete receipt keeps original manifest", func(t *testing.T) {
+		draft := addDraft("追加五")
+		plan := preview(draft)
+		setMode("missing")
+		w := publish(draft, plan)
+		check(w, 503, nil)
+		out := publication(w)
+		if out.Status != "prepare_failed" || guard() != out.ID {
+			t.Fatal("incomplete receipt incorrectly released guard")
+		}
+		original := lastReceived()
+		setMode("")
+		check(request("POST", "/metadata/schema-family-publications/"+out.ID+"/resume", plan.ETag, nil), 200, nil)
+		if familyHash(original) != familyHash(lastReceived()) {
+			t.Fatal("recovery changed member operations")
+		}
+	})
+
+	t.Run("known rejection releases intent", func(t *testing.T) {
+		draft := addDraft("追加六")
+		plan := preview(draft)
+		setMode("reject")
+		w := publish(draft, plan)
+		check(w, 422, nil)
+		out := publication(w)
+		if out.Status != "rejected" || guard() != "" {
+			t.Fatal("safe rejection left guard owned")
+		}
+		setMode("")
+		check(publish(draft, plan), 200, nil)
+		if lastReceived().OperationID == out.ID {
+			t.Fatal("new publication reused a rejected operation")
+		}
+	})
+
+	t.Run("revocation before commit requires authorized recovery", func(t *testing.T) {
+		draft := addDraft("追加七")
+		plan := preview(draft)
+		old := current(rootID)
+		setMode("revoke")
+		w := publish(draft, plan)
+		check(w, 403, nil)
+		if strings.Contains(w.Body.String(), childID) || strings.Contains(w.Body.String(), "保密后代") {
+			t.Fatal("revocation response leaked old member details")
+		}
+		out := publication(w)
+		if current(rootID).ETag != old.ETag || guard() != out.ID {
+			t.Fatal("revocation did not block commit")
+		}
+		check(request("POST", "/metadata/schema-family-publications/"+out.ID+"/resume", plan.ETag, nil), 403, nil)
+		setMode("")
+		check(requestAs("other-admin", tenant, "POST", "/metadata/schema-family-publications/"+out.ID+"/resume", plan.ETag, nil), 200, nil)
+		setDeny("")
+	})
+
+	t.Run("concurrent retries keep one intent and audit", func(t *testing.T) {
+		draft := addDraft("并发追加")
+		plan := preview(draft)
+		responses := make(chan *httptest.ResponseRecorder, 2)
+		for i := 0; i < 2; i++ {
+			go func() { responses <- publish(draft, plan) }()
+		}
+		var first c.SchemaFamilyPublication
+		for i := 0; i < 2; i++ {
+			w := <-responses
+			var out c.SchemaFamilyPublication
+			check(w, 200, &out)
+			if i == 0 {
+				first = out
+			} else if first.ID != out.ID {
+				t.Fatal("concurrent retries created different intents")
+			}
+		}
+		var events int
+		if e := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND id=?", tenant, first.ID).Scan(&events); e != nil || events != 1 {
+			t.Fatalf("concurrent audit: %d %v", events, e)
+		}
+	})
+
+	t.Run("middle-root includes external ancestor context", func(t *testing.T) {
+		oldChild, oldRoot := current(childID), current(rootID)
+		d := oldChild.Definition
+		d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: "中间层追加", DataType: "string", Nullable: true})
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+childID+"/draft", oldChild.ETag, d), 200, &draft)
+		var plan c.SchemaFamilyPreview
+		check(request("POST", "/metadata/definitions/"+childID+"/family-preview", draft.ETag, nil), 200, &plan)
+		if len(plan.Members) != 2 || plan.RootID != childID {
+			t.Fatal("middle-root migrated unrelated ancestors")
+		}
+		changed := oldRoot.Definition
+		changed.Description = "ancestor changed after preview"
+		raw, _ := json.Marshal(changed)
+		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(changed), tenant, rootID); e != nil {
+			t.Fatal(e)
+		}
+		check(request("POST", "/metadata/definitions/"+childID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 409, nil)
+		check(request("POST", "/metadata/definitions/"+childID+"/family-preview", draft.ETag, nil), 200, &plan)
+		var out c.SchemaFamilyPublication
+		check(request("POST", "/metadata/definitions/"+childID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 200, &out)
+		if len(out.Members) != 2 || out.PlanETag != plan.ETag || current(rootID).ETag != digestDefinition(changed) {
+			t.Fatal("middle subtree did not preserve ancestor")
+		}
+	})
+}

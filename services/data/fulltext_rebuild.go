@@ -86,6 +86,9 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		if err = tx.QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", p.TenantID, current.Definition.ID).Scan(&status, &signature); err != nil {
 			return err
 		}
+		if err = rejectFamilyReservation(ctx, tx, p.TenantID, current.Definition.ID); err != nil {
+			return err
+		}
 		if signature != current.ETag || status != "ready" && status != "reindexing" {
 			return problem(409, "mapping_unavailable", "模型存储状态不允许重建")
 		}

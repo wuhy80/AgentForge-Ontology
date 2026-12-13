@@ -4,6 +4,8 @@
 
 本模块实现组织管理、五类定义草稿与当前态、名称解析、方向发现、与 Data 协作的持久发布操作，以及本地账号、会话和权限管理。身份及管理接口协议见 [identity](identity/README.md)，公共权限规则以[权限设计](../../docs/权限/权限设计.md)为主要说明；架构、组织及定义生效分别见[总体架构](../../docs/总体架构.md)、[组织与隔离](../../docs/组织与隔离.md)及[发布与迁移](../../docs/发布与迁移.md)。
 
+`schemaFamilyMigrations` 能力及 `family-preview`、`family-publish`、`schema-family-publications/{id}` 状态/恢复接口提供[继承族安全追加](../../docs/发布与迁移.md#继承族安全追加)。完整子树及祖先摘要在租户锁内复核；全体有效快照、依赖和审计在一个事务内切换。新增显式迁移 `008_schema_family_publications`，不由启动或普通请求自动创建。
+
 ## 构建与运行
 
 2026-11-15：公开 `GET /metadata/schemas/{schemaId}/links` 在原方向/基数目录中增加逻辑 `storageMode`（managed/junction/foreign_key）。它不返回数据源凭据、物理映射或授予关系写权；OntoApp据此排除不支持事务维护的关系。创建/删除及两端行权限仍由Data独立校验，详见[数据读写](../../docs/数据读写.md#6-对象和-link-一起保存)。

@@ -9,6 +9,7 @@ import { DiscardDraftButton } from './DiscardDraftButton'
 import { SchemaStorageEditor } from './SchemaStorageEditor'
 import { SchemaClassificationEditor } from './SchemaClassificationEditor'
 import { SchemaInheritanceEditor } from './SchemaInheritanceEditor'
+import { SchemaFamilyPublicationPanel, familyInProgress, type FamilyPending } from './SchemaFamilyPublication'
 import { SchemaPropertiesEditor } from './SchemaPropertiesEditor'
 import { SchemaLifecycleEditor } from './SchemaLifecycleEditor'
 import { SchemaQualityEditor } from './SchemaQualityEditor'
@@ -30,6 +31,7 @@ const LinkVisualEditor = lazy(() => import('./LinkVisualEditor').then((module) =
 export interface PendingPublication {
   record: DefinitionRecord
   publication: Publication
+  family?: FamilyPending
 }
 
 const schemaTabs = [
@@ -106,7 +108,8 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
   const [conflict, setConflict] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
   const [confirmReload, setConfirmReload] = useState(false)
-  const [publication, setPublication] = useState(pending?.publication)
+  const [publication, setPublication] = useState(pending?.family ? undefined : pending?.publication)
+  const [familyPending, setFamilyPending] = useState(pending?.family)
   const [preview, setPreview] = useState<Preview>()
   const [tab, setTab] = useState<EditorTab>(!openBasics && initialRecord?.definition.schema ? 'properties' : 'basics')
   useEffect(() => { if (openBasics) setTab('basics') }, [openBasics])
@@ -139,7 +142,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     : (pureCallable || declarationLifecycle) && lifecycleCapabilities?.disabledCallableDelete === true)
   const deleteKind = canDeleteManaged ? '模型' : canDeleteEnum ? '枚举' : canDeleteCallable ? kindLabels[definition.kind] : undefined
   const canDeleteDefinition = !!onDeleted && (!!deleteKind || (draftDeleteAvailable && record?.status === 'draft' && !locked))
-  const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status)
+  const uncertain = !!publication && !['succeeded', 'rejected'].includes(publication.status) || familyInProgress(familyPending)
   const deletion = useDefinitionDeletion({
     api, record, available: !!canDeleteDefinition, disabled: !!busy || dirty || uncertain || conflict, kindLabel: deleteKind, onError: report, onDeleted,
     onBusy: (sending) => {
@@ -335,6 +338,19 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
     setBusy('preview'); setError(''); setMessage(''); setPreview(undefined)
     try { setPreview(await api.preview(record.definition.id)) } catch (cause) { report(cause) } finally { setBusy('') }
   }
+  function rememberFamily(value?: FamilyPending) {
+    if (!record) return
+    setFamilyPending(value)
+    const item = value?.publication
+    onPending({ record, family: value, publication: { id: item?.id ?? '', tenantId: record.definition.tenantId, definitionId: record.definition.id, status: value ? item?.status ?? 'unknown' : 'rejected', error: item?.error } })
+  }
+  async function familyCompleted() {
+    if (!record) return
+    const current = await api.getCurrent(record.definition.id)
+    setRecord(current); setCurrentRecord(current); setDefinition(cloneDefinition(current.definition)); setFamilyPending(undefined); setPreview(undefined)
+    setMessage('继承族发布已完成，全部模型已统一生效。')
+    await onPublished(current)
+  }
   async function publish() {
     if (!record || dirty) return
     setBusy('publish'); setError(''); setMessage('')
@@ -435,7 +451,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       {locked && !suspended && <div className="notice model-lock-notice">{allowAppend ? definition.schema?.storageBinding ? '此定义已生效。现有结构与来源绑定保持锁定，可新增允许空值的属性和索引，预览并发布后生效。' : '此定义已生效。可追加允许空值或有合法默认值的属性、新增普通或唯一索引；现有字段、索引与来源绑定保持锁定。发布前请核对计划，唯一索引须检查既有数据。' : definition.enum ? '此枚举已生效。可增加业务值、修改标签或停用值；已有编码保留，停用值仍可解释旧数据，不用于新写入。' : declarationOnly ? (retainedCallable.sideEffects === 'externalWrite' ? '外部写入声明已生效，可维护展示信息。' : '这份历史声明没有写入范围，可停用或恢复。') : definition.function ? '此函数已生效。可更新执行语言、源码、入口和超时，保存并发布后生效；参数类型、约束和副作用保持锁定。' : definition.action ? definition.action.runtime ? '此动作已生效。可更新独立源码的执行语言、代码、入口和超时，保存并发布后生效；参数类型、约束、副作用和实现方式保持锁定。' : '此动作已生效。可修改展示信息和关联对象；参数、绑定实现和副作用保持锁定。' : definition.link && !linkStorageLocked ? '此关系定义已生效。可补充关系存储映射，保存并发布后启用关联查询；关系两端、基数及删除策略保持锁定。' : '此定义已生效。可修改名称、描述和显示标签；数据结构与绑定保持锁定。'}</div>}
       {!suspended && baselineError && <div className="notice notice-error" role="alert">{baselineError} 读取当前结构后才能追加字段、索引或调整枚举值。</div>}
       {capabilityError && <div className="notice notice-error" role="alert">{capabilityError} 读取迁移能力后才能追加平台字段或索引。</div>}
-      {uncertain && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。使用同一份已保存内容继续恢复；返回列表后可从模型页的待恢复记录重新进入。</p><span className="muted">阶段：{publication?.status === 'activation_pending' ? '已提交，等待激活' : publication?.status === 'prepare_failed' ? '准备未完成' : '等待确认'}</span></div>}
+      {uncertain && !familyPending && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。使用同一份已保存内容继续恢复；返回列表后可从模型页的待恢复记录重新进入。</p><span className="muted">阶段：{publication?.status === 'activation_pending' ? '已提交，等待激活' : publication?.status === 'prepare_failed' ? '准备未完成' : '等待确认'}</span></div>}
       {error && <div className="notice notice-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
       {message && <div className="notice notice-success" role="status"><Check size={16} />{message}</div>}
       {conflict && <div className="notice model-conflict"><p>服务器内容已改变，本地编辑仍然保留。载入最新内容会放弃当前未保存的修改。</p><button type="button" className="button subtle" disabled={!!busy} onClick={() => setConfirmReload(true)}><RefreshCw size={15} />载入最新内容</button></div>}
@@ -559,7 +575,8 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.stageRouting && !field.csvImport && !field.index && !field.callableWrite && !field.actionRecordRead && !field.functionRecordRead && !field.permissionPolicy && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
         </li>)}</ul>
       </section>}
-      <div className="model-editor-footer"><span className="muted">{suspended ? '恢复定义后可继续编辑。' : dirty ? '先保存草稿，再预览或发布。' : record?.status === 'active' ? '当前内容已生效，可再次确认或恢复发布。' : '草稿已保存，发布后对业务生效。'}</span><div className="model-inline-actions"><button type="button" className="button" disabled={disabled || !record || dirty} onClick={() => void showPreview()}>{busy === 'preview' ? <LoaderCircle className="model-spin" size={16} /> : <FileCode2 size={16} />}预览计划</button>{!uncertain && <button type="button" className="button" disabled={disabled || !dirty || conflict || !bindingReady} onClick={() => void save()}>{busy === 'save' ? <LoaderCircle className="model-spin" size={16} /> : <Save size={16} />}保存草稿</button>}<button type="button" className="button primary" disabled={!!busy || suspended || !record || dirty || conflict} onClick={() => void publish()}>{busy === 'publish' ? <LoaderCircle className="model-spin" size={16} /> : uncertain ? <RefreshCw size={16} /> : <Send size={16} />}{uncertain ? '继续恢复发布' : record?.status === 'active' ? '确认生效状态' : '发布定义'}<ArrowRight size={15} /></button></div></div>
+      {record && ((lifecycleCapabilities?.schemaFamilyMigrations && managedSchema && locked) || familyPending) && <SchemaFamilyPublicationPanel api={api} record={record} pending={familyPending} dirty={dirty} disabled={!!busy || suspended || conflict || record.status !== 'draft' || (!!publication && uncertain)} onPending={rememberFamily} onBusy={value => setBusy(value ? 'publish' : '')} onCompleted={familyCompleted} />}
+      <div className="model-editor-footer"><span className="muted">{suspended ? '恢复定义后可继续编辑。' : dirty ? '先保存草稿，再预览或发布。' : record?.status === 'active' ? '当前内容已生效，可再次确认或恢复发布。' : '草稿已保存，发布后对业务生效。'}</span><div className="model-inline-actions"><button type="button" className="button" disabled={disabled || !record || dirty} onClick={() => void showPreview()}>{busy === 'preview' ? <LoaderCircle className="model-spin" size={16} /> : <FileCode2 size={16} />}预览计划</button>{!uncertain && <button type="button" className="button" disabled={disabled || !dirty || conflict || !bindingReady} onClick={() => void save()}>{busy === 'save' ? <LoaderCircle className="model-spin" size={16} /> : <Save size={16} />}保存草稿</button>}<button type="button" className="button primary" disabled={!!busy || suspended || !record || dirty || conflict || familyInProgress(familyPending)} onClick={() => void publish()}>{busy === 'publish' ? <LoaderCircle className="model-spin" size={16} /> : uncertain ? <RefreshCw size={16} /> : <Send size={16} />}{uncertain ? '继续恢复发布' : record?.status === 'active' ? '确认生效状态' : '发布定义'}<ArrowRight size={15} /></button></div></div>
       </>}
     </div>
   </section>

@@ -99,6 +99,7 @@ func NewHandler(cfg Config) http.Handler {
 			"csvImportLinks":                  true,
 			"temporalLinks":                   true,
 			"schemaInheritance":               true,
+			"schemaFamilyMigrations":          true,
 			"subtypeQueries":                  true,
 			"savedQuerySnapshots":             h.cfg.Engine != nil && h.cfg.SessionChecker != nil,
 			"stageApprovalSelectors":          []string{"account", "role", "userGroup"},
@@ -129,6 +130,9 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /internal/publications/prepare", h.prepare)
 	mux.HandleFunc("POST /internal/publications/activate", h.activate)
 	mux.HandleFunc("POST /internal/publications/preview", h.preview)
+	mux.HandleFunc("POST /internal/schema-families/preview", h.schemaFamilyHTTP("preview"))
+	mux.HandleFunc("POST /internal/schema-families/prepare", h.schemaFamilyHTTP("prepare"))
+	mux.HandleFunc("POST /internal/schema-families/activate", h.schemaFamilyHTTP("activate"))
 	mux.HandleFunc("POST /internal/execution/transactions", h.executionTransactionHTTP)
 	mux.HandleFunc("POST /internal/execution/current-record", h.actionRecordReadHTTP)
 	mux.HandleFunc("POST /internal/execution/lifecycle-record", h.lifecycleRecordReadHTTP)

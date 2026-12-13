@@ -129,4 +129,16 @@ actor_id varbinary(255) NOT NULL,schema_digest char(64) CHARACTER SET ascii COLL
 before_json longtext NULL,after_json longtext NULL,restored_from char(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
 created_at datetime(6) NOT NULL,
 PRIMARY KEY(tenant_id,schema_id,entity_id,id),UNIQUE KEY revision_order(tenant_id,schema_id,entity_id,ordinal)) ENGINE=InnoDB`},
+	{ID: "043_data_schema_families", SQL: `CREATE TABLE af_data_schema_families (
+tenant_id varbinary(128) NOT NULL,operation_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+root_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+manifest_digest char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,manifest_json longtext NOT NULL,
+status varchar(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+PRIMARY KEY(tenant_id,operation_id)) ENGINE=InnoDB`},
+	{ID: "044_data_schema_family_members", SQL: `CREATE TABLE af_data_schema_family_members (
+tenant_id varbinary(128) NOT NULL,definition_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+family_operation_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+member_operation_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+PRIMARY KEY(tenant_id,definition_id),UNIQUE KEY member_operation(tenant_id,member_operation_id),
+FOREIGN KEY(tenant_id,family_operation_id) REFERENCES af_data_schema_families(tenant_id,operation_id)) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

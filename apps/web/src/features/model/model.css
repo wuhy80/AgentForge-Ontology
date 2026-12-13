@@ -337,6 +337,19 @@
 .schema-inheritance-fields { min-width: 0; }
 .schema-inheritance-fields summary { cursor: pointer; margin-bottom: 12px; }
 .schema-inheritance td { overflow-wrap: anywhere; }
+.schema-family-publication { display: grid; gap: 14px; min-width: 0; }
+.schema-family-members { max-height: 430px; overflow: auto; margin: 16px 0; }
+.schema-family-members table { width: 100%; }
+.schema-family-members td { vertical-align: top; overflow-wrap: anywhere; }
+.schema-family-members td > small { display: block; margin-top: 6px; }
+.schema-family-members pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52ch; }
+.schema-family-members summary, .schema-family-publication > details > summary { cursor: pointer; }
+.schema-family-confirm { display: flex; align-items: flex-start; gap: 8px; margin: 18px 0; }
+.schema-family-confirm input { flex: none; width: auto; margin-top: 4px; }
+.schema-family-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 18px; }
+.schema-family-lookup { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; }
+.schema-family-lookup label { flex: 1; min-width: 0; }
+@media (max-width: 640px) { .schema-family-lookup { align-items: stretch; flex-direction: column; } .schema-family-members { max-height: 330px; } }
 @media (max-width: 640px) { .model-quality-rule-heading { grid-template-columns: minmax(0, 1fr) auto; } .model-quality-rule-heading > label { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .model-lifecycle-row, .model-lifecycle-row.model-lifecycle-transition { grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); padding-bottom: 15px; }

@@ -290,6 +290,9 @@ func checkRelocationGate(ctx context.Context, reader relocationGateReader, item 
 	if err := reader.QueryRowContext(ctx, statement, item.Definition.TenantID, item.Definition.ID).Scan(&actual, &previous, &operation, &status, &raw, &signature); err != nil {
 		return err
 	}
+	if err := rejectFamilyReservation(ctx, reader, item.Definition.TenantID, item.Definition.ID); err != nil {
+		return err
+	}
 	if operation == item.OperationID {
 		if actual != item.Digest || previous != item.Previous.ETag || raw != mappedDefinitionJSON(item.Definition) || signature != storageSignature(item.Definition) || status != "preparing" && status != "prepared" && status != "ready" {
 			return fmt.Errorf("relocation manifest does not match its persisted operation")

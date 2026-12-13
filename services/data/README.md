@@ -239,6 +239,8 @@ QuerySpec 目前每页为 1 至 100 条、最多一个业务排序字段并以�
 
 Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保留原始ID与声明来源；抽象模型拒绝直接实例写入。`schemaInheritance/subtypeQueries` 能力对应显式 `QuerySpec.includeSubtypes`，使用私有族目录重新授权后执行全局查询，结果保留实际具体SchemaID。该能力不扩大Link端点或Action绑定。当前定义/迁移边界见[单继承首批实施](../../docs/模块/Schema.md#单继承首批实施)，全局排序、聚合、权限与分页见[包含子类型的查询](../../docs/数据查询/DataSet.md#包含子类型的查询)。
 
+`schemaFamilyMigrations` 对应私有 `POST /internal/schema-families/preview`、`prepare`、`activate`，仅接受服务身份、明确租户和完整 `SchemaFamilyMigration`。每个成员具有固定旧/新摘要和独立操作ID，全体 gate 同时暂停/恢复，逐表复用可恢复追加执行器。显式控制表迁移为 `043_data_schema_families`、`044_data_schema_family_members`；普通发布、恢复、重建或搬迁不能接管被预留成员。公开协议、范围和失败语义统一见[继承族安全追加](../../docs/发布与迁移.md#继承族安全追加)，私有协调接口不进入公网白名单。
+
 关系映射、生命周期与实际协议统一见 [Link](../../docs/模块/Link.md#当前关系数据库实现2026-11-07)，公共查询规则见 [DataSet](../../docs/数据查询/DataSet.md)。`POST /data/query` 接受可选 `via={linkId,direction,instanceId}`，`from` 为返回端；在数据库内通过参数化关系条件完成正向或反向单跳，端点权限过滤先于排序分页。平台默认 MySQL 关系事实可增删，外部同源 MySQL/PostgreSQL 关联表和外键只读，跨源关系明确拒绝。
 
 | HTTP | 用途 |

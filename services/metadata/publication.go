@@ -135,7 +135,13 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 			return err
 		}
 		if active != "" {
-			var err error
+			family, err := isFamilyPublication(ctx, tx, tenant, active)
+			if err != nil {
+				return err
+			}
+			if family {
+				return problem(409, "schema_family_in_progress", "继承族发布尚未完成，请使用继承族恢复入口")
+			}
 			pub, err = scanPublication(tx.QueryRowContext(ctx, "SELECT "+publicationColumns+" FROM af_meta_publications WHERE tenant_id=? AND id=?", tenant, active))
 			if err != nil {
 				return err

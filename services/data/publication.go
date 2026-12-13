@@ -194,6 +194,9 @@ func (h *handler) activate(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRowContext(r.Context(), "SELECT operation_id,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", tenant, req.DefinitionID).Scan(&operation, &digest, &status); err != nil {
 			return err
 		}
+		if err := rejectFamilyReservation(r.Context(), tx, tenant, req.DefinitionID); err != nil {
+			return err
+		}
 		if operation != req.OperationID || digest != req.Digest || (status != "prepared" && status != "ready") {
 			return problem(409, "publication_conflict", "操作并非已完成准备的当前映射")
 		}
