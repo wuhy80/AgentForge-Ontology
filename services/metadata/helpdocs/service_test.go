@@ -77,6 +77,16 @@ func TestAIAnswersOnlyCurrentExactRetrievedPassages(t *testing.T) {
 		if mode == "insufficient" {
 			result = map[string]any{"insufficient": true, "passages": []Passage{}}
 		}
+		switch mode {
+		case "missing_insufficient":
+			delete(result, "insufficient")
+		case "null_insufficient":
+			result["insufficient"] = nil
+		case "missing_passages":
+			delete(result, "passages")
+		case "null_passages":
+			result["passages"] = nil
+		}
 		content, _ := json.Marshal(result)
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]string{"content": string(content)}}}})
 	}))
@@ -89,9 +99,9 @@ func TestAIAnswersOnlyCurrentExactRetrievedPassages(t *testing.T) {
 	if err != nil || answer.Status != "answered" || len(answer.Passages) != 1 || len(answer.Sources) != 1 {
 		t.Fatal("grounded answer rejected", answer, err)
 	}
-	for _, bad := range []string{"invented", "unknown"} {
+	for _, bad := range []string{"invented", "unknown", "missing_insufficient", "null_insufficient", "missing_passages", "null_passages"} {
 		mode = bad
-		if _, err := s.Ask(context.Background(), "caller", "恢复记录", s.Status().Revision); err == nil {
+		if _, err := s.Ask(context.Background(), "caller-"+bad, "恢复记录", s.Status().Revision); err == nil {
 			t.Fatal("accepted ungrounded source", bad)
 		}
 	}

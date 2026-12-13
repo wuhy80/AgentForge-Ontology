@@ -262,15 +262,15 @@ func (s *Service) Ask(ctx context.Context, caller, question, revision string) (A
 		return Answer{}, failure(502, "help_ai_invalid_response", "帮助AI未返回完整答案，请查看搜索原文")
 	}
 	var result struct {
-		Insufficient bool      `json:"insufficient"`
+		Insufficient *bool     `json:"insufficient"`
 		Passages     []Passage `json:"passages"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(completion.Choices[0].Message.Content))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || len(result.Passages) > 3 || result.Insufficient && len(result.Passages) > 0 {
+	if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || result.Insufficient == nil || result.Passages == nil || len(result.Passages) > 3 || *result.Insufficient && len(result.Passages) > 0 {
 		return Answer{}, failure(502, "help_ai_invalid_response", "帮助AI答案格式不完整，请查看搜索原文")
 	}
-	if result.Insufficient || len(result.Passages) == 0 {
+	if *result.Insufficient || len(result.Passages) == 0 {
 		return answer, nil
 	}
 	seen := map[string]bool{}

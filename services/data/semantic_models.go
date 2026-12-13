@@ -88,7 +88,7 @@ func normalizeEmbedding(vector []float64) ([]float64, error) {
 func (h *handler) embedTexts(ctx context.Context, texts []string) ([][]float64, error) {
 	var response struct {
 		Data []struct {
-			Index     int       `json:"index"`
+			Index     *int      `json:"index"`
 			Embedding []float64 `json:"embedding"`
 		} `json:"data"`
 	}
@@ -101,10 +101,10 @@ func (h *handler) embedTexts(ctx context.Context, texts []string) ([][]float64, 
 	}
 	out := make([][]float64, len(texts))
 	for _, item := range response.Data {
-		if item.Index < 0 || item.Index >= len(texts) || out[item.Index] != nil {
+		if item.Index == nil || *item.Index < 0 || *item.Index >= len(texts) || out[*item.Index] != nil {
 			return nil, problem(502, "invalid_embedding", "模型返回向量顺序无效")
 		}
-		out[item.Index], err = normalizeEmbedding(item.Embedding)
+		out[*item.Index], err = normalizeEmbedding(item.Embedding)
 		if err != nil {
 			return nil, err
 		}

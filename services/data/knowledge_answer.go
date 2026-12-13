@@ -60,17 +60,17 @@ func (h *handler) generateKnowledge(ctx context.Context, question string, hits [
 	var generated struct {
 		Answer       string   `json:"answer"`
 		CitationIDs  []string `json:"citationIds"`
-		Insufficient bool     `json:"insufficient"`
+		Insufficient *bool    `json:"insufficient"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(response.Choices[0].Message.Content))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&generated) != nil || utf8.RuneCountInString(generated.Answer) > 4000 || strings.TrimSpace(generated.Answer) == "" || len(generated.CitationIDs) > len(hits) {
+	if decoder.Decode(&generated) != nil || generated.Insufficient == nil || generated.CitationIDs == nil || utf8.RuneCountInString(generated.Answer) > 4000 || strings.TrimSpace(generated.Answer) == "" || len(generated.CitationIDs) > len(hits) {
 		return out, problem(502, "invalid_knowledge_answer", "模型回答或引用格式无效")
 	}
 	if decoder.Decode(new(any)) != io.EOF {
 		return out, problem(502, "invalid_knowledge_answer", "模型回答包含额外内容")
 	}
-	if generated.Insufficient || len(generated.CitationIDs) == 0 {
+	if *generated.Insufficient || len(generated.CitationIDs) == 0 {
 		out.Answer, out.Insufficient = "现有授权资料不足以回答，请调整检索范围或查看原文。", true
 		return out, nil
 	}

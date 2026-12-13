@@ -67,6 +67,12 @@ func TestSemanticModelConfigurationAndStrictResponses(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"index": 0, "embedding": []float64{1, 0}}, map[string]any{"index": 0, "embedding": []float64{0, 1}}}})
 		case "count":
 			writeJSON(w, 200, map[string]any{"data": []any{}})
+		case "missing_index", "null_index":
+			item := map[string]any{"embedding": []float64{1, 0}}
+			if mode == "null_index" {
+				item["index"] = nil
+			}
+			writeJSON(w, 200, map[string]any{"data": []any{item, map[string]any{"index": 1, "embedding": []float64{0, 1}}}})
 		case "error":
 			w.WriteHeader(401)
 			_, _ = w.Write([]byte("model-test-secret private upstream body"))
@@ -80,7 +86,7 @@ func TestSemanticModelConfigurationAndStrictResponses(t *testing.T) {
 	if err != nil || vectors[0][0] != 1 || vectors[1][1] != 1 {
 		t.Fatal("embedding order or normalization lost", err)
 	}
-	for _, invalid := range []string{"duplicate", "count", "error", "redirect"} {
+	for _, invalid := range []string{"duplicate", "count", "missing_index", "null_index", "error", "redirect"} {
 		mode = invalid
 		if _, err = h.embedTexts(context.Background(), []string{"first", "second"}); err == nil || strings.Contains(err.Error(), "model-test-secret") || strings.Contains(err.Error(), "private upstream") {
 			t.Fatal("invalid model response accepted or leaked")
@@ -127,6 +133,14 @@ func TestKnowledgeAnswerRequiresKnownCurrentCitations(t *testing.T) {
 			content = `{"answer":"未经证实的答案","citationIds":[],"insufficient":false}`
 		case "extra":
 			content += `{"answer":"extra"}`
+		case "missing_insufficient":
+			content = `{"answer":"应定期检查轮胎。","citationIds":["S1"]}`
+		case "null_insufficient":
+			content = `{"answer":"应定期检查轮胎。","citationIds":["S1"],"insufficient":null}`
+		case "missing_citations":
+			content = `{"answer":"当前资料不足。","insufficient":true}`
+		case "null_citations":
+			content = `{"answer":"当前资料不足。","citationIds":null,"insufficient":true}`
 		}
 		writeJSON(w, 200, map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]string{"content": content}}}})
 	}))
@@ -140,7 +154,7 @@ func TestKnowledgeAnswerRequiresKnownCurrentCitations(t *testing.T) {
 	if out, err = h.generateKnowledge(context.Background(), "问题", []c.SemanticHit{hit}); err != nil || !out.Insufficient || strings.Contains(out.Answer, "未经证实") {
 		t.Fatal("unsupported answer returned")
 	}
-	for _, invalid := range []string{"unknown", "extra"} {
+	for _, invalid := range []string{"unknown", "extra", "missing_insufficient", "null_insufficient", "missing_citations", "null_citations"} {
 		mode = invalid
 		if _, err = h.generateKnowledge(context.Background(), "问题", []c.SemanticHit{hit}); err == nil {
 			t.Fatal("invalid citation/answer accepted")
