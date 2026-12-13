@@ -312,6 +312,8 @@
 .model-route-condition { display: grid; gap: 10px; min-width: 0; }
 .model-route-condition .model-route-condition { margin-left: 10px; border-left: 2px solid var(--line); padding-left: 10px; }
 .model-route-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.model-relation-condition { grid-column: 1 / -1; min-width: 0; }
+.model-relation-condition > .model-route-branch { margin-top: 10px; }
 @media (max-width: 760px) { .model-route-fields { grid-template-columns: minmax(0, 1fr); } }
 .model-lifecycle-heading h4 { font-size: 13px; margin: 0; color: var(--ink); font-weight: 600; }
 @media (max-width: 760px) {

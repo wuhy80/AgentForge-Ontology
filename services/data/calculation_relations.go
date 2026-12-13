@@ -28,7 +28,7 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 			continue
 		}
 		ref := f.Calculation.Expression.Relation
-		scope, err := h.planRelationFilter(ctx, p, root, &c.RelationFilter{LinkID: ref.LinkID, Direction: ref.Direction, NeighborSchemaID: ref.NeighborSchemaID, Operator: "exists"})
+		scope, err := h.planRelationFilter(ctx, p, root, &c.RelationFilter{LinkID: ref.LinkID, Direction: ref.Direction, NeighborSchemaID: ref.NeighborSchemaID, Operator: "exists", Where: ref.Where})
 		if err != nil {
 			var denied *apiError
 			if implicit && errors.As(err, &denied) && denied.status == 403 {
@@ -39,9 +39,12 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 		if scope.link.Definition.Link.StorageBinding == nil || scope.link.Definition.Link.StorageBinding.Mode != "managed" || scope.neighbor.Definition.Schema.StorageBinding != nil {
 			return nil, problem(422, "unsupported_calculation", "关联汇总仅支持平台托管关系和对象")
 		}
+		if _, err := c.CalculationConditionFields(scope.neighbor.Definition.Schema, ref.Where, true); err != nil {
+			return nil, problem(422, "invalid_calculation_condition", "关联汇总条件不合法或引用了不可用字段")
+		}
 		if ref.FieldID != "" {
 			input, ok := findProperty(scope.neighbor.Definition.Schema, ref.FieldID)
-			if !ok || input.ID != ref.FieldID || input.Deprecated || (input.DataType != "int64" && input.DataType != "decimal") {
+			if !ok || input.ID != ref.FieldID || input.Deprecated || input.Calculation != nil || (input.DataType != "int64" && input.DataType != "decimal") {
 				return nil, problem(422, "invalid_calculation_field", "汇总输入已不可用")
 			}
 			if !fieldAllowed(scope.neighborDecision.ReadFields, ref.FieldID) {
@@ -128,6 +131,15 @@ func applyRelationCalculation(ctx context.Context, tx *sql.Tx, items []c.Instanc
 	if err != nil {
 		return err
 	}
+	conditionCompiler := expressionCompiler{schema: s.neighbor.Definition.Schema, allowed: s.neighborDecision.ReadFields, column: compiler.column}
+	condition, conditionArgs, err := conditionCompiler.compile(ref.Where, 0)
+	if err != nil {
+		return err
+	}
+	op := plan.property.Calculation.Expression.Op
+	if op != "count" && op != "sum" && op != "avg" && op != "min" && op != "max" {
+		return problem(422, "unsupported_calculation", "不支持的关联汇总运算")
+	}
 	column := "1"
 	if ref.FieldID != "" {
 		column = "n." + quote(columnName(ref.FieldID))
@@ -137,15 +149,16 @@ func applyRelationCalculation(ctx context.Context, tx *sql.Tx, items []c.Instanc
 		params = append(params, item.ID)
 	}
 	params = append(params, args...)
+	params = append(params, conditionArgs...)
 	params = append(params, *remaining+1)
 	statement := "SELECT e." + anchor + "," + column + " FROM " + quote(linkTableName(s.link.Definition.ID)) + " e JOIN " + quote(tableName(s.neighbor.Definition.ID)) +
-		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(items)), ",") + ") AND (" + filter + ") LIMIT ?"
+		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(items)), ",") + ") AND (" + filter + ") AND (" + condition + ") LIMIT ?"
 	rows, err := tx.QueryContext(ctx, statement, params...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	sums := make(map[string]*big.Rat)
+	values := make(map[string]*relationAggregate)
 	for rows.Next() {
 		if *remaining == 0 {
 			return problem(422, "calculation_relation_budget", "当前页的关联汇总输入超过4096行，请缩小分页或查询范围")
@@ -163,28 +176,58 @@ func applyRelationCalculation(ctx context.Context, tx *sql.Tx, items []c.Instanc
 		if !ok {
 			return problem(500, "calculation_input_invalid", "关联汇总的数值不可用")
 		}
-		if sums[id] == nil {
-			sums[id] = new(big.Rat)
+		if values[id] == nil {
+			values[id] = &relationAggregate{}
 		}
-		sums[id].Add(sums[id], number)
+		values[id].add(op, number)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, item := range items {
-		n := sums[item.ID]
-		if n == nil && ref.FieldID != "" {
+		aggregate := values[item.ID]
+		if aggregate == nil && op != "count" {
 			item.Values[plan.property.ID] = json.RawMessage("null")
 			continue
 		}
-		if n == nil {
-			n = new(big.Rat)
+		if aggregate == nil {
+			aggregate = &relationAggregate{}
 		}
-		value, _ := json.Marshal(n.FloatString(plan.property.Scale))
+		value, _ := json.Marshal(aggregate.result(op).FloatString(plan.property.Scale))
 		if _, err := typedValue(plan.property, value); err != nil {
 			return fieldProblem(plan.property.ID, problem(422, "calculation_overflow", "关联汇总超出属性声明精度"))
 		}
 		item.Values[plan.property.ID] = value
 	}
 	return nil
+}
+
+// Keep exact contributions until the final output rounding, including the
+// average denominator. NULL rows consume the query budget but never enter it.
+type relationAggregate struct {
+	value big.Rat
+	count int64
+}
+
+func (a *relationAggregate) add(op string, number *big.Rat) {
+	switch op {
+	case "min":
+		if a.count == 0 || number.Cmp(&a.value) < 0 {
+			a.value.Set(number)
+		}
+	case "max":
+		if a.count == 0 || number.Cmp(&a.value) > 0 {
+			a.value.Set(number)
+		}
+	default:
+		a.value.Add(&a.value, number)
+	}
+	a.count++
+}
+
+func (a *relationAggregate) result(op string) *big.Rat {
+	if op == "avg" && a.count > 0 {
+		return new(big.Rat).Quo(&a.value, new(big.Rat).SetInt64(a.count))
+	}
+	return &a.value
 }

@@ -48,27 +48,9 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 		return nil, err
 	}
 	actionFields, functionFields := recordRetirementReferences(next.ID, retiring, definitions)
-	relationInputs := map[string]bool{}
-	for _, entry := range definitions {
-		if entry.d.Schema == nil || entry.d.ID == next.ID {
-			continue
-		}
-		for _, property := range entry.d.Schema.Properties {
-			if property.Calculation == nil {
-				continue
-			}
-			ref := property.Calculation.Expression.Relation
-			if ref != nil && ref.NeighborSchemaID == next.ID {
-				relationInputs[ref.FieldID] = true
-			}
-		}
-	}
-	for _, property := range next.Schema.Properties {
-		if property.Calculation != nil {
-			if ref := property.Calculation.Expression.Relation; ref != nil && ref.NeighborSchemaID == next.ID {
-				relationInputs[ref.FieldID] = true
-			}
-		}
+	relationInputs, err := calculationRetirementReferences(next, definitions)
+	if err != nil {
+		return nil, err
 	}
 	writeFields := map[string]bool{}
 	broadWrite := false
@@ -99,6 +81,47 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 		}
 	}
 	return result, nil
+}
+
+func calculationRetirementReferences(next c.Definition, definitions []impactDefinition) (map[string]bool, error) {
+	references := map[string]bool{}
+	read := func(schema *c.Schema) error {
+		if schema == nil {
+			return nil
+		}
+		for _, property := range schema.Properties {
+			if property.Calculation == nil {
+				continue
+			}
+			ref := property.Calculation.Expression.Relation
+			if ref == nil || ref.NeighborSchemaID != next.ID {
+				continue
+			}
+			if ref.FieldID != "" {
+				references[ref.FieldID] = true
+			}
+			fields, err := c.CalculationConditionFields(nil, ref.Where, false)
+			if err != nil {
+				return problem(422, "invalid_calculation_condition", "已有汇总条件不可用，无法确认字段引用")
+			}
+			for _, id := range fields {
+				references[id] = true
+			}
+		}
+		return nil
+	}
+	for _, entry := range definitions {
+		if entry.d.ID == next.ID {
+			continue
+		}
+		if err := read(entry.d.Schema); err != nil {
+			return nil, err
+		}
+	}
+	if err := read(next.Schema); err != nil {
+		return nil, err
+	}
+	return references, nil
 }
 
 func recordRetirementReferences(schemaID string, retiring map[string]bool, definitions []impactDefinition) (actions, functions map[string]bool) {

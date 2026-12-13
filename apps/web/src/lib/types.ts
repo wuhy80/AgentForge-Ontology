@@ -52,7 +52,7 @@ export interface Property {
   enumEtag?: string
   default?: JsonValue
   mapping?: PropertyMapping
-  calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply' | 'count' | 'sum'; relation?: { linkId: string; direction: 'out' | 'in'; neighborSchemaId: string; fieldId?: string }; args: { fieldId: string }[] } }
+  calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply' | 'count' | 'sum' | 'avg' | 'min' | 'max'; relation?: { linkId: string; direction: 'out' | 'in'; neighborSchemaId: string; fieldId?: string; where?: Expression }; args: { fieldId: string }[] } }
 }
 export interface Index {
   type?: 'fulltext'

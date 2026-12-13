@@ -3,6 +3,7 @@ import { newProperty } from './PropertyEditor'
 import { languageLabels, validEntrypoint } from '../../lib/runtime-language'
 import { draftText, parseFieldValue } from '../query/query'
 import { validateRouting } from './lifecycle-routing'
+import { validateRelationCalculation } from './relation-calculation'
 
 export const MAX_SCHEMA_PROPERTIES = 100
 export const MAX_SCHEMA_INDEXES = 32
@@ -135,7 +136,9 @@ export function validateDefinition(definition: Definition): string | undefined {
       if (!field.calculation) continue
       const rel = field.calculation.expression.relation
       if (rel) {
-        if (!rel.linkId || !rel.neighborSchemaId || (field.calculation.expression.op === 'sum' && !rel.fieldId)) return `请为“${field.name}”选择关系及汇总输入。`
+        if (binding || schema.mode !== 'schema_2_db') return '跨关系汇总仅支持平台托管模型。'
+        const error = validateRelationCalculation(field.calculation)
+        if (error) return `${field.name}：${error}`
         continue
       }
       if (binding || schema.mode !== 'schema_2_db' || field.calculation.expression.args.length !== 2 ||

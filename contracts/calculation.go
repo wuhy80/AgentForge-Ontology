@@ -13,10 +13,11 @@ type Calculation struct {
 }
 
 type CalculationRelation struct {
-	LinkID           string `json:"linkId"`
-	Direction        string `json:"direction"`
-	NeighborSchemaID string `json:"neighborSchemaId"`
-	FieldID          string `json:"fieldId,omitempty"`
+	LinkID           string      `json:"linkId"`
+	Direction        string      `json:"direction"`
+	NeighborSchemaID string      `json:"neighborSchemaId"`
+	FieldID          string      `json:"fieldId,omitempty"`
+	Where            *Expression `json:"where,omitempty"`
 }
 
 type CalculationExpression struct {
@@ -55,8 +56,11 @@ func ValidateCalculations(s *Schema) error {
 			if relations > 8 || f.Strategy != "virtual" || len(f.Expression.Args) != 0 ||
 				!definitionUUID.MatchString(relation.LinkID) || !definitionUUID.MatchString(relation.NeighborSchemaID) ||
 				(relation.Direction != "out" && relation.Direction != "in") ||
-				!(f.Expression.Op == "count" && relation.FieldID == "" || f.Expression.Op == "sum" && relation.FieldID != "" && len(relation.FieldID) <= 128) {
-				return fmt.Errorf("每个模型最多8个单跳虚拟汇总，需要有效关系、方向和对端模型，求和还需要数值字段")
+				!(f.Expression.Op == "count" && relation.FieldID == "" || numericAggregate(f.Expression.Op) && relation.FieldID != "" && len(relation.FieldID) <= 128) {
+				return fmt.Errorf("每个模型最多8个单跳虚拟汇总，需要有效关系、方向和对端模型，数值汇总还需要输入字段")
+			}
+			if _, err := CalculationConditionFields(nil, relation.Where, false); err != nil {
+				return fmt.Errorf("关联汇总条件须使用有界的固定值标量表达式")
 			}
 			continue
 		}
@@ -81,4 +85,18 @@ func ValidateCalculations(s *Schema) error {
 		}
 	}
 	return nil
+}
+
+func numericAggregate(op string) bool {
+	return op == "sum" || op == "avg" || op == "min" || op == "max"
+}
+
+// CalculationConditionFields validates a single-hop aggregate's optional
+// predicate. A nil schema validates its shape before Metadata resolves the
+// neighbor; a non-nil schema additionally checks stored fields and scalar types.
+func CalculationConditionFields(schema *Schema, where *Expression, checkEnums bool) ([]string, error) {
+	if where == nil {
+		return nil, nil
+	}
+	return scalarConditionFields(schema, []*Expression{where}, checkEnums, true)
 }

@@ -35,6 +35,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   const [editing, setEditing] = useState<Editing>()
   const [sources, setSources] = useState<DataSource[]>([])
   const [sourceError, setSourceError] = useState('')
+  const [relationError, setRelationError] = useState<string>()
   const catalog = useMemo(() => createCatalog(api), [api, active])
   const binding = schema.storageBinding
   const isCurrent = (property: Property) => currentPropertyIds ? currentPropertyIds.includes(property.id) : !!property.id
@@ -69,10 +70,12 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
 
   function open(index: number) {
     if (disabled) return
+    setRelationError(undefined)
     setEditing({ index, property: structuredClone(schema.properties[index]), adding: false })
   }
   function add() {
     if (disabled || locked && !allowAppend || schema.properties.length >= maxProperties) return
+    setRelationError(undefined)
     setEditing({
       index: schema.properties.length,
       adding: true,
@@ -83,7 +86,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
     setEditing((value) => value ? { ...value, property: { ...value.property, ...patch } } : value)
   }
   function apply() {
-    if (!editing || disabled) return
+    if (!editing || disabled || editing.property.calculation?.expression.relation && relationError) return
     const next = { ...editing.property }
     if (editCopy && !copySources.some((field) => field.id === next.backfillFromFieldId)) next.backfillFromFieldId = undefined
     const properties = editing.adding ? [...schema.properties, next] : schema.properties.map((property, index) => index === editing.index ? next : property)
@@ -158,7 +161,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
             }}><option value="virtual">读取时计算</option>{(storedCalculation || calculation.strategy === 'stored_sync') && <option value="stored_sync">写入时同步存储</option>}
               {(relationCalculation && currentId || calculation.expression.relation) && <option value="relation">跨关系汇总</option>}</select></label>}
             {calculation.expression.relation ? <RelationCalculationEditor api={api} schemaId={currentId} calculation={calculation}
-              locked={propertyLocked} onChange={value => update({ calculation: value })} /> : <><label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
+              locked={propertyLocked} allowInputChange={!!virtualOperandSwitch} onValidationChange={setRelationError} onChange={value => update({ calculation: value })} /> : <><label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, op: event.target.value as typeof calculation.expression.op } },
             })}><option value="add">加</option><option value="subtract">减</option><option value="multiply">乘</option></select></label>
             {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked && (!virtualOperandSwitch || calculation.strategy !== 'virtual')} value={arg.fieldId} onChange={(event) => update({
@@ -206,7 +209,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
           </section>}
         </fieldset>
       </div>
-      <div className="dialog-actions"><button type="button" className="button" disabled={disabled} onClick={() => setEditing(undefined)}>取消</button><button type="button" className="button primary" disabled={disabled} onClick={apply}>{editing.adding ? '添加属性' : '应用修改'}</button></div>
+      <div className="dialog-actions"><button type="button" className="button" disabled={disabled} onClick={() => setEditing(undefined)}>取消</button><button type="button" className="button primary" disabled={disabled || !!calculation?.expression.relation && !!relationError} onClick={apply}>{editing.adding ? '添加属性' : '应用修改'}</button></div>
     </Dialog>}
   </section>
 }
