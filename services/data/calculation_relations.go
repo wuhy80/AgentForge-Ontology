@@ -14,7 +14,7 @@ import (
 
 type relationCalculation struct {
 	property c.Property
-	scope    *relationFilterPlan
+	scopes   []*relationFilterPlan
 }
 
 func isRelationCalculation(f c.Property) bool {
@@ -28,7 +28,7 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 			continue
 		}
 		ref := f.Calculation.Expression.Relation
-		scope, err := h.planRelationFilter(ctx, p, root, &c.RelationFilter{LinkID: ref.LinkID, Direction: ref.Direction, NeighborSchemaID: ref.NeighborSchemaID, Operator: "exists", Where: ref.Where})
+		scopes, err := h.planCalculationPath(ctx, p, root, ref)
 		if err != nil {
 			var denied *apiError
 			if implicit && errors.As(err, &denied) && denied.status == 403 {
@@ -36,12 +36,7 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 			}
 			return nil, err
 		}
-		if scope.link.Definition.Link.StorageBinding == nil || scope.link.Definition.Link.StorageBinding.Mode != "managed" || scope.neighbor.Definition.Schema.StorageBinding != nil {
-			return nil, problem(422, "unsupported_calculation", "关联汇总仅支持平台托管关系和对象")
-		}
-		if _, err := c.CalculationConditionFields(scope.neighbor.Definition.Schema, ref.Where, true); err != nil {
-			return nil, problem(422, "invalid_calculation_condition", "关联汇总条件不合法或引用了不可用字段")
-		}
+		scope := scopes[len(scopes)-1]
 		if ref.FieldID != "" {
 			input, ok := findProperty(scope.neighbor.Definition.Schema, ref.FieldID)
 			if !ok || input.ID != ref.FieldID || input.Deprecated || input.Calculation != nil || (input.DataType != "int64" && input.DataType != "decimal") {
@@ -54,16 +49,45 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 				return nil, problem(403, "forbidden_field", "无权读取关联汇总的输入字段")
 			}
 		}
-		plans = append(plans, relationCalculation{f, scope})
+		plans = append(plans, relationCalculation{f, scopes})
 	}
 	return plans, nil
 }
 
+func (h *handler) planCalculationPath(ctx context.Context, p c.Principal, root c.CurrentDefinition, ref *c.CalculationRelation) ([]*relationFilterPlan, error) {
+	if err := ref.ValidatePath(); err != nil {
+		return nil, problem(422, "invalid_calculation_path", "关联汇总路径不合法")
+	}
+	steps := ref.Steps()
+	if len(steps) < 1 || len(steps) > c.MaxCalculationRelationHops {
+		return nil, problem(422, "invalid_calculation_path", "关联汇总路径须包含1至4条关系")
+	}
+	scopes := make([]*relationFilterPlan, 0, len(steps))
+	for _, step := range steps {
+		scope, err := h.planRelationFilter(ctx, p, root, &c.RelationFilter{LinkID: step.LinkID, Direction: step.Direction, NeighborSchemaID: step.NeighborSchemaID, Operator: "exists", Where: step.Where})
+		if err != nil {
+			return nil, err
+		}
+		schema := scope.neighbor.Definition.Schema
+		if scope.link.Definition.Link.StorageBinding == nil || scope.link.Definition.Link.StorageBinding.Mode != "managed" ||
+			schema.StorageBinding != nil || schema.Mode != "schema_2_db" || schema.StorageLayout != "single" {
+			return nil, problem(422, "unsupported_calculation", "关联汇总仅支持平台托管关系和对象")
+		}
+		if _, err := c.CalculationConditionFields(schema, step.Where, true); err != nil {
+			return nil, problem(422, "invalid_calculation_condition", "关联汇总条件不合法或引用了不可用字段")
+		}
+		scopes = append(scopes, scope)
+		root = scope.neighbor
+	}
+	return scopes, nil
+}
+
 func rollupDecision(decision c.Decision, plans []relationCalculation) c.Decision {
 	for _, plan := range plans {
-		s := plan.scope
-		decision = linkBoundDecision(decision, s.neighborDecision, s.linkDecision, s.linkPlan, s.link)
-		decision.State = digest([]any{decision.State, s.discovery})
+		for _, s := range plan.scopes {
+			decision = linkBoundDecision(decision, s.neighborDecision, s.linkDecision, s.linkPlan, s.link)
+			decision.State = digest([]any{decision.State, s.discovery})
+		}
 	}
 	return decision
 }
@@ -76,9 +100,10 @@ func (h *handler) gateRollups(ctx context.Context, tx *sql.Tx, p c.Principal, ro
 	models := map[string]c.CurrentDefinition{root.Definition.ID: root}
 	links := map[string]c.CurrentDefinition{}
 	for _, plan := range plans {
-		s := plan.scope
-		models[s.neighbor.Definition.ID] = s.neighbor
-		links[s.link.Definition.ID] = s.link
+		for _, s := range plan.scopes {
+			models[s.neighbor.Definition.ID] = s.neighbor
+			links[s.link.Definition.ID] = s.link
+		}
 	}
 	for _, group := range []map[string]c.CurrentDefinition{models, links} {
 		ids := make([]string, 0, len(group))
@@ -97,8 +122,10 @@ func (h *handler) gateRollups(ctx context.Context, tx *sql.Tx, p c.Principal, ro
 
 func (h *handler) recheckRollups(ctx context.Context, p c.Principal, plans []relationCalculation) error {
 	for _, plan := range plans {
-		if err := h.recheckRelationFilter(ctx, p, plan.scope); err != nil {
-			return err
+		for _, scope := range plan.scopes {
+			if err := h.recheckRelationFilter(ctx, p, scope); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -120,69 +147,44 @@ func applyRelationCalculations(ctx context.Context, tx *sql.Tx, items []c.Instan
 }
 
 func applyRelationCalculation(ctx context.Context, tx *sql.Tx, items []c.Instance, plan relationCalculation, remaining *int) error {
-	s := plan.scope
 	ref := plan.property.Calculation.Expression.Relation
-	anchor, other := "source_id", "target_id"
-	if ref.Direction == "in" {
-		anchor, other = other, anchor
-	}
-	compiler := expressionCompiler{schema: s.neighbor.Definition.Schema, allowed: []string{"*"}, column: func(f c.Property) (string, error) { return "n." + quote(columnName(f.ID)), nil }}
-	filter, args, err := compiler.compile(s.neighborDecision.RowFilter, 0)
-	if err != nil {
-		return err
-	}
-	conditionCompiler := expressionCompiler{schema: s.neighbor.Definition.Schema, allowed: s.neighborDecision.ReadFields, column: compiler.column}
-	condition, conditionArgs, err := conditionCompiler.compile(ref.Where, 0)
-	if err != nil {
-		return err
-	}
 	op := plan.property.Calculation.Expression.Op
 	if op != "count" && op != "sum" && op != "avg" && op != "min" && op != "max" {
 		return problem(422, "unsupported_calculation", "不支持的关联汇总运算")
 	}
-	column := "1"
-	if ref.FieldID != "" {
-		column = "n." + quote(columnName(ref.FieldID))
-	}
-	params := []any{s.root.Definition.TenantID}
+	frontier := make(map[string]*calculationVertex, len(items))
 	for _, item := range items {
-		params = append(params, item.ID)
+		frontier[item.ID] = &calculationVertex{roots: map[string]bool{item.ID: true}}
 	}
-	params = append(params, args...)
-	params = append(params, conditionArgs...)
-	params = append(params, *remaining+1)
-	statement := "SELECT e." + anchor + "," + column + " FROM " + quote(linkTableName(s.link.Definition.ID)) + " e JOIN " + quote(tableName(s.neighbor.Definition.ID)) +
-		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(items)), ",") + ") AND (" + filter + ") AND (" + condition + ") LIMIT ?"
-	rows, err := tx.QueryContext(ctx, statement, params...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	values := make(map[string]*relationAggregate)
-	for rows.Next() {
-		if *remaining == 0 {
-			return problem(422, "calculation_relation_budget", "当前页的关联汇总输入超过4096行，请缩小分页或查询范围")
+	for i, step := range ref.Steps() {
+		if len(frontier) == 0 {
+			break
 		}
-		*remaining--
-		var id string
-		var value sql.NullString
-		if err := rows.Scan(&id, &value); err != nil {
+		fieldID := ""
+		if i == len(plan.scopes)-1 {
+			fieldID = ref.FieldID
+		}
+		var err error
+		frontier, err = readCalculationStep(ctx, tx, plan.scopes[i], step, fieldID, frontier, remaining)
+		if err != nil {
 			return err
 		}
-		if !value.Valid {
+	}
+	values := make(map[string]*relationAggregate)
+	for _, vertex := range frontier {
+		if !vertex.value.Valid {
 			continue
 		}
-		number, ok := new(big.Rat).SetString(value.String)
+		number, ok := new(big.Rat).SetString(vertex.value.String)
 		if !ok {
 			return problem(500, "calculation_input_invalid", "关联汇总的数值不可用")
 		}
-		if values[id] == nil {
-			values[id] = &relationAggregate{}
+		for rootID := range vertex.roots {
+			if values[rootID] == nil {
+				values[rootID] = &relationAggregate{}
+			}
+			values[rootID].add(op, number)
 		}
-		values[id].add(op, number)
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	for _, item := range items {
 		aggregate := values[item.ID]
@@ -200,6 +202,72 @@ func applyRelationCalculation(ctx context.Context, tx *sql.Tx, items []c.Instanc
 		item.Values[plan.property.ID] = value
 	}
 	return nil
+}
+
+type calculationVertex struct {
+	roots map[string]bool
+	value sql.NullString
+}
+
+// Every visible root-edge expansion consumes budget before deduplication.
+// Keeping a distinct frontier per root avoids multiplying paths at later hops.
+func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan, step c.CalculationRelationStep, fieldID string, frontier map[string]*calculationVertex, remaining *int) (map[string]*calculationVertex, error) {
+	anchor, other := "source_id", "target_id"
+	if step.Direction == "in" {
+		anchor, other = other, anchor
+	}
+	compiler := expressionCompiler{schema: s.neighbor.Definition.Schema, allowed: []string{"*"}, column: func(f c.Property) (string, error) { return "n." + quote(columnName(f.ID)), nil }}
+	filter, args, err := compiler.compile(s.neighborDecision.RowFilter, 0)
+	if err != nil {
+		return nil, err
+	}
+	conditionCompiler := expressionCompiler{schema: s.neighbor.Definition.Schema, allowed: s.neighborDecision.ReadFields, column: compiler.column}
+	condition, conditionArgs, err := conditionCompiler.compile(step.Where, 0)
+	if err != nil {
+		return nil, err
+	}
+	column := "1"
+	if fieldID != "" {
+		column = "n." + quote(columnName(fieldID))
+	}
+	params := []any{s.root.Definition.TenantID}
+	ids := make([]string, 0, len(frontier))
+	for id := range frontier {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		params = append(params, id)
+	}
+	params = append(params, args...)
+	params = append(params, conditionArgs...)
+	params = append(params, *remaining+1)
+	statement := "SELECT e." + anchor + ",n.id," + column + " FROM " + quote(linkTableName(s.link.Definition.ID)) + " e JOIN " + quote(tableName(s.neighbor.Definition.ID)) +
+		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ") AND (" + filter + ") AND (" + condition + ") LIMIT ?"
+	rows, err := tx.QueryContext(ctx, statement, params...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	next := make(map[string]*calculationVertex)
+	for rows.Next() {
+		var id, neighborID string
+		var value sql.NullString
+		if err := rows.Scan(&id, &neighborID, &value); err != nil {
+			return nil, err
+		}
+		for rootID := range frontier[id].roots {
+			if *remaining == 0 {
+				return nil, problem(422, "calculation_relation_budget", "当前页的关联汇总展开超过4096次，请缩小分页或查询范围")
+			}
+			*remaining--
+			if next[neighborID] == nil {
+				next[neighborID] = &calculationVertex{roots: map[string]bool{}, value: value}
+			}
+			next[neighborID].roots[rootID] = true
+		}
+	}
+	return next, rows.Err()
 }
 
 // Keep exact contributions until the final output rounding, including the

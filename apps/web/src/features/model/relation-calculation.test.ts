@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Expression, Property } from '../../lib/types'
-import { validateRelationCalculation, type RelationCalculation } from './relation-calculation'
+import { relationCalculationPath, relationCalculationSteps, validateRelationCalculation, type RelationCalculation } from './relation-calculation'
 
 const fields: Property[] = [
   { id: 'amount', name: '金额', dataType: 'decimal', precision: 21, scale: 3 },
@@ -44,5 +44,29 @@ describe('条件关系汇总校验', () => {
     const sum = calculation('sum'); delete sum.expression.relation!.fieldId
     expect(validateRelationCalculation(sum)).toMatch(/数值/)
     sum.strategy = 'stored_sync'; expect(validateRelationCalculation(sum)).toMatch(/读取时/)
+  })
+  it('多跳使用完整路径，每层条件绑定自己的对端目录', () => {
+    const first = { linkId: 'first', direction: 'out' as const, neighborSchemaId: 'middle', where: { op: 'eq', field: 'state', value: 'old' } }
+    const last = { linkId: 'last', direction: 'in' as const, neighborSchemaId: 'terminal', where: { op: 'gt', field: 'total', value: '9007199254740993.001' } }
+    const terminal: Property[] = [{ id: 'total', name: '总金额', dataType: 'decimal', precision: 21, scale: 3 }]
+    const value = calculation('sum')
+    value.expression.relation = relationCalculationPath([first, last], 'total')
+    expect(validateRelationCalculation(value, terminal, [fields, terminal])).toBeUndefined()
+    expect(value.expression.relation).not.toHaveProperty('linkId')
+    expect(relationCalculationSteps(value.expression.relation)).toEqual([first, last])
+    expect(validateRelationCalculation(value, terminal, [terminal, terminal])).toMatch(/第1层/)
+    expect(relationCalculationPath([first], 'amount')).toEqual({ ...first, fieldId: 'amount' })
+  })
+  it('拒绝混合单跳配置、过短或超过四层的路径，允许显式重复关系', () => {
+    const step = { linkId: 'repeat', direction: 'out' as const, neighborSchemaId: 'same' }
+    const value = calculation('count')
+    for (const size of [0, 1, 5]) {
+      value.expression.relation = { path: Array.from({ length: size }, () => step) }
+      expect(validateRelationCalculation(value)).toMatch(/2至4层/)
+    }
+    value.expression.relation = { path: [step, step, step, step] }
+    expect(validateRelationCalculation(value)).toBeUndefined()
+    value.expression.relation.linkId = 'mixed'
+    expect(validateRelationCalculation(value)).toMatch(/不能同时/)
   })
 })

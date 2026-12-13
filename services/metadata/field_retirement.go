@@ -94,18 +94,24 @@ func calculationRetirementReferences(next c.Definition, definitions []impactDefi
 				continue
 			}
 			ref := property.Calculation.Expression.Relation
-			if ref == nil || ref.NeighborSchemaID != next.ID {
+			if ref == nil {
 				continue
 			}
-			if ref.FieldID != "" {
-				references[ref.FieldID] = true
-			}
-			fields, err := c.CalculationConditionFields(nil, ref.Where, false)
-			if err != nil {
-				return problem(422, "invalid_calculation_condition", "已有汇总条件不可用，无法确认字段引用")
-			}
-			for _, id := range fields {
-				references[id] = true
+			steps := ref.Steps()
+			for index, step := range steps {
+				if step.NeighborSchemaID != next.ID {
+					continue
+				}
+				if index == len(steps)-1 && ref.FieldID != "" {
+					references[ref.FieldID] = true
+				}
+				fields, err := c.CalculationConditionFields(nil, step.Where, false)
+				if err != nil {
+					return problem(422, "invalid_calculation_condition", "已有汇总条件不可用，无法确认字段引用")
+				}
+				for _, id := range fields {
+					references[id] = true
+				}
 			}
 		}
 		return nil

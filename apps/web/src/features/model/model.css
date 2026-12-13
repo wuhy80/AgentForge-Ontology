@@ -314,6 +314,12 @@
 .model-route-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .model-relation-condition { grid-column: 1 / -1; min-width: 0; }
 .model-relation-condition > .model-route-branch { margin-top: 10px; }
+.model-relation-path { grid-column: 1 / -1; display: grid; gap: 12px; min-width: 0; }
+.model-relation-step { display: grid; gap: 10px; min-width: 0; }
+.model-relation-step + .model-relation-step { border-top: 1px solid var(--border); padding-top: 12px; }
+.model-relation-step-heading { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.model-relation-step-heading h4 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 600; }
+.model-relation-path > .button { justify-self: start; }
 @media (max-width: 760px) { .model-route-fields { grid-template-columns: minmax(0, 1fr); } }
 .model-lifecycle-heading h4 { font-size: 13px; margin: 0; color: var(--ink); font-weight: 600; }
 @media (max-width: 760px) {

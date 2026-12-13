@@ -85,3 +85,35 @@ func TestRelationCalculationRejectsUnsupportedConditionAndInput(t *testing.T) {
 		})
 	}
 }
+
+func TestCalculationPathRequiresEveryHop(t *testing.T) {
+	for _, denied := range []string{"link", "middle-definition", "middle-query", "final-query"} {
+		t.Run(denied, func(t *testing.T) {
+			f := newTransactionLinkFixture(t)
+			field := c.Property{ID: c.NewID(), Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "count", Relation: &c.CalculationRelation{Path: []c.CalculationRelationStep{
+				{LinkID: f.link.Definition.ID, Direction: "out", NeighborSchemaID: f.target.Definition.ID},
+				{LinkID: f.link.Definition.ID, Direction: "in", NeighborSchemaID: f.source.Definition.ID},
+			}}}}}
+			base := f.authorize
+			f.authorize = func(r c.AuthorizationRequest) c.Decision {
+				d := base(r)
+				if denied == "link" && r.Operation == "link.query" ||
+					denied == "middle-definition" && r.Operation == "definition.read" && r.ResourceID == f.target.Definition.ID ||
+					denied == "middle-query" && r.Operation == "instance.query" && r.ResourceID == f.target.Definition.ID ||
+					denied == "final-query" && r.Operation == "instance.query" && r.ResourceID == f.source.Definition.ID {
+					d.Allow = false
+				}
+				return d
+			}
+			_, err := f.h.planRelationCalculations(context.Background(), f.p, f.source, []c.Property{field}, false)
+			var failure *apiError
+			if !errors.As(err, &failure) || failure.status != 403 {
+				t.Fatalf("missing %s authority accepted: %v", denied, err)
+			}
+			plans, err := f.h.planRelationCalculations(context.Background(), f.p, f.source, []c.Property{field}, true)
+			if err != nil || len(plans) != 0 {
+				t.Fatalf("implicit multi-hop result exposed: %v", err)
+			}
+		})
+	}
+}

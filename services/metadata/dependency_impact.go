@@ -50,7 +50,9 @@ func definitionReferenceReasons(d contracts.Definition) map[string][]string {
 		props(d.Schema.Properties)
 		for _, field := range d.Schema.Properties {
 			if field.Calculation != nil && field.Calculation.Expression.Relation != nil {
-				add(field.Calculation.Expression.Relation.LinkID, "relation-calculation")
+				for _, step := range field.Calculation.Expression.Relation.Steps() {
+					add(step.LinkID, "relation-calculation")
+				}
 			}
 		}
 	}

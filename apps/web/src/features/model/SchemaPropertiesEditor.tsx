@@ -10,7 +10,7 @@ import { createCatalog, PropertyMappingEditor } from './SchemaStorageEditor'
 
 type Editing = { index: number; property: Property; adding: boolean }
 
-export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, relationCalculation, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
+export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowAppend, copyBackfill, fieldDeprecation, fieldAlteration, publishedFields, virtualOperandSwitch, storedCalculation, relationCalculation, relationCalculationPath, disabled, active, currentId, currentETag, currentPropertyIds, enums = [], draft, maxProperties }: {
   api: ApiClient
   schema: Schema
   onChange: (schema: Schema) => void
@@ -21,6 +21,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
   fieldAlteration?: boolean
   publishedFields?: Property[]
   relationCalculation?: boolean
+  relationCalculationPath?: boolean
   storedCalculation?: boolean
   virtualOperandSwitch?: boolean
   disabled: boolean
@@ -161,7 +162,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
             }}><option value="virtual">读取时计算</option>{(storedCalculation || calculation.strategy === 'stored_sync') && <option value="stored_sync">写入时同步存储</option>}
               {(relationCalculation && currentId || calculation.expression.relation) && <option value="relation">跨关系汇总</option>}</select></label>}
             {calculation.expression.relation ? <RelationCalculationEditor api={api} schemaId={currentId} calculation={calculation}
-              locked={propertyLocked} allowInputChange={!!virtualOperandSwitch} onValidationChange={setRelationError} onChange={value => update({ calculation: value })} /> : <><label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
+              locked={propertyLocked} allowPath={!!relationCalculationPath} allowInputChange={!!virtualOperandSwitch} onValidationChange={setRelationError} onChange={value => update({ calculation: value })} /> : <><label>运算<select className="field" disabled={propertyLocked} value={calculation.expression.op} onChange={(event) => update({
               calculation: { ...calculation, expression: { ...calculation.expression, op: event.target.value as typeof calculation.expression.op } },
             })}><option value="add">加</option><option value="subtract">减</option><option value="multiply">乘</option></select></label>
             {calculation.expression.args.map((arg, index) => <label key={index}>输入属性 {index + 1}<select className="field" disabled={propertyLocked && (!virtualOperandSwitch || calculation.strategy !== 'virtual')} value={arg.fieldId} onChange={(event) => update({

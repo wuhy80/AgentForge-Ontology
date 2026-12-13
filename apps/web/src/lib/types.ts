@@ -35,6 +35,16 @@ export interface PropertyMapping {
   keyColumn?: string
   tenantColumn?: string
 }
+export interface CalculationRelationStep {
+  linkId: string
+  direction: 'out' | 'in'
+  neighborSchemaId: string
+  where?: Expression
+}
+export interface CalculationRelation extends Partial<CalculationRelationStep> {
+  fieldId?: string
+  path?: CalculationRelationStep[]
+}
 export interface Property {
   fileKind?: 'attachment' | 'image' | 'attachment-list' | 'image-list'
   deprecated?: boolean
@@ -52,7 +62,7 @@ export interface Property {
   enumEtag?: string
   default?: JsonValue
   mapping?: PropertyMapping
-  calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply' | 'count' | 'sum' | 'avg' | 'min' | 'max'; relation?: { linkId: string; direction: 'out' | 'in'; neighborSchemaId: string; fieldId?: string; where?: Expression }; args: { fieldId: string }[] } }
+  calculation?: { strategy: 'virtual' | 'stored_sync'; expression: { op: 'add' | 'subtract' | 'multiply' | 'count' | 'sum' | 'avg' | 'min' | 'max'; relation?: CalculationRelation; args: { fieldId: string }[] } }
 }
 export interface Index {
   type?: 'fulltext'
@@ -538,7 +548,7 @@ export interface MetadataCapabilities {
   disable: boolean
   schemaInheritance: boolean
   dbToSchema: boolean
-  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; relationCalculation?: boolean; fieldAlteration?: boolean; destructive: boolean }
+  schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; relationCalculation?: boolean; relationCalculationPath?: boolean; fieldAlteration?: boolean; destructive: boolean }
   enumReferences?: boolean
 }
 export interface SavedQuerySnapshot {

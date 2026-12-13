@@ -9,46 +9,66 @@ import (
 )
 
 func validateCalculationLinks(ctx context.Context, tx *sql.Tx, root c.Definition, refs map[string]c.Definition) error {
+	models := map[string]c.Definition{root.ID: root}
+	load := func(id string) (c.Definition, error) {
+		if model, found := models[id]; found {
+			return model, nil
+		}
+		var raw sql.NullString
+		err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND status='active'", root.TenantID, id).Scan(&raw)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return c.Definition{}, problem(422, "invalid_calculation_link", "汇总对端模型必须属于同租户且已生效")
+			}
+			return c.Definition{}, err
+		}
+		model, err := parseDefinition(raw)
+		if err == nil {
+			models[id] = model
+		}
+		return model, err
+	}
 	for _, f := range root.Schema.Properties {
 		if f.Calculation == nil || f.Calculation.Expression.Relation == nil {
 			continue
 		}
 		r := f.Calculation.Expression.Relation
-		link := refs[r.LinkID].Link
-		if link == nil || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed" {
-			return problem(422, "invalid_calculation_link", "汇总须使用同租户的生效托管关系")
+		if err := r.ValidatePath(); err != nil {
+			return problem(422, "invalid_calculation_link", err.Error())
 		}
-		start, end := link.SourceSchemaID, link.TargetSchemaID
-		if r.Direction == "in" {
-			start, end = end, start
-		}
-		if start != root.ID || end != r.NeighborSchemaID {
-			return problem(422, "invalid_calculation_link", "模型与汇总关系的方向或对端不符")
-		}
-		neighbor := root
-		if end != root.ID {
-			var raw sql.NullString
-			err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND status='active'", root.TenantID, end).Scan(&raw)
+		startID := root.ID
+		steps := r.Steps()
+		for index, step := range steps {
+			definition := refs[step.LinkID]
+			link := definition.Link
+			if definition.TenantID != root.TenantID || link == nil || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed" {
+				return problem(422, "invalid_calculation_link", "汇总每步须使用同租户的生效托管关系")
+			}
+			start, end := link.SourceSchemaID, link.TargetSchemaID
+			if step.Direction == "in" {
+				start, end = end, start
+			}
+			if start != startID || end != step.NeighborSchemaID {
+				return problem(422, "invalid_calculation_link", "汇总路径不连续或方向、对端不符")
+			}
+			neighbor, err := load(end)
 			if err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return problem(422, "invalid_calculation_link", "汇总对端模型必须属于同租户且已生效")
+				return err
+			}
+			if step.Where != nil {
+				neighbor, err = resolveEnumReferences(ctx, tx, neighbor)
+				if err != nil {
+					return err
 				}
+			}
+			input := &c.CalculationRelation{Where: step.Where}
+			if index == len(steps)-1 {
+				input.FieldID = r.FieldID
+			}
+			if err := validateCalculationLinkFields(neighbor.Schema, input); err != nil {
 				return err
 			}
-			neighbor, err = parseDefinition(raw)
-			if err != nil {
-				return err
-			}
-		}
-		if r.Where != nil {
-			var err error
-			neighbor, err = resolveEnumReferences(ctx, tx, neighbor)
-			if err != nil {
-				return err
-			}
-		}
-		if err := validateCalculationLinkFields(neighbor.Schema, r); err != nil {
-			return err
+			startID = end
 		}
 	}
 	return nil

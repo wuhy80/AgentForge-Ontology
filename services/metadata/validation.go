@@ -388,7 +388,9 @@ func dependencyIDs(d contracts.Definition) []string {
 		addProps(d.Schema.Properties)
 		for _, field := range d.Schema.Properties {
 			if field.Calculation != nil && field.Calculation.Expression.Relation != nil {
-				seen[field.Calculation.Expression.Relation.LinkID] = true
+				for _, step := range field.Calculation.Expression.Relation.Steps() {
+					seen[step.LinkID] = true
+				}
 			}
 		}
 	}

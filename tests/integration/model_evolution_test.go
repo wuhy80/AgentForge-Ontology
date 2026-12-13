@@ -397,6 +397,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("RelationCalculation", func(t *testing.T) {
 		verifyRelationCalculation(t, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("MultiHopCalculation", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyMultiHopCalculation(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("SavedQuerySnapshot", func(t *testing.T) {
 		verifyTeamSnapshot(t, ctx, dataConfig, admin, outsider, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})

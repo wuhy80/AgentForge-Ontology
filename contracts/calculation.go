@@ -13,11 +13,32 @@ type Calculation struct {
 }
 
 type CalculationRelation struct {
+	LinkID           string                    `json:"linkId,omitempty"`
+	Direction        string                    `json:"direction,omitempty"`
+	NeighborSchemaID string                    `json:"neighborSchemaId,omitempty"`
+	FieldID          string                    `json:"fieldId,omitempty"`
+	Where            *Expression               `json:"where,omitempty"`
+	Path             []CalculationRelationStep `json:"path,omitempty"`
+}
+
+const MaxCalculationRelationHops = 4
+
+// Path replaces the legacy single-hop locator. Its field operand belongs to
+// the final endpoint, while each step's Where is evaluated at that endpoint.
+type CalculationRelationStep struct {
 	LinkID           string      `json:"linkId"`
 	Direction        string      `json:"direction"`
 	NeighborSchemaID string      `json:"neighborSchemaId"`
-	FieldID          string      `json:"fieldId,omitempty"`
 	Where            *Expression `json:"where,omitempty"`
+}
+
+// Steps presents both supported encodings uniformly. ValidateCalculations
+// rejects a mixture of the legacy locator and a full path before using it.
+func (r CalculationRelation) Steps() []CalculationRelationStep {
+	if r.Path != nil {
+		return r.Path
+	}
+	return []CalculationRelationStep{{LinkID: r.LinkID, Direction: r.Direction, NeighborSchemaID: r.NeighborSchemaID, Where: r.Where}}
 }
 
 type CalculationExpression struct {
@@ -30,7 +51,7 @@ type CalculationField struct {
 	FieldID string `json:"fieldId"`
 }
 
-// ValidateCalculations checks local arithmetic and single-hop aggregate declarations.
+// ValidateCalculations checks local arithmetic and bounded relation aggregates.
 func ValidateCalculations(s *Schema) error {
 	var fields map[string]Property
 	relations := 0
@@ -54,13 +75,11 @@ func ValidateCalculations(s *Schema) error {
 		if relation := f.Expression.Relation; relation != nil {
 			relations++
 			if relations > 8 || f.Strategy != "virtual" || len(f.Expression.Args) != 0 ||
-				!definitionUUID.MatchString(relation.LinkID) || !definitionUUID.MatchString(relation.NeighborSchemaID) ||
-				(relation.Direction != "out" && relation.Direction != "in") ||
 				!(f.Expression.Op == "count" && relation.FieldID == "" || numericAggregate(f.Expression.Op) && relation.FieldID != "" && len(relation.FieldID) <= 128) {
-				return fmt.Errorf("每个模型最多8个单跳虚拟汇总，需要有效关系、方向和对端模型，数值汇总还需要输入字段")
+				return fmt.Errorf("每个模型最多8个关系虚拟汇总，计数无需输入字段，数值汇总需要输入字段")
 			}
-			if _, err := CalculationConditionFields(nil, relation.Where, false); err != nil {
-				return fmt.Errorf("关联汇总条件须使用有界的固定值标量表达式")
+			if err := relation.ValidatePath(); err != nil {
+				return err
 			}
 			continue
 		}
@@ -87,11 +106,26 @@ func ValidateCalculations(s *Schema) error {
 	return nil
 }
 
+func (r CalculationRelation) ValidatePath() error {
+	if r.Path != nil && (len(r.Path) < 2 || len(r.Path) > MaxCalculationRelationHops || r.LinkID != "" || r.Direction != "" || r.NeighborSchemaID != "" || r.Where != nil) {
+		return fmt.Errorf("多跳汇总需要2至4步完整路径，不能同时声明单跳关系或顶层条件")
+	}
+	for _, step := range r.Steps() {
+		if !definitionUUID.MatchString(step.LinkID) || !definitionUUID.MatchString(step.NeighborSchemaID) || (step.Direction != "out" && step.Direction != "in") {
+			return fmt.Errorf("汇总路径的每一步需要有效关系、方向和对端模型")
+		}
+		if _, err := CalculationConditionFields(nil, step.Where, false); err != nil {
+			return fmt.Errorf("关联汇总每步条件须使用有界的固定值标量表达式")
+		}
+	}
+	return nil
+}
+
 func numericAggregate(op string) bool {
 	return op == "sum" || op == "avg" || op == "min" || op == "max"
 }
 
-// CalculationConditionFields validates a single-hop aggregate's optional
+// CalculationConditionFields validates a relation step's optional
 // predicate. A nil schema validates its shape before Metadata resolves the
 // neighbor; a non-nil schema additionally checks stored fields and scalar types.
 func CalculationConditionFields(schema *Schema, where *Expression, checkEnums bool) ([]string, error) {
