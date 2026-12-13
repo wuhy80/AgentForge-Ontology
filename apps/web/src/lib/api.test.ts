@@ -8,6 +8,31 @@ const page = (data: unknown[], hasMore = false, nextCursor = '') => json({ data,
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('ApiClient transport and complete directories', () => {
+  it('reads history and restores with original preconditions, CSRF and exact field intent', async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(json({ data: [], hasMore: false })))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new ApiClient(), signal = new AbortController().signal
+    api.setCSRFToken('history-csrf')
+    const body = { fieldIds: ['amount', 'title'], idempotencyKey: 'history-intent' }
+    await api.getRecordHistory('model/id', 'record/id', 'cursor & one', signal)
+    await api.getRecordHistoryDetail('model/id', 'record/id', 'revision/id', signal)
+    await api.restoreRecordHistory('model/id', 'record/id', 'revision/id', body, { etag: 'record-etag' }, signal)
+    await api.restoreRecordHistory('model/id', 'record/id', 'revision/id', body, { absent: true }, signal)
+    expect(fetcher.mock.calls[0][0]).toBe('/api/data/schemas/model%2Fid/instances/record%2Fid/history?limit=10&cursor=cursor+%26+one')
+    expect(fetcher.mock.calls[1][0]).toBe('/api/data/schemas/model%2Fid/instances/record%2Fid/history/revision%2Fid')
+    for (const [path, options] of fetcher.mock.calls.slice(2)) {
+      expect(path).toBe('/api/data/schemas/model%2Fid/instances/record%2Fid/history/revision%2Fid/restore')
+      expect(options).toMatchObject({ method: 'POST', signal, credentials: 'same-origin', cache: 'no-store', headers: { 'X-CSRF-Token': 'history-csrf' } })
+      expect(JSON.parse(options.body)).toEqual(body)
+    }
+    expect(fetcher.mock.calls[2][1].headers['If-Match']).toBe('"record-etag"')
+    expect(fetcher.mock.calls[2][1].headers['If-None-Match']).toBeUndefined()
+    expect(fetcher.mock.calls[3][1].headers['If-None-Match']).toBe('*')
+    expect(fetcher.mock.calls[3][1].headers['If-Match']).toBeUndefined()
+    await expect(api.restoreRecordHistory('model', 'record', 'revision', body, { etag: 'W/"weak"' })).rejects.toMatchObject({ code: 'invalid_etag' })
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
   it('reads a selected dependency view with same-origin credentials and cancellation', async () => {
     const fetcher = vi.fn().mockResolvedValue(json({ scope: 'direct-definition-references' }))
     vi.stubGlobal('fetch', fetcher)

@@ -52,6 +52,7 @@ func main() {
         w.Header().Set("Content-Type", "application/json")
         w.Header().Set("ETag", "\"new-etag\"")
         w.Header().Set("X-Review-Match", r.Header.Get("If-Match"))
+        w.Header().Set("X-Review-None-Match", r.Header.Get("If-None-Match"))
         w.WriteHeader(http.StatusOK)
         json.NewEncoder(w).Encode(map[string]string{
             "path": r.URL.RequestURI(), "method": r.Method, "host": r.Host,
@@ -142,6 +143,12 @@ func main() {
                 ('GET', '/api/ontoapp-ontology/metadata/auth/session', '/metadata/auth/session'),
                 ('GET', '/api/ontoapp-ontology/metadata/auth/mention-accounts?prefix=review', '/metadata/auth/mention-accounts?prefix=review'),
                 ('GET', '/api/data/schemas/model/instances/record/lifecycle', '/data/schemas/model/instances/record/lifecycle'),
+                ('GET', '/api/data/schemas/model/instances/record/history?limit=10', '/data/schemas/model/instances/record/history?limit=10'),
+                ('GET', '/api/data/schemas/model/instances/record/history/revision', '/data/schemas/model/instances/record/history/revision'),
+                ('POST', '/api/data/schemas/model/instances/record/history/revision/restore', '/data/schemas/model/instances/record/history/revision/restore'),
+                ('GET', '/api/ontoapp-ontology/data/schemas/model/instances/record/history?cursor=next', '/data/schemas/model/instances/record/history?cursor=next'),
+                ('GET', '/api/ontoapp-ontology/data/schemas/model/instances/record/history/revision', '/data/schemas/model/instances/record/history/revision'),
+                ('POST', '/api/ontoapp-ontology/data/schemas/model/instances/record/history/revision/restore', '/data/schemas/model/instances/record/history/revision/restore'),
                 ('POST', '/api/data/schemas/model/instances/record/lifecycle/transitions', '/data/schemas/model/instances/record/lifecycle/transitions'),
                 ('POST', '/api/data/schemas/model/instances/record/lifecycle/runs/run/retry-notification', '/data/schemas/model/instances/record/lifecycle/runs/run/retry-notification'),
                 ('POST', '/api/data/schemas/model/instances/record/lifecycle/runs/run/retry-compute', '/data/schemas/model/instances/record/lifecycle/runs/run/retry-compute'),
@@ -242,6 +249,12 @@ func main() {
             # Every new mutation is explicitly allowed on both browser aliases.
             # Keep this group separate from the login/shared-bucket assertions.
             for prefix in ['data', 'ontoapp-ontology/data']:
+                path = f'/api/{prefix}/schemas/model/instances/record/history/revision/restore'
+                status, response_headers, value = request('POST', path,
+                    {'If-None-Match': '*', 'Content-Type': 'application/json'}, '{}')
+                assert status == 200 and value['path'] == '/data/schemas/model/instances/record/history/revision/restore'
+                assert response_headers.get('x-review-none-match') == '*'
+                checks += 1
                 for suffix in ['upsert', 'bulk-create', 'bulk-update', 'bulk-delete', 'bulk-upsert']:
                     path = f'/api/{prefix}/schemas/model/instances/{suffix}'
                     status, response_headers, value = request('POST', path,
@@ -256,6 +269,14 @@ func main() {
                 assert status == 200 and value['path'] == '/data/schemas/model/write-capabilities'
                 checks += 1
             for method, path in [('GET','/api/data/transactions'),('PUT','/api/data/transactions/status'),
+                                 ('POST','/api/data/schemas/model/instances/record/history'),
+                                 ('PUT','/api/data/schemas/model/instances/record/history/revision'),
+                                 ('DELETE','/api/data/schemas/model/instances/record/history/revision'),
+                                 ('GET','/api/data/schemas/model/instances/record/history/revision/restore'),
+                                 ('POST','/api/data/schemas/model/instances/record/history/revision/restore/extra'),
+                                 ('POST','/api/ontoapp-ontology/data/schemas/model/instances/record/history'),
+                                 ('GET','/api/ontoapp-ontology/data/schemas/model/instances/record/history/revision/restore'),
+                                 ('PUT','/api/ontoapp-ontology/data/schemas/model/instances/record/history/revision'),
                                  ('GET','/api/data/csv-imports/aa/pause'),('POST','/api/data/csv-imports/aa/pause'),
                                  ('PUT','/api/data/csv-imports/aa/pause/extra'),
                                  ('GET','/api/data/csv-imports/aa/field-binding'),('PUT','/api/data/csv-imports/aa/field-binding/extra'),

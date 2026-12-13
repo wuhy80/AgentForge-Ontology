@@ -8,6 +8,7 @@ import type {
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
+  RecordHistoryPage, RecordHistoryDetail, RecordHistoryRestoreRequest, RecordHistoryRestoreResult,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -26,7 +27,7 @@ export class ApiError extends Error {
 }
 
 export interface DefinitionFilters { categoryId?: string; kind?: Kind; view?: 'current' | 'draft' }
-type RequestOptions = { method?: string; body?: unknown; etag?: string; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number }
+type RequestOptions = { method?: string; body?: unknown; etag?: string; ifNoneMatch?: boolean; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function strongETag(value: string): string {
@@ -76,6 +77,7 @@ export class ApiClient {
     if (this.csrfToken && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers['X-CSRF-Token'] = this.csrfToken
     if (options.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8'
     if (options.etag !== undefined) headers['If-Match'] = strongETag(options.etag)
+    if (options.ifNoneMatch) headers['If-None-Match'] = '*'
     if (options.idempotencyKey !== undefined) headers['Idempotency-Key'] = options.idempotencyKey
     let response: Response
     try {
@@ -557,6 +559,22 @@ export class ApiClient {
   }
   getInstance(schemaId: string, id: string, signal?: AbortSignal): Promise<Instance> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}`, { signal })
+  }
+  getRecordHistory(schemaId: string, id: string, cursor?: string, signal?: AbortSignal): Promise<RecordHistoryPage> {
+    const query = new URLSearchParams({ limit: '10', ...(cursor ? { cursor } : {}) })
+    return this.request(`${this.recordHistoryPath(schemaId, id)}?${query}`, { signal })
+  }
+  getRecordHistoryDetail(schemaId: string, id: string, revisionId: string, signal?: AbortSignal): Promise<RecordHistoryDetail> {
+    return this.request(`${this.recordHistoryPath(schemaId, id)}/${encodeURIComponent(revisionId)}`, { signal })
+  }
+  restoreRecordHistory(schemaId: string, id: string, revisionId: string, body: RecordHistoryRestoreRequest,
+    condition: { etag: string } | { absent: true }, signal?: AbortSignal): Promise<RecordHistoryRestoreResult> {
+    return this.request(`${this.recordHistoryPath(schemaId, id)}/${encodeURIComponent(revisionId)}/restore`, {
+      method: 'POST', body, ...('etag' in condition ? { etag: condition.etag } : { ifNoneMatch: true }), signal,
+    })
+  }
+  private recordHistoryPath(schemaId: string, id: string): string {
+    return `/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/history`
   }
   createInstance(schemaId: string, values: Values, idempotencyKey: string): Promise<Instance> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances`, { method: 'POST', body: { values, idempotencyKey } })

@@ -151,6 +151,38 @@ export interface RecordLifecycle {
   }[]
 }
 
+export interface RecordHistoryEntry {
+  id: string
+  operation: 'create' | 'update' | 'delete' | 'restore'
+  actorId: string
+  createdAt: string
+  changedFieldIds: string[]
+  restoredFrom?: string
+}
+export interface RecordHistoryPage {
+  data: RecordHistoryEntry[]
+  hasMore: boolean
+  nextCursor?: string
+  currentEtag?: string
+  deleted: boolean
+}
+export interface RecordHistoryFieldChange {
+  fieldId: string
+  before?: JsonValue
+  after?: JsonValue
+  restorable?: boolean
+}
+export interface RecordHistoryDetail {
+  entry: RecordHistoryEntry
+  fields: Property[]
+  changes: RecordHistoryFieldChange[]
+  restoreChanges: RecordHistoryFieldChange[]
+  currentEtag?: string
+  deleted: boolean
+}
+export interface RecordHistoryRestoreRequest { fieldIds: string[]; idempotencyKey: string }
+export interface RecordHistoryRestoreResult { instance: Instance; restoredRevisionId: string; recreated: boolean; replayed?: boolean }
+
 export interface LifecycleTransition {
   id: string
   name: string
@@ -561,6 +593,8 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  recordHistory?: boolean
+  recordHistoryRestore?: boolean
   approvalTransfers?: boolean
   approvalReminders?: boolean
   approvalAutoReminders?: boolean

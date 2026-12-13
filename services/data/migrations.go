@@ -121,4 +121,12 @@ sent int NOT NULL DEFAULT 0,revision bigint NOT NULL DEFAULT 0,last_failure varc
 PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id),KEY due(state,next_at),
 FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
 	{ID: "041_data_lifecycle_automatic", SQL: `ALTER TABLE af_data_record_lifecycle_runs ADD COLUMN automatic BOOLEAN NOT NULL DEFAULT FALSE`},
+	{ID: "042_data_record_history", SQL: `CREATE TABLE af_data_record_history (
+tenant_id varbinary(128) NOT NULL,schema_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+entity_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ordinal bigint unsigned NOT NULL,operation varchar(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+actor_id varbinary(255) NOT NULL,schema_digest char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+before_json longtext NULL,after_json longtext NULL,restored_from char(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+created_at datetime(6) NOT NULL,
+PRIMARY KEY(tenant_id,schema_id,entity_id,id),UNIQUE KEY revision_order(tenant_id,schema_id,entity_id,ordinal)) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

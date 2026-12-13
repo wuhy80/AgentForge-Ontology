@@ -104,7 +104,10 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 		_, err = s.tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?)",
 			s.p.TenantID, out.SchemaID, out.ID, lifecycle.InitialStageID, s.p.Subject)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryCreate, nil, &out)
 }
 
 func (s *platformMutationStore) Update(ctx context.Context, old, next c.Instance, changed []string) error {
@@ -124,7 +127,10 @@ func (s *platformMutationStore) Update(ctx context.Context, old, next c.Instance
 	if err != nil {
 		return err
 	}
-	return mutationAffected(result)
+	if err = mutationAffected(result); err != nil {
+		return err
+	}
+	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryUpdate, &old, &next)
 }
 
 func mutationAffected(result sql.Result) error {
@@ -160,10 +166,13 @@ func (s *platformMutationStore) Delete(ctx context.Context, old c.Instance) erro
 	for _, property := range s.current.Definition.Schema.Properties {
 		if property.FileKind != "" {
 			_, err = s.tx.ExecContext(ctx, "DELETE FROM af_data_property_files WHERE tenant_id=? AND schema_id=? AND entity_id=?", s.p.TenantID, old.SchemaID, old.ID)
-			return err
+			if err != nil {
+				return err
+			}
+			break
 		}
 	}
-	return nil
+	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryDelete, &old, nil)
 }
 
 func (s *platformMutationStore) Receipt(ctx context.Context, operation, key string) (hash, raw string, found bool, err error) {

@@ -4,6 +4,8 @@
 
 ## 运行与迁移
 
+2026-12-13 新增[记录变更历史](../../docs/数据读写.md#记录变更历史2026-12-13)，须先显式执行 `042_data_record_history`。平台创建、更新、删除与历史证据同事务提交；来源映射尚不支持。`GET /data/capabilities` 的 `recordHistory/recordHistoryRestore` 声明接口能力，实际读取和恢复仍按当前行列权限校验。存量记录不回填虚构历史，留存策略与数据范围以主说明为准。
+
 本批默认平台MySQL新增[安全追加迁移](../../docs/发布与迁移.md#默认平台schema安全追加2026-11-08)，已有模型可追加可空/合法默认值属性及普通/唯一索引。必须先显式执行平台迁移 `010_data_schema_migrations`；已有字段/索引的变更和删除仍拒绝，普通启动、预览和业务请求不创建平台控制表。原操作重试核对部分DDL并恢复，新字段回填事务轮换已有行ETag，旧并发凭证与旧回执不能绕过当前模型。
 
 随后新增[个人保存查询](../../docs/数据查询/DataSet.md#个人保存查询2026-11-08本批实现)与[公共单模型聚合](../../docs/数据查询/DataSet.md#公共单模型聚合2026-11-08本批实现)。保存目录需显式执行Data迁移 `011_saved_query_owners`、`012_saved_queries`，普通请求和启动不补表。实际契约为[aggregate_query.go](../../contracts/aggregate_query.go)、[saved_queries.go](../../contracts/saved_queries.go)，预算由capabilities声明；源码尚未部署，不自动迁移现有业务库。
@@ -50,6 +52,8 @@ Data 的 JSON 请求体最多 8 MiB（8388608 字节），包括字段名、JSON
 | `GET /data/schemas/{schemaId}/storage-mapping` | 按对象 `definition.edit` 授权读取当前生效的主表及逐属性物理映射，含实际目录的列类型、存在状态；不返回凭据或业务行 |
 | `POST /data/schemas/{schemaId}/instances` | 显式创建；必须提交幂等键 |
 | `GET /data/schemas/{schemaId}/instances/{entityId}` | 按当前行列授权读取 |
+| `GET /data/schemas/{schemaId}/instances/{entityId}/history`、`history/{revisionId}` | 托管记录的有界历史列表、安全差异和恢复预览，契约见 [record_history.go](../../contracts/record_history.go) |
+| `POST /data/schemas/{schemaId}/instances/{entityId}/history/{revisionId}/restore` | 按字段恢复；强 If-Match 修改或 If-None-Match:* 重建，必填幂等键，产生新审计 |
 | `PATCH`、`DELETE /data/schemas/{schemaId}/instances/{entityId}` | 必须携带最近读取结果的 `If-Match` |
 | `POST /data/schemas/{schemaId}/instances/upsert` | 明确ID或完整唯一键的upsert；幂等键必填，默认check |
 | `POST /data/schemas/{schemaId}/instances/bulk-create`、`bulk-update`、`bulk-delete`、`bulk-upsert` | 同Schema原子批量写；逐项clientKey与必要ifMatch，1～100项 |

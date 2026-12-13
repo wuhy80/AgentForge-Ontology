@@ -27,7 +27,7 @@ export function FulltextSearch({ api, categoryId }: { api: ApiClient; categoryId
       .finally(() => { if (!controller.signal.aborted) setBusy(false) })
     return () => { controller.abort(); request.current?.abort() }
   }, [api, categoryId])
-  function invalidate() { request.current?.abort(); setBusy(false); setResult(undefined); setOpened(undefined) }
+  function invalidate(closeOpened = true) { request.current?.abort(); setBusy(false); setResult(undefined); if (closeOpened) setOpened(undefined) }
   async function moreModels() {
     request.current?.abort()
     const controller = new AbortController(); request.current = controller
@@ -83,6 +83,6 @@ export function FulltextSearch({ api, categoryId }: { api: ApiClient; categoryId
       </article>)}
       {result.hasMore && <button type="button" className="button" disabled={busy || !result.nextCursor} onClick={() => void search(result.nextCursor)}>下一页</button>}
     </section>}
-    {opened && <InstanceDialog api={api} schema={opened.record} instanceId={opened.id} onClose={() => setOpened(undefined)} onChanged={() => invalidate()} onForbidden={message => { invalidate(); setError(message) }} />}
+    {opened && <InstanceDialog api={api} schema={opened.record} instanceId={opened.id} onClose={() => setOpened(undefined)} onChanged={() => invalidate(false)} onForbidden={message => { invalidate(); setError(message) }} />}
   </section>
 }

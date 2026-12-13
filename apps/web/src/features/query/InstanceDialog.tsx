@@ -7,6 +7,7 @@ import { buildWriteValues, errorMessage, initialDrafts, propertyValueText, write
 import type { FieldDrafts } from './query';
 import { useSchemaWrites } from './useSchemaWrites';
 import { RecordLifecyclePanel } from './RecordLifecyclePanel';
+import { RecordHistoryPanel } from './RecordHistoryPanel';
 
 type Props = {
   api: ApiClient;
@@ -57,12 +58,14 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
   const [success, setSuccess] = useState('');
   const [uncertain, setUncertain] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+  const [lastId, setLastId] = useState<string>();
   const [reload, setReload] = useState(0);
   const alive = useRef(true);
   const localIntents = useRef(new Map<string, string>());
   const intents = createIntents ?? localIntents.current;
   const schemaId = schema.definition.id;
-  const currentId = record?.id ?? instanceId;
+  const currentId = record?.id ?? instanceId ?? lastId;
 
   useEffect(() => {
     alive.current = true;
@@ -158,7 +161,10 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
       await api.deleteInstance(schemaId, record.id, record.etag);
       if (!alive.current) return;
       onChanged('实例已删除');
-      onClose();
+      if (schema.definition.schema?.storageBinding) onClose();
+      else {
+        setLastId(record.id); setRecord(undefined); setDeleted(true); setConfirmDelete(false); setEditing(false); setSuccess('实例已删除');
+      }
     } catch (reason) {
       if (alive.current) {
         setError(errorMessage(reason));
@@ -191,7 +197,7 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
       <span>创建结果尚未确认。本次会话内，关闭窗口、切换模型或刷新定义后填写相同内容重试，仍会复用原幂等键；更改内容后提交会作为新的创建操作。</span>
     </div>}
     {loading ? <div className="empty-state" role="status"><LoaderCircle className="query-spin" size={24} /><p>正在读取实例…</p></div>
-      : instanceId && !record ? <div className="empty-state"><p>未能读取此实例。</p><button type="button" className="button" onClick={() => setReload((value) => value + 1)}><RefreshCw size={16} />重新读取</button></div>
+      : (instanceId || deleted) && !record ? <div className="empty-state"><p>{deleted ? '实例已删除，可在下方查看变更历史。' : '未能读取此实例。'}</p><button type="button" className="button" onClick={() => setReload((value) => value + 1)}><RefreshCw size={16} />重新读取</button></div>
         : <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <div className="query-instance-fields">
             {properties.map((property) => {
@@ -223,7 +229,7 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
             })}
           </div>
           {confirmDelete && record && <div className="notice notice-error query-delete-confirm" role="alert">
-            <p>确认删除此实例？删除后无法在此页面恢复。</p>
+            <p>确认删除此实例？{schema.definition.schema?.storageBinding ? '删除后无法在此页面恢复。' : '启用变更历史后，可按当前权限恢复普通属性。'}</p>
             <div className="query-actions"><button className="button query-danger" type="button" disabled={busy} onClick={() => void remove()}><Trash2 size={16} />确认删除</button>
               <button className="button subtle" type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>保留实例</button></div>
           </div>}
@@ -240,5 +246,9 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
             </div>
           </div>
         </form>}
+    {currentId && !loading && !editing && !schema.definition.schema?.storageBinding && <RecordHistoryPanel key={`${currentId}/${record?.etag ?? 'deleted'}`} api={api} schemaId={schemaId} recordId={currentId}
+      onBusyChange={setBusy} onRestored={(instance) => {
+        setRecord(instance); setDeleted(false); setDrafts(initialDrafts(properties, instance.values)); setError(''); setSuccess('实例已按历史恢复'); onChanged('实例已按历史恢复');
+      }} />}
   </Dialog>;
 }
