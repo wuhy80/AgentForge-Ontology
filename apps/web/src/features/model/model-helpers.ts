@@ -2,6 +2,7 @@ import type { Definition, DefinitionRecord, Kind, Property, Schema } from '../..
 import { newProperty } from './PropertyEditor'
 import { languageLabels, validEntrypoint } from '../../lib/runtime-language'
 import { draftText, parseFieldValue } from '../query/query'
+import { validateRouting } from './lifecycle-routing'
 
 export const MAX_SCHEMA_PROPERTIES = 100
 export const MAX_SCHEMA_INDEXES = 32
@@ -77,6 +78,7 @@ export function validateLifecycle(schema: Schema): string | undefined {
     if (![after, every, limit].every(Number.isInteger) || (limit === 0 ? after !== 0 || every !== 0 : limit < 1 || limit > 20 || after < 5 || after > 10080 || !((limit === 1 && every === 0) || every >= 5 && every <= 10080))) return '自动催办等待及间隔须为5分钟至7天，次数为1至20；关闭时须清空计划。'
     if (approval.approveTransitionId === approval.returnTransitionId || [approval.approveTransitionId, approval.returnTransitionId].some(id => !transitions.some(move => move.id === id && move.from === stage.id))) return '审批通过与退回须选择两条不同的本阶段流转。'
   }
+  return validateRouting(schema)
 }
 
 function validateProperties(properties: Property[], title: string): string | undefined {

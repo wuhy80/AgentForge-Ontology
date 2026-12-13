@@ -63,6 +63,13 @@ func validateEnumReferences(ctx context.Context, tx *sql.Tx, definition c.Defini
 			return problem(422, "invalid_enum_default", "枚举默认值必须是当前未废弃的业务code")
 		}
 	}
+	if resolved.Schema != nil && resolved.Schema.Lifecycle != nil {
+		for _, stage := range resolved.Schema.Lifecycle.Stages {
+			if _, err := c.LifecycleRoutingFields(resolved.Schema, stage.Routing, true); err != nil {
+				return problem(422, "invalid_lifecycle_routing", "条件分支的枚举值或条件不合法")
+			}
+		}
+	}
 	return nil
 }
 

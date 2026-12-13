@@ -196,6 +196,16 @@ func TestMySQLFieldRetirementRechecksDependencies(t *testing.T) {
 		t.Fatalf("unexpected stage calculation impact: %s", res.Body)
 	}
 	f.expect(f.call("POST", "/internal/publications/prepare", stageReq, ""), 422)
+	routeCandidate := cloneMigrationDefinition(next)
+	routeCandidate.Schema.Lifecycle = lifecycleDeclaration()
+	routeCandidate.Schema.Lifecycle.Stages[1].Routing = &c.LifecycleRouting{DefaultTransitionID: lifecycleFinishMove, Branches: []c.LifecycleBranch{{TransitionID: c.NewID(), When: c.Expression{Op: "gt", Field: testFieldPrice, Value: raw("1.000")}}}}
+	routeReq := c.PrepareRequest{OperationID: c.NewID(), Definition: routeCandidate, PreviousDigest: req.PreviousDigest, Digest: digest(routeCandidate)}
+	res = f.call("POST", "/internal/publications/preview", routeReq, "")
+	f.expect(res, 200)
+	if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || len(plan.FieldRetirement) != 1 || !plan.FieldRetirement[0].StageRouting {
+		t.Fatalf("routing field retirement missing: %s", res.Body)
+	}
+	f.expect(f.call("POST", "/internal/publications/prepare", routeReq, ""), 422)
 	// Keep the stage and switch its input in the same candidate.
 	replacement := stageCandidate.Schema.Properties[1]
 	replacement.ID, replacement.Name, replacement.Deprecated = c.NewID(), "新采购价", false

@@ -535,6 +535,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           {field.savedQuery && <div>仍有保存查询引用此字段。</div>}
           {field.calculation && <div>候选模型中的计算属性仍使用此字段。</div>}
           {field.stageCalculation && <div>候选模型中的阶段计算仍读取此字段。</div>}
+          {field.stageRouting && <div>候选模型中的条件分支仍读取此字段。</div>}
           {field.csvImport && <div>未完成的 CSV 导入仍将写入此字段。</div>}
           {field.index && <div>候选模型的索引仍使用此字段。</div>}
           {field.callableWrite && <div>动作或函数的写入声明仍覆盖此字段。</div>}
@@ -542,7 +543,7 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
           {field.functionRecordRead && <div>仍有 Function 声明读取此字段。</div>}
           {field.permissionPolicy && <div>仍有权限策略引用此字段。</div>}
           {field.scanIncomplete && <div>依赖检查未完成，无法确认是否仍有引用。</div>}
-          {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.csvImport && !field.index && !field.callableWrite && !field.actionRecordRead && !field.functionRecordRead && !field.permissionPolicy && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
+          {!field.savedQuery && !field.calculation && !field.stageCalculation && !field.stageRouting && !field.csvImport && !field.index && !field.callableWrite && !field.actionRecordRead && !field.functionRecordRead && !field.permissionPolicy && !field.scanIncomplete && <div>本次检查未发现阻断。</div>}
         </li>)}</ul>
       </section>}
       <div className="model-editor-footer"><span className="muted">{suspended ? '恢复定义后可继续编辑。' : dirty ? '先保存草稿，再预览或发布。' : record?.status === 'active' ? '当前内容已生效，可再次确认或恢复发布。' : '草稿已保存，发布后对业务生效。'}</span><div className="model-inline-actions"><button type="button" className="button" disabled={disabled || !record || dirty} onClick={() => void showPreview()}>{busy === 'preview' ? <LoaderCircle className="model-spin" size={16} /> : <FileCode2 size={16} />}预览计划</button>{!uncertain && <button type="button" className="button" disabled={disabled || !dirty || conflict || !bindingReady} onClick={() => void save()}>{busy === 'save' ? <LoaderCircle className="model-spin" size={16} /> : <Save size={16} />}保存草稿</button>}<button type="button" className="button primary" disabled={!!busy || suspended || !record || dirty || conflict} onClick={() => void publish()}>{busy === 'publish' ? <LoaderCircle className="model-spin" size={16} /> : uncertain ? <RefreshCw size={16} /> : <Send size={16} />}{uncertain ? '继续恢复发布' : record?.status === 'active' ? '确认生效状态' : '发布定义'}<ArrowRight size={15} /></button></div></div>

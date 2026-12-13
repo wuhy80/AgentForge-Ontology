@@ -306,6 +306,13 @@
 .model-editor .model-lifecycle-initial { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding-bottom: 9px; white-space: nowrap; }
 .model-editor .model-lifecycle-initial input { width: auto; flex: none; }
 .model-lifecycle-heading { margin-top: 20px; }
+.model-routing-editor { display: grid; gap: 14px; min-width: 0; }
+.model-route-branch { display: grid; gap: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
+.model-route-branch legend { color: var(--ink); font-size: 12px; padding: 0 6px; }
+.model-route-condition { display: grid; gap: 10px; min-width: 0; }
+.model-route-condition .model-route-condition { margin-left: 10px; border-left: 2px solid var(--line); padding-left: 10px; }
+.model-route-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 760px) { .model-route-fields { grid-template-columns: minmax(0, 1fr); } }
 .model-lifecycle-heading h4 { font-size: 13px; margin: 0; color: var(--ink); font-weight: 600; }
 @media (max-width: 760px) {
   .model-lifecycle-row, .model-lifecycle-row.model-lifecycle-transition { grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); padding-bottom: 15px; }

@@ -141,6 +141,7 @@ func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
 	}
 	var impact []c.FieldRetirementImpact
 	stageInputs := make(map[string]bool)
+	stageRouting := make(map[string]bool)
 	indexFields := make(map[string]bool)
 	deprecated := make(map[string]bool)
 	for _, field := range next.Properties {
@@ -153,6 +154,10 @@ func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
 	}
 	if next.Lifecycle != nil {
 		for _, stage := range next.Lifecycle.Stages {
+			ids, _ := c.LifecycleRoutingFields(next, stage.Routing, false)
+			for _, id := range ids {
+				stageRouting[id] = true
+			}
 			for _, fieldID := range stage.ComputeInputs {
 				stageInputs[fieldID] = true
 			}
@@ -160,7 +165,7 @@ func fieldRetirementChanges(old, next *c.Schema) []c.FieldRetirementImpact {
 	}
 	for _, field := range c.AffectedSchemaFields(old, next) {
 		impact = append(impact, c.FieldRetirementImpact{
-			FieldID: field.ID, Calculation: inputs[field.ID], StageCalculation: stageInputs[field.ID], Index: indexFields[field.ID] && deprecated[field.ID],
+			FieldID: field.ID, Calculation: inputs[field.ID], StageCalculation: stageInputs[field.ID], StageRouting: stageRouting[field.ID], Index: indexFields[field.ID] && deprecated[field.ID],
 		})
 	}
 	return impact

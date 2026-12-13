@@ -120,4 +120,5 @@ next_at datetime(6) NOT NULL,ends_at datetime(6) NOT NULL,interval_minutes int N
 sent int NOT NULL DEFAULT 0,revision bigint NOT NULL DEFAULT 0,last_failure varchar(40) NOT NULL DEFAULT '',
 PRIMARY KEY(tenant_id,schema_id,entity_id,approval_id),KEY due(state,next_at),
 FOREIGN KEY(tenant_id,schema_id,entity_id,approval_id) REFERENCES af_data_record_approvals(tenant_id,schema_id,entity_id,id) ON DELETE CASCADE) ENGINE=InnoDB`},
+	{ID: "041_data_lifecycle_automatic", SQL: `ALTER TABLE af_data_record_lifecycle_runs ADD COLUMN automatic BOOLEAN NOT NULL DEFAULT FALSE`},
 }, SavedQueryMigrations...)

@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import type { DefinitionRecord, Property, Schema, SchemaLifecycle } from '../../lib/types'
 import { MAX_LIFECYCLE_NAME, MAX_LIFECYCLE_STAGES, MAX_LIFECYCLE_TRANSITIONS } from './model-helpers'
+import { LifecycleRoutingEditor } from './LifecycleRoutingEditor'
 
 const newID = () => crypto.randomUUID()
 
@@ -13,8 +14,8 @@ function matchesParameter(field: Property, parameter: Property) {
 /**
  * Declares the record lifecycle that travels with the Schema definition. Stages
  * and transitions keep stable IDs, so renaming the display text never changes a
- * record's current stage or its history. Records are never moved automatically:
- * removing a declared stage makes Data report that stage as unknown instead.
+ * record's current stage or its history. Declared routing stages are traversed
+ * atomically when entered; publication itself never moves existing records.
  */
 export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = [] }: {
   schema: Schema
@@ -85,7 +86,7 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
         onClick={() => removeStage(index)}><Trash2 size={16} /></button>
     </div>
       <label className="field">进入阶段后计算
-        <select aria-label={`阶段${index + 1}计算函数`} value={stage.computeFunctionId ?? ''} disabled={disabled}
+        <select aria-label={`阶段${index + 1}计算函数`} value={stage.computeFunctionId ?? ''} disabled={disabled || !!stage.routing}
           onChange={(event) => updateStage(index, { computeFunctionId: event.target.value || undefined, computeInputs: undefined,
             ...(!event.target.value ? { computeOnCreate: undefined, computeOnUpdate: undefined, computeOnLinkCreate: undefined, computeOnLinkDelete: undefined } : {}) })}>
           <option value="">不执行计算</option>
@@ -158,8 +159,18 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
             </select>
           </label>)}
           <button type="button" className="button subtle" disabled={disabled} onClick={() => updateStage(index, { approval: undefined })}>关闭阶段审批</button>
-        </> : <button type="button" className="button subtle" disabled={disabled || stage.id === lifecycle.initialStageId}
+        </> : <button type="button" className="button subtle" disabled={disabled || !!stage.routing || stage.id === lifecycle.initialStageId}
           onClick={() => updateStage(index, { approval: { assignee: '', approveTransitionId: '', returnTransitionId: '' } })}>配置阶段审批</button>}
+      </details>
+      <details>
+        <summary>阶段{index + 1}条件分支</summary>
+        {stage.routing ? <>
+          <LifecycleRoutingEditor schema={schema} stageId={stage.id} value={stage.routing} disabled={disabled} onChange={routing => updateStage(index, { routing })} />
+          <button type="button" className="button subtle" disabled={disabled} onClick={() => updateStage(index, { routing: undefined })}>关闭条件分支</button>
+        </> : <><p className="muted">进入该阶段后按字段值自动选择流转，可连接下一层判断或审批阶段。不能与审批、计算或通知账号同时配置。</p><button type="button" className="button subtle" disabled={disabled || stage.id === lifecycle.initialStageId || !!stage.approval || !!stage.computeFunctionId || !!stage.notifyAccountIds?.length} onClick={() => {
+          const field = schema.properties.find(item => !item.calculation && !item.fileKind && !['longtext', 'file', 'image'].includes(item.dataType))
+          updateStage(index, { routing: { branches: [{ when: { op: 'eq', field: field?.id ?? '', value: field?.dataType === 'boolean' ? true : '' }, transitionId: '' }], defaultTransitionId: '' } })
+        }}>配置条件分支</button></>}
       </details>
       <details>
         <summary>阶段{index + 1}通知账号</summary>
@@ -170,7 +181,7 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
           <button type="button" className="button subtle" disabled={disabled}
             onClick={() => updateStage(index, { notifyAccountIds: stage.notifyAccountIds!.filter((_, offset) => offset !== position) })}>移除账号</button>
         </div>)}
-        <button type="button" className="button subtle" disabled={disabled || (stage.notifyAccountIds?.length ?? 0) >= 20}
+        <button type="button" className="button subtle" disabled={disabled || !!stage.routing || (stage.notifyAccountIds?.length ?? 0) >= 20}
           onClick={() => updateStage(index, { notifyAccountIds: [...(stage.notifyAccountIds ?? []), ''] })}>添加通知账号</button>
       </details>
     </div>)}

@@ -96,6 +96,8 @@ func NewHandler(cfg Config) http.Handler {
 			"approvalTransfers":               true,
 			"approvalReminders":               true,
 			"approvalAutoReminders":           true,
+			"lifecycleConditionalRouting":     true,
+			"maxLifecycleRoutingHops":         c.MaxLifecycleRouteHops,
 			"approvalDelegations":             true,
 			"maxApprovalDelegationDays":       30,
 			"approvalReminderIntervalSeconds": int(approvalReminderInterval.Seconds()),

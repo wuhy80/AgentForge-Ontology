@@ -178,6 +178,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       <h4>流程历史</h4>
       {view.history.length === 0 && <p className="muted">暂无流程记录</p>}
       {view.history.map((run) => <div className="query-instance-field" key={run.id}>
+        {run.automatic && <p className="muted">自动条件分支</p>}
         <p>{run.eventType === 'record.lifecycle.created' ? `创建记录 · ${stageName(run.to)}`
           : run.eventType === 'record.lifecycle.updated' ? `更新记录 · ${stageName(run.to)}`
           : run.eventType === 'record.lifecycle.link_created' ? `建立关系 · ${stageName(run.to)}`

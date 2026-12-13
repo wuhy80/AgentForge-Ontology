@@ -86,6 +86,9 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		if move.From != stageID {
 			return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
 		}
+		if lifecycleRoutingFor(l, stageID) != nil {
+			return problem(409, "automatic_routing_stage", "条件分支阶段由系统选择出站流转")
+		}
 		if pending, err := stageApprovalPending(ctx, tx, p.TenantID, schemaID, recordID, l, stageID); err != nil {
 			return err
 		} else if pending {
@@ -116,45 +119,60 @@ func lifecycleApprovalFor(l *c.SchemaLifecycle, stageID string) *c.LifecycleAppr
 
 func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *http.Request, p c.Principal, d c.Definition, recordID string, move c.LifecycleTransition, note string) error {
 	schemaID, stageID, l := d.ID, move.From, d.Schema.Lifecycle
+	path, err := h.planLifecycleTransitions(ctx, tx, p, d, recordID, move)
+	if err != nil {
+		return err
+	}
 	// The stage row is created lazily so records that predate the lifecycle
 	// declaration keep their initial stage without a backfill.
 	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?) ON DUPLICATE KEY UPDATE stage_id=stage_id",
 		p.TenantID, schemaID, recordID, stageID, p.Subject); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, "UPDATE af_data_record_lifecycles SET stage_id=?,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE "+lifecycleStageScope+" AND stage_id=?",
-		move.To, p.Subject, p.TenantID, schemaID, recordID, stageID)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected != 1 {
-		return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
-	}
-	runID := c.NewID()
-	event := c.RecordTransitionEvent{
-		RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject,
-	}
-	for _, stage := range l.Stages {
-		if stage.ID == move.To {
-			event.ComputeFunctionID = stage.ComputeFunctionID
-			event.ComputeInputs = stage.ComputeInputs
-			break
-		}
-	}
-	if err := saveLifecycleRun(ctx, tx, p.TenantID, schemaID, recordID, event, note, computeFingerprint(r)); err != nil {
-		return err
-	}
-	if approval := lifecycleApprovalFor(l, move.To); approval != nil {
-		if err := h.createStageApproval(ctx, tx, p, d, recordID, move.To, *approval); err != nil {
+	for index, move := range path {
+		result, err := tx.ExecContext(ctx, "UPDATE af_data_record_lifecycles SET stage_id=?,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE "+lifecycleStageScope+" AND stage_id=?",
+			move.To, p.Subject, p.TenantID, schemaID, recordID, move.From)
+		if err != nil {
 			return err
 		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return problem(409, "lifecycle_stage_mismatch", "记录阶段已变化，请重新读取后再提交")
+		}
+		runID := c.NewID()
+		event := c.RecordTransitionEvent{
+			RunID: runID, TransitionID: move.ID, FromStageID: move.From, ToStageID: move.To, ActorID: p.Subject, Automatic: index > 0,
+		}
+		for _, stage := range l.Stages {
+			if stage.ID == move.To {
+				event.ComputeFunctionID = stage.ComputeFunctionID
+				event.ComputeInputs = stage.ComputeInputs
+				break
+			}
+		}
+		stepNote := note
+		if index > 0 {
+			stepNote = ""
+		}
+		if err := saveLifecycleRun(ctx, tx, p.TenantID, schemaID, recordID, event, stepNote, computeFingerprint(r)); err != nil {
+			return err
+		}
+		if approval := lifecycleApprovalFor(l, move.To); approval != nil {
+			if err := h.createStageApproval(ctx, tx, p, d, recordID, move.To, *approval); err != nil {
+				return err
+			}
+		}
+		if index == len(path)-1 {
+			_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	_, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, move.To)
-	return err
+	return nil
 }
 
 func matchesLifecycleEventType(stored, payload string) bool {
@@ -173,8 +191,8 @@ func saveLifecycleRun(ctx context.Context, tx *sql.Tx, tenant, schema, record st
 		eventType = c.LifecycleTransitioned
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_record_lifecycle_runs
-		(tenant_id,schema_id,entity_id,id,event_type,transition_id,from_stage_id,to_stage_id,actor,note,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`, tenant, schema, record, event.RunID, eventType, event.TransitionID, event.FromStageID, event.ToStageID, event.ActorID, note)
+		(tenant_id,schema_id,entity_id,id,event_type,transition_id,from_stage_id,to_stage_id,actor,note,automatic,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`, tenant, schema, record, event.RunID, eventType, event.TransitionID, event.FromStageID, event.ToStageID, event.ActorID, note, event.Automatic)
 	if err != nil {
 		return err
 	}
@@ -400,7 +418,7 @@ func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record 
 }
 
 func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includeLinkEvents, administrator bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,r.automatic,
 		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
 		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
 		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? AND ((? AND r.actor=?) OR r.event_type NOT IN (?,?)) ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
@@ -414,7 +432,7 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includ
 		var at time.Time
 		var actor string
 		var compute c.LifecycleComputeStatus
-		if err := rows.Scan(&run.ID, &run.EventType, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.NotificationFailed, &run.NotificationFailureCode, &actor,
+		if err := rows.Scan(&run.ID, &run.EventType, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.Automatic, &run.NotificationFailed, &run.NotificationFailureCode, &actor,
 			&compute.Status, &compute.InvocationID, &compute.FailureCode); err != nil {
 			return err
 		}
@@ -452,6 +470,9 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includ
 // lifecycleAvailability lists the transitions this account may run on the
 // current stage. Row-restricted accounts only see what they could submit.
 func (h *handler) lifecycleAvailability(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stageID string) ([]string, error) {
+	if lifecycleRoutingFor(d.Schema.Lifecycle, stageID) != nil {
+		return nil, nil
+	}
 	if pending, err := stageApprovalPending(ctx, tx, p.TenantID, d.ID, record, d.Schema.Lifecycle, stageID); err != nil || pending {
 		return nil, err
 	}

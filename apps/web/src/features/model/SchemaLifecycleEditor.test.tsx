@@ -21,6 +21,21 @@ function Harness({ initial, disabled = false }: { initial: Schema; disabled?: bo
 const current = () => JSON.parse(screen.getByTestId('lifecycle').textContent ?? 'null')
 
 describe('记录流程编辑', () => {
+  it('配置条件和默认流转，并保持精确小数为字符串', async () => {
+    render(<Harness initial={{ ...baseSchema(), properties: [{ id: 'amount', name: '金额', dataType: 'decimal', precision: 21, scale: 3 }], lifecycle: { initialStageId: 'start', stages: [{ id: 'start', name: '草稿' }, { id: 'route', name: '判断' }, { id: 'end', name: '结束' }], transitions: [{ id: 'high', name: '高额', from: 'route', to: 'end' }, { id: 'normal', name: '普通', from: 'route', to: 'start' }] } }} />)
+    await userEvent.click(screen.getByText('阶段2条件分支'))
+    await userEvent.click(screen.getAllByRole('button', { name: '配置条件分支' })[1])
+    await userEvent.selectOptions(screen.getByLabelText('分支运算符'), 'gt')
+    await userEvent.type(screen.getByLabelText('分支比较值'), '9007199254740993.001')
+    await userEvent.selectOptions(screen.getByLabelText('分支1流转'), 'high')
+    await userEvent.selectOptions(screen.getByLabelText('默认分支流转'), 'normal')
+    expect(current().stages[1].routing).toMatchObject({ branches: [{ when: { field: 'amount', value: '9007199254740993.001', op: 'gt' }, transitionId: 'high' }], defaultTransitionId: 'normal' })
+    await userEvent.selectOptions(screen.getByLabelText('分支条件类型'), 'and')
+    await userEvent.type(screen.getByLabelText('分支比较值'), '1.000')
+    await userEvent.click(screen.getByRole('button', { name: '添加子条件' }))
+    await userEvent.type(screen.getAllByLabelText('分支比较值')[1], '2.000')
+    expect(current().stages[1].routing.branches[0].when).toMatchObject({ op: 'and', args: [{ value: '1.000' }, { value: '2.000' }] })
+  })
   it('阶段审批可切换角色和用户组来源，并设置会签', async () => {
     render(<Harness initial={{ ...baseSchema(), lifecycle: { initialStageId: 'draft', stages: [{ id: 'draft', name: '草稿' }, { id: 'review', name: '审核' }], transitions: [] } }} />)
     await userEvent.click(screen.getByText('阶段2审批'))

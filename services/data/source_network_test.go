@@ -2,15 +2,31 @@ package data
 
 import (
 	"context"
+	"encoding/json"
+	mysql "github.com/go-sql-driver/mysql"
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"net"
 	"net/netip"
+	"os"
+	"slices"
+	"strconv"
 	"testing"
 )
 
 func testSourceNetworkPolicy(t *testing.T) *SourceNetworkPolicy {
 	t.Helper()
-	p, err := ParseSourceNetworkPolicy(`[{"cidr":"127.0.0.0/8","ports":[23306,23307,23308,25432,3306,5432],"allowInsecureTLS":true},{"cidr":"::1/128","ports":[23306,23307,23308,25432,3306,5432],"allowInsecureTLS":true}]`)
+	ports := []int{23306, 23307, 23308, 25432, 3306, 5432}
+	// A fresh isolated MySQL fixture may use another loopback port. Keep this
+	// test-only allowlist tied to the explicitly configured DSN, never all ports.
+	if cfg, err := mysql.ParseDSN(os.Getenv("MYSQL_TEST_DSN")); err == nil && cfg.Net == "tcp" {
+		if host, rawPort, err := net.SplitHostPort(cfg.Addr); err == nil && net.ParseIP(host).IsLoopback() {
+			if port, err := strconv.Atoi(rawPort); err == nil && port > 0 && port <= 65535 && !slices.Contains(ports, port) {
+				ports = append(ports, port)
+			}
+		}
+	}
+	raw, _ := json.Marshal([]sourceNetworkRule{{CIDR: "127.0.0.0/8", Ports: ports, AllowInsecureTLS: true}, {CIDR: "::1/128", Ports: ports, AllowInsecureTLS: true}})
+	p, err := ParseSourceNetworkPolicy(string(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

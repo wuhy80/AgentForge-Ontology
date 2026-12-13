@@ -108,6 +108,25 @@ func canonicalLifecycle(s *contracts.Schema) error {
 		}
 	}
 	for _, stage := range l.Stages {
+		if stage.Routing != nil {
+			if stage.ID == l.InitialStageID || stage.Approval != nil || stage.ComputeFunctionID != "" || len(stage.NotifyAccountIDs) > 0 {
+				return problem(422, "invalid_lifecycle_routing", "条件分支阶段不能作为初始阶段或配置审批、计算、通知")
+			}
+			if _, err := contracts.LifecycleRoutingFields(s, stage.Routing, false); err != nil {
+				return problem(422, "invalid_lifecycle_routing", "分支条件须引用现有标量字段，并满足条件预算与类型")
+			}
+			used := map[string]bool{}
+			ids := []string{stage.Routing.DefaultTransitionID}
+			for _, branch := range stage.Routing.Branches {
+				ids = append(ids, branch.TransitionID)
+			}
+			for _, id := range ids {
+				if used[id] || !slices.ContainsFunc(l.Transitions, func(move contracts.LifecycleTransition) bool { return move.ID == id && move.From == stage.ID }) {
+					return problem(422, "invalid_lifecycle_routing", "条件和默认分支须使用不重复的本阶段流转")
+				}
+				used[id] = true
+			}
+		}
 		if stage.Approval == nil {
 			continue
 		}
@@ -137,6 +156,48 @@ func canonicalLifecycle(s *contracts.Schema) error {
 			}
 		}
 	}
+	depths := map[string]int{}
+	visiting := map[string]bool{}
+	var visit func(string) (int, error)
+	visit = func(id string) (int, error) {
+		index := slices.IndexFunc(l.Stages, func(stage contracts.LifecycleStage) bool { return stage.ID == id })
+		if index < 0 || l.Stages[index].Routing == nil {
+			return 0, nil
+		}
+		if visiting[id] {
+			return 0, problem(422, "invalid_lifecycle_routing", "连续自动分支不能循环或超过8层")
+		}
+		if depth, ok := depths[id]; ok {
+			return depth, nil
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		routing := l.Stages[index].Routing
+		ids := []string{routing.DefaultTransitionID}
+		for _, b := range routing.Branches {
+			ids = append(ids, b.TransitionID)
+		}
+		depth := 1
+		for _, move := range l.Transitions {
+			if slices.Contains(ids, move.ID) {
+				n, err := visit(move.To)
+				if err != nil {
+					return 0, err
+				}
+				depth = max(depth, n+1)
+			}
+		}
+		if depth > contracts.MaxLifecycleRouteHops {
+			return 0, problem(422, "invalid_lifecycle_routing", "连续自动分支不能循环或超过8层")
+		}
+		depths[id] = depth
+		return depth, nil
+	}
+	for _, stage := range l.Stages {
+		if _, err := visit(stage.ID); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -158,6 +219,29 @@ func preservePublishedApprovals(old, next *contracts.SchemaLifecycle) error {
 		return nil
 	}
 	for _, stage := range old.Stages {
+		if next != nil {
+			for _, candidate := range next.Stages {
+				if candidate.ID == stage.ID && !contracts.EqualLifecycleRouting(stage.Routing, candidate.Routing) {
+					return problem(422, "migration_required", "已发布阶段的自动分支需要显式迁移")
+				}
+			}
+		}
+		if stage.Routing != nil {
+			if next == nil || !slices.ContainsFunc(next.Stages, func(candidate contracts.LifecycleStage) bool { return candidate.ID == stage.ID }) {
+				return problem(422, "migration_required", "已发布自动分支不能直接移除")
+			}
+			ids := []string{stage.Routing.DefaultTransitionID}
+			for _, b := range stage.Routing.Branches {
+				ids = append(ids, b.TransitionID)
+			}
+			for _, move := range old.Transitions {
+				if slices.Contains(ids, move.ID) && !slices.ContainsFunc(next.Transitions, func(n contracts.LifecycleTransition) bool {
+					return n.ID == move.ID && n.From == move.From && n.To == move.To
+				}) {
+					return problem(422, "migration_required", "已发布自动分支的流转端点需要显式迁移")
+				}
+			}
+		}
 		if stage.Approval == nil {
 			continue
 		}

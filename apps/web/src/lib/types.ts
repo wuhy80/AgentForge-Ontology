@@ -85,7 +85,13 @@ export interface StageApproval {
   returnTransitionId: string
 }
 
+export interface LifecycleRouting {
+  branches: { when: Expression; transitionId: string }[]
+  defaultTransitionId: string
+}
+
 export interface LifecycleStage {
+  routing?: LifecycleRouting
   approval?: StageApproval
   computeOnCreate?: boolean
   computeOnUpdate?: boolean
@@ -123,6 +129,7 @@ export interface RecordLifecycle {
   available?: string[]
   truncated?: boolean
   history: {
+    automatic?: boolean
     eventType?: 'record.lifecycle.created' | 'record.lifecycle.updated' | 'record.lifecycle.link_created' | 'record.lifecycle.link_deleted'
     id: string
     name?: string
@@ -426,7 +433,7 @@ export interface Preview {
   operationId: string
   status: string
   statements?: string[]
-  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; csvImport?: boolean; index?: boolean; callableWrite?: boolean; actionRecordRead?: boolean; functionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
+  fieldRetirement?: { fieldId: string; savedQuery: boolean; calculation: boolean; stageCalculation?: boolean; stageRouting?: boolean; csvImport?: boolean; index?: boolean; callableWrite?: boolean; actionRecordRead?: boolean; functionRecordRead?: boolean; permissionPolicy?: boolean; scanIncomplete: boolean }[]
 }
 export interface PermissionValueRef {
   source: 'user' | 'object'
@@ -547,6 +554,8 @@ export interface DataCapabilities {
   approvalTransfers?: boolean
   approvalReminders?: boolean
   approvalAutoReminders?: boolean
+  lifecycleConditionalRouting?: boolean
+  maxLifecycleRoutingHops?: number
   approvalDelegations?: boolean
   maxApprovalDelegationDays?: number
   approvalReminderIntervalSeconds?: number

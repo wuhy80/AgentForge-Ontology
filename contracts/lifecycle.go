@@ -77,6 +77,7 @@ type ApprovalCandidates struct {
 
 // LifecycleStage is one named stage, ordered for display.
 type LifecycleStage struct {
+	Routing             *LifecycleRouting  `json:"routing,omitempty"`
 	Approval            *LifecycleApproval `json:"approval,omitempty"`
 	ComputeOnCreate     bool               `json:"computeOnCreate,omitempty"`
 	ComputeOnLinkCreate bool               `json:"computeOnLinkCreate,omitempty"`
@@ -126,6 +127,7 @@ type LifecycleTransition struct {
 // RecordTransitionEvent identifies a committed lifecycle event and its bindings.
 // It carries no record values, free-form notes or session credentials.
 type RecordTransitionEvent struct {
+	Automatic         bool              `json:"automatic,omitempty"`
 	LinkID            string            `json:"linkId,omitempty"`
 	EventType         string            `json:"eventType,omitempty"`
 	ComputeInputs     map[string]string `json:"computeInputs,omitempty"`
@@ -193,6 +195,7 @@ type StageApprovalTask struct {
 // LifecycleRun is one committed transition. Name and note are display text; the
 // IDs remain authoritative even after the definition changes.
 type LifecycleRun struct {
+	Automatic                bool                    `json:"automatic,omitempty"`
 	EventType                string                  `json:"eventType,omitempty"`
 	Compute                  *LifecycleComputeStatus `json:"compute,omitempty"`
 	ID                       string                  `json:"id"`
