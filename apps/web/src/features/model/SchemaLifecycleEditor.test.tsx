@@ -21,6 +21,20 @@ function Harness({ initial, disabled = false }: { initial: Schema; disabled?: bo
 const current = () => JSON.parse(screen.getByTestId('lifecycle').textContent ?? 'null')
 
 describe('记录流程编辑', () => {
+  it('阶段审批可切换角色和用户组来源，并设置会签', async () => {
+    render(<Harness initial={{ ...baseSchema(), lifecycle: { initialStageId: 'draft', stages: [{ id: 'draft', name: '草稿' }, { id: 'review', name: '审核' }], transitions: [] } }} />)
+    await userEvent.click(screen.getByText('阶段2审批'))
+    await userEvent.click(screen.getAllByRole('button', { name: '配置阶段审批' })[1])
+    await userEvent.selectOptions(screen.getByLabelText('阶段2办理人来源'), 'assigneeRoleId')
+    await userEvent.type(screen.getByLabelText('阶段2办理人标识'), '00000000-0000-4000-8000-000000000001')
+    await userEvent.selectOptions(screen.getByLabelText('阶段2通过方式'), 'all')
+    expect(current().stages[1].approval).toMatchObject({ assigneeRoleId: '00000000-0000-4000-8000-000000000001', mode: 'all' })
+    expect(current().stages[1].approval).not.toHaveProperty('assignee')
+    await userEvent.selectOptions(screen.getByLabelText('阶段2办理人来源'), 'assigneeUserGroupId')
+    expect(screen.getByLabelText('阶段2办理人标识')).toHaveProperty('value', '')
+    expect(current().stages[1].approval).not.toHaveProperty('assigneeRoleId')
+  })
+
   it('未声明时按需创建初始阶段，并补齐阶段和流转', async () => {
     render(<Harness initial={baseSchema()} />)
     expect(screen.getByText('尚未声明记录流程。未声明时记录详情不显示阶段与流转入口。')).toBeTruthy()

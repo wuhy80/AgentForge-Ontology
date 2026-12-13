@@ -34,7 +34,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("approvalId")
 	if !uuidPattern.MatchString(target.SchemaID) || !uuidPattern.MatchString(target.RecordID) ||
 		(r.Method == http.MethodPut && !uuidPattern.MatchString(id)) {
-		writeError(w, problem(404, "not_found", "????????"))
+		writeError(w, problem(404, "not_found", "记录或审批不可访问"))
 		return
 	}
 	var input struct {
@@ -52,7 +52,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		if (r.Method == http.MethodPost && (!uuidPattern.MatchString(input.Assignee) || input.Assignee == p.Subject || input.Decision != "" || input.Note != "")) ||
 			(r.Method == http.MethodPut && (input.Assignee != "" || (input.Decision != "approve" && input.Decision != "return") ||
 				(input.Decision == "return" && input.Note == "") || utf8.RuneCountInString(input.Note) > 1000)) {
-			writeError(w, problem(422, "invalid_approval", "???????????"))
+			writeError(w, problem(422, "invalid_approval", "审批请求不合法"))
 			return
 		}
 	}
@@ -61,20 +61,43 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		args := []any{p.TenantID, target.SchemaID, target.RecordID}
 		switch r.Method {
 		case http.MethodGet:
-			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at FROM af_data_record_approvals WHERE "+commentScope+" AND (assignee=? OR submitted_by=?) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject)...)
+			bindings := map[string]stageApprovalBinding{}
+			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND (assignee=? OR submitted_by=?) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject)...)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var row recordApproval
-				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt); err != nil {
+				var raw sql.NullString
+				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw); err != nil {
 					return err
 				}
 				row.CanDecide = row.Assignee == p.Subject && row.State == "pending"
+				if row.CanDecide && raw.Valid {
+					var binding stageApprovalBinding
+					if err := json.Unmarshal([]byte(raw.String), &binding); err != nil {
+						return err
+					}
+					bindings[row.ID] = binding
+				}
 				page = append(page, row)
 			}
-			return rows.Err()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			rows.Close()
+			for i := range page {
+				if binding, ok := bindings[page[i].ID]; ok {
+					if err := h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, p.Subject); err != nil {
+						if !approvalAccessDenied(err) {
+							return err
+						}
+						page[i].CanDecide = false
+					}
+				}
+			}
+			return nil
 		case http.MethodPost:
 			change, err := h.authorize(ctx, p, "instance.patch", target.SchemaID)
 			if err != nil {
@@ -97,7 +120,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			var pending string
 			err = tx.QueryRowContext(ctx, "SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE", args...).Scan(&pending)
 			if err == nil {
-				return problem(409, "approval_pending", "?????????")
+				return problem(409, "approval_pending", "记录已有待处理审批")
 			}
 			if err != sql.ErrNoRows {
 				return err
@@ -115,13 +138,13 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			var binding sql.NullString
 			err := tx.QueryRowContext(ctx, "SELECT state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND id=? AND assignee=? FOR UPDATE", append(args, id, p.Subject)...).Scan(&state, &binding)
 			if err == sql.ErrNoRows {
-				return problem(404, "not_found", "??????")
+				return problem(404, "not_found", "审批不可访问")
 			}
 			if err != nil {
 				return err
 			}
 			if state != "pending" {
-				return problem(409, "approval_resolved", "?????")
+				return problem(409, "approval_resolved", "审批已经处理")
 			}
 			state = "approved"
 			if input.Decision == "return" {
@@ -148,7 +171,9 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 }
 
 type stageApprovalBinding struct {
-	StageID string `json:"stageId"`
+	StageID     string `json:"stageId"`
+	RoundID     string `json:"roundId,omitempty"`
+	SubmittedBy string `json:"submittedBy,omitempty"`
 	c.LifecycleApproval
 }
 
@@ -166,34 +191,28 @@ func (h *handler) createStageApproval(ctx context.Context, tx *sql.Tx, p c.Princ
 	if approval.Assignee == p.Subject {
 		return problem(422, "invalid_lifecycle_approval", "提交人不能办理本次审批")
 	}
-	recipient := c.Principal{TenantID: p.TenantID, Subject: approval.Assignee, ExpiresAt: time.Now().Add(time.Minute).Unix()}
-	for _, op := range []string{"instance.read", "instance.patch"} {
-		decision, err := h.authorize(ctx, recipient, op, d.ID)
-		if err != nil {
-			return mentionAccessError(err)
-		}
-		if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, record, decision.RowFilter, false); err != nil {
-			return mentionAccessError(err)
-		}
-		if err := h.recheck(ctx, recipient, op, d.ID, decision); err != nil {
-			return mentionAccessError(err)
-		}
+	assignees, err := h.approvalAssignees(ctx, tx, p, d, record, approval)
+	if err != nil {
+		return err
 	}
 	var pending string
-	err := tx.QueryRowContext(ctx, "SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE", p.TenantID, d.ID, record).Scan(&pending)
+	err = tx.QueryRowContext(ctx, "SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE", p.TenantID, d.ID, record).Scan(&pending)
 	if err == nil {
 		return problem(409, "approval_pending", "记录已有待处理审批")
 	}
 	if err != sql.ErrNoRows {
 		return err
 	}
-	raw, err := json.Marshal(stageApprovalBinding{StageID: stage, LifecycleApproval: approval})
+	raw, err := json.Marshal(stageApprovalBinding{StageID: stage, RoundID: c.NewID(), SubmittedBy: p.Subject, LifecycleApproval: approval})
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note,lifecycle_binding) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),'pending','',?)",
-		p.TenantID, d.ID, record, c.NewID(), approval.Assignee, p.Subject, string(raw))
-	return err
+	for _, assignee := range assignees {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note,lifecycle_binding) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),'pending','',?)", p.TenantID, d.ID, record, c.NewID(), assignee, p.Subject, string(raw)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Request, p c.Principal, d c.Definition, record, raw, decision, note string) error {
@@ -211,6 +230,51 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 	approval := lifecycleApprovalFor(d.Schema.Lifecycle, stage)
 	if stage != binding.StageID || approval == nil || *approval != binding.LifecycleApproval {
 		return problem(409, "lifecycle_approval_changed", "审批阶段配置已改变")
+	}
+	if err := h.checkApprovalMember(ctx, tx, p.TenantID, d, record, binding, p.Subject); err != nil {
+		return err
+	}
+	if binding.RoundID != "" {
+		var pending int
+		rows, err := tx.QueryContext(ctx, "SELECT assignee,state FROM af_data_record_approvals WHERE "+commentScope+" AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? ORDER BY id LIMIT 21", p.TenantID, d.ID, record, binding.RoundID)
+		if err != nil {
+			return err
+		}
+		approved := []string{}
+		count := 0
+		for rows.Next() {
+			var who, state string
+			if err := rows.Scan(&who, &state); err != nil {
+				rows.Close()
+				return err
+			}
+			count++
+			if state == "pending" {
+				pending++
+			}
+			if state == "approved" {
+				approved = append(approved, who)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if count > c.MaxApprovalCandidates {
+			return problem(409, "approval_corrupt", "审批人数超限")
+		}
+		if decision == "approve" && approval.Mode == "all" {
+			if pending > 0 {
+				return nil
+			}
+			if err := h.checkApprovalMembers(ctx, tx, p.TenantID, d, record, binding, approved); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state='cancelled',decided_at=UTC_TIMESTAMP(6) WHERE "+commentScope+" AND state='pending' AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?", p.TenantID, d.ID, record, binding.RoundID); err != nil {
+			return err
+		}
 	}
 	moveID := approval.ApproveTransitionID
 	if decision == "return" {

@@ -69,15 +69,8 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 			}
 			user, _ := platform.SessionUser(r)
 			if lifecycleApprovalFor(l, stageID) != nil {
-				var task c.StageApprovalTask
-				var assignee string
-				err := tx.QueryRowContext(ctx, "SELECT id,assignee FROM af_data_record_approvals WHERE "+lifecycleStageScope+
-					" AND lifecycle_binding IS NOT NULL AND state='pending' AND (assignee=? OR submitted_by=?) LIMIT 1",
-					p.TenantID, schemaID, recordID, p.Subject, p.Subject).Scan(&task.ID, &assignee)
-				if err == nil {
-					task.CanDecide = assignee == p.Subject
-					view.Approvals = []c.StageApprovalTask{task}
-				} else if err != sql.ErrNoRows {
+				view.Approvals, err = h.stageApprovalView(ctx, tx, p, d, recordID, stageID)
+				if err != nil {
 					return err
 				}
 			}

@@ -247,12 +247,20 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   }
   await page.getByText('阶段2审批', { exact: true }).click()
   await page.getByRole('button', { name: '配置阶段审批' }).click()
-  await page.getByLabel('办理账号').fill(account)
+  await page.getByLabel('阶段2办理人标识').fill(account)
   await page.getByLabel('通过流转').selectOption({ label: '批准' })
   await page.getByLabel('退回流转').selectOption({ label: '退回' })
 
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await page.getByLabel('阶段2办理人来源').selectOption(theme === '精密白' ? 'assigneeRoleId' : 'assigneeUserGroupId')
+    await page.getByLabel('阶段2办理人标识').fill(account)
+    await page.getByLabel('阶段2通过方式').selectOption('all')
+    const source = page.getByLabel('阶段2办理人来源')
+    await source.focus()
+    await expect(source).toBeFocused()
+    const panel = page.getByText('阶段2审批', { exact: true }).locator('..')
+    await panel.screenshot({ path: `.cache/approval-form-${width}-${theme}.png` })
     await expect(page.getByLabel('阶段2名称')).toHaveValue('审核中')
     await expect(compute).toHaveValue('normalize')
     await expect(inputField.last()).toHaveValue('draft-only-title')
@@ -261,6 +269,10 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
   }
+
+  await page.getByLabel('阶段2办理人来源').selectOption('assignee')
+  await page.getByLabel('阶段2办理人标识').fill(account)
+  await page.getByLabel('阶段2通过方式').selectOption('any')
 
   await page.getByRole('button', { name: '保存草稿' }).click()
   await expect.poll(() => saved?.schema?.lifecycle?.stages?.length).toBe(2)
@@ -275,7 +287,7 @@ for (const width of [1440, 390]) test(`记录流程在 ${width}px 下可配置�
   expect(lifecycle.initialStageId).toBe(lifecycle.stages[0].id)
   expect(lifecycle.transitions).toHaveLength(3)
   expect(lifecycle.stages[1].approval).toEqual({
-    assignee: account, approveTransitionId: lifecycle.transitions![1].id, returnTransitionId: lifecycle.transitions![2].id,
+    assignee: account, mode: 'any', approveTransitionId: lifecycle.transitions![1].id, returnTransitionId: lifecycle.transitions![2].id,
   })
   expect(lifecycle.transitions![0]).toMatchObject({ name: '提交审核', from: lifecycle.stages[0].id, to: lifecycle.stages[1].id })
 })

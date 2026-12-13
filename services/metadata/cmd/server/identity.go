@@ -87,3 +87,18 @@ func internalMentionTargets(service string, store *identity.Store) http.Handler 
 		w.WriteHeader(http.StatusNoContent)
 	})
 }
+
+func internalApprovalCandidates(service string, store *identity.Store) http.Handler {
+	return internalIdentityCall(service, func(w http.ResponseWriter, r *http.Request) {
+		var input contracts.ApprovalCandidateRequest
+		if !decodeIdentity(w, r, &input) {
+			return
+		}
+		result, err := store.ResolveApprovalCandidates(r.Context(), input)
+		if err != nil {
+			writeIdentityError(w, err)
+			return
+		}
+		platform.WriteJSON(w, 200, result)
+	})
+}

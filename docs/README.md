@@ -1,5 +1,7 @@
 # 项目文档
 
+2026-12-13 [阶段审批](../services/data/README.md#阶段审批)新增角色、用户组选人与会签/或签。动态成员和记录授权共同控制办理，旧票在最后交付前重新核对；剩余审批增强继续由 [TODO](TODO.md)跟踪。
+
 2026-12-13 新增默认托管及外部 MySQL 反向单主表的 [全文检索](数据查询/全文检索.md)，涵盖中文匹配、跨模型搜索、字段摘要高亮及索引维护边界。后续审批增强、图文帮助中心和 AI 询问按 [TODO](TODO.md) 推进。
 
 [前端选型对比（OntoApp、NocoBase、React / Vue）](ontology-frontend.html) 可离线打开，也可在 Ontology 工作台「使用指引」中查看。站内直达路径为 `/help/ontology-frontend.html`。

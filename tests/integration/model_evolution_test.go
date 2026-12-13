@@ -208,6 +208,19 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Cleanup(dataServer.Close)
 	metaMux.Handle("/metadata/auth/", accounts.NewHandler())
 	metaMux.Handle("/metadata/admin/", accounts.NewHandler())
+	metaMux.Handle("POST /internal/identity/approval-candidates", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
+		var input c.ApprovalCandidateRequest
+		if json.NewDecoder(r.Body).Decode(&input) != nil {
+			platform.WriteError(w, 400, "invalid_json", "无效请求")
+			return
+		}
+		result, err := accounts.ResolveApprovalCandidates(r.Context(), input)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		platform.WriteJSON(w, 200, result)
+	}))
 	metaMux.Handle("POST /internal/identity/session", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
 		var input c.SessionCheck
 		if json.NewDecoder(r.Body).Decode(&input) != nil {
@@ -357,6 +370,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t
 		verifyMappedFulltextSearch(t, ctx, de.DB(), &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, *mappedSource, login, publish)
+	})
+	t.Run("GroupStageApprovals", func(t *testing.T) {
+		client := *admin
+		client.t = t
+		verifyGroupStageApprovals(t, &client, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
 	t.Run("LinkPropertyPermissions", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider

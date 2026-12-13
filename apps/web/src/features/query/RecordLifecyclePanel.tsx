@@ -102,6 +102,7 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
       </div>
       {view.approvals?.map((approval) => <div className="query-instance-field" key={approval.id}>
         <h4>阶段审批待办</h4>
+        {approval.mode && <p className="muted">{approval.mode === 'all' ? '会签' : '或签'} · 已通过 {approval.approved ?? 0} 人 · 待办理 {approval.pending ?? 1} 人</p>}
         {approval.canDecide ? <>
           <label>审批意见<textarea className="field" value={reviewNote} maxLength={500}
             onChange={(event) => setReviewNote(event.target.value)} /></label>

@@ -101,6 +101,37 @@ func TestPublishedStageApprovalKeepsItsRouting(t *testing.T) {
 	}
 }
 
+func TestStageApprovalSelectorsAndModes(t *testing.T) {
+	for _, kind := range []string{"account", "role", "group"} {
+		d := lifecycleSchema()
+		back := contracts.NewID()
+		d.Schema.Lifecycle.Transitions = append(d.Schema.Lifecycle.Transitions, contracts.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReview, To: lifecycleDraft})
+		approval := &contracts.LifecycleApproval{Mode: "all", ApproveTransitionID: lifecycleFinish, ReturnTransitionID: back}
+		switch kind {
+		case "account":
+			approval.Assignee = contracts.NewID()
+		case "role":
+			approval.AssigneeRoleID = contracts.NewID()
+		case "group":
+			approval.AssigneeUserGroupID = contracts.NewID()
+		}
+		d.Schema.Lifecycle.Stages[1].Approval = approval
+		if err := canonicalLifecycle(d.Schema); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		next := withoutDisplayMetadata(d)
+		next.Schema.Lifecycle.Stages[1].Approval.Mode = "any"
+		if err := compatibleUpdate(d, next); err == nil {
+			t.Fatal("published decision mode changed")
+		}
+		approval.AssigneeRoleID = contracts.NewID()
+		approval.AssigneeUserGroupID = contracts.NewID()
+		if err := canonicalLifecycle(d.Schema); err == nil {
+			t.Fatal("combined selectors accepted")
+		}
+	}
+}
+
 func TestLifecycleKeepsStableIDsAndNormalizesNames(t *testing.T) {
 	d := lifecycleSchema()
 	d.Schema.Lifecycle.Stages[1].NotifyAccountIDs = []string{strings.ToUpper(lifecycleDone), lifecycleDraft}

@@ -67,6 +67,14 @@ export function validateLifecycle(schema: Schema): string | undefined {
     transitionNames.add(key)
     if (!stageIds.has(transition.from) || !stageIds.has(transition.to) || transition.from === transition.to) return '每条流转必须连接两个不同的已声明阶段。'
   }
+  for (const stage of stages) {
+    const approval = stage.approval
+    if (!approval) continue
+    const selectors = [approval.assignee, approval.assigneeRoleId, approval.assigneeUserGroupId].filter(Boolean)
+    if (selectors.length !== 1 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectors[0]!) || stage.id === lifecycle.initialStageId) return '审批阶段需指定一个有效的账号、角色或用户组标识，且不能作为初始阶段。'
+    if (approval.mode && !['any', 'all'].includes(approval.mode)) return '审批通过方式须为会签或或签。'
+    if (approval.approveTransitionId === approval.returnTransitionId || [approval.approveTransitionId, approval.returnTransitionId].some(id => !transitions.some(move => move.id === id && move.from === stage.id))) return '审批通过与退回须选择两条不同的本阶段流转。'
+  }
 }
 
 function validateProperties(properties: Property[], title: string): string | undefined {

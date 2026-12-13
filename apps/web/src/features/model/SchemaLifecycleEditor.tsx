@@ -123,10 +123,22 @@ export function SchemaLifecycleEditor({ schema, disabled, onChange, functions = 
       <details>
         <summary>阶段{index + 1}审批</summary>
         {stage.approval ? <>
-          <label className="field">办理账号
-            <input className="field" value={stage.approval.assignee} maxLength={36} placeholder="账号 UUID"
-              disabled={disabled} onChange={(event) => updateStage(index, { approval: { ...stage.approval!, assignee: event.target.value.trim() } })} />
+          <label className="field">办理人来源
+            <select aria-label={`阶段${index + 1}办理人来源`} value={stage.approval.assigneeRoleId !== undefined ? 'assigneeRoleId' : stage.approval.assigneeUserGroupId !== undefined ? 'assigneeUserGroupId' : 'assignee'} disabled={disabled}
+              onChange={event => updateStage(index, { approval: { ...stage.approval!, assignee: undefined, assigneeRoleId: undefined, assigneeUserGroupId: undefined, [event.target.value]: '' } })}>
+              <option value="assignee">指定账号</option><option value="assigneeRoleId">角色成员</option><option value="assigneeUserGroupId">用户组成员</option>
+            </select>
           </label>
+          <label className="field">办理人标识
+            <input className="field" aria-label={`阶段${index + 1}办理人标识`} value={stage.approval.assigneeRoleId ?? stage.approval.assigneeUserGroupId ?? stage.approval.assignee ?? ''} maxLength={36} placeholder="账号、角色或用户组 UUID"
+              disabled={disabled} onChange={(event) => updateStage(index, { approval: { ...stage.approval!, [stage.approval!.assigneeRoleId !== undefined ? 'assigneeRoleId' : stage.approval!.assigneeUserGroupId !== undefined ? 'assigneeUserGroupId' : 'assignee']: event.target.value.trim() } })} />
+          </label>
+          <label className="field">通过方式
+            <select aria-label={`阶段${index + 1}通过方式`} value={stage.approval.mode ?? 'any'} disabled={disabled} onChange={event => updateStage(index, { approval: { ...stage.approval!, mode: event.target.value as 'any' | 'all' } })}>
+              <option value="any">或签（一人通过）</option><option value="all">会签（全部通过）</option>
+            </select>
+          </label>
+          <p className="muted">进入阶段时确定办理人，排除提交人；候选池最多20人且须有记录读写权限。任一退回会结束本轮审批。</p>
           {(['approveTransitionId', 'returnTransitionId'] as const).map((key) => <label className="field" key={key}>
             {key === 'approveTransitionId' ? '通过流转' : '退回流转'}
             <select value={stage.approval![key]} disabled={disabled}

@@ -34,9 +34,26 @@ type SchemaLifecycle struct {
 
 // LifecycleApproval routes the assignee's decision through declared transitions.
 type LifecycleApproval struct {
-	Assignee            string `json:"assignee"`
+	Assignee            string `json:"assignee,omitempty"`
+	AssigneeRoleID      string `json:"assigneeRoleId,omitempty"`
+	AssigneeUserGroupID string `json:"assigneeUserGroupId,omitempty"`
+	Mode                string `json:"mode,omitempty"`
 	ApproveTransitionID string `json:"approveTransitionId"`
 	ReturnTransitionID  string `json:"returnTransitionId"`
+}
+
+const MaxApprovalCandidates = 20
+
+type ApprovalCandidateRequest struct {
+	TenantID      string `json:"tenantId"`
+	RoleID        string `json:"roleId,omitempty"`
+	UserGroupID   string `json:"userGroupId,omitempty"`
+	ExcludeUserID string `json:"excludeUserId,omitempty"`
+}
+
+type ApprovalCandidates struct {
+	UserIDs []string `json:"userIds"`
+	State   string   `json:"state"`
 }
 
 // LifecycleStage is one named stage, ordered for display.
@@ -142,6 +159,9 @@ type RecordLifecycle struct {
 type StageApprovalTask struct {
 	ID        string `json:"id"`
 	CanDecide bool   `json:"canDecide"`
+	Mode      string `json:"mode,omitempty"`
+	Approved  int    `json:"approved,omitempty"`
+	Pending   int    `json:"pending,omitempty"`
 }
 
 // LifecycleRun is one committed transition. Name and note are display text; the

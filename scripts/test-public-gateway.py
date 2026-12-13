@@ -258,6 +258,7 @@ func main() {
                                  ('POST','/api/execution/internal/lifecycle-computations'),
                                  ('POST','/internal/lifecycle-computations'),
                                  ('POST','/internal/execution/lifecycle-record'),
+                                 ('POST','/internal/identity/approval-candidates'),
                                  ('POST','/api/data/internal/execution/lifecycle-record'),
                                  ('POST','/api/ontoapp-ontology/data/internal/execution/lifecycle-record'),
                                  ('POST','/api/ontoapp-ontology/data/schemas/model/instances/record/lifecycle/runs/run'),

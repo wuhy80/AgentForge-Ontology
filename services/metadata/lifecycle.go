@@ -113,9 +113,20 @@ func canonicalLifecycle(s *contracts.Schema) error {
 		}
 		approval := stage.Approval
 		approval.Assignee = strings.ToLower(approval.Assignee)
-		if !lifecycleID.MatchString(approval.Assignee) || stage.ID == l.InitialStageID ||
+		approval.AssigneeRoleID = strings.ToLower(approval.AssigneeRoleID)
+		approval.AssigneeUserGroupID = strings.ToLower(approval.AssigneeUserGroupID)
+		selectors := 0
+		for _, id := range []string{approval.Assignee, approval.AssigneeRoleID, approval.AssigneeUserGroupID} {
+			if id != "" {
+				selectors++
+				if !lifecycleID.MatchString(id) {
+					return problem(422, "invalid_lifecycle_approval", "审批选择器须使用有效UUID")
+				}
+			}
+		}
+		if selectors != 1 || (approval.Mode != "" && approval.Mode != "any" && approval.Mode != "all") || stage.ID == l.InitialStageID ||
 			approval.ApproveTransitionID == approval.ReturnTransitionID {
-			return problem(422, "invalid_lifecycle_approval", "审批阶段需要办理账号及不同的通过、退回流转，且不能作为初始阶段")
+			return problem(422, "invalid_lifecycle_approval", "审批阶段需要一个账号、角色或用户组选择器和合法办理模式，且不能作为初始阶段")
 		}
 		for _, id := range []string{approval.ApproveTransitionID, approval.ReturnTransitionID} {
 			if !slices.ContainsFunc(l.Transitions, func(move contracts.LifecycleTransition) bool { return move.ID == id && move.From == stage.ID }) {

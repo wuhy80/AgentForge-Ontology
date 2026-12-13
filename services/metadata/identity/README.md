@@ -1,5 +1,7 @@
 # 本地身份与权限管理
 
+阶段审批使用私有 `POST /internal/identity/approval-candidates` 解析角色或用户组的启用账号；有效角色复用真实授权的直接与组角色集合，候选池最多 20 人，并返回本次身份状态供 Data 复核。该端点只接内部服务凭据，不提供公开账号枚举。实际阶段规则及业务行授权由 [Data 服务](../../data/README.md#角色用户组与会签或签)维护。
+
 管理员可通过 `DELETE /metadata/admin/policy/draft` 放弃已保存的策略草稿。编辑凭证、返回值及审计见[放弃租户权限策略草稿](../../../docs/权限/权限设计.md#放弃租户权限策略草稿)。
 
 本包拥有租户账号、身份用户组、角色绑定、会话、当前权限策略/草稿及审计。使用 `identity.NewStore(db, opa, origin)`，将 `store.NewHandler()` 接入公开 `/metadata/auth/`、`/metadata/admin/`；所有管理接口自行检查当前 cookie 会话与管理员标记。`identity.Migrations` 须追加到 Metadata 迁移列表并显式执行，普通请求不建表。013/014 迁移新增身份用户组及成员关联表，原有迁移保持不变。
