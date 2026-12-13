@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -29,6 +30,9 @@ func managedEdgeIndexes(link *c.Link) []edgeIndex {
 	}
 	if link.Cardinality == "1:1" || link.Cardinality == "1:N" {
 		indexes = append(indexes, edgeIndex{"edge_target", scope("target_id"), true})
+	}
+	if link.Ordered {
+		indexes = append(indexes, edgeIndex{"edge_order", []string{"tenant_id", "source_id", "order_key"}, true})
 	}
 	if link.ContextSchemaID != "" {
 		indexes = append(indexes, edgeIndex{"edge_source_fk", []string{"tenant_id", "source_id"}, false}, edgeIndex{"edge_target_fk", []string{"tenant_id", "target_id"}, false})
@@ -86,9 +90,45 @@ func (h *handler) linkFactTx(ctx context.Context, p c.Principal, plan *linkPlan,
 	})
 }
 
-func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance) error {
+func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, ordered bool, position int64) error {
 	fields, marks := "tenant_id,id,source_id,target_id,etag", "?,?,?,?,?"
 	args := []any{p.TenantID, edge.ID, edge.SourceID, edge.TargetID, edge.ETag}
+	if ordered {
+		if position == 0 {
+			rows, err := tx.QueryContext(ctx, "SELECT order_key FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND source_id=? ORDER BY order_key DESC LIMIT ? FOR UPDATE", p.TenantID, edge.SourceID, c.MaxOrderedLinkMembers+1)
+			if err != nil {
+				return err
+			}
+			count, last := 0, int64(0)
+			for rows.Next() {
+				var key int64
+				if err = rows.Scan(&key); err != nil {
+					rows.Close()
+					return err
+				}
+				if count == 0 {
+					last = key
+				}
+				count++
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+
+			if count >= c.MaxOrderedLinkMembers {
+				return problem(422, "link_order_budget", "此顺序范围已达到成员预算")
+			}
+			if last < 0 || last > math.MaxInt64-orderStep {
+				return problem(409, "link_order_rebalance_required", "顺序键需要通过顺序编辑重新分配")
+			}
+			position = last + orderStep
+		}
+		fields += ",order_key"
+		marks += ",?"
+		args = append(args, position)
+	}
 	if len(edge.Values) > 0 {
 		data, err := json.Marshal(edge.Values)
 		if err != nil {

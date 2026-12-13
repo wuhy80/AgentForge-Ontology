@@ -25,6 +25,8 @@ async function fixture(page: Page, crossSource = false, draftOnly = false) {
   const creates: { sourceId: string; targetId: string }[] = []
   const deletes: string[] = []
   let edges: LinkInstance[] = []
+  let orderRevision = 1
+  const orderChanges: unknown[] = []
   const unhandled: string[] = []
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -75,8 +77,36 @@ async function fixture(page: Page, crossSource = false, draftOnly = false) {
       queries.push(structuredClone(spec))
       const schema = current.find((entry) => entry.definition.id === spec.from.schemaId)!.definition.schema!
       const fields = schema.properties.filter((property) => spec.select.includes(property.id))
+      if (current[2]?.definition.link?.ordered && spec.from.schemaId === 'tags') {
+        return reply({ fields, data: ['tag-1','tag-2','tag-3'].map((id, i) => ({ id, schemaId: 'tags', etag: id, values: { label: ['知识图谱','查询设计','业务建模'][i] } })), hasMore: false })
+      }
       const instance = spec.from.schemaId === 'notes' ? { id: 'note-1', schemaId: 'notes', etag: 'note-current', values: { title: '关系数据库建模' } } : { id: 'tag-1', schemaId: 'tags', etag: 'tag-current', values: { label: '知识图谱' } }
       return reply({ fields, data: !spec.via || edges.length ? [instance] : [], hasMore: false })
+    }
+    if (path === '/api/data/links/note-tags/order') {
+      const etag = String(orderRevision).padStart(64, '0')
+      if (method === 'GET') {
+        const data = edges.map((edge, i) => ({ ...edge, previousEdgeId: edges[i-1]?.id, nextEdgeId: edges[i+1]?.id }))
+        if (url.searchParams.get('direction') === 'desc') data.reverse()
+        return reply({ data, etag, complete: true, hasMore: false, readableFields: [] })
+      }
+      expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+      expect(request.headers()['if-match']).toBe(`"${etag}"`)
+      const body = request.postDataJSON()
+      orderChanges.push(body)
+      let edge: LinkInstance
+      if (method === 'POST') {
+        edge = { id: 'order-edge-' + orderChanges.length, linkId: 'note-tags', sourceId: body.sourceId, targetId: body.targetId, etag: 'order-write-' + orderRevision }
+      } else {
+        edge = edges.find(edge => edge.id === body.edgeId)!
+        edges = edges.filter(item => item.id !== edge.id)
+      }
+      let index = edges.length
+      if (body.beforeId) index = edges.findIndex(edge => edge.id === body.beforeId)
+      if (body.afterId) index = edges.findIndex(edge => edge.id === body.afterId) + 1
+      edges.splice(index, 0, edge)
+      orderRevision++
+      return reply({ instance: edge, etag: String(orderRevision).padStart(64, '0') })
     }
     if (path === '/api/data/links/note-tags/write-capabilities') {
       const ids = current[2]?.definition.link?.properties?.map(p => p.id) ?? []
@@ -107,7 +137,7 @@ async function fixture(page: Page, crossSource = false, draftOnly = false) {
     unhandled.push(`${method} ${path}`)
     return reply({ error: { code: 'unhandled', message: '未定义的隔离接口' } }, 404)
   })
-  return { queries, writes, creates, deletes, unhandled }
+  return { queries, writes, creates, deletes, orderChanges, unhandled }
 }
 
 for (const width of [1440, 390]) test(`跨源关系在 ${width}px 下可配置、预览并发布`, async ({ page }) => {
@@ -256,6 +286,55 @@ for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
     await save.click()
     await expect(panel.getByText('权重 · —', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(state.unhandled).toEqual([])
+  })
+}
+
+for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
+  test(`有序成员配置与调整 ${width}px ${theme}`, async ({ page }) => {
+    const state = await fixture(page, false, true)
+    await page.goto('/#models/note-tags')
+    if (theme === 'light') await page.getByRole('button', { name: '精密白', exact: true }).click()
+    await page.setViewportSize({ width, height: 844 })
+    const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+    await editor.getByRole('tab', { name: '数据映射', exact: true }).click()
+    await editor.getByLabel('关系存储方式').selectOption('managed')
+    await editor.getByLabel('按来源对象维护成员顺序').check()
+    await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
+    await expect.poll(() => state.writes[0]?.link?.ordered).toBe(true)
+    await editor.getByRole('button', { name: '发布定义', exact: true }).click()
+    await expect(editor.getByText('发布成功，当前定义已生效。')).toBeVisible()
+    await expect(editor.getByLabel('按来源对象维护成员顺序')).toBeDisabled()
+    await page.goto('/#query')
+    await page.getByRole('tab', { name: '可视化查询', exact: true }).click()
+    await page.getByLabel('查询模型', { exact: true }).selectOption('notes')
+    await page.getByRole('checkbox', { name: '标题', exact: true }).check()
+    await page.getByRole('button', { name: '运行查询', exact: true }).click()
+    await page.getByRole('button', { name: '关联数据', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '关联数据', exact: true })
+    await panel.getByRole('checkbox', { name: '关联字段：标签名称' }).check()
+    await panel.getByRole('button', { name: '维护对象关系', exact: true }).click()
+    await panel.getByRole('button', { name: '读取已有关系', exact: true }).click()
+    for (const [index, id] of ['tag-1','tag-2'].entries()) {
+      await panel.getByRole('button', { name: '读取可关联对象', exact: true }).click()
+      await panel.getByLabel('选择要关联的对象').selectOption(id)
+      if (index === 1) await panel.getByLabel('插入位置').selectOption('order-edge-1')
+      await panel.getByRole('button', { name: '添加关系', exact: true }).click()
+      await expect.poll(() => state.orderChanges.length).toBe(index + 1)
+      await panel.getByRole('button', { name: '读取已有关系', exact: true }).click()
+    }
+    const rows = panel.getByRole('table', { name: '已有关系' }).locator('tbody tr')
+    await expect(rows.nth(0)).toContainText('tag-2')
+    await rows.nth(1).getByRole('button', { name: '上移', exact: true }).click()
+    await expect(rows.nth(0)).toContainText('tag-1')
+    await expect.poll(() => state.orderChanges.length).toBe(3)
+    await panel.getByLabel('成员显示顺序').selectOption('desc')
+    await expect(rows.nth(0)).toContainText('tag-2')
+    await rows.nth(0).getByRole('button', { name: '上移', exact: true }).focus()
+    await expect(rows.nth(0).getByRole('button', { name: '上移', exact: true })).toBeFocused()
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await panel.screenshot({ path: `.cache/ordered-${width}-${theme}.png` })
     expect(state.unhandled).toEqual([])
   })
 }

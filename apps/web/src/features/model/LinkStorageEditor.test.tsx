@@ -82,7 +82,7 @@ it('关系属性校验名称、保持标识并防止切换映射丢失配置', (
   fireEvent.change(screen.getByLabelText('关系属性1类型'), { target: { value: 'int64' } })
   expect(screen.getByLabelText('关系属性1名称')).toBe(name)
   fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: 'junction' } })
-  expect(screen.getByText('请先移除关系属性，再切换存储方式。')).toBeTruthy()
+  expect(screen.getByText('请先移除关系属性并关闭有序成员，再切换存储方式。')).toBeTruthy()
   fireEvent.click(screen.getByText('添加关系属性'))
   fireEvent.change(screen.getByLabelText('关系属性2名称'), { target: { value: ' 数量 ' } })
   expect(screen.getByText('请填写不重复的关系属性名称。')).toBeTruthy()

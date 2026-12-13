@@ -178,8 +178,8 @@ export function LinkVisualEditor(props: ModelEditorProps) {
       setPublication(completed)
       if (completed.status !== 'succeeded') { onPending({ record, publication: completed }); setError('发布尚未完成，请保留当前记录并继续恢复。'); return }
       const published: DefinitionRecord = { ...record, status: 'active', hasCurrent: true }
-      setRecord(published); setDefinition(cloneDefinition(published.definition)); setMessage('发布成功，当前定义已生效。')
-      try { await onPublished(published) } catch { setMessage('发布成功，目录刷新失败；可稍后刷新目录。') }
+      setRecord(published); setDefinition(cloneDefinition(published.definition))
+      try { await onPublished(published); setMessage('发布成功，当前定义已生效。') } catch { setMessage('发布成功，目录刷新失败；可稍后刷新目录。') }
     } catch (cause) {
       report(cause)
       if (cause instanceof ApiError && cause.publication) { setPublication(cause.publication); onPending({ record, publication: cause.publication }) }

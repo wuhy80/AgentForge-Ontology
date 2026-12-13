@@ -114,6 +114,7 @@ type LinkProperty struct {
 }
 
 type Link struct {
+	Ordered         bool           `json:"ordered,omitempty"`
 	Properties      []LinkProperty `json:"properties,omitempty"`
 	ContextSchemaID string         `json:"contextSchemaId,omitempty"`
 	SourceSchemaID  string         `json:"sourceSchemaId"`

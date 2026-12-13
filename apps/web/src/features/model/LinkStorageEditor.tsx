@@ -15,6 +15,7 @@ function newPropertyId() {
 
 export function validateLinkStorage(link: Link, schemas: DefinitionRecord[]): string | undefined {
   const binding = link.storageBinding
+  if (link.ordered && (binding?.mode !== 'managed' || link.topology || link.contextSchemaId)) return '有序成员需要普通平台关系，以每个来源对象作为顺序范围。'
   const names = link.properties?.map(field => field.name.trim().normalize().toLowerCase()) ?? []
   if (names.length && binding?.mode !== 'managed') return '关系属性只适用于平台关联表。'
   if (names.includes('') || new Set(names).size !== names.length) return '请填写不重复的关系属性名称。'
@@ -102,8 +103,8 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
 
   function update(patch: Partial<LinkStorageBinding>) { if (binding) onChange({ ...link, storageBinding: { ...binding, ...patch } }) }
   function chooseMode(mode: string) {
-    if (mode !== 'managed' && link.properties?.length) {
-      setError('请先移除关系属性，再切换存储方式。')
+    if (mode !== 'managed' && (link.properties?.length || link.ordered)) {
+      setError('请先移除关系属性并关闭有序成员，再切换存储方式。')
       return
     }
     setError('')
@@ -125,8 +126,13 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
     <div className="model-section-heading"><div><h3><Database size={17} />关系存储与查询</h3><p className="muted">指定关系事实保存在哪里，发布后可在数据探索中正向或反向查询。</p></div>{onSources && <button type="button" className="button subtle" onClick={onSources}>数据源配置<ArrowRight size={14} /></button>}</div>
     <div className="form-grid">
       <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed">平台关联表（可维护关系）</option><option value="junction">映射已有的关联表（只读）</option><option value="foreign_key">映射对象表中的外键（只读）</option></select></label>
+      {binding?.mode === 'managed' && <label className="model-checkbox">
+        <input type="checkbox" checked={!!link.ordered} disabled={topologyLocked || !!link.topology}
+          onChange={event => onChange({ ...link, ordered: event.target.checked || undefined })} />按来源对象维护成员顺序
+      </label>}
+      {link.ordered && <p className="muted">每个来源对象保存独立的成员顺序。发布后可在关联数据中插入、上移或下移成员。</p>}
       {link.sourceSchemaId === link.targetSchemaId && source?.schema && !sourceStorage && <label>关系拓扑
-        <select className="field" disabled={topologyLocked || binding?.mode !== 'managed'} value={link.topology ?? ''}
+        <select className="field" disabled={topologyLocked || !!link.ordered || binding?.mode !== 'managed'} value={link.topology ?? ''}
           onChange={(event) => onChange({ ...link, topology: (event.target.value || undefined) as Link['topology'], contextSchemaId: event.target.value ? link.contextSchemaId : undefined })}>
           <option value="">普通关系</option><option value="tree" disabled={!['1:N', '1:1'].includes(link.cardinality)}>树（单父）</option><option value="dag">有向无环图</option>
         </select>

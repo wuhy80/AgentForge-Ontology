@@ -4,7 +4,7 @@ import type {
   Organization, Page, Preview, Publication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
-  SchemaLink, LinkValues, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
+  SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
@@ -448,6 +448,14 @@ export class ApiClient {
     if (contextId) params.set('contextId', contextId)
     if (cursor) params.set('cursor', cursor)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instances?${params}`, { signal })
+  }
+  linkOrder(linkId: string, sourceId: string, cursor?: string, signal?: AbortSignal, direction: 'asc' | 'desc' = 'asc'): Promise<LinkOrderPage> {
+    const params = new URLSearchParams({ sourceId, direction, limit: '25' })
+    if (cursor) params.set('cursor', cursor)
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/order?${params}`, { signal })
+  }
+  changeLinkOrder(linkId: string, etag: string, change: LinkOrderChange): Promise<LinkOrderResult> {
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/order`, { method: change.edgeId ? 'PUT' : 'POST', etag, body: change })
   }
   linkWriteCapabilities(linkId: string, signal?: AbortSignal): Promise<LinkWriteCapabilities> {
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/write-capabilities`, { signal })

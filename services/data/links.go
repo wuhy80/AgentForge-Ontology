@@ -16,6 +16,9 @@ import (
 func (h *handler) registerLinks(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/links/{linkId}/instances", h.createLinkInstance)
 	mux.HandleFunc("GET /data/links/{linkId}/instances", h.listLinkInstances)
+	for _, method := range []string{"GET", "POST", "PUT"} {
+		mux.HandleFunc(method+" /data/links/{linkId}/order", h.linkOrder)
+	}
 	mux.HandleFunc("GET /data/links/{linkId}/write-capabilities", h.linkWriteCapabilities)
 	mux.HandleFunc("GET /data/links/{linkId}/neighborhood", h.linkNeighborhood)
 	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.changeLinkInstance)
@@ -486,7 +489,7 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if err := checkContextTopology(r.Context(), tx, current.Definition, contextID, &topologyEdge{request.SourceID, request.TargetID}, true); err != nil {
 			return err
 		}
-		if err := insertManagedEdge(r.Context(), tx, p, out); err != nil {
+		if err := insertManagedEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0); err != nil {
 			return err
 		}
 		if err := emitLink(mutationContext(r), tx, p, plan, "link.created", out); err != nil {
@@ -683,7 +686,7 @@ func emitLink(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, ev
 	if err != nil {
 		return err
 	}
-	if event == "link.updated" {
+	if event != "link.created" && event != "link.deleted" {
 		return nil
 	}
 	kind := c.LifecycleLinkCreated

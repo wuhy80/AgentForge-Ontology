@@ -3,6 +3,9 @@ package contracts
 import "fmt"
 
 func ValidateLinkTopology(link *Link) error {
+	if link.Ordered && (link.Topology != "" || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed") {
+		return fmt.Errorf("有序成员需要普通托管关系，以每个来源对象作为顺序范围")
+	}
 	if link.ContextSchemaID != "" && (link.Topology == "" || !definitionUUID.MatchString(link.ContextSchemaID)) {
 		return fmt.Errorf("上下文必须绑定树或 DAG 的稳定模型标识")
 	}

@@ -34,6 +34,8 @@ function fixture(navigation = out, currentLink = link) {
     schemaLinks: vi.fn().mockResolvedValue([navigation]),
     getCurrent: vi.fn().mockImplementation(async (id) => id === 'note-tags' ? currentLink : id === 'notes' ? schema : target),
     query: vi.fn().mockResolvedValue(result),
+    linkOrder: vi.fn(),
+    changeLinkOrder: vi.fn(),
     listLinkInstances: vi.fn().mockResolvedValue({ data: [{ id: 'edge-1', linkId: 'note-tags', sourceId: 'note-1', targetId: 'tag-1', etag: 'edge-current' }], hasMore: true, nextCursor: 'edges-cursor' }),
     createLinkInstance: vi.fn().mockResolvedValue({ id: 'new-edge', etag: 'new-current' }),
     replaceLinkValues: vi.fn(),
@@ -202,4 +204,17 @@ it('属性表单隐藏无权读取字段，清空时保留可读但只读的值'
   fireEvent.click(screen.getByText('保存属性'))
   await waitFor(() => expect(api.replaceLinkValues).toHaveBeenCalled())
   expect(api.replaceLinkValues.mock.calls[0][1]).toEqual({ flag: false })
+})
+
+it('部分可见的有序成员禁止重排，保留查看和读取能力', async () => {
+  const { api, props } = fixture(out, { ...link, definition: { ...link.definition, link: { ...link.definition.link!, ordered: true } } })
+  api.linkOrder.mockResolvedValue({ data: [{ id: 'first', sourceId: 'note-1', targetId: 'tag-1', etag: 'e', linkId: 'note-tags' }], etag: 'order', complete: false, hasMore: false })
+  render(<RelatedInstances {...props} />)
+  fireEvent.click(await screen.findByRole('button', { name: '维护对象关系' }))
+  await waitFor(() => expect((screen.getByRole('button', { name: '读取已有关系' }) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: '读取已有关系' }))
+  await screen.findByText(/当前成员不完全可见/)
+  expect((screen.getByText('上移') as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByText('下移') as HTMLButtonElement).disabled).toBe(true)
+  expect(api.changeLinkOrder).not.toHaveBeenCalled()
 })

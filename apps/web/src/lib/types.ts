@@ -260,6 +260,7 @@ export interface Enum { values: EnumValue[] }
 export interface LinkProperty { id: string; name: string; dataType: 'string' | 'int64' | 'decimal' | 'boolean' }
 export type LinkValues = Record<string, string | boolean>
 export interface Link {
+  ordered?: boolean
   properties?: LinkProperty[]
   contextSchemaId?: string
   topology?: 'tree' | 'dag'
@@ -285,6 +286,7 @@ export interface LinkStorageBinding {
 // sourceSchemaId is the navigation start and targetSchemaId its result,
 // including for the reverse direction returned by Metadata.
 export interface SchemaLink {
+  ordered?: boolean
   contextSchemaId?: string
   topology?: Link['topology'] | ''
   storageMode?: LinkStorageBinding['mode']
@@ -296,8 +298,13 @@ export interface SchemaLink {
   targetSchemaId: string
   cardinality: Link['cardinality']
 }
+export interface LinkOrderItem extends LinkInstance { previousEdgeId?: string; nextEdgeId?: string }
+export interface LinkOrderPage extends LinkInstancePage { data: LinkOrderItem[]; etag: string; complete: boolean }
+export interface LinkOrderChange { sourceId: string; edgeId?: string; targetId?: string; beforeId?: string; afterId?: string; values?: LinkValues }
+export interface LinkOrderResult { etag: string; instance: LinkInstance }
 export interface LinkInstancePage extends Page<LinkInstance> { readableFields?: string[] }
 export interface LinkWriteCapabilities {
+  ordered?: boolean
   linkId: string; canQuery: boolean; canCreate: boolean; canDelete: boolean
   readableFields: string[]; writableFields: string[]; editableFields: string[]
 }

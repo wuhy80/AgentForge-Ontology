@@ -267,7 +267,7 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if err = checkContextTopology(ctx, tx, link.current.Definition, link.request.ContextID, &topologyEdge{sourceID, targetID}, true); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
-		if err = insertManagedEdge(ctx, tx, p, out); err != nil {
+		if err = insertManagedEdge(ctx, tx, p, out, link.current.Definition.Link.Ordered, 0); err != nil {
 			return nil, err
 		}
 		if err = emitLink(ctx, tx, p, link.plan, "link.created", out); err != nil {

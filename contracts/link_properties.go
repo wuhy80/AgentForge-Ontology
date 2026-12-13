@@ -57,6 +57,7 @@ type LinkWriteCapabilities struct {
 	CanQuery       bool     `json:"canQuery"`
 	CanCreate      bool     `json:"canCreate"`
 	CanDelete      bool     `json:"canDelete"`
+	Ordered        bool     `json:"ordered"`
 	ReadableFields []string `json:"readableFields"`
 	WritableFields []string `json:"writableFields"`
 	EditableFields []string `json:"editableFields"`

@@ -304,6 +304,9 @@ func linkDDL(d c.Definition) (string, error) {
 		return "", problem(422, "unsupported_link_mapping", "外部关系映射不会创建或修改来源表")
 	}
 	fields := []string{"`tenant_id` varbinary(128) NOT NULL", "`id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`source_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`target_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL", "`etag` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL"}
+	if d.Link.Ordered {
+		fields = append(fields, "`order_key` bigint NOT NULL")
+	}
 	if len(d.Link.Properties) > 0 {
 		fields = append(fields, "`edge_values` json NULL")
 	}
@@ -358,6 +361,11 @@ func verifyLinkTable(ctx context.Context, db interface {
 				rows.Close()
 				return fmt.Errorf("link tenant column differs")
 			}
+		} else if name == "order_key" && d.Link.Ordered {
+			if kind != "bigint" || nullable != "NO" || collation.Valid {
+				rows.Close()
+				return fmt.Errorf("link ordering column differs")
+			}
 		} else if name == "edge_values" && len(d.Link.Properties) > 0 {
 			if kind != "json" || nullable != "YES" || collation.Valid {
 				rows.Close()
@@ -375,6 +383,9 @@ func verifyLinkTable(ctx context.Context, db interface {
 	}
 	rows.Close()
 	expectedCols, expectedRefs := 5, 4
+	if d.Link.Ordered {
+		expectedCols++
+	}
 	if len(d.Link.Properties) > 0 {
 		expectedCols++
 	}

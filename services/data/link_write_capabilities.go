@@ -50,7 +50,7 @@ func (h *handler) linkWriteCapabilities(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	managed := current.Definition.Link.StorageBinding != nil && current.Definition.Link.StorageBinding.Mode == "managed"
-	out := c.LinkWriteCapabilities{LinkID: current.Definition.ID, CanQuery: query.Allow, CanCreate: managed && create.Allow, CanDelete: managed && remove.Allow, ReadableFields: []string{}, WritableFields: []string{}, EditableFields: []string{}}
+	out := c.LinkWriteCapabilities{LinkID: current.Definition.ID, Ordered: current.Definition.Link.Ordered, CanQuery: query.Allow, CanCreate: managed && create.Allow, CanDelete: managed && remove.Allow, ReadableFields: []string{}, WritableFields: []string{}, EditableFields: []string{}}
 	for _, field := range current.Definition.Link.Properties {
 		readable := query.Allow && edgeFieldAllowed(query.ReadFields, field.ID)
 		writable := out.CanCreate && edgeFieldAllowed(create.WriteFields, field.ID)

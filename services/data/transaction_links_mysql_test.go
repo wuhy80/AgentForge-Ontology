@@ -28,6 +28,10 @@ func (f *transactionFixture) addLinkDefinition(t *testing.T, cardinality, topolo
 		d.Link.Topology = topology
 		d.Link.TargetSchemaID = d.Link.SourceSchemaID
 	}
+	return f.publishTestLink(t, d)
+}
+func (f *transactionFixture) publishTestLink(t *testing.T, d c.Definition) c.CurrentDefinition {
+	t.Helper()
 	current := c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}
 	f.defs[d.ID] = current
 	operationID := c.NewID()
