@@ -144,6 +144,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 | 方法与路径 | 用途 |
 | --- | --- |
+| `POST /data/schemas/{schemaId}/import-preview?format=csv\|xlsx&sheet=...` | 原始字节预览，要求当前强 `If-Match`。返回工作表、表头、原行号及原始文本、当前可写可读字段和位置问题，不保存文件或业务数据。 |
+| `POST /data/schemas/{schemaId}/import-match` | `{fieldId,values}`，每批 1～100 个精确类型值，返回对应 `index` 与 `matched/not_found/ambiguous`；只有唯一可见匹配携带 `id`。 |
 | `POST /data/csv-imports` | 以 UUID `Idempotency-Key` 和 `CSVImportRequest` 提交，返回 202。相同用户、键及正文重放返回原任务，改正文返回 409。 |
 | `GET /data/csv-imports?schemaId={id}` | 按模型列出本人任务状态，待处理任务在前，最多 50 条。 |
 | `GET /data/csv-imports/{id}` | 查看本人任务状态与分块进度。 |
@@ -154,6 +156,10 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 | `GET /data/csv-imports/{id}/failed-chunk` | 获取可修正块的模型、修订号和剩余的有序记录键。支持按行跳过时返回 `canSkipRows: true`。 |
 
 任务列表用 `skippedRows` 返回累计跳行数。任务详情和变更结果另有 `skipped`，其中 `chunk` 为从 1 起的原块号，`clientKey` 为该块内的记录键。没有跳行时省略这两个字段。修正成功会递增修订号，旧修订返回 409。
+
+`importPreview: ["csv","xlsx"]`、`importMatches: true`、`csvImportLinks: true` 分别声明文件预览、现有对象匹配和附带托管边能力。预览解析固定使用 Excelize v2.10.1；文件格式、预算、字段转换及关联支持范围唯一维护在[文件导入说明](../../docs/数据读写.md#文件预览字段映射与关联导入2026-12-13)。预览要求当前 `instance.create`，匹配要求 `instance.query` 和匹配字段读取权，返回前复核授权、模型、枚举及来源。
+
+创建请求可增加与 `chunks` 等长的 `links: TransactionLinkCreate[][]`，没有边时可省略。单块对象与边合计最多 100 项；每条边须恰好一端使用本块对象的 `clientKey`，另一端使用现有 UUID。任务按原目标 ID 执行，复用平台对象/关系事务与幂等回执。`GET failed-chunk` 在重新授权后返回 `links`；替换块时省略 `links` 保留原计划，`[]` 清空，非空数组全部替换。`skipClientKeys` 与替换对象或边互斥，跳行同步删除对应待建边。计划沿用现有 `mapped_target` JSON，结束时清除业务输入，保留必要目标身份；本批无新迁移，但须先更新全部工作器才能接收新格式。
 
 失败块修正写入时再次按数据库时间检查任务截止时间。请求处理期间到期会返回 409，原修订号、跳行记录和分块进度保持原值，后台按原期限清理任务。
 

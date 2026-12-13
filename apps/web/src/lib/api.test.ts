@@ -8,6 +8,20 @@ const page = (data: unknown[], hasMore = false, nextCursor = '') => json({ data,
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('ApiClient transport and complete directories', () => {
+  it('previews original workbook bytes with CSRF and strong schema ETag', async () => {
+    const fetcher = vi.fn().mockImplementation(async () => json({ rows: [], issues: [] }))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new ApiClient(), signal = new AbortController().signal
+    api.setCSRFToken('import-csrf')
+    const file = new File(['workbook bytes'], '原始表.xlsx')
+    await api.previewImportFile('model/id', 'schema-etag', file, '工作表二', signal)
+    const [url, options] = fetcher.mock.calls[0]
+    expect(url).toBe('/api/data/schemas/model%2Fid/import-preview?format=xlsx&sheet=%E5%B7%A5%E4%BD%9C%E8%A1%A8%E4%BA%8C')
+    expect(options).toMatchObject({ method: 'POST', body: file, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream', 'If-Match': '"schema-etag"', 'X-CSRF-Token': 'import-csrf' } })
+    await api.matchImportValues('target', 'amount', ['9007199254740993.001'], signal)
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ fieldId: 'amount', values: ['9007199254740993.001'] })
+  })
+
   it('reads quality rules and submits exact selected rules with CSRF and cursor', async () => {
     const fetcher = vi.fn().mockImplementation(() => Promise.resolve(json({})))
     vi.stubGlobal('fetch', fetcher)

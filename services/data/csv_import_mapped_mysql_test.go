@@ -123,6 +123,78 @@ func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 	if done.Status != "succeeded" || done.Completed != 2 || done.SkippedRows != 1 {
 		t.Fatalf("replay after repair: %+v", done)
 	}
+	t.Run("multi-model terminal cleanup keeps source identity", func(t *testing.T) {
+		for _, finish := range []string{"commit", "recovered", "cancel", "expire"} {
+			t.Run(finish, func(t *testing.T) {
+				jobID := c.NewID()
+				input := c.CSVImportRequest{SchemaID: schema, ETag: etag, MultiSource: true,
+					Chunks: [][]c.TransactionOperation{{row("cleanup-" + finish)}, {row("cleanup-" + finish + "-next")}}}
+				call("POST", "", jobID, input, 202)
+				process()
+				var targetRaw []byte
+				if err := cfg.Engine.DB().QueryRow("SELECT mapped_target FROM af_data_csv_imports WHERE tenant_id=? AND id=?", p.TenantID, jobID).Scan(&targetRaw); err != nil {
+					t.Fatal(err)
+				}
+				var plan csvTargetPlan
+				if err := json.Unmarshal(targetRaw, &plan); err != nil || len(plan.Chunks) != 2 {
+					t.Fatalf("missing multi-model directory: %v", err)
+				}
+				// Represent an older completed chunk whose business input was
+				// retained; the current mapped chunk still has no Link writes.
+				plan.Chunks[0].Links = []c.TransactionLinkCreate{{LinkID: c.NewID(), ClientKey: "old-edge", Source: c.TransactionEndpoint{ID: c.NewID()}, Target: c.TransactionEndpoint{ClientKey: "old-row"}}}
+				targetRaw, _ = json.Marshal(plan)
+				if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET mapped_target=? WHERE tenant_id=? AND id=?", targetRaw, p.TenantID, jobID); err != nil {
+					t.Fatal(err)
+				}
+				want := "succeeded"
+				switch finish {
+				case "recovered":
+					chunk := input.Chunks[1]
+					hash := digest(chunk)
+					if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET mapped_pending=? WHERE tenant_id=? AND id=?", hash, p.TenantID, jobID); err != nil {
+						t.Fatal(err)
+					}
+					tx, err := cfg.Engine.DB().BeginTx(f.ctx, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					step := mappedCSVChunk{target: *plan.Chunks[1].Mapped, schema: schema, etag: etag, rows: chunk, key: "csv-job:" + jobID + ":1:0", hash: hash}
+					if err := f.h.writeMappedCSVChunk(f.ctx, tx, p, step, func() error { return nil }, func() error { return nil }); err != nil {
+						t.Fatal(err)
+					}
+					if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+				case "cancel":
+					call("DELETE", "/"+jobID, "", nil, 200)
+					want = "canceled"
+				case "expire":
+					if _, err := cfg.Engine.DB().Exec("UPDATE af_data_csv_imports SET expires_at='2000-01-01' WHERE tenant_id=? AND id=?", p.TenantID, jobID); err != nil {
+						t.Fatal(err)
+					}
+					want = "expired"
+				}
+				process()
+				if job := call("GET", "/"+jobID, "", nil, 200); job.Status != want {
+					t.Fatalf("terminal state: %+v", job)
+				}
+				if err := cfg.Engine.DB().QueryRow("SELECT mapped_target FROM af_data_csv_imports WHERE tenant_id=? AND id=?", p.TenantID, jobID).Scan(&targetRaw); err != nil {
+					t.Fatal(err)
+				}
+				var after csvTargetPlan
+				if err := json.Unmarshal(targetRaw, &after); err != nil || len(after.Chunks) != len(plan.Chunks) {
+					t.Fatalf("terminal cleanup removed source directory: %v", err)
+				}
+				for i, target := range after.Chunks {
+					before := plan.Chunks[i]
+					if len(target.Links) != 0 || target.SchemaID != before.SchemaID || target.ETag != before.ETag || target.Mapped == nil || *target.Mapped != *before.Mapped {
+						t.Fatal("terminal cleanup retained Link input or changed source receipt identity")
+					}
+				}
+			})
+		}
+	})
 	for _, finish := range []string{"resume", "cancel", "expire", "pause"} {
 		t.Run(finish, func(t *testing.T) {
 			id := c.NewID()

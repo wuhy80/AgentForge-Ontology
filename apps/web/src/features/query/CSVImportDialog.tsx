@@ -4,10 +4,13 @@ import { ApiError, type ApiClient } from '../../lib/api'
 import type { CSVImportRepair, CSVImportRow, CSVImportSkippedRow, CSVImportSummary, DefinitionRecord } from '../../lib/types'
 import { readImportRows } from './csv-import'
 import { errorMessage } from './query'
+import { ImportFilePanel } from './ImportFilePanel'
+import { chunkPreparedImports, type PreparedImport } from './import-preview'
+import type { ImportLinkCreate } from '../../lib/types'
 
 const labels: Record<string, string> = { queued: '处理中', paused: '已暂停', pausing: '暂停中，正在核对来源回执', failed: '失败', canceling: '取消中，正在核对来源回执', expiring: '已到期，正在核对来源回执', canceled: '已取消', succeeded: '已完成', expired: '已过期' }
 
-type ImportFile = { key: number; schemaId: string; file?: File }
+type ImportFile = { key: number; schemaId: string; file?: File; prepared?: PreparedImport }
 
 export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, onClose }: {
   api: ApiClient
@@ -22,6 +25,11 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   const [skipKeys, setSkipKeys] = useState<string[] | null>(null)
   const [history, setHistory] = useState<{ id: string; rows: CSVImportSkippedRow[]; chunk: number }>()
   const [file, setFile] = useState<File>()
+  const [prepared, setPrepared] = useState<PreparedImport>()
+  const [enhanced, setEnhanced] = useState(false)
+  const [canLink, setCanLink] = useState(false)
+  const [uncertainImport, setUncertainImport] = useState(false)
+  const pendingImport = useRef<{ schemaId: string; schemaEtag: string; chunks: CSVImportRow[][]; links?: ImportLinkCreate[][]; key: string; signature: string; multi: boolean } | undefined>(undefined)
   const [extra, setExtra] = useState<ImportFile[]>([])
   const nextFile = useRef(0)
   const targets = schemas.filter((model) => model.definition.schema?.storageLayout === 'single')
@@ -38,6 +46,13 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   const destinations = writable.filter(field => !field.deprecated && field.id !== sourceField?.id && field.dataType === sourceField?.dataType
     && field.precision === sourceField?.precision && field.scale === sourceField?.scale && field.enumId === sourceField?.enumId)
   const visible = jobs
+  useEffect(() => {
+    const controller = new AbortController()
+    if (typeof api.dataCapabilities === 'function') void api.dataCapabilities(controller.signal).then(caps => {
+      if (!controller.signal.aborted) { setEnhanced(caps.importPreview?.includes('csv') === true); setCanLink(caps.importMatches === true && caps.csvImportLinks === true) }
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [api])
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
@@ -75,14 +90,30 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   function editRepair(info?: CSVImportRepair & { id: string }) {
     setRepair(info)
     setFile(undefined)
+    setPrepared(undefined)
     setExtra([])
     setSkipKeys(null)
   }
 
   async function submitFile() {
-    if (!file) return
-    const chunks: CSVImportRow[][] = []
-    for (const input of [{ schemaId, file }, ...extra]) {
+    if (pendingImport.current) {
+      await sendImport(pendingImport.current)
+      editRepair(); refresh(value => value + 1)
+      return
+    }
+    if (!enhanced && !file || enhanced && !prepared) return
+    let chunks: CSVImportRow[][] = []
+    let linkChunks: ImportLinkCreate[][] | undefined
+    if (enhanced) {
+      const files = [prepared!, ...extra.map(item => item.prepared!)]
+      if (files.some(item => !item)) throw new Error('请先核对每个文件的字段和关联')
+      const built = chunkPreparedImports(files)
+      chunks = built.chunks; linkChunks = built.links
+      if (repair) {
+        if (chunks.length !== 1 || chunks[0].length !== repair.clientKeys.length) throw new Error('修正文件必须保留失败块的全部行及顺序，并在同一块预算内')
+        if (!linkChunks[0].length && repair.links?.length) linkChunks[0] = repair.links
+      }
+    } else for (const input of [{ schemaId, file }, ...extra]) {
       const model = input.schemaId === schemaId ? schema : targets.find((item) => item.definition.id === input.schemaId)
       if (!model || !input.file) throw new Error('请为每个文件选择目标模型和 CSV')
       if (input.file.size > 8 * 1024 * 1024) throw new Error('CSV 文件不能超过 8 MiB')
@@ -96,20 +127,32 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
       for (let start = 0; start < operations.length; start += 100) chunks.push(operations.slice(start, start + 100))
       if (chunks.length > 40) throw new Error('每个任务最多 40 块，每块至多 100 行')
     }
-    if (repair) await api.repairCSVImport(repair.id, repair.revision, chunks[0])
+    if (repair) await api.repairCSVImport(repair.id, repair.revision, chunks[0], linkChunks?.[0])
     else {
-      const encoded = new TextEncoder().encode(JSON.stringify(chunks))
+      const encoded = new TextEncoder().encode(JSON.stringify({ chunks, links: linkChunks }))
       if (encoded.length > 8 * 1024 * 1024 - 1024) throw new Error('导入任务的数据超过 8 MiB 请求预算')
       const digest = await crypto.subtle.digest('SHA-256', encoded)
       const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
       const key = intents.get(signature) ?? crypto.randomUUID()
       if (intents.size >= 16 && !intents.has(signature)) throw new Error('请先核对已有未确认的导入请求')
       intents.set(signature, key)
-      await api.createCSVImport(schemaId, schema.etag, chunks, key, extra.length > 0)
-      intents.delete(signature)
+      await sendImport({ schemaId, schemaEtag: schema.etag, chunks, links: linkChunks, key, signature, multi: extra.length > 0 })
     }
     editRepair()
     refresh((value) => value + 1)
+  }
+
+  async function sendImport(input: NonNullable<typeof pendingImport.current>) {
+    pendingImport.current = input
+    try {
+      await api.createCSVImport(input.schemaId, input.schemaEtag, input.chunks, input.key, input.multi, input.links)
+      intents.delete(input.signature); pendingImport.current = undefined; setUncertainImport(false)
+    } catch (reason) {
+      const unknown = !(reason instanceof ApiError) || reason.status === 0 || reason.status === 408 || reason.status >= 500
+      setUncertainImport(unknown)
+      if (!unknown) pendingImport.current = undefined
+      throw reason
+    }
   }
 
   async function skipRows() {
@@ -119,8 +162,9 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
     refresh((value) => value + 1)
   }
 
-  return <Dialog title="CSV 导入任务" description={schema.definition.name} onClose={() => { if (!active.current) onClose() }} closeDisabled={busy} wide>
+  return <Dialog title={enhanced ? '文件导入任务' : 'CSV 导入任务'} description={schema.definition.name} onClose={() => { if (!active.current && !uncertainImport) onClose() }} closeDisabled={busy || uncertainImport} wide>
     {error && <p role="alert" className="notice notice-error">{error}</p>}
+    {uncertainImport && <p role="status" className="notice">提交结果尚未确认。请重试原提交，系统会复用原文件计划与幂等键核对任务。</p>}
     <section aria-label="导入任务列表">
       <div className="query-actions">
         <button type="button" className="button subtle" disabled={busy} onClick={() => { setError(''); refresh((value) => value + 1) }}>刷新任务</button>
@@ -204,27 +248,30 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
           ? '已选中本块全部记录，本块将跳过并计入已处理块数。'
           : `已选 ${skipKeys.length} 行，剩余 ${repair.clientKeys.length - skipKeys.length} 行将按原顺序重试。`}</p>
       </> : <>
-        <p className="muted">使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。</p>
+        <p className="muted">{enhanced ? '支持 UTF-8 CSV 与 Excel .xlsx，先预览并核对字段和关联，再创建持久任务。' : '使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。'}</p>
         {repair && <p>上传失败块中剩余的 {repair.clientKeys.length} 行，保留原有顺序。</p>}
-        <label className="field">CSV 文件<input key={repair ? `${repair.id}-${repair.revision}` : 'new'} type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => setFile(event.target.files?.[0])} /></label>
-        {!repair && extra.map((entry, index) => <fieldset key={entry.key} className="query-aggregate-groups" disabled={busy}>
+        {!!repair?.links?.length && <p className="notice">本块含 {repair.links.length} 条待创建关联。未重新配置关联列时保留原关联；重新匹配将替换本块的关联计划。</p>}
+        {enhanced ? <ImportFilePanel key={repair ? `${repair.id}-${repair.revision}` : 'new'} api={api} schema={schema} prefix="文件1" clientKeys={repair?.clientKeys} canLink={canLink} disabled={busy || uncertainImport} onPrepared={setPrepared} />
+          : <label className="field">CSV 文件<input key={repair ? `${repair.id}-${repair.revision}` : 'new'} type="file" accept=".csv,text/csv" disabled={busy || uncertainImport} onChange={(event) => setFile(event.target.files?.[0])} /></label>}
+        {!repair && extra.map((entry, index) => <fieldset key={entry.key} className="query-aggregate-groups" disabled={busy || uncertainImport}>
           <legend>文件 {index + 2}</legend>
-          <label className="field">目标模型<select value={entry.schemaId} onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, schemaId: event.target.value } : item))}>
+          <label className="field">目标模型<select value={entry.schemaId} onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, schemaId: event.target.value, prepared: undefined } : item))}>
             {targets.map((model) => <option key={model.definition.id} value={model.definition.id}>{model.definition.name}</option>)}
           </select></label>
-          <label className="field">追加 CSV 文件<input type="file" accept=".csv,text/csv" onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, file: event.target.files?.[0] } : item))} /></label>
+          {enhanced ? <ImportFilePanel api={api} schema={targets.find(model => model.definition.id === entry.schemaId)!} prefix={`文件${index + 2}`} canLink={canLink} disabled={busy || uncertainImport} onPrepared={value => setExtra(previous => previous.map(item => item.key === entry.key ? { ...item, prepared: value } : item))} />
+            : <label className="field">追加 CSV 文件<input type="file" accept=".csv,text/csv" onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, file: event.target.files?.[0] } : item))} /></label>}
           <button type="button" className="button subtle" onClick={() => setExtra(extra.filter((item) => item.key !== entry.key))}>移除此文件</button>
         </fieldset>)}
-        {!repair && targets.length > 1 && <button type="button" className="button subtle" disabled={busy || extra.length >= 39} onClick={() => {
+        {!repair && targets.length > 1 && <button type="button" className="button subtle" disabled={busy || uncertainImport || extra.length >= 39} onClick={() => {
           const other = targets.find((item) => item.definition.id !== schemaId)!
           setExtra([...extra, { key: nextFile.current++, schemaId: other.definition.id }])
-        }}>添加其他模型的 CSV</button>}
+        }}>{enhanced ? '添加其他模型的文件' : '添加其他模型的 CSV'}</button>}
       </>}
       <div className="query-dialog-footer">
         {repair && <button type="button" className="button subtle" disabled={busy} onClick={() => editRepair()}>返回新建</button>}
         {skipKeys !== null
           ? <button type="button" className="button primary" disabled={!skipKeys.length || busy} onClick={() => void run(skipRows)}>跳过所选行并继续</button>
-          : <button type="button" className="button primary" disabled={!file || extra.some((item) => !item.file) || busy} onClick={() => void run(submitFile)}>{repair ? '提交修正并继续' : '开始导入'}</button>}
+          : <button type="button" className="button primary" disabled={(!uncertainImport && (enhanced ? !prepared || extra.some(item => !item.prepared) : !file || extra.some(item => !item.file))) || busy} onClick={() => void run(submitFile)}>{uncertainImport ? '重试原提交' : repair ? '提交修正并继续' : '开始导入'}</button>}
       </div>
     </section>}
   </Dialog>

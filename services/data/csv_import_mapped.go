@@ -162,8 +162,10 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 			nextStatus = "paused"
 		}
 		keepInput := nextStatus == "queued" || nextStatus == "paused"
-		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET next_chunk=?,status=?,mapped_pending='',
- chunk_data=IF(?,chunk_data,NULL),fingerprint=IF(?,fingerprint,''),retry_at=UTC_TIMESTAMP(6)`+csvStepMatch, append([]any{next, nextStatus, keepInput, keepInput}, args...)...)
+		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET
+ mapped_target=IF(?,IF(?,`+csvClearCurrentLinksSQL+`,mapped_target),`+csvClearAllLinksSQL+`),
+ next_chunk=?,status=?,mapped_pending='',
+ chunk_data=IF(?,chunk_data,NULL),fingerprint=IF(?,fingerprint,''),retry_at=UTC_TIMESTAMP(6)`+csvStepMatch, append([]any{keepInput, committed, next, nextStatus, keepInput, keepInput}, args...)...)
 		return err
 	}
 	if pending != chunk.hash || len(chunk.rows) == 0 {
@@ -173,6 +175,7 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 	staged := false
 	progress := func() error {
 		res, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=IF(next_chunk+1=total_chunks,'succeeded','queued'),
+ mapped_target=IF(next_chunk+1=total_chunks,`+csvClearAllLinksSQL+`,`+csvClearCurrentLinksSQL+`),
  chunk_data=IF(next_chunk+1=total_chunks,NULL,chunk_data),fingerprint=IF(next_chunk+1=total_chunks,'',fingerprint),
  next_chunk=next_chunk+1,mapped_pending='',retry_at=UTC_TIMESTAMP(6)`+csvStepMatch+" AND status='queued' AND expires_at>UTC_TIMESTAMP(6) AND mapped_pending=?", append(args, pending)...)
 		if err != nil {

@@ -10,6 +10,7 @@ import type {
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
   RecordHistoryPage, RecordHistoryDetail, RecordHistoryRestoreRequest, RecordHistoryRestoreResult,
   DataQualityCatalog, DataQualityCheckRequest, DataQualityCheckResult,
+  ImportPreview, ImportMatches, ImportLinkCreate, JsonValue,
 } from './types'
 import type { ConnectionDirectory, CreateConnection, CreatedConnection, OAuthAuthorization, OAuthPreview } from './external-auth'
 
@@ -28,7 +29,7 @@ export class ApiError extends Error {
 }
 
 export interface DefinitionFilters { categoryId?: string; kind?: Kind; view?: 'current' | 'draft' }
-type RequestOptions = { method?: string; body?: unknown; etag?: string; ifNoneMatch?: boolean; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number }
+type RequestOptions = { method?: string; body?: unknown; rawBody?: Blob; contentType?: string; etag?: string; ifNoneMatch?: boolean; idempotencyKey?: string; signal?: AbortSignal; expectedStatus?: number }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function strongETag(value: string): string {
@@ -77,6 +78,7 @@ export class ApiClient {
     const method = options.method ?? 'GET'
     if (this.csrfToken && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers['X-CSRF-Token'] = this.csrfToken
     if (options.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8'
+    if (options.rawBody) headers['Content-Type'] = options.contentType ?? 'application/octet-stream'
     if (options.etag !== undefined) headers['If-Match'] = strongETag(options.etag)
     if (options.ifNoneMatch) headers['If-None-Match'] = '*'
     if (options.idempotencyKey !== undefined) headers['Idempotency-Key'] = options.idempotencyKey
@@ -84,7 +86,7 @@ export class ApiClient {
     try {
       response = await fetch(path, {
         method, headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
         signal: options.signal, credentials: this.token ? 'omit' : 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
       })
     } catch (error) {
@@ -494,8 +496,16 @@ export class ApiClient {
   getCSVImport(id: string): Promise<{ id: string; skipped?: CSVImportSkippedRow[] }> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`)
   }
-  createCSVImport(schemaId: string, schemaEtag: string, chunks: CSVImportRow[][], idempotencyKey: string, multiSource = false): Promise<unknown> {
-    return this.request('/api/data/csv-imports', { method: 'POST', body: { schemaId, schemaEtag, chunks, ...(multiSource && { multiSource }) }, idempotencyKey })
+  previewImportFile(schemaId: string, schemaEtag: string, file: File, sheet?: string, signal?: AbortSignal): Promise<ImportPreview> {
+    const format = /\.xlsx$/i.test(file.name) ? 'xlsx' : 'csv'
+    const query = new URLSearchParams({ format, ...(sheet ? { sheet } : {}) })
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/import-preview?${query}`, { method: 'POST', rawBody: file, contentType: 'application/octet-stream', etag: schemaEtag, signal })
+  }
+  matchImportValues(schemaId: string, fieldId: string, values: JsonValue[], signal?: AbortSignal): Promise<ImportMatches> {
+    return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/import-match`, { method: 'POST', body: { fieldId, values }, signal })
+  }
+  createCSVImport(schemaId: string, schemaEtag: string, chunks: CSVImportRow[][], idempotencyKey: string, multiSource = false, links?: ImportLinkCreate[][]): Promise<unknown> {
+    return this.request('/api/data/csv-imports', { method: 'POST', body: { schemaId, schemaEtag, chunks, ...(multiSource && { multiSource }), ...(links?.some(chunk => chunk.length) ? { links } : {}) }, idempotencyKey })
   }
   cancelCSVImport(id: string): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}`, { method: 'DELETE' })
@@ -511,8 +521,8 @@ export class ApiClient {
   getCSVImportRepair(id: string): Promise<CSVImportRepair> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`)
   }
-  repairCSVImport(id: string, revision: number, chunk: CSVImportRow[]): Promise<unknown> {
-    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, chunk } })
+  repairCSVImport(id: string, revision: number, chunk: CSVImportRow[], links?: ImportLinkCreate[]): Promise<unknown> {
+    return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, chunk, ...(links ? { links } : {}) } })
   }
   skipCSVImportRows(id: string, revision: number, skipClientKeys: string[]): Promise<unknown> {
     return this.request(`/api/data/csv-imports/${encodeURIComponent(id)}/failed-chunk`, { method: 'PUT', body: { revision, skipClientKeys } })

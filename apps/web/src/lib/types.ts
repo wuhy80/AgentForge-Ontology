@@ -140,7 +140,12 @@ export interface CSVImportSummary {
   error?: { code: string; message: string; clientKey?: string }
 }
 
-export interface CSVImportRepair { schemaId: string; schemaEtag: string; revision: number; clientKeys: string[]; canSkipRows?: boolean }
+export interface CSVImportRepair { schemaId: string; schemaEtag: string; revision: number; clientKeys: string[]; canSkipRows?: boolean; links?: ImportLinkCreate[] }
+export interface ImportLinkCreate { linkId: string; clientKey: string; source: { id?: string; clientKey?: string }; target: { id?: string; clientKey?: string } }
+export interface ImportPreviewRow { rowNumber: number; cells: string[] }
+export interface ImportPreviewIssue { rowNumber: number; column: number; code: string; message: string }
+export interface ImportPreview { schemaId: string; schemaEtag: string; sheetNames: string[]; sheetName: string; headers: string[]; rows: ImportPreviewRow[]; fields: Property[]; issues: ImportPreviewIssue[] }
+export interface ImportMatches { schemaId: string; fieldId: string; matches: { index: number; status: 'matched' | 'not_found' | 'ambiguous'; id?: string }[] }
 export interface CSVImportSkippedRow { chunk: number; clientKey: string }
 export interface CSVImportRow { schemaId: string; schemaEtag: string; operation: 'create'; clientKey: string; values: Values }
 
@@ -608,6 +613,9 @@ export interface SavedQuerySnapshot {
 }
 
 export interface DataCapabilities {
+  importPreview?: ('csv' | 'xlsx')[]
+  importMatches?: boolean
+  csvImportLinks?: boolean
   dataQuality?: boolean
   recordHistory?: boolean
   recordHistoryRestore?: boolean

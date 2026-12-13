@@ -3,16 +3,18 @@ package contracts
 // CSVImportRequest contains CSV rows already converted to stable-ID create operations.
 // Each chunk commits independently. The request header carries the job UUID.
 type CSVImportRequest struct {
-	SchemaID    string                   `json:"schemaId"`
-	ETag        string                   `json:"schemaEtag"`
-	Chunks      [][]TransactionOperation `json:"chunks"`
-	MultiSource bool                     `json:"multiSource,omitempty"`
+	SchemaID    string                    `json:"schemaId"`
+	ETag        string                    `json:"schemaEtag"`
+	Chunks      [][]TransactionOperation  `json:"chunks"`
+	MultiSource bool                      `json:"multiSource,omitempty"`
+	Links       [][]TransactionLinkCreate `json:"links,omitempty"`
 }
 
 type CSVImportCorrection struct {
-	Revision       int                    `json:"revision"`
-	Chunk          []TransactionOperation `json:"chunk,omitempty"`
-	SkipClientKeys []string               `json:"skipClientKeys,omitempty"`
+	Revision       int                      `json:"revision"`
+	Chunk          []TransactionOperation   `json:"chunk,omitempty"`
+	SkipClientKeys []string                 `json:"skipClientKeys,omitempty"`
+	Links          *[]TransactionLinkCreate `json:"links,omitempty"`
 }
 
 // CSVImportPause changes only scheduling. Its revision is independent of
@@ -57,9 +59,10 @@ type CSVImportSummary struct {
 }
 
 type CSVImportRepair struct {
-	SchemaID    string   `json:"schemaId"`
-	ETag        string   `json:"schemaEtag"`
-	Revision    int      `json:"revision"`
-	ClientKeys  []string `json:"clientKeys"`
-	CanSkipRows bool     `json:"canSkipRows,omitempty"`
+	SchemaID    string                  `json:"schemaId"`
+	ETag        string                  `json:"schemaEtag"`
+	Revision    int                     `json:"revision"`
+	ClientKeys  []string                `json:"clientKeys"`
+	CanSkipRows bool                    `json:"canSkipRows,omitempty"`
+	Links       []TransactionLinkCreate `json:"links,omitempty"`
 }

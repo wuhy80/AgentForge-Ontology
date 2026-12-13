@@ -216,6 +216,12 @@ func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string)
 		return repair, err
 	}
 	repair.SchemaID, repair.ETag = target.SchemaID, target.ETag
+	if len(target.Links) > 0 {
+		if err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error { return h.validateCSVLinks(ctx, tx, p, chunks[index], target.Links, true) }); err != nil {
+			return repair, err
+		}
+		repair.Links = target.Links
+	}
 	for _, row := range chunks[index] {
 		repair.ClientKeys = append(repair.ClientKeys, row.ClientKey)
 	}
@@ -249,6 +255,9 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		len(input.Chunks) == 0 || len(input.Chunks) > maxCSVImportChunks {
 		return c.CSVImportStatus{}, problem(422, "invalid_csv_import", "导入需要 UUID 幂等键、当前 Schema 及 1 至 40 块")
 	}
+	if len(input.Links) > 0 && len(input.Links) != len(input.Chunks) {
+		return c.CSVImportStatus{}, problem(422, "invalid_import_links", "关联计划须与导入块一一对应")
+	}
 	for i, chunk := range input.Chunks {
 		schema, etag := input.SchemaID, input.ETag
 		if input.MultiSource && i > 0 && len(chunk) > 0 {
@@ -259,6 +268,11 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		}
 		if err := validateCSVChunk(schema, etag, chunk); err != nil {
 			return c.CSVImportStatus{}, err
+		}
+		if len(input.Links) > 0 {
+			if err := validateCSVLinkShape(chunk, input.Links[i]); err != nil {
+				return c.CSVImportStatus{}, err
+			}
 		}
 	}
 	ctx := r.Context()
@@ -300,6 +314,9 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		mapped, err := h.bindCSVTargets(ctx, tx, p, input)
 		if err != nil {
 			return err
+		}
+		if len(raw)+len(mapped) > c.MaxDataRequestBytes-1024 {
+			return problem(413, "request_too_large", "导入对象与关系超过任务预算")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO af_data_csv_imports
  (tenant_id,subject_id,id,schema_id,schema_etag,request_hash,fingerprint,chunk_data,total_chunks,expires_at,mapped_target)
@@ -345,7 +362,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			if job.Status == "succeeded" || job.Status == "expired" || job.Status == "expiring" {
 				return problem(409, "invalid_import_state", "已结束的导入无法取消")
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=IF(mapped_pending='','canceled','canceling'),chunk_data=NULL,error_json=NULL,fingerprint='',retry_at=UTC_TIMESTAMP(6)
+			_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=IF(mapped_pending='','canceled','canceling'),chunk_data=NULL,error_json=NULL,fingerprint='',mapped_target=`+csvClearAllLinksSQL+`,retry_at=UTC_TIMESTAMP(6)
  WHERE tenant_id=? AND subject_id=? AND id=?`, p.TenantID, p.Subject, id)
 			if err == nil {
 				job, err = readCSVImport(tx.QueryRowContext(ctx, csvImportStatusSQL, p.TenantID, p.Subject, id))
@@ -377,7 +394,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		}
 		job.Status = "queued"
 		if correction.SkipClientKeys != nil {
-			if correction.Chunk != nil {
+			if correction.Chunk != nil || correction.Links != nil {
 				return problem(422, "invalid_csv_import", "跳过记录与替换失败块须分别提交")
 			}
 			var skipped []c.CSVImportSkippedRow
@@ -387,6 +404,27 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			}
 			job.Skipped = append(job.Skipped, skipped...)
 			job.SkippedRows = len(job.Skipped)
+			kept := map[string]bool{}
+			for _, row := range chunks[index] {
+				kept[row.ClientKey] = true
+			}
+			links := []c.TransactionLinkCreate{}
+			for _, link := range target.Links {
+				key := link.Source.ClientKey
+				if key == "" {
+					key = link.Target.ClientKey
+				}
+				if kept[key] {
+					links = append(links, link)
+				}
+			}
+			if len(target.Links) > 0 {
+				targetJSON, err = csvSetChunkLinks(targetJSON, index, chunks, schema, etag, links)
+				if err != nil {
+					return err
+				}
+				target.Links = links
+			}
 			if len(chunks[index]) == 0 {
 				job.Completed++
 				if job.Completed == job.Total {
@@ -406,6 +444,21 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 				}
 			}
 			chunks[index] = correction.Chunk
+			if correction.Links != nil {
+				target.Links = *correction.Links
+			}
+			if target.Mapped != nil && len(target.Links) > 0 {
+				return problem(422, "import_links_unsupported", "来源映射导入暂不支持附带托管关系")
+			}
+			if err := h.validateCSVLinks(ctx, tx, p, chunks[index], target.Links, true); err != nil {
+				return err
+			}
+			if correction.Links != nil {
+				targetJSON, err = csvSetChunkLinks(targetJSON, index, chunks, schema, etag, target.Links)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if err := h.checkCSVImportContinuation(ctx, tx, p, target, fingerprint); err != nil {
 			return err
@@ -414,7 +467,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if err != nil {
 			return err
 		}
-		if len(raw) > c.MaxDataRequestBytes-1024 {
+		if len(raw)+len(targetJSON) > c.MaxDataRequestBytes-1024 {
 			return problem(413, "request_too_large", "导入数据超过任务预算")
 		}
 		var skippedJSON []byte
@@ -427,9 +480,9 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if job.Status == "succeeded" {
 			raw, fingerprint = nil, ""
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,
+		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,mapped_target=IF(?,`+csvClearAllLinksSQL+`,?),
  revision=revision+1,error_json=NULL,retry_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`,
-			job.Status, job.Completed, raw, fingerprint, skippedJSON, p.TenantID, p.Subject, id)
+			job.Status, job.Completed, raw, fingerprint, skippedJSON, job.Status == "succeeded", targetJSON, p.TenantID, p.Subject, id)
 		if err != nil {
 			return err
 		}
@@ -491,7 +544,7 @@ func (h *handler) checkCSVImportSession(ctx context.Context, p c.Principal, fing
 
 func (h *handler) processCSVImport(ctx context.Context) error {
 	if _, err := h.cfg.Engine.DB().ExecContext(ctx, `UPDATE af_data_csv_imports
- SET status=IF(mapped_pending='','expired','expiring'),chunk_data=NULL,error_json=NULL,fingerprint='',retry_at=UTC_TIMESTAMP(6)
+ SET status=IF(mapped_pending='','expired','expiring'),chunk_data=NULL,error_json=NULL,fingerprint='',mapped_target=`+csvClearAllLinksSQL+`,retry_at=UTC_TIMESTAMP(6)
  WHERE status IN ('queued','failed','pausing','paused') AND expires_at<=UTC_TIMESTAMP(6) ORDER BY expires_at LIMIT 16`); err != nil {
 		return err
 	}
@@ -534,6 +587,7 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET
  status=IF(next_chunk+1=total_chunks,'succeeded','queued'),
  fingerprint=IF(next_chunk+1=total_chunks,'',fingerprint),
+ mapped_target=IF(next_chunk+1=total_chunks,`+csvClearAllLinksSQL+`,`+csvClearCurrentLinksSQL+`),
  chunk_data=IF(next_chunk+1=total_chunks,NULL,chunk_data),next_chunk=next_chunk+1,retry_at=UTC_TIMESTAMP(6)`+match, key...)
 		if err != nil {
 			return err
@@ -547,6 +601,7 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	body := c.WriteTransactionRequest{
 		IdempotencyKey: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision),
 		Operations:     chunks[index],
+		Links:          selected.Links,
 	}
 	ctx = context.WithValue(ctx, mutationFingerprintKey{}, fingerprint)
 	result, err := h.executeWriteTransactionWithProgress(ctx, p, body, false, guard, progress)
