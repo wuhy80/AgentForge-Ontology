@@ -71,6 +71,9 @@ func newSubtypeFixture(t *testing.T, mutations ...func(*c.Definition)) *subtypeF
 		for n := range d.Schema.Properties {
 			d.Schema.Properties[n].InheritedFrom = root.ID
 		}
+		for n := range d.Schema.Indexes {
+			d.Schema.Indexes[n].InheritedFrom = root.ID
+		}
 		if i == 2 {
 			d.Schema.BaseSchemaRef.ID = f.children[0].Definition.ID
 			d.Schema.AncestorIDs = append(d.Schema.AncestorIDs, f.children[0].Definition.ID)

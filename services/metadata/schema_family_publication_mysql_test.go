@@ -50,6 +50,12 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 	}
 	rootID, childID, grandID := "10"+c.NewID()[2:], "20"+c.NewID()[2:], "30"+c.NewID()[2:]
 	root := c.Definition{ID: rootID, TenantID: tenant, CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "抽象基类", Schema: &c.Schema{Abstract: true, Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "公共字段", DataType: "string", Nullable: true}}}}
+	left, right, third, computed, indexID := c.NewID(), c.NewID(), c.NewID(), c.NewID(), c.NewID()
+	for i, id := range []string{left, right, third} {
+		root.Schema.Properties = append(root.Schema.Properties, c.Property{ID: id, Name: fmt.Sprintf("数值%d", i+1), DataType: "int64", Nullable: true})
+	}
+	root.Schema.Properties = append(root.Schema.Properties, c.Property{ID: computed, Name: "计算合计", DataType: "decimal", Precision: 22, Scale: 0, Nullable: true, ReadOnly: true, Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "add", Args: []c.CalculationField{{FieldID: left}, {FieldID: right}}}}})
+	root.Schema.Indexes = []c.Index{{ID: indexID, Name: "公共字段索引", FieldIDs: []string{root.Schema.Properties[0].ID}}}
 	child := c.Definition{ID: childID, TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindSchema, Name: "保密后代", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", BaseSchemaRef: &c.SchemaReference{ID: root.ID}, Properties: []c.Property{{ID: c.NewID(), Name: "子类字段", DataType: "string", Nullable: true}}}}
 	child, err = c.CompileSchemaInheritance(child, &root)
 	if err != nil {
@@ -119,7 +125,11 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		}
 		out := c.SchemaFamilyMigrationResult{OperationID: m.OperationID, Status: status}
 		for _, item := range m.Members {
-			out.Members = append(out.Members, c.SchemaFamilyMemberResult{DefinitionID: item.Definition.ID, Name: "untrusted name", PreviousETag: item.Previous.ETag, ETag: item.Digest, Status: status, Statements: []string{"ALTER TABLE <managed> ADD COLUMN <field>"}})
+			statements := []string{"ALTER TABLE <managed> ADD COLUMN <field>"}
+			if m.ChangeKind == c.SchemaFamilyMetadataV1 {
+				statements = []string{}
+			}
+			out.Members = append(out.Members, c.SchemaFamilyMemberResult{DefinitionID: item.Definition.ID, Name: "untrusted name", PreviousETag: item.Previous.ETag, ETag: item.Digest, Status: status, Statements: statements})
 		}
 		if dataMode == "missing" && status == "prepared" {
 			out.Members = out.Members[:len(out.Members)-1]
@@ -435,5 +445,108 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		if len(out.Members) != 2 || out.PlanETag != plan.ETag || current(rootID).ETag != digestDefinition(changed) {
 			t.Fatal("middle subtree did not preserve ancestor")
 		}
+	})
+
+	t.Run("metadata names operands and original-operation recovery", func(t *testing.T) {
+		oldRoot, oldChild, oldGrand := current(rootID), current(childID), current(grandID)
+		candidate := cloneLinkDefinition(oldRoot.Definition)
+		candidate.Schema.Properties[0].Name = "子类字段"
+		var conflicting c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", oldRoot.ETag, candidate), 200, &conflicting)
+		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", conflicting.ETag, nil), 422, nil)
+
+		candidate = cloneLinkDefinition(oldRoot.Definition)
+		candidate.Schema.Properties[0].Name = "统一字段新名称"
+		candidate.Schema.Indexes[0].Name = "统一索引新名称"
+		for i := range candidate.Schema.Properties {
+			field := &candidate.Schema.Properties[i]
+			if field.ID == computed {
+				field.Name = "新公式合计"
+				field.Calculation.Expression.Args[1].FieldID = third
+			}
+		}
+		var draft c.CurrentDefinition
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", conflicting.ETag, candidate), 200, &draft)
+		plan := preview(draft)
+		if plan.ChangeKind != c.SchemaFamilyMetadataV1 || plan.ETag != preview(draft).ETag {
+			t.Fatalf("metadata kind/hash not preserved: %+v", plan)
+		}
+		for _, member := range plan.Members {
+			if len(member.Statements) != 0 {
+				t.Fatal("metadata preview included DDL")
+			}
+		}
+
+		trigger := "family_meta_" + strings.ReplaceAll(c.NewID(), "-", "")
+		if _, e := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' AND NEW.event_type='definition.activated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='metadata audit fault'; END IF; END", trigger, tenant, grandID)); e != nil {
+			t.Fatal(e)
+		}
+		dropped := false
+		defer func() {
+			if !dropped {
+				_, _ = engine.DB().Exec("DROP TRIGGER `" + trigger + "`")
+			}
+		}()
+		failed := publish(draft, plan)
+		check(failed, 503, nil)
+		interrupted := publication(failed)
+		original := lastReceived()
+		if interrupted.ChangeKind != c.SchemaFamilyMetadataV1 || interrupted.PlanETag != plan.ETag || original.ChangeKind != c.SchemaFamilyMetadataV1 {
+			t.Fatal("lost metadata kind from durable intent")
+		}
+		for _, before := range []c.CurrentDefinition{oldRoot, oldChild, oldGrand} {
+			if current(before.Definition.ID).ETag != before.ETag {
+				t.Fatal("metadata audit failure partially committed")
+			}
+		}
+		if _, e := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); e != nil {
+			t.Fatal(e)
+		}
+		dropped = true
+		setMode("activation")
+		path := "/metadata/schema-family-publications/" + interrupted.ID
+		check(request("POST", path+"/resume", plan.ETag, nil), 503, nil)
+		if familyHash(original) != familyHash(lastReceived()) {
+			t.Fatal("metadata resume changed manifest")
+		}
+		var stored c.SchemaFamilyPublication
+		check(request("GET", path, "", nil), 200, &stored)
+		if stored.Status != "activation_pending" || stored.ChangeKind != c.SchemaFamilyMetadataV1 {
+			t.Fatal("metadata operation did not reach activation")
+		}
+		setMode("")
+		var completed c.SchemaFamilyPublication
+		check(request("POST", path+"/resume", plan.ETag, nil), 200, &completed)
+		if completed.ChangeKind != c.SchemaFamilyMetadataV1 || guard() != "" {
+			t.Fatal("metadata recovery not completed")
+		}
+		for _, id := range []string{rootID, childID, grandID} {
+			got := current(id).Definition
+			if got.Schema.Properties[0].ID != oldRoot.Definition.Schema.Properties[0].ID || got.Schema.Properties[0].Name != "统一字段新名称" || got.Schema.Indexes[0].ID != indexID || got.Schema.Indexes[0].Name != "统一索引新名称" {
+				t.Fatal("names or stable identity not propagated")
+			}
+			for _, field := range got.Schema.Properties {
+				if field.ID == computed && (field.Calculation.Expression.Args[1].FieldID != third || field.Calculation.Expression.Op != "add") {
+					t.Fatal("formula inputs not propagated")
+				}
+			}
+		}
+		check(publish(draft, plan), 200, nil)
+
+		// A child cannot use its own metadata update to override an inherited
+		// declaration from an external ancestor.
+		gotChild := current(childID)
+		invalid := cloneLinkDefinition(gotChild.Definition)
+		invalid.Schema.Properties[0].Name = "非法覆盖祖先名称"
+		check(request("PUT", "/metadata/definitions/"+childID+"/draft", gotChild.ETag, invalid), 422, nil)
+
+		gotRoot := current(rootID)
+		invalid = cloneLinkDefinition(gotRoot.Definition)
+		for i := range invalid.Schema.Properties {
+			if invalid.Schema.Properties[i].ID == computed {
+				invalid.Schema.Properties[i].Calculation.Expression.Args[1].FieldID = c.NewID()
+			}
+		}
+		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", gotRoot.ETag, invalid), 422, nil)
 	})
 }

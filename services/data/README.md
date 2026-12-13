@@ -241,6 +241,8 @@ Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保
 
 `schemaFamilyMigrations` 对应私有 `POST /internal/schema-families/preview`、`prepare`、`activate`，仅接受服务身份、明确租户和完整 `SchemaFamilyMigration`。每个成员具有固定旧/新摘要和独立操作ID，全体 gate 同时暂停/恢复，逐表复用可恢复追加执行器。显式控制表迁移为 `043_data_schema_families`、`044_data_schema_family_members`；普通发布、恢复、重建或搬迁不能接管被预留成员。公开协议、范围和失败语义统一见[继承族安全追加](../../docs/发布与迁移.md#继承族安全追加)，私有协调接口不进入公网白名单。
 
+`schemaFamilyChanges` 增加 `metadata-v1`，对应[展示名及虚拟公式更新](../../docs/发布与迁移.md#继承族展示名与虚拟公式更新)。该种类独立校验、持久保存，核对所有旧/目标表后只更新 gate/准备证据；没有 DDL、业务行更新或实例 ETag 轮换。旧缺省清单仍走安全追加，未知种类拒绝，不能通过 planner 回退扩大执行范围。
+
 关系映射、生命周期与实际协议统一见 [Link](../../docs/模块/Link.md#当前关系数据库实现2026-11-07)，公共查询规则见 [DataSet](../../docs/数据查询/DataSet.md)。`POST /data/query` 接受可选 `via={linkId,direction,instanceId}`，`from` 为返回端；在数据库内通过参数化关系条件完成正向或反向单跳，端点权限过滤先于排序分页。平台默认 MySQL 关系事实可增删，外部同源 MySQL/PostgreSQL 关联表和外键只读，跨源关系明确拒绝。
 
 | HTTP | 用途 |

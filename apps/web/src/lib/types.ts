@@ -500,8 +500,8 @@ export interface DefinitionDependencyImpact {
 export interface Page<T> { data: T[]; hasMore: boolean; nextCursor?: string }
 export interface Publication { id: string; tenantId: string; definitionId: string; status: string; error?: string }
 export interface SchemaFamilyMemberResult { definitionId: string; name: string; previousETag: string; etag: string; status?: string; statements?: string[] }
-export interface SchemaFamilyPreview { rootId: string; etag: string; members: SchemaFamilyMemberResult[] }
-export interface SchemaFamilyPublication { id: string; tenantId: string; rootId: string; status: string; error?: string; members: SchemaFamilyMemberResult[]; planETag: string }
+export interface SchemaFamilyPreview { rootId: string; etag: string; members: SchemaFamilyMemberResult[]; changeKind?: string }
+export interface SchemaFamilyPublication { id: string; tenantId: string; rootId: string; status: string; error?: string; members: SchemaFamilyMemberResult[]; planETag: string; changeKind?: string }
 export interface Preview {
   operationId: string
   status: string
@@ -614,6 +614,7 @@ export interface MetadataCapabilities {
   disable: boolean
   schemaInheritance: boolean
   schemaFamilyMigrations?: boolean
+  schemaFamilyChanges?: string[]
   dbToSchema: boolean
   schemaMigrations?: { addFields: boolean; addIndexes: boolean; copyBackfill?: boolean; fieldDeprecation?: boolean; virtualOperandSwitch?: boolean; storedCalculation?: boolean; relationCalculation?: boolean; relationCalculationPath?: boolean; fieldAlteration?: boolean; destructive: boolean }
   enumReferences?: boolean
@@ -630,6 +631,7 @@ export interface SavedQuerySnapshot {
 export interface DataCapabilities {
   schemaInheritance?: boolean
   schemaFamilyMigrations?: boolean
+  schemaFamilyChanges?: string[]
   subtypeQueries?: boolean
   temporalLinks?: boolean
   importPreview?: ('csv' | 'xlsx')[]

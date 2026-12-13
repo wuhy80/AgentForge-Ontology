@@ -41,7 +41,14 @@ func familyHash(v any) string {
 func schemaFamilyPlanETag(f schemaFamilyPublication) string {
 	members := append([]c.SchemaFamilyMigrationMember(nil), f.manifest.Members...)
 	sort.Slice(members, func(i, j int) bool { return members[i].Definition.ID < members[j].Definition.ID })
-	stamp := []any{"schema-family-addition-v1", members[0].Definition.TenantID, f.manifest.RootID, f.rootDraft}
+	version := "schema-family-addition-v1"
+	if f.manifest.ChangeKind == c.SchemaFamilyMetadataV1 {
+		version = "schema-family-metadata-v1"
+	}
+	stamp := []any{version, members[0].Definition.TenantID, f.manifest.RootID, f.rootDraft}
+	if f.manifest.ChangeKind != "" {
+		stamp = append(stamp, f.manifest.ChangeKind)
+	}
 	for _, member := range members {
 		stamp = append(stamp, []any{member.Definition.ID, member.Previous.ETag, member.Previous.Status, member.Digest})
 	}
@@ -221,10 +228,16 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 	oldSchema, nextSchema := *oldRoot.Schema, *nextRoot.Schema
 	oldSchema.Properties, oldSchema.Indexes, nextSchema.Properties, nextSchema.Indexes = nil, nil, nil, nil
 	if !reflect.DeepEqual(oldEnvelope, nextEnvelope) || !reflect.DeepEqual(oldSchema, nextSchema) {
-		return f, problem(422, "schema_family_addition_unsupported", "继承族追加不能混合修改模型名称、目录或其他运行配置")
+		return f, problem(422, "schema_family_addition_unsupported", "继承族更新不能混合修改模型名称、目录或其他运行配置")
 	}
 	f.rootDraft = root.draftDigest
 	f.manifest = c.SchemaFamilyMigration{OperationID: c.NewID(), RootID: id}
+	if _, err = c.ValidateSchemaFamilyAddition(oldRoot, nextRoot); err != nil {
+		if err = c.ValidateSchemaFamilyMetadata(oldRoot, nextRoot); err != nil {
+			return f, problem(422, "schema_family_change_unsupported", "继承族仅支持安全追加，或字段、索引展示名与同记录虚拟公式输入更新")
+		}
+		f.manifest.ChangeKind = c.SchemaFamilyMetadataV1
+	}
 	next := map[string]c.Definition{id: nextRoot}
 	ordered := append([]definitionRow(nil), records...)
 	sort.Slice(ordered, func(i, j int) bool {
@@ -247,14 +260,19 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 			}
 			target, err = c.CompileSchemaInheritance(localFamilyDefinition(old), &parent)
 			if err != nil {
-				return f, problem(422, "invalid_schema_family", "新增声明与后代现有字段或索引冲突")
+				return f, problem(422, "invalid_schema_family", "候选声明与后代现有字段或索引冲突")
 			}
 			if err = canonicalDefinition(&target, false); err != nil {
 				return f, err
 			}
 			next[old.ID] = target
 		}
-		if _, err = c.ValidateSchemaFamilyAddition(old, target); err != nil {
+		if f.manifest.ChangeKind == c.SchemaFamilyMetadataV1 {
+			err = c.ValidateSchemaFamilyMetadata(old, target)
+		} else {
+			_, err = c.ValidateSchemaFamilyAddition(old, target)
+		}
+		if err != nil {
 			return f, problem(422, "schema_family_addition_unsupported", err.Error())
 		}
 		if err = validateOrg(ctx, tx, target); err != nil {
@@ -266,7 +284,7 @@ func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Princip
 		f.manifest.Members = append(f.manifest.Members, c.SchemaFamilyMigrationMember{OperationID: c.NewID(), Previous: c.CurrentDefinition{Definition: old, ETag: row.currentDigest, Status: row.status}, Definition: target, Digest: digestDefinition(target)})
 	}
 	sort.Slice(f.manifest.Members, func(i, j int) bool { return f.manifest.Members[i].Definition.ID < f.manifest.Members[j].Definition.ID })
-	f.manifest.ManifestDigest = c.SchemaFamilyManifestDigest(id, f.manifest.Members)
+	f.manifest.ManifestDigest = c.SchemaFamilyManifestDigest(id, f.manifest.Members, f.manifest.ChangeKind)
 	if err = c.ValidateSchemaFamilyMigration(f.manifest); err != nil {
 		return f, problem(422, "invalid_schema_family", err.Error())
 	}
@@ -316,7 +334,7 @@ func (h *handler) loadSchemaFamily(ctx context.Context, reader familyReader, ten
 }
 
 func familyPublicResult(f schemaFamilyPublication) c.SchemaFamilyPublication {
-	out := c.SchemaFamilyPublication{ID: f.pub.p.ID, TenantID: f.pub.p.TenantID, RootID: f.manifest.RootID, PlanETag: f.planETag, Status: f.pub.p.Status, Error: f.pub.p.Error, Members: []c.SchemaFamilyMemberResult{}}
+	out := c.SchemaFamilyPublication{ID: f.pub.p.ID, TenantID: f.pub.p.TenantID, RootID: f.manifest.RootID, PlanETag: f.planETag, ChangeKind: f.manifest.ChangeKind, Status: f.pub.p.Status, Error: f.pub.p.Error, Members: []c.SchemaFamilyMemberResult{}}
 	for _, m := range f.manifest.Members {
 		out.Members = append(out.Members, c.SchemaFamilyMemberResult{DefinitionID: m.Definition.ID, Name: m.Definition.Name, PreviousETag: m.Previous.ETag, ETag: m.Digest, Status: f.pub.p.Status})
 	}
@@ -377,7 +395,7 @@ func (h *handler) previewSchemaFamily(w http.ResponseWriter, r *http.Request, p 
 		return err
 	}
 	w.Header().Set("ETag", etagHeader(f.planETag))
-	writeJSON(w, 200, c.SchemaFamilyPreview{RootID: id, ETag: f.planETag, Members: result.Members})
+	writeJSON(w, 200, c.SchemaFamilyPreview{RootID: id, ETag: f.planETag, ChangeKind: f.manifest.ChangeKind, Members: result.Members})
 	return nil
 }
 
@@ -571,7 +589,7 @@ func (h *handler) familyDataExchange(ctx context.Context, tenant, action string,
 	for i := range result.Members {
 		entry := &result.Members[i]
 		m, ok := expected[entry.DefinitionID]
-		if !ok || entry.ETag != m.Digest || entry.PreviousETag != m.Previous.ETag || entry.Status != result.Status {
+		if !ok || entry.ETag != m.Digest || entry.PreviousETag != m.Previous.ETag || entry.Status != result.Status || manifest.ChangeKind == c.SchemaFamilyMetadataV1 && len(entry.Statements) != 0 {
 			return result, fmt.Errorf("family member acknowledgement mismatch")
 		}
 		entry.Name = m.Definition.Name

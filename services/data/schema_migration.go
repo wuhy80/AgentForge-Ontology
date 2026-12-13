@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -62,6 +63,37 @@ func platformFamilyAdditionPlan(old, next c.Definition) (platformMigration, []st
 	}
 	addition, statements, err := platformAdditionStatements(next, addition)
 	return platformMigration{SchemaAddition: addition, refreshETags: len(addition.Properties) > 0}, statements, err
+}
+
+type platformMigrationPlanner func(c.Definition, c.Definition) (platformMigration, []string, error)
+
+func schemaFamilyPlanner(kind string) platformMigrationPlanner {
+	return func(old, next c.Definition) (platformMigration, []string, error) {
+		switch kind {
+		case "":
+			return platformFamilyAdditionPlan(old, next)
+		case c.SchemaFamilyMetadataV1:
+			if err := c.ValidateSchemaFamilyMetadata(old, next); err != nil {
+				return platformMigration{}, nil, problem(422, "unsupported_family_metadata", err.Error())
+			}
+			if err := validateSchema(next); err != nil {
+				return platformMigration{}, nil, err
+			}
+			if storageSignature(old) != storageSignature(next) {
+				return platformMigration{}, nil, problem(422, "unsupported_family_metadata", "元数据更新不能改变物理结构")
+			}
+			for i, field := range next.Schema.Properties {
+				if field.Calculation != nil && !reflect.DeepEqual(old.Schema.Properties[i].Calculation, field.Calculation) {
+					if _, err := calculationExpression(next.Schema, field); err != nil {
+						return platformMigration{}, nil, err
+					}
+				}
+			}
+			return platformMigration{}, []string{}, nil
+		default:
+			return platformMigration{}, nil, problem(422, "unsupported_family_change", "不支持此继承族更新类型")
+		}
+	}
 }
 
 func platformAdditionStatements(next c.Definition, addition c.SchemaAddition) (c.SchemaAddition, []string, error) {
@@ -330,12 +362,12 @@ func (h *handler) applyPlatformAddition(ctx context.Context, req c.PrepareReques
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	return h.applyPlatformAdditionOnConn(ctx, conn, req, false)
+	return h.applyPlatformMigrationOnConn(ctx, conn, req, planPlatformMigration)
 }
 
 // The caller owns the per-schema advisory lock on this physical connection.
 // Family preparation holds every member lock until the entire set is prepared.
-func (h *handler) applyPlatformAdditionOnConn(ctx context.Context, conn *sql.Conn, req c.PrepareRequest, family bool) ([]string, error) {
+func (h *handler) applyPlatformMigrationOnConn(ctx context.Context, conn *sql.Conn, req c.PrepareRequest, planner platformMigrationPlanner) ([]string, error) {
 	var operation, currentDigest, status string
 	if err := conn.QueryRowContext(ctx, "SELECT operation_id,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &currentDigest, &status); err != nil || operation != req.OperationID || currentDigest != req.Digest || (status != "preparing" && status != "prepared") {
 		return nil, fmt.Errorf("schema migration no longer owns admission")
@@ -349,10 +381,7 @@ func (h *handler) applyPlatformAdditionOnConn(ctx context.Context, conn *sql.Con
 	if json.Unmarshal([]byte(raw), &old) != nil || digest(old) != req.PreviousDigest {
 		return nil, fmt.Errorf("migration origin does not match")
 	}
-	plan, statements, err := planPlatformMigration(old, req.Definition)
-	if family {
-		plan, statements, err = platformFamilyAdditionPlan(old, req.Definition)
-	}
+	plan, statements, err := planner(old, req.Definition)
 	if err != nil {
 		return nil, err
 	}

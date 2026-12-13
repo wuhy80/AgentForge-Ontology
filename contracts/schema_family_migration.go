@@ -14,6 +14,7 @@ import (
 type SchemaFamilyMigration struct {
 	OperationID    string                        `json:"operationId"`
 	RootID         string                        `json:"rootId"`
+	ChangeKind     string                        `json:"changeKind,omitempty"`
 	ManifestDigest string                        `json:"manifestDigest"`
 	Members        []SchemaFamilyMigrationMember `json:"members"`
 }
@@ -42,9 +43,10 @@ type SchemaFamilyMigrationResult struct {
 
 // Preview ETag binds the draft and the entire affected current subtree.
 type SchemaFamilyPreview struct {
-	RootID  string                     `json:"rootId"`
-	ETag    string                     `json:"etag"`
-	Members []SchemaFamilyMemberResult `json:"members"`
+	RootID     string                     `json:"rootId"`
+	ETag       string                     `json:"etag"`
+	ChangeKind string                     `json:"changeKind,omitempty"`
+	Members    []SchemaFamilyMemberResult `json:"members"`
 }
 
 type SchemaFamilyPublishRequest struct {
@@ -52,13 +54,14 @@ type SchemaFamilyPublishRequest struct {
 }
 
 type SchemaFamilyPublication struct {
-	ID       string                     `json:"id"`
-	TenantID string                     `json:"tenantId"`
-	RootID   string                     `json:"rootId"`
-	PlanETag string                     `json:"planETag"`
-	Status   string                     `json:"status"`
-	Error    string                     `json:"error,omitempty"`
-	Members  []SchemaFamilyMemberResult `json:"members"`
+	ID         string                     `json:"id"`
+	TenantID   string                     `json:"tenantId"`
+	RootID     string                     `json:"rootId"`
+	PlanETag   string                     `json:"planETag"`
+	ChangeKind string                     `json:"changeKind,omitempty"`
+	Status     string                     `json:"status"`
+	Error      string                     `json:"error,omitempty"`
+	Members    []SchemaFamilyMemberResult `json:"members"`
 }
 
 func familyDigest(v any) string {
@@ -69,13 +72,66 @@ func familyDigest(v any) string {
 
 // SchemaFamilyManifestDigest is independent of input member ordering. The
 // operation IDs are included so an old member receipt cannot be substituted.
-func SchemaFamilyManifestDigest(root string, members []SchemaFamilyMigrationMember) string {
+func SchemaFamilyManifestDigest(root string, members []SchemaFamilyMigrationMember, changeKind ...string) string {
 	ordered := append([]SchemaFamilyMigrationMember(nil), members...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Definition.ID < ordered[j].Definition.ID })
+	// Preserve the exact digest encoding for already persisted addition plans.
+	if len(changeKind) > 0 && changeKind[0] != "" {
+		return familyDigest(struct {
+			RootID     string                        `json:"rootId"`
+			ChangeKind string                        `json:"changeKind"`
+			Members    []SchemaFamilyMigrationMember `json:"members"`
+		}{root, changeKind[0], ordered})
+	}
 	return familyDigest(struct {
 		RootID  string                        `json:"rootId"`
 		Members []SchemaFamilyMigrationMember `json:"members"`
 	}{root, ordered})
+}
+
+// SchemaFamilyMetadataV1 changes only local display names and same-record
+// virtual arithmetic operands. Empty ChangeKind retains safe-addition semantics.
+const SchemaFamilyMetadataV1 = "metadata-v1"
+
+func familyMetadataProperty(p Property) Property {
+	p.Name = ""
+	p.EnumValues, p.EnumETag = nil, ""
+	if p.Calculation != nil && p.Calculation.Strategy == "virtual" && p.Calculation.Expression.Relation == nil {
+		calculation := *p.Calculation
+		calculation.Expression.Args = nil
+		p.Calculation = &calculation
+	}
+	return p
+}
+
+// ValidateSchemaFamilyMetadata never opens structural changes, relation formulas,
+// stored expressions, constraints or provenance. Data still verifies the exact
+// old/target physical shape, and performs no DDL, backfill or row ETag updates.
+func ValidateSchemaFamilyMetadata(old, next Definition) error {
+	bad := fmt.Errorf("继承族元数据更新仅支持字段/索引展示名与同记录虚拟公式输入")
+	if old.Schema == nil || next.Schema == nil || old.Kind != KindSchema || next.Kind != KindSchema || old.Schema.Mode != "schema_2_db" || next.Schema.Mode != "schema_2_db" || old.Schema.StorageLayout != "single" || next.Schema.StorageLayout != "single" || old.Schema.StorageBinding != nil || next.Schema.StorageBinding != nil {
+		return bad
+	}
+	a, b := old, next
+	sa, sb := *old.Schema, *next.Schema
+	sa.Properties, sa.Indexes, sb.Properties, sb.Indexes = nil, nil, nil, nil
+	a.Schema, b.Schema = &sa, &sb
+	if !reflect.DeepEqual(a, b) || len(old.Schema.Properties) != len(next.Schema.Properties) || len(old.Schema.Indexes) != len(next.Schema.Indexes) || familyDigest(old) == familyDigest(next) {
+		return bad
+	}
+	for i, property := range old.Schema.Properties {
+		if !reflect.DeepEqual(familyMetadataProperty(property), familyMetadataProperty(next.Schema.Properties[i])) {
+			return bad
+		}
+	}
+	for i, index := range old.Schema.Indexes {
+		other := next.Schema.Indexes[i]
+		index.Name, other.Name = "", ""
+		if !reflect.DeepEqual(index, other) {
+			return bad
+		}
+	}
+	return ValidateCalculations(next.Schema)
 }
 
 // ValidateSchemaFamilyAddition deliberately opens only the inherited part of
@@ -154,7 +210,7 @@ func ValidateSchemaFamilyAddition(old, next Definition) (SchemaAddition, error) 
 // Data additionally compares every Previous with its persisted gate snapshot.
 func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 	bad := fmt.Errorf("继承族迁移清单不完整、身份不一致或摘要不匹配")
-	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members) {
+	if !definitionUUID.MatchString(m.OperationID) || !definitionUUID.MatchString(m.RootID) || len(m.Members) < 1 || len(m.Members) > MaxSchemaFamily || m.ChangeKind != "" && m.ChangeKind != SchemaFamilyMetadataV1 || m.ManifestDigest != SchemaFamilyManifestDigest(m.RootID, m.Members, m.ChangeKind) {
 		return bad
 	}
 	if raw, err := json.Marshal(m); err != nil || len(raw) > MaxDataRequestBytes {
@@ -173,13 +229,32 @@ func ValidateSchemaFamilyMigration(m SchemaFamilyMigration) error {
 		}
 		tenant = next.TenantID
 		operations[item.OperationID], members[next.ID] = true, item
-		addition, err := ValidateSchemaFamilyAddition(old, next)
-		if err != nil {
-			return err
+		var addition SchemaAddition
+		if m.ChangeKind == SchemaFamilyMetadataV1 {
+			if err := ValidateSchemaFamilyMetadata(old, next); err != nil {
+				return err
+			}
+			for i, property := range next.Schema.Properties {
+				before := old.Schema.Properties[i]
+				before.EnumValues, before.EnumETag, property.EnumValues, property.EnumETag = nil, "", nil, ""
+				if !reflect.DeepEqual(before, property) {
+					addition.Properties = append(addition.Properties, property)
+				}
+			}
+			for i, index := range next.Schema.Indexes {
+				if !reflect.DeepEqual(old.Schema.Indexes[i], index) {
+					addition.Indexes = append(addition.Indexes, index)
+				}
+			}
+		} else {
+			var err error
+			addition, err = ValidateSchemaFamilyAddition(old, next)
+			if err != nil {
+				return err
+			}
 		}
-		// A family operation changes declarations on its root only. Every new
-		// descendant item must be that root's derived declaration, not an extra
-		// local change smuggled into the private manifest.
+		// Only the root's local declarations may change. Descendant changes
+		// must be the root's derived items, never their own local declarations.
 		origin := m.RootID
 		if next.ID == m.RootID {
 			origin = ""

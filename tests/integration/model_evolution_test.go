@@ -374,6 +374,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreignClient.t = t, t
 		verifySchemaFamilyMigration(t, ctx, me.DB(), de.DB(), familyReceipts, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("SchemaFamilyMetadata", func(t *testing.T) {
+		client := *admin
+		client.t = t
+		verifySchemaFamilyMetadata(t, ctx, de.DB(), &client, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("OrderedMembers", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

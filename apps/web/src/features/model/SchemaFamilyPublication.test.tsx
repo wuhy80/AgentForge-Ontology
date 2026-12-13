@@ -10,13 +10,13 @@ afterEach(cleanup)
 const record: DefinitionRecord = { status: 'draft', hasCurrent: true, etag: 'draft', definition: { id: 'root', tenantId: 't', categoryId: 'c', groupId: 'g', name: '设备', kind: 'schema', schema: { mode: 'schema_2_db', storageLayout: 'single', properties: [] } } }
 const members = [{ definitionId: 'root', name: '设备', previousETag: 'old-root', etag: 'new-root', statements: ['ALTER TABLE root ADD COLUMN description TEXT'] }, { definitionId: 'child', name: '跨分类电机', previousETag: 'old-child', etag: 'new-child', statements: ['ALTER TABLE child ADD COLUMN description TEXT'] }]
 const failed: SchemaFamilyPublication = { id: 'operation', rootId: 'root', tenantId: 't', planETag: 'plan', status: 'prepare_failed', error: '电机等待准备', members }
-function fixture(overrides = {}, initial?: FamilyPending) {
+function fixture(overrides = {}, initial?: FamilyPending, supportedChanges: string[] = []) {
   const api = { previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', members }), publishSchemaFamily: vi.fn().mockRejectedValue(new SchemaFamilyApiError(503, 'prepare_failed', '等待恢复', failed)),
     resumeSchemaFamilyPublication: vi.fn().mockResolvedValue({ ...failed, status: 'succeeded' }), getSchemaFamilyPublication: vi.fn().mockResolvedValue({ ...failed, planETag: 'saved-plan' }), ...overrides }
   const completed = vi.fn().mockResolvedValue(undefined)
   function Harness() {
     const [pending, setPending] = useState(initial)
-    return <SchemaFamilyPublicationPanel api={api as unknown as ApiClient} record={record} pending={pending} dirty={false} disabled={false} onPending={setPending} onBusy={vi.fn()} onCompleted={completed} />
+    return <SchemaFamilyPublicationPanel api={api as unknown as ApiClient} record={record} pending={pending} supportedChanges={supportedChanges} dirty={false} disabled={false} onPending={setPending} onBusy={vi.fn()} onCompleted={completed} />
   }
   render(<Harness />)
   return { api, completed }
@@ -101,4 +101,31 @@ it('403空成员回执仍保留服务端操作ID，再授权后按原计划恢�
   await userEvent.click(within(dialog).getByRole('button', { name: '继续原计划' }))
   await waitFor(() => expect(completed).toHaveBeenCalledOnce())
   expect(api.resumeSchemaFamilyPublication).toHaveBeenCalledWith('operation', 'plan')
+})
+it('定义更新空存储计划可确认与恢复，能力文案明确仍需全族暂停', async () => {
+  const metadataMembers = members.map(member => ({ ...member, status: 'preview', statements: [] }))
+  const publication = { ...failed, changeKind: 'metadata-v1', members: metadataMembers }
+  const { api, completed } = fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'metadata-v1', members: metadataMembers }),
+    publishSchemaFamily: vi.fn().mockRejectedValue(new SchemaFamilyApiError(503, 'pending', '等待恢复', publication)),
+    resumeSchemaFamilyPublication: vi.fn().mockResolvedValue({ ...publication, status: 'succeeded' }) }, undefined, ['safe-additions', 'metadata-v1'])
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  const dialog = await screen.findByRole('dialog', { name: '继承族发布' })
+  await within(dialog).findByText('仅更新定义，不修改表结构或业务记录')
+  expect(dialog.textContent).toContain('整个族仍会短暂停止读写')
+  expect(dialog.textContent).toContain('统一更新字段、索引展示名与已有虚拟公式输入')
+  expect(within(dialog).getAllByText('没有存储语句')).toHaveLength(2)
+  await userEvent.click(within(dialog).getByRole('checkbox'))
+  await userEvent.click(within(dialog).getByRole('button', { name: '确认发布整个继承族' }))
+  await within(dialog).findByText('电机等待准备')
+  await userEvent.click(within(dialog).getByRole('button', { name: '继续原计划' }))
+  await waitFor(() => expect(completed).toHaveBeenCalledOnce())
+  expect(api.resumeSchemaFamilyPublication).toHaveBeenCalledWith('operation', 'plan')
+})
+it('旧能力不宣称定义更新，未知更新类型明确拒绝', async () => {
+  fixture({ previewSchemaFamily: vi.fn().mockResolvedValue({ rootId: 'root', etag: 'plan', changeKind: 'unknown', members }) })
+  await userEvent.click(screen.getByRole('button', { name: '预览继承族计划' }))
+  const dialog = await screen.findByRole('dialog', { name: '继承族发布' })
+  await within(dialog).findByText('当前工作台不支持此继承族更新类型，请升级后再核对原操作。')
+  expect(dialog.textContent).not.toContain('统一更新字段、索引展示名')
+  expect(within(dialog).queryByRole('button', { name: '确认发布整个继承族' })).toBeNull()
 })
