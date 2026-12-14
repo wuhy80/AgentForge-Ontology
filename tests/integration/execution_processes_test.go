@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
@@ -21,7 +22,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSession, otherTenant *executionHTTP, metaServer, dataServer *httptest.Server, fn c.Definition) {
+func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSession, otherTenant *executionHTTP, metaServer, dataServer *httptest.Server, fn c.Definition, db *sql.DB, newSession func() *executionHTTP) {
 	metadata := httptest.NewServer(metaServer.Config.Handler)
 	defer metadata.Close()
 	data := httptest.NewServer(dataServer.Config.Handler)
@@ -113,6 +114,16 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		t.Fatal("worker failed to reject a queued job after its original session was revoked")
 	}
 	stopWorker()
+	t.Run("SteadyWorkerSoak", func(t *testing.T) {
+		if os.Getenv("ONTOLOGY_TEST_WORKER_SOAK") != "1" {
+			t.Skip("set ONTOLOGY_TEST_WORKER_SOAK=1 for explicit long-running steady load")
+		}
+		hot, light := client, *otherTenant
+		hot.t, light.t = t, t
+		lightFn := prepareLoadTenant(&light, metaServer.URL)
+		light.client = gateway.Client()
+		verifyExecutionSoak(t, db, &hot, &light, path, fn, lightFn, func(log io.Writer) func() { return start(t, "worker", addr, log) }, newSession, metaServer)
+	})
 	t.Run("MultiWorkerQueue", func(t *testing.T) {
 		if os.Getenv("ONTOLOGY_TEST_WORKER_CAPACITY") != "1" {
 			t.Skip("set ONTOLOGY_TEST_WORKER_CAPACITY=1 for the independent worker queue baseline")

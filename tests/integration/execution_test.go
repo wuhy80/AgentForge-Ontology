@@ -127,6 +127,11 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	if os.Getenv("ONTOLOGY_TEST_WORKER_MULTI_TENANT") == "1" {
 		suiteTimeout += multiTenantOfferDuration
 	}
+	soakBudget, soakErr := executionSoakBudget()
+	if soakErr != nil {
+		t.Fatal(soakErr)
+	}
+	suiteTimeout += soakBudget
 	ctx, cancel := context.WithTimeout(context.Background(), suiteTimeout)
 	defer cancel()
 	open := func(dsn string) *storage.Engine {
@@ -148,6 +153,12 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	} {
 		if err := storage.Migrate(ctx, set.engine.DB(), set.name, set.migrations); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if os.Getenv("ONTOLOGY_TEST_WORKER_SOAK") == "1" {
+		var existingRecords int
+		if ee.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations").Scan(&existingRecords) != nil || existingRecords != 0 {
+			t.Fatal("soak requires an initially empty, exclusive execution queue")
 		}
 	}
 	tenant, otherTenant := "python-e2e-"+c.NewID(), "python-other-"+c.NewID()
@@ -710,7 +721,10 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		second, _ := login(tenant, "admin")
 		second.t = t
-		verifyExecutionProcesses(t, binary, admin, second, other, metaServer, dataServer, fn.Definition)
+		verifyExecutionProcesses(t, binary, admin, second, other, metaServer, dataServer, fn.Definition, ee.DB(), func() *executionHTTP {
+			fresh, _ := login(tenant, "admin")
+			return fresh
+		})
 	})
 	key := c.NewID()
 	var result c.Invocation
@@ -883,6 +897,7 @@ func verifyMultiLanguageHTTP(t *testing.T, admin, other, peer *executionHTTP, ex
 		t.Fatalf("real capabilities not available: %+v", capabilities)
 	}
 	for _, language := range []string{"javascript", "go"} {
+		t.Logf("verifying current/draft HTTP runtime=%s", language)
 		entrypoint, sourceTemplate, badSource := "main", "function main(inputs) { console.log('private'); return {结果: '__VALUE__'}; }", "function main(inputs) {\n const 中文 = ;\n}"
 		if language == "go" {
 			entrypoint = "Main"
