@@ -41,6 +41,12 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
   await expect(help.locator('#help-section-restore')).toBeFocused()
   await help.getByRole('heading', { name: '帮助中心', exact: true }).scrollIntoViewIfNeeded()
   await help.screenshot({ path: `.cache/help-center-${width}-${theme}.png` })
+  await help.getByLabel('搜索帮助文档').fill('性能指标')
+  await help.getByRole('article').getByRole('link', { name: /性能指标与实测基线.*查询与对象写入/ }).click()
+  await expect(page).toHaveURL(/#help\/performance\/data$/)
+  await expect(help.locator('#help-section-data')).toBeFocused()
+  await expect(help.getByRole('article')).toContainText('4,320 次 HTTP 请求')
+  await expect(help.getByRole('article')).toContainText('HTTP 429')
   // Every published topic renders its sections and all real picture assets load.
   for (const topic of catalog.articles) {
     await page.goto(`/#help/${topic.id}`)

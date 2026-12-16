@@ -3,7 +3,7 @@ id: troubleshooting
 title: 排查失败与核对结果
 summary: 区分会话、权限、并发、预算和回执不确定，沿原请求恢复。
 category: 管理与接入
-related: evolution,permissions,importing
+related: evolution,permissions,importing,performance
 ---
 ## 会话和权限 {#access}
 

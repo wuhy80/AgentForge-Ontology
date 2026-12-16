@@ -48,7 +48,7 @@ def catalogue():
             raise ValueError(f'{file.name}: 小节ID重复')
         metadata['sections'] = sections
         articles.append(metadata)
-    order = ['getting-started', 'modeling', 'relationships', 'evolution', 'query', 'importing', 'history', 'automation', 'permissions', 'mcp', 'troubleshooting']
+    order = ['getting-started', 'modeling', 'relationships', 'evolution', 'query', 'importing', 'history', 'automation', 'permissions', 'mcp', 'troubleshooting', 'performance']
     articles.sort(key=lambda article: order.index(article['id']) if article['id'] in order else len(order))
     by_id = {article['id']: article for article in articles}
     if len(by_id) != len(articles) or not articles:

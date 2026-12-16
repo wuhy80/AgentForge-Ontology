@@ -3,7 +3,7 @@ id: query
 title: 查询数据、检索与知识问答
 summary: 使用可视化、中文OntologySQL、全文或语义检索读取当前有权限的资料。
 category: 数据
-related: getting-started,relationships,permissions
+related: getting-started,relationships,permissions,performance
 ---
 ## 运行可视化查询 {#visual}
 

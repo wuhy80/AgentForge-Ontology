@@ -3,7 +3,7 @@ id: automation
 title: 运行动作、任务与审批
 summary: 编写和试运算源码，查看任务，配置触发及受控流转。
 category: 自动化
-related: modeling,relationships,permissions
+related: modeling,relationships,permissions,performance
 ---
 ## 编写与试运行 {#source}
 
