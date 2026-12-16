@@ -23,10 +23,17 @@ import (
 type executionSoakConfig struct {
 	warmup, duration, interval, sample, maxAge time.Duration
 	rounds                                     int
+	workload                                   string
 }
 
 func parseExecutionSoak(getenv func(string) string) (executionSoakConfig, error) {
-	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3}
+	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3, workload: "compute"}
+	if workload := getenv("ONTOLOGY_TEST_SOAK_WORKLOAD"); workload != "" {
+		if workload != "compute" && workload != "managed-create" {
+			return config, fmt.Errorf("invalid soak WORKLOAD")
+		}
+		config.workload = workload
+	}
 	for _, spec := range []struct {
 		name     string
 		value    *time.Duration
@@ -106,10 +113,19 @@ func TestExecutionSoakConfiguration(t *testing.T) {
 		}
 	}
 	config, err := parseExecutionSoak(func(string) string { return "" })
-	if err != nil || config.rounds != 3 || config.duration != 30*time.Minute {
+	if err != nil || config.rounds != 3 || config.duration != 30*time.Minute || config.workload != "compute" {
 		t.Fatal("invalid default soak")
 	}
-	for _, pair := range []struct{ key, value string }{{"DURATION", "0s"}, {"DURATION", "2h"}, {"DURATION", "bad"}, {"WARMUP", "0s"}, {"INTERVAL", "0s"}, {"INTERVAL", "24h"}, {"SAMPLE", "0s"}, {"ROUNDS", "0"}, {"ROUNDS", "6"}, {"MAX_AGE", "0s"}} {
+	config, err = parseExecutionSoak(func(key string) string {
+		if key == "ONTOLOGY_TEST_SOAK_WORKLOAD" {
+			return "managed-create"
+		}
+		return ""
+	})
+	if err != nil || config.workload != "managed-create" {
+		t.Fatal("invalid managed create soak")
+	}
+	for _, pair := range []struct{ key, value string }{{"DURATION", "0s"}, {"DURATION", "2h"}, {"DURATION", "bad"}, {"WARMUP", "0s"}, {"INTERVAL", "0s"}, {"INTERVAL", "24h"}, {"SAMPLE", "0s"}, {"ROUNDS", "0"}, {"ROUNDS", "6"}, {"MAX_AGE", "0s"}, {"WORKLOAD", "unknown"}} {
 		if _, err := parseExecutionSoak(func(key string) string {
 			if key == "ONTOLOGY_TEST_SOAK_"+pair.key {
 				return pair.value
@@ -144,6 +160,76 @@ type soakSample struct {
 	oldest                             time.Duration
 }
 
+type soakWorkload struct {
+	definition c.Definition
+	callable   *c.Callable
+	schema     c.Definition
+}
+
+func prepareManagedCreateSoak(admin *executionHTTP, meta *httptest.Server, template c.Definition) soakWorkload {
+	schema := publishExecutionDefinition(admin, meta.URL, template.CategoryID, template.GroupID, c.Definition{
+		Kind: c.KindSchema, Name: "后台长测记录", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{
+			{Name: "任务键", DataType: "string", Required: true},
+			{Name: "字符数", DataType: "int64", Required: true},
+		}},
+	}).Definition
+	token, count := schema.Schema.Properties[0].ID, schema.Schema.Properties[1].ID
+	callable := executionLengthFunction().Function
+	callable.SideEffects = "dataWrite"
+	callable.DataWrite = []c.DataWriteCapability{{SchemaID: schema.ID, Operations: []string{"create"}, FieldBindings: map[string]string{token: token, count: count}}}
+	callable.Input = append(callable.Input, c.Property{Name: "任务键", DataType: "string", Required: true})
+	callable.Runtime.Source = fmt.Sprintf("def main(inputs, ctx):\n    count = str(len(inputs['正文']))\n    ctx.data.create(%q, {%q: inputs['任务键'], %q: count}, 'row')\n    return {'字符数': count}\n", schema.ID, token, count)
+	action := publishExecutionDefinition(admin, meta.URL, template.CategoryID, template.GroupID, c.Definition{
+		Kind: c.KindAction, Name: "后台长测写入", Action: callable,
+	}).Definition
+	return soakWorkload{definition: action, callable: action.Action, schema: schema}
+}
+
+func (workload soakWorkload) request(size int, key string) c.InvocationRequest {
+	input := map[string]json.RawMessage{workload.callable.Input[0].ID: raw(strings.Repeat("甲", size))}
+	if workload.schema.ID != "" {
+		input[workload.callable.Input[1].ID] = raw(key)
+	}
+	return c.InvocationRequest{DefinitionID: workload.definition.ID, Async: true, Input: input}
+}
+
+func verifySoakRows(client *executionHTTP, dataURL string, schema c.Definition, tenant int, jobs []soakJob) int {
+	client.t.Helper()
+	token, count := schema.Schema.Properties[0].ID, schema.Schema.Properties[1].ID
+	expected := map[string]string{}
+	for _, job := range jobs {
+		if job.tenant == tenant {
+			expected[strconv.Quote(job.key)] = strconv.Quote(strconv.Itoa(job.size))
+		}
+	}
+	query := c.QuerySpec{From: c.Source{SchemaID: schema.ID}, Select: []string{token, count}, Page: c.Page{Limit: 100}}
+	verified := 0
+	for {
+		var result c.QueryResult
+		client.request("POST", dataURL+"/data/query", query, nil, 200, &result)
+		for _, row := range result.Data {
+			key := string(row.Values[token])
+			value, found := expected[key]
+			if !found || row.SchemaID != schema.ID || string(row.Values[count]) != value {
+				client.t.Fatal("soak found an unexpected, duplicate or incorrect managed record")
+			}
+			delete(expected, key)
+			verified++
+		}
+		if !result.HasMore {
+			break
+		}
+		if len(result.Data) == 0 || result.NextCursor == "" || result.NextCursor == query.Page.Cursor {
+			client.t.Fatal("soak managed record pagination did not advance")
+		}
+		query.Page.Cursor = result.NextCursor
+	}
+	if len(expected) != 0 {
+		client.t.Fatalf("soak missing %d managed records", len(expected))
+	}
+	return verified
+}
+
 func executionSoakSnapshot(t *testing.T, db *sql.DB, tenants [2]string, since time.Time) ([2]soakSample, error) {
 	var result [2]soakSample
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -170,14 +256,14 @@ func executionSoakSnapshot(t *testing.T, db *sql.DB, tenants [2]string, since ti
 		switch status {
 		case "queued":
 			result[index].queued += count
-		case "job_running":
+		case "job_running", "committing":
 			result[index].running += count
 		case "succeeded":
 			result[index].succeeded += count
 		default:
 			result[index].failed += count
 		}
-		if status == "queued" || status == "job_running" {
+		if status == "queued" || status == "job_running" || status == "committing" {
 			created, err := time.Parse(time.RFC3339Nano, oldest)
 			if err != nil {
 				return result, err
@@ -186,6 +272,35 @@ func executionSoakSnapshot(t *testing.T, db *sql.DB, tenants [2]string, since ti
 		}
 	}
 	return result, rows.Err()
+}
+
+func waitForSoakDrain(t *testing.T, db *sql.DB, tenants [2]string, since time.Time, jobs []soakJob, maxAge time.Duration) {
+	t.Helper()
+	var expected [2]int
+	for _, job := range jobs {
+		expected[job.tenant]++
+	}
+	deadline := time.Now().Add(maxAge)
+	for {
+		snapshot, err := executionSoakSnapshot(t, db, tenants, since)
+		if err != nil {
+			t.Fatal("soak drain snapshot failed")
+		}
+		var completed [2]int
+		for index, tenant := range snapshot {
+			if tenant.failed != 0 || tenant.oldest > maxAge {
+				t.Fatalf("soak lost stability while draining: tenant=%d failed=%d oldest=%v budget=%v", index, tenant.failed, tenant.oldest, maxAge)
+			}
+			completed[index] = tenant.succeeded
+		}
+		if completed == expected {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("soak did not drain before the age budget: completed=%v expected=%v", completed, expected)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func soakPercentile(values []int64, p int) int64 {
@@ -197,15 +312,23 @@ func soakPercentile(values []int64, p int) int64 {
 	return sorted[(p*len(sorted)+99)/100-1]
 }
 
-func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, path string, hotFn, lightFn c.Definition, start func(io.Writer) func(), newSession func() *executionHTTP, meta *httptest.Server) {
+func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, path string, hotFn, lightFn c.Definition, start func(io.Writer) func(), newSession func() *executionHTTP, meta, data *httptest.Server) {
 	t.Helper()
 	config, err := parseExecutionSoak(os.Getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clients := [2]*executionHTTP{hot, light}
-	definitions := [2]c.Definition{hotFn, lightFn}
+	workloads := [2]soakWorkload{{definition: hotFn, callable: hotFn.Function}, {definition: lightFn, callable: lightFn.Function}}
 	tenants := [2]string{hotFn.TenantID, lightFn.TenantID}
+	if config.workload == "managed-create" {
+		for index, client := range clients {
+			setup := *client
+			setup.client = meta.Client()
+			workloads[index] = prepareManagedCreateSoak(&setup, meta, workloads[index].definition)
+		}
+	}
+	t.Logf("soak_workload=%s", config.workload)
 	// Independently verify a newly accepted original session cannot be replaced
 	// by the admin's still-valid session when a Worker resumes the queued job.
 	probe := newSession()
@@ -213,17 +336,19 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 	throughAPI := *probe
 	throughAPI.client = hot.client
 	var queued c.Invocation
-	throughAPI.request("POST", path, c.InvocationRequest{DefinitionID: hotFn.ID, Async: true, Input: map[string]json.RawMessage{hotFn.Function.Input[0].ID: raw("撤权")}}, map[string]string{"Idempotency-Key": c.NewID()}, 202, &queued)
+	probeKey := c.NewID()
+	throughAPI.request("POST", path, workloads[0].request(2, probeKey), map[string]string{"Idempotency-Key": probeKey}, 202, &queued)
 	probe.request("POST", meta.URL+"/metadata/auth/logout", nil, nil, 204, nil)
 	throughAPI.request("GET", path+"/"+queued.ID, nil, nil, 401, nil)
 	stopProbeA, stopProbeB := start(io.Discard), start(io.Discard)
 	rejected := waitForJobHTTP(t, hot, path+"/"+queued.ID)
 	stopProbeA()
 	stopProbeB()
-	if rejected.Status != "failed" || rejected.Error == nil || rejected.Error.Code != "authorization_or_definition_changed" || len(rejected.Output) != 0 {
+	if rejected.Status != "failed" || rejected.Error == nil || rejected.Error.Code != "authorization_or_definition_changed" || len(rejected.Output) != 0 || rejected.Transaction != nil {
 		t.Fatal("soak worker accepted revoked original session")
 	}
-	t.Log("soak_session_probe=passed revoked original session rejected before computation; two real worker processes")
+	t.Log("soak_session_probe=passed revoked original session rejected by independent workers")
+	var verifiedJobs []soakJob
 	for round := 1; round <= config.rounds; round++ {
 		var logs [2]bytes.Buffer
 		stopA, stopB := start(&logs[0]), start(&logs[1])
@@ -273,8 +398,8 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 				index = 1
 			}
 			size := 1 + sequence%113
-			request := c.InvocationRequest{DefinitionID: definitions[index].ID, Async: true, Input: map[string]json.RawMessage{definitions[index].Function.Input[0].ID: raw(strings.Repeat("甲", size))}}
 			key := c.NewID()
+			request := workloads[index].request(size, key)
 			var response struct {
 				c.Invocation
 				Code string
@@ -347,9 +472,14 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		verifyJobs := func(jobs []soakJob) ([2][]int64, [2][]int64) {
 			var queueMS, finishMS [2][]int64
 			for _, job := range jobs {
-				result := waitForJobHTTP(t, clients[job.tenant], path+"/"+job.id)
-				if result.Status != "succeeded" || result.Attempt != 1 || result.ID != job.id || len(result.Output) != 1 || string(result.Output[definitions[job.tenant].Function.Output[0].ID]) != strconv.Quote(strconv.Itoa(job.size)) {
+				var result c.Invocation
+				clients[job.tenant].request("GET", path+"/"+job.id, nil, nil, 200, &result)
+				workload := workloads[job.tenant]
+				if result.Status != "succeeded" || result.Attempt != 1 || result.ID != job.id || result.DefinitionID != workload.definition.ID || len(result.Output) != 1 || string(result.Output[workload.callable.Output[0].ID]) != strconv.Quote(strconv.Itoa(job.size)) {
 					t.Fatal("soak task result mismatch or repeated attempt")
+				}
+				if workload.schema.ID != "" && (result.Transaction == nil || result.Transaction.Status != "committed" || !result.Transaction.Committed || result.Transaction.OperationCount != 1) {
+					t.Fatal("soak task is missing its committed record receipt")
 				}
 				created, e1 := time.Parse(time.RFC3339Nano, result.CreatedAt)
 				claimed, e2 := time.Parse(time.RFC3339Nano, result.FirstClaimedAt)
@@ -365,16 +495,19 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			}
 			return queueMS, finishMS
 		}
+		warmupStarted := time.Now()
 		_ = phase(config.warmup, false)
 		warmupJobs := len(jobs)
+		waitForSoakDrain(t, db, tenants, warmupStarted, jobs, config.maxAge)
 		_, _ = verifyJobs(jobs)
 		t.Logf("soak round=%d warmup_s=%.1f warmup_completed=%d measured_s=%.1f interval_ms=%d sample_s=%.1f", round, config.warmup.Seconds(), warmupJobs, config.duration.Seconds(), config.interval.Milliseconds(), config.sample.Seconds())
 		measuredStarted := time.Now()
 		samples := phase(config.duration, true)
 		offeringEnded := time.Now()
 		measuredJobs := jobs[warmupJobs:]
-		queueMS, finishMS := verifyJobs(measuredJobs)
+		waitForSoakDrain(t, db, tenants, measuredStarted, measuredJobs, config.maxAge)
 		drain := time.Since(offeringEnded)
+		queueMS, finishMS := verifyJobs(measuredJobs)
 		if len(samples) < 3 || len(measuredJobs) < 5 || limited[0]+limited[1] > 0 {
 			t.Fatal("soak not a stable admitted load or insufficient samples")
 		}
@@ -419,12 +552,24 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		stopA()
 		stopB()
 		_, claims := workerQueueSamples(t, &logs, len(jobs))
+		if config.workload == "managed-create" {
+			verifiedJobs = append(verifiedJobs, jobs...)
+			var records [2]int
+			for index, client := range clients {
+				reader := *client
+				reader.client = data.Client()
+				records[index] = verifySoakRows(&reader, data.URL, workloads[index].schema, index, verifiedJobs)
+			}
+			t.Logf("soak_managed_records round=%d cumulative_records=%v", round, records)
+		}
 		snapshot, err := executionSoakSnapshot(t, db, tenants, measuredStarted)
 		if err != nil {
 			t.Fatal("soak final snapshot failed")
 		}
-		if snapshot[0].queued+snapshot[1].queued+snapshot[0].running+snapshot[1].running != 0 || snapshot[0].failed+snapshot[1].failed != 0 {
-			t.Fatal("soak did not drain cleanly")
+		for index, tenant := range snapshot {
+			if tenant.queued != 0 || tenant.running != 0 || tenant.failed != 0 || tenant.succeeded != len(queueMS[index]) {
+				t.Fatal("soak did not drain to the expected set of completed tasks")
+			}
 		}
 		var maxQueued, maxRunning int
 		var maxOldest time.Duration

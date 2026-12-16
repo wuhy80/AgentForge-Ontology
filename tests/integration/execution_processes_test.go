@@ -122,7 +122,7 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		hot.t, light.t = t, t
 		lightFn := prepareLoadTenant(&light, metaServer.URL)
 		light.client = gateway.Client()
-		verifyExecutionSoak(t, db, &hot, &light, path, fn, lightFn, func(log io.Writer) func() { return start(t, "worker", addr, log) }, newSession, metaServer)
+		verifyExecutionSoak(t, db, &hot, &light, path, fn, lightFn, func(log io.Writer) func() { return start(t, "worker", addr, log) }, newSession, metaServer, dataServer)
 	})
 	t.Run("MultiWorkerQueue", func(t *testing.T) {
 		if os.Getenv("ONTOLOGY_TEST_WORKER_CAPACITY") != "1" {
