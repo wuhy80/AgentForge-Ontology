@@ -40,6 +40,17 @@ def catalogue():
             body = match[2][heading.end():matches[index + 1].start() if index + 1 < len(matches) else None].strip()
             if body.count('```') % 2:
                 raise ValueError(f'{file.name}: 代码块未闭合')
+            # The workbench renders simple pipe tables with a row label in column one.
+            for block in re.split(r'\n\s*\n', body):
+                if not block.startswith('|'):
+                    continue
+                rows = [line.split('|') for line in block.splitlines()]
+                if (len(rows) < 3 or len(rows[0]) < 4
+                        or any(row[0] or row[-1] or len(row) != len(rows[0]) for row in rows)
+                        or any(not cell.strip() for cell in rows[0][1:-1])
+                        or any(not row[1].strip() for row in rows[2:])
+                        or any(not re.fullmatch(r':?-{3,}:?', cell.strip()) for cell in rows[1][1:-1])):
+                    raise ValueError(f'{file.name}#{heading[2]}: 请检查表头、分隔行、行标题和列数')
             sections.append({'id': heading[2], 'title': heading[1], 'body': body, 'text': plain(body)})
             for image in re.findall(r'!\[[^\]]+\]\(([^)]+)\)', body):
                 if not image.startswith('images/') or not (SOURCE / image).is_file():

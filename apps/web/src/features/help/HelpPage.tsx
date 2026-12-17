@@ -24,7 +24,7 @@ function inline(text: string, articleId: string): ReactNode[] {
   return nodes
 }
 
-function Body({ text, articleId, zoom }: { text: string; articleId: string; zoom: (value: { alt: string; src: string }) => void }) {
+function Body({ text, articleId, headingId, zoom }: { text: string; articleId: string; headingId: string; zoom: (value: { alt: string; src: string }) => void }) {
   const blocks = text.split(/\n\s*\n/)
   return <>{blocks.map((block, index) => {
     const code = block.match(/^```([a-zA-Z0-9_-]*)\n([\s\S]*?)\n```$/)
@@ -32,6 +32,22 @@ function Body({ text, articleId, zoom }: { text: string; articleId: string; zoom
     const image = block.match(/^!\[([^\]]+)\]\((images\/[a-zA-Z0-9_.-]+)\)$/)
     if (image) return <figure key={index}><button type="button" className="help-image" onClick={() => zoom({ alt: image[1], src: `/help/${image[2]}` })} aria-label={`放大：${image[1]}`}><img src={`/help/${image[2]}`} alt={image[1]} loading="lazy" /><span><ZoomIn size={14} />放大查看</span></button><figcaption>{image[1]}</figcaption></figure>
     const lines = block.split('\n')
+    if (lines.length >= 3 && lines.every(line => line.startsWith('|') && line.endsWith('|'))) {
+      const [labels, dividers, ...rows] = lines.map(line => line.slice(1, -1).split('|').map(cell => cell.trim()))
+      if (labels.length > 1 && dividers.length === labels.length && dividers.every(cell => /^:?-{3,}:?$/.test(cell))
+          && rows.every(row => row.length === labels.length)) {
+        const alignment = dividers.map<'left' | 'center' | 'right'>(cell => cell.endsWith(':') ? cell.startsWith(':') ? 'center' : 'right' : 'left')
+        return <div key={index} className="table-wrap help-table" role="region" tabIndex={0} aria-labelledby={headingId}>
+          <table aria-labelledby={headingId}>
+            <thead><tr>{labels.map((label, i) => <th key={i} scope="col" style={{ textAlign: alignment[i] }}>{inline(label, articleId)}</th>)}</tr></thead>
+            <tbody>{rows.map(([label, ...cells], row) => <tr key={row}>
+              <th scope="row" style={{ textAlign: alignment[0] }}>{inline(label, articleId)}</th>
+              {cells.map((cell, i) => <td key={i} style={{ textAlign: alignment[i + 1] }}>{inline(cell, articleId)}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </div>
+      }
+    }
     if (lines.every(line => /^\d+\. /.test(line))) return <ol key={index}>{lines.map((line, i) => <li key={i}>{inline(line.replace(/^\d+\. /, ''), articleId)}</li>)}</ol>
     if (lines.every(line => /^- /.test(line))) return <ul key={index}>{lines.map((line, i) => <li key={i}>{inline(line.slice(2), articleId)}</li>)}</ul>
     return <p key={index}>{inline(block.replaceAll('\n', ' '), articleId)}</p>
@@ -107,7 +123,7 @@ export function HelpPage({ api, route }: { api: ApiClient; route: string }) {
       <nav className="help-navigation" aria-label="帮助主题"><details open={topicsOpen} onToggle={event => setTopicsOpen(event.currentTarget.open)}><summary>全部主题</summary>{groups.map(group => <div key={group}><h2>{group}</h2>{helpCatalog.articles.filter(item => item.category === group).map(item => <a key={item.id} href={helpLink(item.id)} aria-current={article?.id === item.id ? 'page' : undefined}>{item.title}</a>)}</div>)}</details></nav>
       <article className="help-article" aria-label={query.trim() ? '帮助搜索结果' : article?.title ?? '未找到帮助主题'}>
         {query.trim() ? <><h2>搜索结果</h2><p className="muted" role="status">{results.length ? `找到 ${results.length} 个相关小节` : '没有匹配的小节，请缩短关键词或从主题目录查找。'}</p><div className="help-results">{results.map(({ article, section }) => <a key={`${article.id}-${section.id}`} href={helpLink(article.id, section.id)}><small>{article.title}</small><h3>{section.title}<ChevronRight size={15} /></h3><p>{section.text.slice(0, 150)}…</p></a>)}</div></>
-          : article ? <><p className="muted help-path">{article.category}<ChevronRight size={13} />{article.title}</p><h2 className="help-title">{article.title}</h2><p className="help-summary">{article.summary}</p>{sectionId && !article.sections.some(section => section.id === sectionId) && <p className="notice" role="status">该小节已不存在，已打开当前完整主题。</p>}{article.sections.map(section => <section className="help-section" key={section.id}><h3 id={`help-section-${section.id}`} tabIndex={-1}><a href={helpLink(article.id, section.id)}>{section.title}</a></h3><Body text={section.body} articleId={article.id} zoom={setZoomed} /></section>)}<footer className="help-related"><h3>相关主题</h3>{article.related.map(id => { const related = helpCatalog.articles.find(item => item.id === id)!; return <a key={id} href={helpLink(id)}>{related.title}<ChevronRight size={14} /></a> })}<small className="muted">帮助资料随当前应用发布更新 · 示例图片不包含真实业务资料</small></footer></>
+          : article ? <><p className="muted help-path">{article.category}<ChevronRight size={13} />{article.title}</p><h2 className="help-title">{article.title}</h2><p className="help-summary">{article.summary}</p>{sectionId && !article.sections.some(section => section.id === sectionId) && <p className="notice" role="status">该小节已不存在，已打开当前完整主题。</p>}{article.sections.map(section => <section className="help-section" key={section.id}><h3 id={`help-section-${section.id}`} tabIndex={-1}><a href={helpLink(article.id, section.id)}>{section.title}</a></h3><Body text={section.body} articleId={article.id} headingId={`help-section-${section.id}`} zoom={setZoomed} /></section>)}<footer className="help-related"><h3>相关主题</h3>{article.related.map(id => { const related = helpCatalog.articles.find(item => item.id === id)!; return <a key={id} href={helpLink(id)}>{related.title}<ChevronRight size={14} /></a> })}<small className="muted">帮助资料随当前应用发布更新 · 示例图片不包含真实业务资料</small></footer></>
           : <><h2>未找到帮助主题</h2><p>请从左侧目录重新选择，或搜索要完成的任务。</p><a href={helpLink('getting-started')}>阅读入门指南</a></>}
       </article>
       <aside className="help-aside" aria-label="本篇目录与AI询问">

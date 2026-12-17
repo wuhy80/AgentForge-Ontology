@@ -65,6 +65,16 @@ describe('帮助中心', () => {
   it('将恢复、导入、权限与MCP问题定位到真实帮助内容', () => {
     for (const query of ['如何恢复删除记录', '怎么导入Excel', '继承字段退役', '权限403', 'MCP连接']) expect(helpSearch(query).length).toBeGreaterThan(0)
   })
+  it('用表头和行标题对照不同进程的实测延迟', async () => {
+    const { api } = fixture()
+    render(<HelpPage api={api as unknown as ApiClient} route="help/performance/data-skewed" />)
+    const table = await screen.findByRole('table', { name: '万行热点短测' })
+    expect(table.querySelectorAll('th[scope="col"]')).toHaveLength(5)
+    const hot = [...table.querySelectorAll('th[scope="row"]')].find(item => item.textContent === '热点关系全程')
+    expect([...hot!.closest('tr')!.cells].map(cell => cell.textContent)).toEqual(['热点关系全程', '4', '271/271', '257/257', '251/251'])
+    expect(table.parentElement?.tabIndex).toBe(0)
+  })
+
   it('通过指标和负载名称找到性能基线', () => {
     for (const query of ['性能指标', 'P99', '每秒场景数', '后台任务与事务写入']) {
       expect(helpSearch(query).some(hit => hit.article.id === 'performance')).toBe(true)

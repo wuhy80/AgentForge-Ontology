@@ -50,6 +50,24 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
   await expect(help.getByRole('article')).toContainText('454,244 行来自预处理语句')
   await expect(help.getByRole('article')).toContainText('2,325/2,587')
   await expect(help.getByRole('article')).toContainText('HTTP 500')
+  const comparison = help.getByRole('region', { name: '不同 Worker 数的短测' })
+  const table = comparison.getByRole('table', { name: '不同 Worker 数的短测' })
+  await expect(table.getByRole('columnheader', { name: '热租户 P95/P99' })).toBeVisible()
+  await expect(table.getByRole('row', { name: /^4 / })).toContainText('2,325/2,587')
+  await comparison.scrollIntoViewIfNeeded()
+  await comparison.focus()
+  await expect(comparison).toBeFocused()
+  await comparison.screenshot({ path: `.cache/help-metrics-${width}-${theme}.png` })
+  if (width === 390) {
+    const first = table.getByRole('rowheader', { name: '4', exact: true })
+    const x = (await first.boundingBox())!.x
+    await comparison.press('ArrowRight')
+    await expect.poll(() => comparison.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+    await comparison.evaluate(el => { el.scrollLeft = el.scrollWidth })
+    await expect(table.getByRole('cell', { name: '1.01 秒' })).toBeInViewport()
+    expect(Math.abs((await first.boundingBox())!.x - x)).toBeLessThan(2)
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   // Every published topic renders its sections and all real picture assets load.
   for (const topic of catalog.articles) {
     await page.goto(`/#help/${topic.id}`)
