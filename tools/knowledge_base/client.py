@@ -37,12 +37,18 @@ class Client:
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect()
         )
 
-    def request(self, method: str, path: str, body=None, etag: str | None = None, *, idempotency_key=None):
+    def request(self, method: str, path: str, body=None, etag: str | None = None, *, idempotency_key=None,
+                binary=None):
         if not path.startswith("/api/") or path.startswith("//"):
             raise ImportFailure("仅允许调用当前工作台公开 API")
         headers = {"Accept": "application/json", "Origin": self.base_url}
         data = None
-        if body is not None:
+        if binary is not None:
+            if body is not None or not isinstance(binary, bytes):
+                raise ImportFailure("文件请求须仅提供原始字节")
+            headers["Content-Type"] = "application/octet-stream"
+            data = binary
+        elif body is not None:
             headers["Content-Type"] = "application/json; charset=utf-8"
             data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if self.csrf:
@@ -54,7 +60,9 @@ class Client:
         request = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
             with self.opener.open(request, timeout=45) as response:
-                raw = response.read()
+                raw = response.read(8 * 1024 * 1024 + 1) if binary is not None else response.read()
+                if binary is not None and len(raw) > 8 * 1024 * 1024:
+                    raise ImportFailure("文件预览响应超过 8 MiB")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as error:
             try:

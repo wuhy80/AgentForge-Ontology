@@ -377,6 +377,15 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreignClient.t = t, t
 		verifyImportEnhancements(t, ctx, dataConfig, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
 	})
+	t.Run("XLSXCLI", func(t *testing.T) {
+		python := os.Getenv("ONTOLOGY_TEST_XLSX_CLI_PYTHON")
+		if python == "" {
+			t.Skip("set ONTOLOGY_TEST_XLSX_CLI_PYTHON to the local Python 3.11+ executable")
+		}
+		client := *admin
+		client.t = t
+		verifyXLSXCLI(t, ctx, dataConfig, accounts, &client, metaServer, dataServer, tenant, password, publish, python)
+	})
 	t.Run("TemporalLinks", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

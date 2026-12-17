@@ -1,4 +1,4 @@
-"""Preview and resume an isolated CSV create import through the public API."""
+"""Preview and resume CSV or XLSX create imports through the public API."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 import uuid
 
 from tools.knowledge_base.client import Client, ImportFailure
@@ -51,36 +51,67 @@ def convert(value, field):
 
 
 def prepare(content, mapping, record, chunk_size):
+    reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
+    header = next(reader, [])
+    return prepare_rows(header, enumerate(reader, 1), mapping, record, chunk_size, "CSV")
+
+
+def prepare_xlsx(client, content, sheet, mapping, record, chunk_size):
+    schema_id = record["definition"]["id"]
+    query = {"format": "xlsx"}
+    if sheet is not None:
+        query["sheet"] = sheet
+    path = "/api/data/schemas/" + quote(schema_id, safe="") + "/import-preview?" + urlencode(query)
+    preview = client.request("POST", path, etag=record["etag"], binary=content)
+    if (preview["schemaId"] != schema_id or preview["schemaEtag"] != record["etag"]
+            or not preview["sheetName"] or (sheet is not None and preview["sheetName"] != sheet)):
+        raise ImportFailure("工作表预览与当前模型、修订或工作表不一致")
+    if preview["issues"]:
+        issue = preview["issues"][0]
+        raise ImportFailure(f"工作表第 {issue['rowNumber']} 行、第 {issue['column']} 列有问题（{issue['code']}），请修正原文件")
+    allowed = {field["id"] for field in preview["fields"]}
+    rows = ((row["rowNumber"], row["cells"]) for row in preview["rows"])
+    return prepare_rows(preview["headers"], rows, mapping, record, chunk_size, "XLSX", allowed)
+
+
+def prepare_rows(header, rows, mapping, record, chunk_size, file_format, allowed=None):
     schema = record["definition"].get("schema")
     if record["status"] != "active" or not schema or schema["storageLayout"] != "single":
         raise ImportFailure("需要已生效的单表 Schema")
     if schema["mode"] != "schema_2_db" and not (schema["mode"] == "db_2_schema" and schema.get("storageBinding")):
         raise ImportFailure("需要已生效的单表 Schema")
     if not isinstance(mapping, dict) or not mapping or any(not isinstance(v, str) for v in mapping.values()) or len(set(mapping.values())) != len(mapping):
-        raise ImportFailure("映射须将 CSV 列名一对一映射到稳定字段 ID")
+        raise ImportFailure(f"映射须将 {file_format} 列名一对一映射到稳定字段 ID")
     fields = {field["id"]: field for field in schema["properties"]}
     for field in fields.values():
         if field.get("enumId"):
-            raise ImportFailure("首批 CSV 导入暂不支持含枚举字段的 Schema")
+            raise ImportFailure("命令行导入暂不支持含枚举字段的 Schema")
     for field_id in mapping.values():
         field = fields.get(field_id)
-        if not field or field.get("readOnly") or field.get("fileKind"):
+        if not field or field.get("readOnly") or field.get("fileKind") or (allowed is not None and field_id not in allowed):
             raise ImportFailure(f"字段不可作为导入目标：{field_id}")
     for field in fields.values():
         if field.get("required") and field.get("default") is None and field["id"] not in mapping.values():
             raise ImportFailure(f"缺少必填字段映射：{field['id']}")
-    reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
-    header = next(reader, [])
     if not header or len(set(header)) != len(header) or set(mapping) - set(header):
-        raise ImportFailure("CSV 表头重复、缺失或与映射不匹配")
+        raise ImportFailure(f"{file_format} 表头重复、缺失或与映射不匹配")
     selected = [(header.index(column), fields[field]) for column, field in mapping.items()]
     chunks, current, current_bytes = [], [], 0
-    for index, row in enumerate(reader, 1):
+    previous_line = 1
+    for index, row in rows:
+        if file_format == "XLSX":
+            if type(index) is not int or index <= previous_line:
+                raise ImportFailure("工作表原始行号缺失或顺序不正确")
+            previous_line = index
         if len(row) != len(header):
             raise ImportFailure(f"记录 {index} 列数与表头不一致")
         values = {}
         for position, field in selected:
             value = row[position]
+            if file_format == "XLSX" and value == "":
+                if field.get("required") and field.get("default") is None:
+                    raise ImportFailure(f"工作表第 {index} 行、第 {position + 1} 列缺少必填值")
+                continue
             if value == "" and field["dataType"] not in ("string", "text", "longtext"):
                 if field.get("nullable"):
                     values[field["id"]] = None
@@ -88,6 +119,8 @@ def prepare(content, mapping, record, chunk_size):
             try:
                 values[field["id"]] = convert(value, field)
             except (ValueError, KeyError) as error:
+                if file_format == "XLSX":
+                    raise ImportFailure(f"工作表第 {index} 行、第 {position + 1} 列类型校验失败") from error
                 raise ImportFailure(f"记录 {index} 字段 {field['id']} 类型校验失败") from error
         operation = {"schemaId": record["definition"]["id"], "schemaEtag": record["etag"],
                      "operation": "create", "clientKey": str(index), "values": values}
@@ -100,7 +133,7 @@ def prepare(content, mapping, record, chunk_size):
         current.append(operation)
         current_bytes += size
     if not current:
-        raise ImportFailure("CSV 没有数据记录")
+        raise ImportFailure(f"{file_format} 没有数据记录")
     chunks.append(current)
     return chunks
 
@@ -177,12 +210,15 @@ def prepare_manifest(path, client, tenant, chunk_size):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="预检或续跑 CSV 创建导入")
+    parser = argparse.ArgumentParser(description="预检或续跑 CSV / XLSX 创建导入")
     parser.add_argument("--url", required=True)
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--username", required=True)
     parser.add_argument("--schema")
-    parser.add_argument("--csv", type=Path)
+    files = parser.add_mutually_exclusive_group()
+    files.add_argument("--csv", type=Path)
+    files.add_argument("--xlsx", type=Path)
+    parser.add_argument("--sheet", help="XLSX 工作表名称，省略时选第一张")
     parser.add_argument("--mapping", type=Path)
     parser.add_argument("--manifest", type=Path, help="按清单顺序预检、提交或修正多来源任务")
     parser.add_argument("--state", type=Path)
@@ -208,9 +244,14 @@ def main():
         elif args.revision is not None or args.row_key:
             raise ImportFailure("--revision 和 --row-key 仅用于 --skip-rows")
         job_id = args.status or args.cancel or args.pause or args.resume or args.skip_rows
-        if args.manifest and (args.apply or job_id or args.schema or args.csv or args.mapping or args.state):
+        file_path = args.csv or args.xlsx
+        if args.sheet is not None and (not args.xlsx or not args.sheet):
+            raise ImportFailure("--sheet 须与 --xlsx 一起提供非空工作表名称")
+        if args.manifest and (args.apply or job_id or args.schema or file_path or args.mapping or args.state):
             raise ImportFailure("--manifest 用于预检、--submit 或 --correct，模型、CSV 和映射由清单指定")
         if job_id:
+            if args.xlsx:
+                raise ImportFailure("--xlsx 用于预检、--submit 或 --correct")
             client = Client(args.url)
             client.login(args.tenant, args.username, getpass.getpass("密码："))
             path = f"/api/data/csv-imports/{job_id}"
@@ -227,11 +268,13 @@ def main():
                 result = client.request("GET" if args.status else "DELETE", path)
             print(json.dumps(result, ensure_ascii=False))
             return 0
-        if not args.manifest and not all((args.schema, args.csv, args.mapping)):
-            raise ImportFailure("预检、提交和修正须提供 --schema、--csv 和 --mapping")
+        if not args.manifest and not all((args.schema, file_path, args.mapping)):
+            raise ImportFailure("预检、提交和修正须提供 --schema、--csv 或 --xlsx，以及 --mapping")
+        if args.xlsx and (args.apply or args.state):
+            raise ImportFailure("XLSX 使用 --submit 和服务端任务状态，不接受 --apply 或 --state")
         if args.apply and not args.state:
             raise ImportFailure("执行导入须提供 --state")
-        if args.state and args.state.resolve() in (args.csv.resolve(), args.mapping.resolve()):
+        if args.state and args.state.resolve() in (file_path.resolve(), args.mapping.resolve()):
             raise ImportFailure("状态文件不能覆盖输入文件")
         client = Client(args.url)
         session = client.login(args.tenant, args.username, getpass.getpass("密码："))
@@ -240,14 +283,19 @@ def main():
         if args.manifest:
             chunks = prepare_manifest(args.manifest, client, user["tenantId"], args.chunk_size)
         else:
-            content = read_limited(args.csv, 32 * 1024 * 1024)
+            content = read_limited(file_path, (8 if args.xlsx else 32) * 1024 * 1024)
             mapping = json.loads(read_limited(args.mapping, 65536))
             record = client.request("GET", "/api/metadata/definitions/" + quote(args.schema, safe=""))
             if record["definition"]["id"] != args.schema or record["definition"]["tenantId"] != user["tenantId"]:
                 raise ImportFailure("返回的 Schema 或租户与请求不一致")
             if args.apply and (record["definition"].get("schema") or {}).get("storageBinding"):
                 raise ImportFailure("映射单表请使用 --submit 提交可恢复导入任务")
-            chunks = prepare(content, mapping, record, args.chunk_size)
+            if args.xlsx:
+                chunks = prepare_xlsx(client, content, args.sheet, mapping, record, args.chunk_size)
+                if len(chunks) > 40 or len(json_bytes(chunks)) > 8 * 1024 * 1024 - 1024:
+                    raise ImportFailure("XLSX 任务最多 40 块，且须符合 8 MiB 请求预算")
+            else:
+                chunks = prepare(content, mapping, record, args.chunk_size)
         print(f"预检通过，共 {sum(map(len, chunks))} 条记录，{len(chunks)} 块")
         if args.submit:
             print(f"任务 ID：{args.submit}", flush=True)
@@ -263,7 +311,7 @@ def main():
             job = client.request("GET", path)
             if (job["status"] != "failed" or job["totalChunks"] != len(chunks)
                     or not 0 <= job["completedChunks"] < len(chunks)):
-                raise ImportFailure("任务当前状态或 CSV 分块与原导入不匹配")
+                raise ImportFailure("任务当前状态或文件分块与原导入不匹配")
             index = job["completedChunks"]
             skipped = {entry["clientKey"] for entry in job.get("skipped", []) if entry["chunk"] == index + 1}
             chunk = [row for row in chunks[index] if row["clientKey"] not in skipped]

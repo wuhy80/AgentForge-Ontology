@@ -3,9 +3,10 @@ import json
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
-from tools.csv_import import apply, main, prepare
-from tools.knowledge_base.client import ImportFailure
+from tools.csv_import import apply, main, prepare, prepare_xlsx
+from tools.knowledge_base.client import Client, ImportFailure
 
 
 class CSVImportTests(unittest.TestCase):
@@ -76,6 +77,99 @@ class CSVImportTests(unittest.TestCase):
         self.assertIsNone(operations[1][0]["values"]["count"])
         with self.assertRaisesRegex(ImportFailure, "记录 2 字段 amount"):
             prepare(b"amount,count\n1.00,1\n1.001,2\n", self.mapping, self.record, 1)
+
+    def xlsx_preview(self):
+        return {"schemaId": "schema", "schemaEtag": "schema-etag", "sheetName": "销售 + 收入",
+                "headers": ["amount", "count"], "fields": [{"id": "amount"}, {"id": "count"}],
+                "rows": [{"rowNumber": 2, "cells": ["9007199254740993.01", "9223372036854775807"]},
+                         {"rowNumber": 4, "cells": ["1.00", ""]}], "issues": []}
+
+    def test_xlsx_submit_reuses_server_preview_and_original_row_keys(self):
+        task = "12345678-1234-1234-1234-123456789abc"
+        self.record["definition"]["tenantId"] = "tenant"
+        client = Mock()
+        client.login.return_value = {"user": {"id": "owner", "tenantId": "tenant"}}
+        client.request.side_effect = [self.record, self.xlsx_preview(), {"status": "queued"}]
+        with tempfile.TemporaryDirectory() as directory:
+            workbook = Path(directory) / "import.xlsx"
+            workbook.write_bytes(b"workbook fixture")
+            mapping = Path(directory) / "mapping.json"
+            mapping.write_text(json.dumps(self.mapping), encoding="utf-8")
+            args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant",
+                    "--username", "owner", "--schema", "schema", "--xlsx", str(workbook),
+                    "--sheet", "销售 + 收入", "--mapping", str(mapping), "--submit", task]
+            with patch("sys.argv", args), patch("tools.csv_import.Client", return_value=client), \
+                    patch("tools.csv_import.getpass.getpass"), patch("builtins.print"):
+                self.assertEqual(main(), 0)
+        preview = client.request.call_args_list[1]
+        method, endpoint = preview.args
+        self.assertEqual(method, "POST")
+        self.assertEqual(urlsplit(endpoint).path, "/api/data/schemas/schema/import-preview")
+        self.assertEqual(parse_qs(urlsplit(endpoint).query), {"format": ["xlsx"], "sheet": ["销售 + 收入"]})
+        self.assertEqual(preview.kwargs, {"etag": "schema-etag", "binary": b"workbook fixture"})
+        submit = client.request.call_args
+        self.assertEqual(submit.args[:2], ("POST", "/api/data/csv-imports"))
+        self.assertEqual(submit.kwargs, {"idempotency_key": task})
+        self.assertEqual([(row["clientKey"], row["values"]) for row in submit.args[2]["chunks"][0]],
+                         [("2", {"amount": "9007199254740993.01", "count": "9223372036854775807"}),
+                          ("4", {"amount": "1.00"})])
+        client.logout.assert_not_called()
+
+    def test_xlsx_correction_preserves_remaining_original_worksheet_keys(self):
+        task = "12345678-1234-1234-1234-123456789abc"
+        self.record["definition"]["tenantId"] = "tenant"
+        client = Mock()
+        client.login.return_value = {"user": {"id": "owner", "tenantId": "tenant"}}
+        failed = {"status": "failed", "totalChunks": 1, "completedChunks": 0,
+                  "revision": 3, "skipped": [{"chunk": 1, "clientKey": "2"}]}
+        client.request.side_effect = [self.record, self.xlsx_preview(), failed, {"status": "queued"}]
+        with tempfile.TemporaryDirectory() as directory:
+            workbook = Path(directory) / "correct.xlsx"
+            workbook.write_bytes(b"workbook fixture")
+            mapping = Path(directory) / "mapping.json"
+            mapping.write_text(json.dumps(self.mapping), encoding="utf-8")
+            args = ["csv_import", "--url", "https://example.test", "--tenant", "tenant",
+                    "--username", "owner", "--schema", "schema", "--xlsx", str(workbook),
+                    "--mapping", str(mapping), "--correct", task]
+            with patch("sys.argv", args), patch("tools.csv_import.Client", return_value=client), \
+                    patch("tools.csv_import.getpass.getpass"), patch("builtins.print"):
+                self.assertEqual(main(), 0)
+        method, path, correction = client.request.call_args.args
+        self.assertEqual((method, path), ("PUT", f"/api/data/csv-imports/{task}/failed-chunk"))
+        self.assertEqual(correction["revision"], 3)
+        self.assertEqual([item["clientKey"] for item in correction["chunk"]], ["4"])
+        client.logout.assert_called_once()
+
+    def test_xlsx_preflight_rejects_formula_stale_preview_and_hidden_field(self):
+        for update, message in (
+            ({"issues": [{"rowNumber": 4, "column": 2, "code": "formula"}]}, "第 4 行、第 2 列.*formula"),
+            ({"schemaEtag": "stale"}, "修订"),
+            ({"fields": [{"id": "amount"}]}, "字段不可作为导入目标：count"),
+            ({"rows": [{"rowNumber": 4, "cells": ["", ""]}]}, "第 4 行、第 1 列缺少必填值"),
+            ({"rows": [{"rowNumber": 4, "cells": ["1.000", ""]}]}, "第 4 行、第 1 列类型校验失败"),
+        ):
+            with self.subTest(update=update):
+                client = Mock()
+                client.request.return_value = {**self.xlsx_preview(), **update}
+                with self.assertRaisesRegex(ImportFailure, message):
+                    prepare_xlsx(client, b"workbook", None, self.mapping, self.record, 25)
+                client.request.assert_called_once()
+
+    def test_client_sends_binary_with_original_origin_csrf_and_strong_etag(self):
+        client = Client("https://example.test")
+        client.csrf = "fixture-csrf"
+        client.opener = Mock()
+        client.opener.open.return_value.__enter__ = Mock(return_value=Mock(read=Mock(return_value=b'{"rows":[]}')))
+        client.opener.open.return_value.__exit__ = Mock(return_value=False)
+        result = client.request("POST", "/api/data/schemas/schema/import-preview?format=xlsx",
+                                etag="schema-etag", binary=b"workbook")
+        request = client.opener.open.call_args.args[0]
+        self.assertEqual(request.data, b"workbook")
+        self.assertEqual(request.get_header("Content-type"), "application/octet-stream")
+        self.assertEqual(request.get_header("Origin"), "https://example.test")
+        self.assertEqual(request.get_header("X-csrf-token"), "fixture-csrf")
+        self.assertEqual(request.get_header("If-match"), '"schema-etag"')
+        self.assertEqual(result, {"rows": []})
 
     def test_lost_response_reuses_exact_transaction_and_refuses_other_identity(self):
         chunks = prepare(b"amount,count\n1.00,1\n2.00,2\n", self.mapping, self.record, 1)

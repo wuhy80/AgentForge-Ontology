@@ -5,6 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +18,7 @@ import (
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/services/data"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
 type importTestPreview struct {
@@ -44,7 +51,7 @@ type importTestMatches struct {
 
 // Small OOXML fixture preserves numeric source text without using a workbook
 // implementation to generate the same values the parser is expected to read.
-func importTestWorkbook(t *testing.T) []byte {
+func importTestWorkbook(t *testing.T, formula bool) []byte {
 	t.Helper()
 	var buffer bytes.Buffer
 	writer := zip.NewWriter(&buffer)
@@ -55,6 +62,12 @@ func importTestWorkbook(t *testing.T) []byte {
 		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
 		"xl/worksheets/sheet1.xml":   `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>标题</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>首页样例</t></is></c></row></sheetData></worksheet>`,
 		"xl/worksheets/sheet2.xml":   `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>标题</t></is></c><c r="B1" t="inlineStr"><is><t>金额</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>精确值</t></is></c><c r="B2"><v>9007199254740993.001</v></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>公式单元格</t></is></c><c r="B4"><f>SUM(B2,B3)</f><v>9007199254740993.001</v></c></row></sheetData></worksheet>`,
+	}
+	if !formula {
+		name := "xl/worksheets/sheet2.xml"
+		files[name] = strings.Replace(files[name],
+			`<row r="4"><c r="A4" t="inlineStr"><is><t>公式单元格</t></is></c><c r="B4"><f>SUM(B2,B3)</f><v>9007199254740993.001</v></c></row>`,
+			`<row r="3"><c r="A3" t="inlineStr"><is><t>第二条记录</t></is></c><c r="B3"><v>42.020</v></c></row>`, 1)
 	}
 	for name, content := range files {
 		part, err := writer.Create(name)
@@ -125,7 +138,7 @@ func verifyImportEnhancements(t *testing.T, ctx context.Context, cfg data.Config
 	withoutCSRF.csrf = ""
 	withoutCSRF.rawRequest("POST", previewURL+"?format=csv", strings.NewReader("标题\n内容"), headers, 403, nil)
 	foreign.rawRequest("POST", previewURL+"?format=csv", strings.NewReader("标题\n内容"), headers, 404, nil)
-	book := importTestWorkbook(t)
+	book := importTestWorkbook(t, true)
 	var xlsx importTestPreview
 	reader.rawRequest("POST", previewURL+"?format=xlsx&sheet="+"%E4%B8%9A%E5%8A%A1%E6%95%B0%E6%8D%AE", bytes.NewReader(book), map[string]string{"If-Match": `"` + model.ETag + `"`, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, 200, &xlsx)
 	if len(xlsx.SheetNames) != 2 || xlsx.SheetName != "业务数据" || len(xlsx.Rows) < 2 || xlsx.Rows[0].Cells[1] != "9007199254740993.001" || !slices.ContainsFunc(xlsx.Issues, func(issue struct {
@@ -152,6 +165,124 @@ func verifyImportEnhancements(t *testing.T, ctx context.Context, cfg data.Config
 	revoked.t = t
 	revoked.request("POST", matchURL, map[string]any{"fieldId": code, "values": []string{"唯一编码"}}, nil, 403, nil)
 	revoked.rawRequest("POST", previewURL+"?format=csv", strings.NewReader("标题\n内容"), headers, 403, nil)
+}
+
+func verifyXLSXCLI(t *testing.T, ctx context.Context, cfg data.Config, accounts *identity.Store, admin *publicSecurityHTTP,
+	meta, records *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string) {
+	t.Helper()
+	title, amount := c.NewID(), c.NewID()
+	model := publish(c.Definition{Kind: c.KindSchema, Name: "工作簿命令行验收", Schema: &c.Schema{
+		Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{
+			{ID: title, Name: "标题", DataType: "string", Required: true},
+			{ID: amount, Name: "金额", DataType: "decimal", Precision: 24, Scale: 3, Required: true},
+		},
+	}})
+	gateway := startPythonCLIGateway(t, accounts, meta, records)
+	folder := t.TempDir()
+	certificate := savePythonCLICertificate(t, folder, gateway)
+	mapping := filepath.Join(folder, "mapping.json")
+	invalid := filepath.Join(folder, "invalid.xlsx")
+	valid := filepath.Join(folder, "valid.xlsx")
+	mappingBody, _ := json.Marshal(map[string]string{"标题": title, "金额": amount})
+	for path, content := range map[string][]byte{
+		mapping: mappingBody, invalid: importTestWorkbook(t, true), valid: importTestWorkbook(t, false),
+	} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobID := c.NewID()
+	t.Cleanup(func() {
+		for _, table := range []string{"af_data_csv_imports", "af_data_csv_import_owners"} {
+			if _, err := cfg.Engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); err != nil {
+				t.Error("clean isolated XLSX CLI task")
+			}
+		}
+	})
+	run := func(workbook string) (string, error) {
+		return runPythonCLI(ctx, python, "tools.csv_import", certificate, password, "--url", gateway.URL, "--tenant", tenant,
+			"--username", "admin", "--schema", model.Definition.ID, "--xlsx", workbook,
+			"--sheet", "业务数据", "--mapping", mapping, "--submit", jobID)
+	}
+	if output, err := run(invalid); err == nil || !strings.Contains(output, "第 4 行、第 2 列") {
+		t.Fatalf("XLSX CLI failed to block the formula with its original location: %s", output)
+	}
+	path := records.URL + "/data/csv-imports/" + jobID
+	admin.request("GET", path, nil, nil, 404, nil)
+	if output, err := run(valid); err != nil {
+		t.Fatalf("XLSX CLI submission failed: %s", output)
+	}
+	worker, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); data.RunCSVImportWorker(worker, cfg) }()
+	defer func() { stop(); <-done }()
+	var job c.CSVImportStatus
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		admin.request("GET", path, nil, nil, 200, &job)
+		if job.Status != "queued" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if job.Status != "succeeded" || job.Completed != 1 {
+		t.Fatalf("XLSX CLI task did not commit: %s", job.Status)
+	}
+	if output, err := run(valid); err != nil {
+		t.Fatalf("XLSX CLI replay failed: %s", output)
+	}
+	var result c.QueryResult
+	admin.request("POST", records.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: model.Definition.ID},
+		Select: []string{amount}, OrderBy: []c.Order{{Field: amount, Direction: "asc"}}, Page: c.Page{Limit: 10}}, nil, 200, &result)
+	if len(result.Data) != 2 || string(result.Data[0].Values[amount]) != `"42.020"` || string(result.Data[1].Values[amount]) != `"9007199254740993.001"` {
+		t.Fatal("XLSX CLI changed exact values or replay duplicated records")
+	}
+}
+
+func startPythonCLIGateway(t *testing.T, accounts *identity.Store, meta, records *httptest.Server) *httptest.Server {
+	t.Helper()
+	gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = strings.TrimPrefix(r.URL.Path, "/api")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/metadata/"):
+			meta.Config.Handler.ServeHTTP(w, r)
+		case records != nil && strings.HasPrefix(r.URL.Path, "/data/"):
+			records.Config.Handler.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	origin := "https://" + gateway.Listener.Addr().String()
+	if err := accounts.ConfigureAdditionalOrigins(origin); err != nil {
+		gateway.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		gateway.Close()
+		if err := accounts.ConfigureAdditionalOrigins(); err != nil {
+			t.Error(err)
+		}
+	})
+	gateway.StartTLS()
+	return gateway
+}
+
+func savePythonCLICertificate(t *testing.T, folder string, gateway *httptest.Server) string {
+	t.Helper()
+	certificate := filepath.Join(folder, "gateway.pem")
+	if err := os.WriteFile(certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gateway.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certificate
+}
+
+func runPythonCLI(ctx context.Context, python, module, certificate, password string, args ...string) (string, error) {
+	const invoke = "import getpass,runpy,sys; module=sys.argv.pop(1); getpass.getpass=lambda prompt:sys.stdin.readline().rstrip('\\n'); runpy.run_module(module,run_name='__main__')"
+	cmd := exec.CommandContext(ctx, python, append([]string{"-c", invoke, module}, args...)...)
+	cmd.Dir = filepath.Join("..", "..")
+	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+certificate, "PYTHONUTF8=1", "NO_PROXY=127.0.0.1")
+	cmd.Stdin = strings.NewReader(password + "\n")
+	output, err := cmd.CombinedOutput()
+	return string(output), err
 }
 
 func verifyImportLinkJobs(t *testing.T, ctx context.Context, cfg data.Config, admin, reader, foreign *publicSecurityHTTP, base string,
