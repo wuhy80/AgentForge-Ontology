@@ -502,6 +502,9 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if err := checkTemporalEdge(r.Context(), tx, p, current.Definition.Link, out); err != nil {
 			return err
 		}
+		if err := claimComposition(r.Context(), tx, current.Definition, out); err != nil {
+			return err
+		}
 		if err := insertManagedEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0); err != nil {
 			return err
 		}
@@ -670,6 +673,9 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			filterEdgeValues(out.Values, readDecision.ReadFields)
 			updated = out
 		} else {
+			if err := releaseComposition(r.Context(), tx, current.Definition, out); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, etag); err != nil {
 				return err
 			}

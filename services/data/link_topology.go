@@ -16,6 +16,9 @@ type topologyEdge struct{ source, target string }
 func checkLinkTopology(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, d c.Definition, proposed *topologyEdge, locking bool) error {
+	if d.Link.Composition {
+		return verifyComposition(ctx, db, d, locking)
+	}
 	return checkContextTopology(ctx, db, d, "", proposed, locking)
 }
 
@@ -64,6 +67,10 @@ func checkContextTopology(ctx context.Context, db interface {
 	if proposed != nil {
 		edges = append(edges, *proposed)
 	}
+	return validateTopologyEdges(edges, d.Link.Topology == "tree")
+}
+
+func validateTopologyEdges(edges []topologyEdge, singleParent bool) error {
 	if len(edges) > maxTopologyEdges {
 		return problem(422, "link_topology_budget", "关系拓扑超过存量校验预算")
 	}
@@ -75,7 +82,7 @@ func checkContextTopology(ctx context.Context, db interface {
 			parents[edge.source] = 0
 		}
 		parents[edge.target]++
-		if d.Link.Topology == "tree" && parents[edge.target] > 1 {
+		if singleParent && parents[edge.target] > 1 {
 			return problem(409, "link_topology_conflict", "关系操作不符合当前拓扑约束")
 		}
 	}

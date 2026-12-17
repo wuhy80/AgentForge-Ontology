@@ -3,6 +3,11 @@ package contracts
 import "fmt"
 
 func ValidateLinkTopology(link *Link) error {
+	if link.Composition && (link.StorageBinding == nil || link.StorageBinding.Mode != "managed" ||
+		link.Cardinality != "1:N" && link.Cardinality != "1:1" || link.OnDelete != "restrict" ||
+		link.Temporal || link.Ordered || link.ContextSchemaID != "" || link.Topology != "") {
+		return fmt.Errorf("组合归属仅支持 1:N 或 1:1 的托管关系，采用限制删除，不能同时设置拓扑、顺序、上下文或有效时间")
+	}
 	if link.Temporal && (link.Ordered || link.Topology != "" || link.ContextSchemaID != "" || link.StorageBinding == nil || link.StorageBinding.Mode != "managed") {
 		return fmt.Errorf("有效时间仅支持无顺序、无拓扑、无上下文的托管关系")
 	}

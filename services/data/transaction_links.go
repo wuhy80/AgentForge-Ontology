@@ -276,6 +276,9 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if err = checkTemporalEdge(ctx, tx, p, link.current.Definition.Link, out); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
+		if err = claimComposition(ctx, tx, link.current.Definition, out); err != nil {
+			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
+		}
 		if err = insertManagedEdge(ctx, tx, p, out, link.current.Definition.Link.Ordered, 0); err != nil {
 			return nil, err
 		}

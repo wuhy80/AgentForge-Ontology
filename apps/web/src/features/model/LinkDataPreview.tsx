@@ -30,6 +30,7 @@ export function LinkDataPreview({ api, current, schemas, draft }: {
   if (!source || !target) return <div className="notice">关系端点的当前定义不可见，无法在此预览数据。可见定义不代表拥有实例查询权限。</div>
   return <div className="link-data-preview">
     {draft && <div className="notice">草稿尚未发布；此处查询当前生效关系和对象的数据。</div>}
+    {link.composition && <p className="muted">组合归属。正向查看整体包含的部件，反向查看部件所属的整体。</p>}
     <p className="muted">{link.storageBinding.mode === 'managed' ? '此处只读预览。实际关联维护可在数据探索中完成。' : '此外部关系只读，预览不会修改外键或源表。'}</p>
     <LinkPreviewScope key={`${current.definition.id}:${current.etag}:${source.etag}:${target.etag}`} api={api} current={current} source={source} target={target} />
   </div>

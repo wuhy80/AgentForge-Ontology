@@ -342,6 +342,7 @@ export interface Enum { values: EnumValue[] }
 export interface LinkProperty { id: string; name: string; dataType: 'string' | 'int64' | 'decimal' | 'boolean' }
 export type LinkValues = Record<string, string | boolean>
 export interface Link {
+  composition?: boolean
   temporal?: boolean
   ordered?: boolean
   properties?: LinkProperty[]
@@ -369,6 +370,7 @@ export interface LinkStorageBinding {
 // sourceSchemaId is the navigation start and targetSchemaId its result,
 // including for the reverse direction returned by Metadata.
 export interface SchemaLink {
+  composition?: boolean
   temporal?: boolean
   ordered?: boolean
   contextSchemaId?: string

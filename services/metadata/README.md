@@ -20,6 +20,8 @@
 
 ## 构建与运行
 
+2026-12-17，托管 Link 定义支持 `composition`。正反向关系目录均返回该标记。整体和部件按定义方向判断，见[托管组合归属](../../docs/模块/Link.md#托管组合归属)。
+
 2026-11-15：公开 `GET /metadata/schemas/{schemaId}/links` 在原方向/基数目录中增加逻辑 `storageMode`（managed/junction/foreign_key）。它不返回数据源凭据、物理映射或授予关系写权；OntoApp据此排除不支持事务维护的关系。创建/删除及两端行权限仍由Data独立校验，详见[数据读写](../../docs/数据读写.md#6-对象和-link-一起保存)。
 
 目录另提供 `hasStorageBinding`，用于区分已配置存储的托管 Link 与仅有定义的 Link。正向和反向条目的 `topology` 返回已生效的树或 DAG 类型，普通关系取空字符串。

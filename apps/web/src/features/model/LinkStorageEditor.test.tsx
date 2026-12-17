@@ -15,6 +15,22 @@ function schema(id: string, dataSourceId?: string): DefinitionRecord {
 const link: Link = { sourceSchemaId: 'notes', targetSchemaId: 'tags', forwardName: '标记标签', reverseName: '标记笔记', cardinality: 'N:M', onDelete: 'restrict' }
 const schemas = [schema('notes'), schema('tags')]
 
+it('组合归属限制基数与其他模式，发布后锁定', () => {
+  const managed: Link = { ...link, composition: true, cardinality: '1:N', storageBinding: { mode: 'managed' } }
+  expect(validateLinkStorage(managed, schemas)).toBeUndefined()
+  for (const patch of [{ cardinality: 'N:1' }, { temporal: true }, { ordered: true }, { topology: 'tree' }, { storageBinding: undefined }] as Partial<Link>[]) {
+    expect(validateLinkStorage({ ...managed, ...patch }, schemas)).toContain('组合归属')
+  }
+  const view = render(<LinkStorageEditor api={{} as ApiClient} schemas={schemas} locked={false} active link={managed} onChange={vi.fn()} />)
+  expect((screen.getByLabelText('记录关系有效时间') as HTMLInputElement).disabled).toBe(true)
+  expect((screen.getByLabelText('按来源对象维护成员顺序') as HTMLInputElement).disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: '' } })
+  expect(screen.getByText('请先关闭组合归属，再切换存储方式。')).toBeTruthy()
+  view.rerender(<LinkStorageEditor api={{} as ApiClient} schemas={schemas} locked active link={managed} onChange={vi.fn()} />)
+  const control = screen.getByLabelText(/组合归属（来源/) as HTMLInputElement
+  expect(control.checked && control.disabled).toBe(true)
+})
+
 it('时间型只在新建普通托管关系配置，与成员顺序互斥并在发布后锁定', () => {
   function Harness({ locked = false }: { locked?: boolean }) {
     const [value, setValue] = useState<Link>({ ...link, temporal: locked, storageBinding: { mode: 'managed' } })

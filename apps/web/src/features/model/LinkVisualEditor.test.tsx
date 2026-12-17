@@ -23,6 +23,28 @@ function fixture(initial: DefinitionRecord | undefined = current): { props: Mode
 }
 
 describe('关系详情可视化编辑', () => {
+  it.each(['拖线', '来源模型', '目标模型'])('组合关系限制基数，%s更换端点后重置映射与归属', async method => {
+    const { props } = fixture()
+    delete props.initialRecord
+    props.entries = schemas; props.currentEntries = schemas; props.initialLink = { sourceSchemaId: 'notes', targetSchemaId: 'tags' }
+    render(<LinkVisualEditor {...props} />)
+    await screen.findByRole('option', { name: '知识组织' })
+    const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
+    const managed = () => fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: 'managed' } })
+    tab('数据映射')
+    managed()
+    fireEvent.click(screen.getByLabelText(/组合归属/))
+    tab('业务定义')
+    for (const name of ['多对一', '多对多']) expect(screen.getByRole('option', { name }).matches(':disabled')).toBe(true)
+    if (method === '拖线') fireEvent.click(screen.getByRole('button', { name: '测试拖线' }))
+    else fireEvent.change(screen.getByLabelText(method), { target: { value: method === '来源模型' ? 'tags' : 'notes' } })
+    expect(screen.getByRole('option', { name: '多对多' }).matches(':disabled')).toBe(false)
+    tab('数据映射')
+    expect((screen.getByLabelText('关系存储方式') as HTMLSelectElement).value).toBe('')
+    managed()
+    expect((screen.getByLabelText(/组合归属/) as HTMLInputElement).checked).toBe(false)
+  })
+
   it('拖线与表单编辑共用新草稿，提交不带画布临时ID或布局信息', async () => {
     const { props, api } = fixture(undefined)
     delete props.initialRecord

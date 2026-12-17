@@ -150,6 +150,7 @@ function RelationshipQuery({ api, model, navigation, instanceId, contextId, onFo
   const result = executed?.result
   return <>
     <div className="query-related-heading"><strong>{navigation.name}</strong><ArrowRight size={15} /><span>{model.target.definition.name}</span><span className="badge">{navigation.direction === 'out' ? '正向' : '反向'} · {navigation.cardinality}</span></div>
+    {model.link.definition.link?.composition && <p className="muted">{navigation.direction === 'out' ? '当前对象是整体。每个部件只能归属一个整体。' : '当前对象是部件，只能归属一个整体。'}解除归属不会删除对象。</p>}
     {!managed && <p className="muted">已有数据库映射 · 只读关系</p>}
     {temporal && <QueryTime value={asOf} disabled={mutationBusy} onChange={value => { change(); setAsOf(value) }} />}
     <fieldset disabled={mutationBusy} className="query-related-fields"><legend>返回字段</legend>{properties.map((field) => <label key={field.id}><input type="checkbox" aria-label={`关联字段：${field.name}`} checked={select.includes(field.id)} onChange={(event) => { change(); setSelect(event.target.checked ? [...select, field.id] : select.filter((id) => id !== field.id)) }} />{field.name}</label>)}</fieldset>

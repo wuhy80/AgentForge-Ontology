@@ -148,4 +148,16 @@ chunk_index int NOT NULL,provider_key char(64) CHARACTER SET ascii COLLATE ascii
 content_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,vector_json mediumtext NOT NULL,
 updated_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
 PRIMARY KEY(tenant_id,schema_id,entity_id,field_id,chunk_index,provider_key)) ENGINE=InnoDB`},
+	{ID: "046_data_composition_locks", SQL: `CREATE TABLE af_data_composition_locks (
+tenant_id varbinary(128) NOT NULL PRIMARY KEY) ENGINE=InnoDB`},
+	{ID: "047_data_composition_owners", SQL: `CREATE TABLE af_data_composition_owners (
+tenant_id varbinary(128) NOT NULL,
+part_schema char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+part_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+whole_schema char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+whole_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+link_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+edge_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+PRIMARY KEY(tenant_id,part_schema,part_id),
+UNIQUE KEY composition_edge(tenant_id,link_id,edge_id)) ENGINE=InnoDB`},
 }, SavedQueryMigrations...)

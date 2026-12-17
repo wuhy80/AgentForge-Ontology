@@ -36,9 +36,30 @@ func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan
 	return nil
 }
 
+// Refuse an unmigrated composition store before closing a publication gate.
+// Ordinary Links still work without these optional platform tables.
+func (h *handler) publicationLinkPlan(ctx context.Context, d c.Definition) (*linkPlan, error) {
+	plan, err := h.planLink(ctx, d)
+	if err != nil || !d.Link.Composition {
+		return plan, err
+	}
+	var count int
+	err = h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables
+ WHERE table_schema=DATABASE() AND engine='InnoDB'
+ AND table_name IN ('af_data_composition_locks','af_data_composition_owners')`).Scan(&count)
+	if err == nil && count == 2 {
+		return plan, nil
+	}
+	plan.close()
+	if err != nil {
+		return nil, err
+	}
+	return nil, problem(422, "composition_unavailable", "组合归属存储尚未就绪，请核对 Data 迁移 046 和 047")
+}
+
 func (h *handler) previewLink(ctx context.Context, req c.PrepareRequest) (c.PrepareResult, error) {
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
-	plan, err := h.planLink(ctx, req.Definition)
+	plan, err := h.publicationLinkPlan(ctx, req.Definition)
 	if err != nil {
 		return result, err
 	}
@@ -103,7 +124,7 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 			failure = fmt.Errorf("resume closed link publication: %v", failure)
 		}
 	}()
-	plan, err := h.planLink(ctx, req.Definition)
+	plan, err := h.publicationLinkPlan(ctx, req.Definition)
 	if err != nil {
 		var rejected *apiError
 		if errors.As(err, &rejected) && (rejected.status == 403 || rejected.status == 404 || (rejected.status == 409 && rejected.code != "publication_conflict" && rejected.code != "publication_busy")) {

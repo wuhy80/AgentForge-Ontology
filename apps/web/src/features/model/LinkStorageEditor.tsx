@@ -15,6 +15,8 @@ function newPropertyId() {
 
 export function validateLinkStorage(link: Link, schemas: DefinitionRecord[]): string | undefined {
   const binding = link.storageBinding
+  if (link.composition && (binding?.mode !== 'managed' || !['1:1', '1:N'].includes(link.cardinality) || link.onDelete !== 'restrict'
+    || link.temporal || link.ordered || link.topology || link.contextSchemaId)) return '组合归属需要一对一或一对多的平台关系，不能同时设置拓扑、顺序、上下文或有效时间。'
   if (link.temporal && (binding?.mode !== 'managed' || link.ordered || link.topology || link.contextSchemaId)) return '有效时间需要普通平台关系，不支持成员顺序、拓扑或业务上下文。'
   if (link.ordered && (binding?.mode !== 'managed' || link.topology || link.contextSchemaId)) return '有序成员需要普通平台关系，以每个来源对象作为顺序范围。'
   const names = link.properties?.map(field => field.name.trim().normalize().toLowerCase()) ?? []
@@ -104,6 +106,10 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
 
   function update(patch: Partial<LinkStorageBinding>) { if (binding) onChange({ ...link, storageBinding: { ...binding, ...patch } }) }
   function chooseMode(mode: string) {
+    if (mode !== 'managed' && link.composition) {
+      setError('请先关闭组合归属，再切换存储方式。')
+      return
+    }
     if (mode !== 'managed' && (link.properties?.length || link.ordered || link.temporal)) {
       setError(link.temporal ? '请先关闭关系有效时间，再切换存储方式。' : '请先移除关系属性并关闭有序成员，再切换存储方式。')
       return
@@ -128,17 +134,24 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
     <div className="form-grid">
       <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed">平台关联表（可维护关系）</option><option value="junction">映射已有的关联表（只读）</option><option value="foreign_key">映射对象表中的外键（只读）</option></select></label>
       {binding?.mode === 'managed' && <label className="model-checkbox">
-        <input type="checkbox" checked={!!link.ordered} disabled={topologyLocked || !!link.topology || !!link.temporal}
+        <input type="checkbox" checked={!!link.composition} disabled={topologyLocked || !!link.topology || !!link.temporal || !!link.ordered
+          || (!link.composition && !['1:1', '1:N'].includes(link.cardinality))}
+          onChange={event => { setError(''); onChange({ ...link, composition: event.target.checked || undefined }) }} />组合归属（来源为整体，目标为部件）
+      </label>}
+      {link.composition && <p className="muted">每个部件只能归属一个整体，所有组合关系共同检查循环。解除关系会保留部件。发布后此选项锁定。</p>}
+      {binding?.mode === 'managed' && !topologyLocked && !['1:1', '1:N'].includes(link.cardinality) && <p className="muted">使用组合归属需先将关系基数设为一对一或一对多。</p>}
+      {binding?.mode === 'managed' && <label className="model-checkbox">
+        <input type="checkbox" checked={!!link.ordered} disabled={topologyLocked || !!link.topology || !!link.temporal || !!link.composition}
           onChange={event => onChange({ ...link, ordered: event.target.checked || undefined })} />按来源对象维护成员顺序
       </label>}
       {link.ordered && <p className="muted">每个来源对象保存独立的成员顺序。发布后可在关联数据中插入、上移或下移成员。</p>}
       {binding?.mode === 'managed' && <label className="model-checkbox">
-        <input type="checkbox" checked={!!link.temporal} disabled={topologyLocked || !!link.ordered || !!link.topology || !!link.contextSchemaId}
+        <input type="checkbox" checked={!!link.temporal} disabled={topologyLocked || !!link.composition || !!link.ordered || !!link.topology || !!link.contextSchemaId}
           onChange={event => onChange({ ...link, temporal: event.target.checked || undefined })} />记录关系有效时间
       </label>}
       {link.temporal && <p className="muted">每条关系填写生效时间，可留空失效时间。生效时刻包含在区间内，失效时刻不包含；可查询当前或指定时点的关系。发布后此选项锁定。</p>}
       {link.sourceSchemaId === link.targetSchemaId && source?.schema && !sourceStorage && <label>关系拓扑
-        <select className="field" disabled={topologyLocked || !!link.ordered || !!link.temporal || binding?.mode !== 'managed'} value={link.topology ?? ''}
+        <select className="field" disabled={topologyLocked || !!link.composition || !!link.ordered || !!link.temporal || binding?.mode !== 'managed'} value={link.topology ?? ''}
           onChange={(event) => onChange({ ...link, topology: (event.target.value || undefined) as Link['topology'], contextSchemaId: event.target.value ? link.contextSchemaId : undefined })}>
           <option value="">普通关系</option><option value="tree" disabled={!['1:N', '1:1'].includes(link.cardinality)}>树（单父）</option><option value="dag">有向无环图</option>
         </select>
