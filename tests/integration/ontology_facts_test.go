@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -110,4 +111,73 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 	rejected(secret)
 	savePolicy(false)
 	rejected(amount)
+
+	// A separate closed graph creates fresh IDs. No exported identity may
+	// accidentally select an existing row, even when that UUID already exists.
+	input := filepath.Join(folder, "copy.nt")
+	graph = fmt.Sprintf(`<%[1]sinstance/%[2]s/%[3]s> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <%[1]sschema/%[2]s> .
+<%[1]sinstance/%[2]s/%[3]s> <%[1]sfield/%[2]s/%[4]s> "导入目录"^^<http://www.w3.org/2001/XMLSchema#string> .
+<%[1]sinstance/%[5]s/%[6]s> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <%[1]sschema/%[5]s> .
+<%[1]sinstance/%[5]s/%[6]s> <%[1]sfield/%[5]s/%[7]s> "9007199254740993.123"^^<http://www.w3.org/2001/XMLSchema#decimal> .
+<%[1]sinstance/%[5]s/%[6]s> <%[1]sfield/%[5]s/%[8]s> "private"^^<http://www.w3.org/2001/XMLSchema#string> .
+<%[1]sinstance/%[5]s/%[6]s> <%[1]sfield/%[5]s/%[9]s> "合成资料"^^<http://www.w3.org/2001/XMLSchema#string> .
+<%[1]sinstance/%[2]s/%[3]s> <%[1]slink/%[10]s> <%[1]sinstance/%[5]s/%[6]s> .
+`, base, source, root.ID, name, target, hidden, amount, scope, secret, link)
+	if err := os.WriteFile(input, []byte(graph), 0600); err != nil {
+		t.Fatal(err)
+	}
+	batch := c.NewID()
+	load := func(user, digest string) (string, error) {
+		args := []string{input, "--url", gateway.URL, "--tenant", tenant, "--username", user, "--category", category, "--iri-base", base, "--batch", batch, "--select", source, name, "--select", target, amount, scope, secret, "--link", link}
+		if digest != "" {
+			args = append(args, "--apply", digest)
+		}
+		return runPythonCLI(ctx, python, "tools.ontology_load_facts", certificate, password, args...)
+	}
+	type report struct {
+		Plan                string
+		Objects, Links      int
+		Committed, Replayed bool
+	}
+	check := func(user, digest string) report {
+		output, err := load(user, digest)
+		var result report
+		if err != nil || json.Unmarshal([]byte(output), &result) != nil || result.Objects != 2 || result.Links != 1 || len(result.Plan) != 64 || result.Committed != (digest != "") {
+			t.Fatalf("RDF import report: %s", output)
+		}
+		return result
+	}
+	preview := check("rdf-facts", "")
+	if _, err := load("rdf-facts", preview.Plan); err == nil {
+		t.Fatal("read-only account created facts")
+	}
+	preview = check("admin", "")
+	if _, err := load("admin", "incorrect"); err == nil {
+		t.Fatal("wrong preview digest accepted")
+	}
+	query := func() []c.Instance {
+		var result c.QueryResult
+		admin.request("POST", data.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: source}, Select: []string{name}, Page: c.Page{Limit: 10}}, nil, 200, &result)
+		return result.Data
+	}
+	if rows := query(); len(rows) != 1 || rows[0].ID != root.ID {
+		t.Fatal("preview or denied import mutated objects")
+	}
+	if check("admin", preview.Plan).Replayed || !check("admin", preview.Plan).Replayed {
+		t.Fatal("RDF receipt replay")
+	}
+	rows := query()
+	if len(rows) != 2 {
+		t.Fatal("expected exactly one fresh root")
+	}
+	for _, row := range rows {
+		if row.ID == root.ID {
+			continue
+		}
+		var result c.QueryResult
+		admin.request("POST", data.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: target}, Via: &c.LinkTraversal{LinkID: link, Direction: "out", InstanceID: row.ID}, Select: []string{amount}, Page: c.Page{Limit: 10}}, nil, 200, &result)
+		if len(result.Data) != 1 || result.Data[0].ID == hidden || string(result.Data[0].Values[amount]) != `"9007199254740993.123"` {
+			t.Fatal("imported edge, endpoint or decimal mismatch")
+		}
+	}
 }
