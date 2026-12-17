@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,11 +34,29 @@ import (
 
 type dataProcessLoadConfig struct {
 	warmup, duration, interval, sample time.Duration
-	rounds                             int
+	rounds, replicas                   int
+	rows, hotFanout                    int
 }
 
+const dataProcessOrdinaryFanout = 16
+const dataProcessSeedAmount = "9007199254740993.10"
+
 func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfig, error) {
-	cfg := dataProcessLoadConfig{time.Minute, 10 * time.Minute, 500 * time.Millisecond, 10 * time.Second, 3}
+	cfg := dataProcessLoadConfig{warmup: time.Minute, duration: 10 * time.Minute, interval: 500 * time.Millisecond, sample: 10 * time.Second, rounds: 3, replicas: 2, rows: 128}
+	if raw := getenv("ONTOLOGY_TEST_DATA_PROCESS_REPLICAS"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || (value != 1 && value != 2 && value != 4) {
+			return cfg, fmt.Errorf("invalid data process replica count")
+		}
+		cfg.replicas = value
+	}
+	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_DATASET") {
+	case "", "small":
+	case "skewed":
+		cfg.rows, cfg.hotFanout = 10000, 1024
+	default:
+		return cfg, fmt.Errorf("invalid data process dataset")
+	}
 	for _, item := range []struct {
 		name     string
 		dst      *time.Duration
@@ -66,14 +85,41 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	if cfg.sample > cfg.duration/2 || cfg.duration/cfg.interval < 20 {
 		return cfg, fmt.Errorf("data process window requires at least two samples and twenty arrivals")
 	}
+	if cfg.warmup/cfg.interval < time.Duration(2*(cfg.replicas-1)+1) {
+		return cfg, fmt.Errorf("data process warmup must offer work to every replica")
+	}
 	return cfg, nil
 }
 
 func TestDataProcessLoadConfiguration(t *testing.T) {
-	if _, err := readDataProcessLoadConfig(func(string) string { return "" }); err != nil {
-		t.Fatal(err)
+	small, err := readDataProcessLoadConfig(func(string) string { return "" })
+	if err != nil || small.rows != 128 || small.hotFanout != 0 || small.replicas != 2 {
+		t.Fatalf("invalid default fixture: %+v %v", small, err)
 	}
-	for key, value := range map[string]string{"DURATION": "1s", "INTERVAL": "1ms", "SAMPLE": "0s", "ROUNDS": "0", "WARMUP": "1h"} {
+	skewed, err := readDataProcessLoadConfig(func(name string) string {
+		switch name {
+		case "ONTOLOGY_TEST_DATA_PROCESS_DATASET":
+			return "skewed"
+		case "ONTOLOGY_TEST_DATA_PROCESS_REPLICAS":
+			return "4"
+		}
+		return ""
+	})
+	if err != nil || skewed.rows != 10000 || skewed.hotFanout != 1024 || skewed.replicas != 4 {
+		t.Fatalf("invalid skewed fixture: %+v %v", skewed, err)
+	}
+	if _, err := readDataProcessLoadConfig(func(name string) string {
+		switch name {
+		case "ONTOLOGY_TEST_DATA_PROCESS_REPLICAS":
+			return "4"
+		case "ONTOLOGY_TEST_DATA_PROCESS_WARMUP":
+			return "2s"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("accepted a warmup too short to reach four replicas")
+	}
+	for key, value := range map[string]string{"DURATION": "1s", "INTERVAL": "1ms", "SAMPLE": "0s", "ROUNDS": "0", "WARMUP": "1h", "DATASET": "unknown", "REPLICAS": "3"} {
 		if _, err := readDataProcessLoadConfig(func(name string) string {
 			if name == "ONTOLOGY_TEST_DATA_PROCESS_"+key {
 				return value
@@ -136,16 +182,134 @@ type dataProcessFixture struct {
 	admin, reader              *publicSecurityHTTP
 	model                      c.CurrentDefinition
 	link                       c.CurrentDefinition
-	rows                       []c.Instance
+	rowIDs                     []string
 	name, area, secret, amount string
 	policy                     c.PermissionPolicy
 	role                       c.Role
 }
 
+func dataProcessSeedName(index int) string {
+	return fmt.Sprintf("seed-%05d", index)
+}
+
+func seedDataProcessFixture(t *testing.T, fixture *dataProcessFixture, gateway string, cfg dataProcessLoadConfig) {
+	t.Helper()
+	if cfg.hotFanout == 0 {
+		for index := 0; index < cfg.rows; index++ {
+			var row c.Instance
+			fixture.admin.request("POST", gateway+"/data/schemas/"+fixture.model.Definition.ID+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: dataProcessSeedValues(fixture, index)}, nil, 201, &row)
+			fixture.rowIDs = append(fixture.rowIDs, row.ID)
+		}
+		for target := 1; target <= dataProcessOrdinaryFanout; target++ {
+			fixture.admin.request("POST", gateway+"/data/links/"+fixture.link.Definition.ID+"/instances", c.LinkWriteRequest{SourceID: fixture.rowIDs[0], TargetID: fixture.rowIDs[target]}, nil, 201, nil)
+		}
+		return
+	}
+	instances := gateway + "/data/schemas/" + fixture.model.Definition.ID + "/instances/bulk-create"
+	for first := 0; first < cfg.rows; first += c.MaxBulkWriteItems {
+		var items []c.BulkWriteItem
+		for index := first; index < min(cfg.rows, first+c.MaxBulkWriteItems); index++ {
+			items = append(items, c.BulkWriteItem{ClientKey: dataProcessSeedName(index), Values: dataProcessSeedValues(fixture, index)})
+		}
+		var receipt c.BulkWriteResult
+		fixture.admin.request("POST", instances, c.BulkWriteRequest{IdempotencyKey: c.NewID(), Items: items}, nil, 200, &receipt)
+		if !receipt.Atomic || !receipt.Committed || len(receipt.Results) != len(items) {
+			t.Fatal("fixture object batch did not commit")
+		}
+		for offset, result := range receipt.Results {
+			if result.ClientKey != items[offset].ClientKey || result.ID == "" || result.Outcome != "created" {
+				t.Fatal("fixture object batch receipt mismatch")
+			}
+			fixture.rowIDs = append(fixture.rowIDs, result.ID)
+		}
+	}
+	seedLinks := func(root, fanout int) {
+		for first := 1; first <= fanout; first += c.MaxBulkWriteItems {
+			var edges []c.TransactionLinkCreate
+			for target := first; target <= min(fanout, first+c.MaxBulkWriteItems-1); target++ {
+				edges = append(edges, c.TransactionLinkCreate{LinkID: fixture.link.Definition.ID, ClientKey: dataProcessSeedName(target),
+					Source: c.TransactionEndpoint{ID: fixture.rowIDs[root]}, Target: c.TransactionEndpoint{ID: fixture.rowIDs[target]},
+				})
+			}
+			var receipt c.WriteTransactionResult
+			fixture.admin.request("POST", gateway+"/data/transactions", c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: edges}, nil, 200, &receipt)
+			if !receipt.Committed || len(receipt.LinkResults) != len(edges) {
+				t.Fatal("fixture relationship batch did not commit")
+			}
+			for offset, result := range receipt.LinkResults {
+				if result.ClientKey != edges[offset].ClientKey || result.Instance.SourceID != edges[offset].Source.ID || result.Instance.TargetID != edges[offset].Target.ID {
+					t.Fatal("fixture relationship batch receipt mismatch")
+				}
+			}
+		}
+	}
+	seedLinks(0, dataProcessOrdinaryFanout)
+	seedLinks(cfg.rows-2, cfg.hotFanout)
+}
+
+func dataProcessSeedValues(fixture *dataProcessFixture, index int) map[string]json.RawMessage {
+	area := "public"
+	if index%2 == 1 {
+		area = "private"
+	}
+	return map[string]json.RawMessage{fixture.name: raw(dataProcessSeedName(index)), fixture.area: raw(area), fixture.secret: raw("合成隐藏值"), fixture.amount: raw(dataProcessSeedAmount)}
+}
+
+func checkDataProcessSeedPage(fixture *dataProcessFixture, result c.QueryResult, first, stride, count int, more bool) error {
+	if len(result.Data) != count || result.HasMore != more || (result.NextCursor != "") != more {
+		return fmt.Errorf("seed page cardinality or cursor")
+	}
+	for offset, row := range result.Data {
+		index := first + offset*stride
+		area := `"public"`
+		if index%2 == 1 {
+			area = `"private"`
+		}
+		if row.ID != fixture.rowIDs[index] || row.SchemaID != fixture.model.Definition.ID ||
+			string(row.Values[fixture.name]) != strconv.Quote(dataProcessSeedName(index)) ||
+			string(row.Values[fixture.area]) != area || string(row.Values[fixture.amount]) != strconv.Quote(dataProcessSeedAmount) ||
+			len(row.Values) != 3 {
+			return fmt.Errorf("seed page order, projection or authorization")
+		}
+	}
+	return nil
+}
+
+func TestDataProcessSeedPageEvidence(t *testing.T) {
+	fixture := &dataProcessFixture{name: "name", area: "area", amount: "amount", secret: "secret", rowIDs: []string{"first", "hidden", "second", "hidden-next", "third"}}
+	fixture.model.Definition.ID = "schema"
+	row := func(index int) c.Instance {
+		values := dataProcessSeedValues(fixture, index)
+		delete(values, fixture.secret)
+		return c.Instance{ID: fixture.rowIDs[index], SchemaID: fixture.model.Definition.ID, Values: values}
+	}
+	first := c.QueryResult{Data: []c.Instance{row(0), row(2)}, HasMore: true, NextCursor: "cursor"}
+	if err := checkDataProcessSeedPage(fixture, first, 0, 2, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	for name, invalid := range map[string]c.QueryResult{
+		"repeated row": {Data: []c.Instance{row(2)}, HasMore: false},
+		"hidden row":   {Data: []c.Instance{row(3)}, HasMore: false},
+		"extra cursor": {Data: []c.Instance{row(4)}, HasMore: false, NextCursor: "cursor"},
+	} {
+		if err := checkDataProcessSeedPage(fixture, invalid, 4, 2, 1, false); err == nil {
+			t.Fatalf("accepted invalid continuation: %s", name)
+		}
+	}
+	last := c.QueryResult{Data: []c.Instance{row(4)}}
+	if err := checkDataProcessSeedPage(fixture, last, 4, 2, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	last.Data[0].Values[fixture.secret] = raw("hidden")
+	if err := checkDataProcessSeedPage(fixture, last, 4, 2, 1, false); err == nil {
+		t.Fatal("accepted an unprojected field on the last page")
+	}
+}
+
 type dataProcessLoadStats struct {
 	mu                                             sync.Mutex
 	arrivals, finished, failed, limited, httpCalls int
-	replica                                        [2]int
+	replica                                        []int
 	scenarios                                      map[string][]time.Duration
 	httpLatency                                    map[string][]time.Duration
 	lag                                            []time.Duration
@@ -266,8 +430,8 @@ func dataProcessQuantile(values []time.Duration, percent int) int64 {
 }
 
 type dataProcessDatabaseMetrics struct {
-	lockWaits, lockWaitMS, examined int64
-	threads, running, waiting       int64
+	lockWaits, lockWaitMS, examined, preparedExamined int64
+	threads, running, waiting                         int64
 }
 
 func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabaseMetrics, error) {
@@ -302,13 +466,46 @@ func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabas
 	if err := rows.Err(); err != nil {
 		return result, err
 	}
-	if err := db.QueryRowContext(ctx, "SELECT COALESCE(SUM(SUM_ROWS_EXAMINED),0) FROM performance_schema.events_statements_summary_global_by_event_name WHERE EVENT_NAME LIKE 'statement/sql/%'").Scan(&result.examined); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(SUM_ROWS_EXAMINED),0),
+ COALESCE(SUM(CASE WHEN EVENT_NAME='statement/com/Execute' THEN SUM_ROWS_EXAMINED ELSE 0 END),0)
+ FROM performance_schema.events_statements_summary_global_by_event_name
+ WHERE EVENT_NAME LIKE 'statement/sql/%' OR EVENT_NAME='statement/com/Execute'`).Scan(&result.examined, &result.preparedExamined); err != nil {
 		return result, err
 	}
 	return result, nil
 }
 
-// This fixture runs two real Data cmd/server processes. Internal Metadata RPC
+func verifyDataProcessPreparedMetrics(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal("open connection to verify prepared scan metrics")
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "CREATE TEMPORARY TABLE data_process_metric_probe (n INT NOT NULL)"); err != nil {
+		t.Fatal("create isolated scan metric probe")
+	}
+	defer conn.ExecContext(ctx, "DROP TEMPORARY TABLE data_process_metric_probe")
+	if _, err := conn.ExecContext(ctx, "INSERT INTO data_process_metric_probe VALUES (1),(2),(3)"); err != nil {
+		t.Fatal("seed isolated scan metric probe")
+	}
+	stmt, err := conn.PrepareContext(ctx, "SELECT n FROM data_process_metric_probe WHERE n=?")
+	if err != nil {
+		t.Fatal("prepare isolated scan metric probe")
+	}
+	defer stmt.Close()
+	before, err := readDataProcessMetrics(ctx, db)
+	var match int
+	if err != nil || stmt.QueryRowContext(ctx, 2).Scan(&match) != nil || match != 2 {
+		t.Fatal("run prepared statement scan metric probe")
+	}
+	after, err := readDataProcessMetrics(ctx, db)
+	if err != nil || after.preparedExamined-before.preparedExamined < 3 {
+		t.Fatal("database metrics omitted the three rows scanned by the prepared statement")
+	}
+}
+
+// This fixture runs one, two or four real Data cmd/server processes. Internal Metadata RPC
 // stays loopback HTTP because that executable has no custom TLS test trust
 // option; public session and business requests cross the actual TLS gateway.
 func TestIndependentDataProcessesMixedLoad(t *testing.T) {
@@ -326,7 +523,11 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	if err := checkDataProcessStores(mdsn, ddsn); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(cfg.rounds)*(cfg.warmup+cfg.duration)+5*time.Minute)
+	setupBudget := 5 * time.Minute
+	if cfg.hotFanout != 0 {
+		setupBudget += 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(cfg.rounds)*(cfg.warmup+cfg.duration)+setupBudget)
 	defer cancel()
 	open := func(dsn string) *storage.Engine {
 		engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 6, MaxIdle: 2})
@@ -340,7 +541,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	if storage.Migrate(ctx, me.DB(), "metadata", append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)) != nil || storage.Migrate(ctx, de.DB(), "data", data.Migrations) != nil {
 		t.Fatal("explicit independent fixture migration")
 	}
+	verifyDataProcessPreparedMetrics(t, ctx, de.DB())
 	accounts := identity.NewStore(me.DB(), &platform.OPAAuthorizer{URL: opa}, publicSecurityOrigin)
+	t.Logf("data_process_dataset replicas=%d rows_per_tenant=%d edges_per_tenant=%d ordinary_fanout=%d hot_fanout=%d", cfg.replicas, cfg.rows, dataProcessOrdinaryFanout+cfg.hotFanout, dataProcessOrdinaryFanout, cfg.hotFanout)
 	fixtures := []*dataProcessFixture{{tenant: "data-process-hot-" + c.NewID()}, {tenant: "data-process-light-" + c.NewID()}}
 	const password = "IndependentDataFixture!2026"
 	for _, f := range fixtures {
@@ -390,9 +593,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		}
 		platform.WriteJSON(w, 200, result)
 	}))
-	targets := make([]*url.URL, 2)
-	stops := make([]func(), 2)
-	audits := []*dataProcessAuditTail{{}, {}}
+	targets := make([]*url.URL, cfg.replicas)
+	stops := make([]func(), cfg.replicas)
+	audits := make([]dataProcessAuditTail, cfg.replicas)
 	start := func(index int) {
 		listenAddress := "127.0.0.1:0"
 		if targets[index] != nil {
@@ -412,7 +615,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 		}
 		cmd.Env = append(cmd.Env, "GOMAXPROCS=2", "ONTOLOGY_MYSQL_DSN="+ddsn, "ONTOLOGY_LISTEN="+addr, "ONTOLOGY_METADATA_URL="+internalMetadata.URL, "ONTOLOGY_SERVICE_TOKEN="+serviceToken, "ONTOLOGY_CURSOR_SECRET="+cursorSecret, "ONTOLOGY_TRUSTED_PROXY_CIDRS=127.0.0.1/32")
-		cmd.Stdout, cmd.Stderr = io.Discard, audits[index]
+		cmd.Stdout, cmd.Stderr = io.Discard, &audits[index]
 		if cmd.Start() != nil {
 			stop()
 			t.Fatal("start actual Data cmd/server process")
@@ -441,10 +644,11 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		}
 		t.Logf("data_process replica=%d pid=%d GOMAXPROCS=2", index, cmd.Process.Pid)
 	}
-	start(0)
-	start(1)
+	for index := range cfg.replicas {
+		start(index)
+	}
 	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: targets[0].String(), ServiceToken: serviceToken}))
-	proxies := make([]*httputil.ReverseProxy, 2)
+	proxies := make([]*httputil.ReverseProxy, cfg.replicas)
 	for index := range proxies {
 		target := targets[index]
 		proxies[index] = &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) {
@@ -461,9 +665,12 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			protected.ServeHTTP(w, r)
 			return
 		}
-		index, _ := strconv.Atoi(r.Header.Get("X-Fixture-Replica"))
+		index, parseErr := strconv.Atoi(r.Header.Get("X-Fixture-Replica"))
+		if r.Header.Get("X-Fixture-Replica") == "" {
+			index, parseErr = 0, nil
+		}
 		r.Header.Del("X-Fixture-Replica")
-		if index < 0 || index > 1 {
+		if parseErr != nil || index < 0 || index >= len(proxies) {
 			w.WriteHeader(400)
 			return
 		}
@@ -472,6 +679,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	defer gateway.Close()
 	client := gateway.Client()
 	client.Timeout = 20 * time.Second
+	setupStarted := time.Now()
 	login := func(tenant, name string) *publicSecurityHTTP {
 		browser := &publicSecurityHTTP{t: t, client: client}
 		var session c.Session
@@ -497,18 +705,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		f.name, f.area, f.secret, f.amount = c.NewID(), c.NewID(), c.NewID(), c.NewID()
 		f.model = publish(c.Definition{Kind: c.KindSchema, Name: "进程负载资料", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: f.name, Name: "名称", DataType: "string", Required: true}, {ID: f.area, Name: "范围", DataType: "string", Required: true}, {ID: f.secret, Name: "私有值", DataType: "text", Nullable: true}, {ID: f.amount, Name: "数额", DataType: "decimal", Precision: 22, Scale: 2, Required: true}}}})
 		f.link = publish(c.Definition{Kind: c.KindLink, Name: "资料互引", Link: &c.Link{SourceSchemaID: f.model.Definition.ID, TargetSchemaID: f.model.Definition.ID, ForwardName: "引用", ReverseName: "被引用", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}})
-		for index := 0; index < 128; index++ {
-			area := "public"
-			if index%2 == 1 {
-				area = "private"
-			}
-			var row c.Instance
-			f.admin.request("POST", gateway.URL+"/data/schemas/"+f.model.Definition.ID+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{f.name: raw(fmt.Sprintf("seed-%03d", index)), f.area: raw(area), f.secret: raw("合成隐藏值"), f.amount: raw("9007199254740993.10")}}, nil, 201, &row)
-			f.rows = append(f.rows, row)
-		}
-		for index := 1; index <= 16; index++ {
-			f.admin.request("POST", gateway.URL+"/data/links/"+f.link.Definition.ID+"/instances", c.LinkWriteRequest{SourceID: f.rows[0].ID, TargetID: f.rows[index].ID}, nil, 201, nil)
-		}
+		seedDataProcessFixture(t, f, gateway.URL, cfg)
 		f.admin.request("POST", gateway.URL+"/metadata/admin/roles", c.RoleInput{Name: "受限读取"}, nil, 201, &f.role)
 		f.admin.request("POST", gateway.URL+"/metadata/admin/users", c.UserInput{Username: "reader", DisplayName: "受限负载用户", Password: password, Enabled: true, RoleIDs: []string{f.role.ID}}, nil, 201, nil)
 		var policy c.PolicyRecord
@@ -522,11 +719,12 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		f.admin.request("POST", gateway.URL+"/metadata/admin/policy/publish", nil, map[string]string{"If-Match": header.Get("ETag")}, 200, nil)
 		f.reader = login(f.tenant, "reader")
 	}
+	t.Logf("data_process_fixture_seconds=%.1f", time.Since(setupStarted).Seconds())
 	query := func(f *dataProcessFixture) c.QuerySpec {
 		return c.QuerySpec{From: c.Source{SchemaID: f.model.Definition.ID}, Select: []string{f.name, f.area, f.amount}, Where: &c.Expression{Op: "ne", Field: f.area, Value: raw("temporary")}, OrderBy: []c.Order{{Field: f.name, Direction: "asc"}}, Page: c.Page{Limit: 16}}
 	}
 	// Functional boundaries precede all timed windows.
-	for replica := 0; replica < 2; replica++ {
+	for replica := range cfg.replicas {
 		headers := map[string]string{"X-Fixture-Replica": strconv.Itoa(replica)}
 		var page c.QueryResult
 		fixtures[0].reader.request("POST", gateway.URL+"/data/query", query(fixtures[0]), headers, 200, &page)
@@ -550,6 +748,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	// the other process, then restore and obtain a fresh session.
 	var firstPage c.QueryResult
 	fixtures[0].reader.request("POST", gateway.URL+"/data/query", query(fixtures[0]), nil, 200, &firstPage)
+	alternateReplica := map[string]string{"X-Fixture-Replica": strconv.Itoa(cfg.replicas - 1)}
 	var latest c.PolicyRecord
 	f := fixtures[0]
 	f.admin.request("GET", gateway.URL+"/metadata/admin/policy", nil, nil, 200, &latest)
@@ -559,13 +758,23 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	f.admin.request("POST", gateway.URL+"/metadata/admin/policy/publish", nil, map[string]string{"If-Match": header.Get("ETag")}, 200, nil)
 	stale := query(f)
 	stale.Page.Cursor = firstPage.NextCursor
-	f.reader.request("POST", gateway.URL+"/data/query", stale, map[string]string{"X-Fixture-Replica": "1"}, 403, nil)
+	f.reader.request("POST", gateway.URL+"/data/query", stale, alternateReplica, 403, nil)
 	f.admin.request("GET", gateway.URL+"/metadata/admin/policy", nil, nil, 200, &latest)
 	header = f.admin.request("PUT", gateway.URL+"/metadata/admin/policy", f.policy, map[string]string{"If-Match": strconv.Quote(latest.ETag)}, 200, nil)
 	f.admin.request("POST", gateway.URL+"/metadata/admin/policy/publish", nil, map[string]string{"If-Match": header.Get("ETag")}, 200, nil)
 	f.reader = login(f.tenant, "reader")
-	f.reader.request("POST", gateway.URL+"/data/query", stale, map[string]string{"X-Fixture-Replica": "1"}, 422, nil)
-	t.Log("two actual Data processes: public TLS Cookie/CSRF, tenant/row/column, budget and policy-bound cursor probes passed; internal Metadata is loopback HTTP")
+	f.reader.request("POST", gateway.URL+"/data/query", stale, alternateReplica, 422, nil)
+	t.Logf("data_process_probes replicas=%d public TLS Cookie/CSRF, tenant/row/column, budget and policy-bound cursor passed", cfg.replicas)
+	seedAmount, _ := new(big.Rat).SetString(dataProcessSeedAmount)
+	expectedSum := strconv.Quote(seedAmount.Mul(seedAmount, big.NewRat(int64(cfg.rows), 1)).FloatString(2))
+	expectedCount := strconv.Quote(strconv.Itoa(cfg.rows))
+	scenarioKinds := []string{"query", "restricted", "aggregate", "relation", "crud"}
+	reportKinds := slices.Clone(scenarioKinds)
+	httpLabels := []string{"create", "replay", "patch", "stale-patch", "delete", "deleted-read", "query", "query-next", "restricted", "restricted-next", "aggregate", "relation"}
+	if cfg.hotFanout != 0 {
+		reportKinds = append(reportKinds, "relation-hot")
+		httpLabels = append(httpLabels, "relation-hot")
+	}
 	call := func(stats *dataProcessLoadStats, browser *publicSecurityHTTP, replica int, label, method, path string, body any, extra map[string]string, want int, out any) error {
 		var payload io.Reader
 		if body != nil {
@@ -610,8 +819,12 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			tenant = 1
 		}
 		f := fixtures[tenant]
-		replica := (index / 2) % 2
-		kind := []string{"query", "restricted", "aggregate", "relation", "crud"}[(index+index/10)%5]
+		replica := (index / 2) % cfg.replicas
+		nextReplica := (replica + 1) % cfg.replicas
+		kind := scenarioKinds[(index+index/10)%len(scenarioKinds)]
+		if kind == "relation" && cfg.hotFanout != 0 && (index/10)%2 == 1 {
+			kind = "relation-hot"
+		}
 		began := scheduled
 		stats.active.Add(1)
 		defer stats.active.Add(-1)
@@ -627,27 +840,27 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		switch kind {
 		case "query", "restricted":
 			browser := f.admin
+			stride := 1
 			if kind == "restricted" {
 				browser = f.reader
+				stride = 2
 			}
 			if err := call(stats, browser, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
 				return err
 			}
-			if len(result.Data) != 16 || !result.HasMore {
-				return fmt.Errorf("page cardinality")
-			}
-			for _, row := range result.Data {
-				if string(row.Values[f.amount]) != `"9007199254740993.10"` || kind == "restricted" && (string(row.Values[f.area]) != `"public"` || row.Values[f.secret] != nil) {
-					return fmt.Errorf("page value or authorization")
-				}
+			if err := checkDataProcessSeedPage(f, result, 0, stride, spec.Page.Limit, true); err != nil {
+				return err
 			}
 			spec.Page.Cursor = result.NextCursor
 			var next c.QueryResult
-			if err := call(stats, browser, 1-replica, kind+"-next", "POST", path, spec, nil, 200, &next); err != nil {
+			if err := call(stats, browser, nextReplica, kind+"-next", "POST", path, spec, nil, 200, &next); err != nil {
 				return err
 			}
-			if len(next.Data) != 16 || next.Data[0].ID == result.Data[0].ID {
-				return fmt.Errorf("cross-process pagination")
+			if err := checkDataProcessSeedPage(f, next, stride*spec.Page.Limit, stride, spec.Page.Limit, true); err != nil {
+				return err
+			}
+			if next.NextCursor == spec.Page.Cursor {
+				return fmt.Errorf("cross-process cursor did not advance")
 			}
 		case "aggregate":
 			spec.Select = nil
@@ -656,22 +869,34 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			if err := call(stats, f.admin, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
 				return err
 			}
-			if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mCount"]) != `"128"` || string(result.AggregateRows[0].Values["mSum"]) != `"1152921504606847116.80"` {
+			if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mCount"]) != expectedCount || string(result.AggregateRows[0].Values["mSum"]) != expectedSum {
 				return fmt.Errorf("aggregate exact value")
 			}
-		case "relation":
-			spec.Via = &c.LinkTraversal{LinkID: f.link.Definition.ID, Direction: "out", InstanceID: f.rows[0].ID}
+		case "relation", "relation-hot":
+			root, fanout := 0, dataProcessOrdinaryFanout
 			spec.Page.Limit = 20
-			if err := call(stats, f.reader, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
-				return err
+			if kind == "relation-hot" {
+				root, fanout = cfg.rows-2, cfg.hotFanout
+				spec.Page.Limit = 100
 			}
-			if len(result.Data) != 8 || result.HasMore {
-				return fmt.Errorf("authorized relation cardinality")
-			}
-			for _, row := range result.Data {
-				if string(row.Values[f.area]) != `"public"` {
-					return fmt.Errorf("hidden relation target")
+			spec.Via = &c.LinkTraversal{LinkID: f.link.Definition.ID, Direction: "out", InstanceID: f.rowIDs[root]}
+			pageReplica := replica
+			for offset := 0; offset < fanout/2; {
+				result = c.QueryResult{}
+				if err := call(stats, f.reader, pageReplica, kind, "POST", path, spec, nil, 200, &result); err != nil {
+					return err
 				}
+				count := min(spec.Page.Limit, fanout/2-offset)
+				more := offset+count < fanout/2
+				if err := checkDataProcessSeedPage(f, result, 2*(offset+1), 2, count, more); err != nil {
+					return err
+				}
+				if more && result.NextCursor == spec.Page.Cursor {
+					return fmt.Errorf("relation cursor did not advance")
+				}
+				offset += count
+				spec.Page.Cursor = result.NextCursor
+				pageReplica = (pageReplica + 1) % cfg.replicas
 			}
 		case "crud":
 			base := "/data/schemas/" + f.model.Definition.ID + "/instances"
@@ -682,7 +907,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				return err
 			}
 			var replay c.Instance
-			if err := call(stats, f.admin, 1-replica, "replay", "POST", base, input, nil, 200, &replay); err != nil {
+			if err := call(stats, f.admin, nextReplica, "replay", "POST", base, input, nil, 200, &replay); err != nil {
 				return err
 			}
 			if replay.ID != row.ID || replay.ETag != row.ETag {
@@ -690,7 +915,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 			var patched c.Instance
 			patch := c.WriteRequest{Values: map[string]json.RawMessage{f.name: raw("updated-" + key)}}
-			if err := call(stats, f.admin, 1-replica, "patch", "PATCH", base+"/"+row.ID, patch, map[string]string{"If-Match": strconv.Quote(row.ETag)}, 200, &patched); err != nil {
+			if err := call(stats, f.admin, nextReplica, "patch", "PATCH", base+"/"+row.ID, patch, map[string]string{"If-Match": strconv.Quote(row.ETag)}, 200, &patched); err != nil {
 				return err
 			}
 			if patched.ID != row.ID || patched.ETag == row.ETag {
@@ -702,7 +927,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			if err := call(stats, f.admin, replica, "delete", "DELETE", base+"/"+row.ID, nil, map[string]string{"If-Match": strconv.Quote(patched.ETag)}, 204, nil); err != nil {
 				return err
 			}
-			if err := call(stats, f.admin, 1-replica, "deleted-read", "GET", base+"/"+row.ID, nil, nil, 404, nil); err != nil {
+			if err := call(stats, f.admin, nextReplica, "deleted-read", "GET", base+"/"+row.ID, nil, nil, 404, nil); err != nil {
 				return err
 			}
 		}
@@ -710,7 +935,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	}
 	for round := 1; round <= cfg.rounds; round++ {
 		stats := func() *dataProcessLoadStats {
-			return &dataProcessLoadStats{scenarios: map[string][]time.Duration{}, httpLatency: map[string][]time.Duration{}}
+			return &dataProcessLoadStats{replica: make([]int, cfg.replicas), scenarios: map[string][]time.Duration{}, httpLatency: map[string][]time.Duration{}}
 		}
 		for _, phase := range []struct {
 			name     string
@@ -795,8 +1020,8 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			requests.Wait()
 			drain := time.Since(draining)
 			if current.firstError != "" {
-				for index, audit := range audits {
-					audit.Report(t, index)
+				for index := range audits {
+					audits[index].Report(t, index)
 				}
 				if metrics, err := readDataProcessMetrics(ctx, de.DB()); err == nil {
 					t.Logf("data_process_failure_database connections=%d running=%d current_waits=%d lock_waits_delta=%d lock_wait_ms_delta=%d", metrics.threads, metrics.running, metrics.waiting, metrics.lockWaits-before.lockWaits, metrics.lockWaitMS-before.lockWaitMS)
@@ -805,7 +1030,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 			actual := float64(current.arrivals) / phase.duration.Seconds()
 			target := float64(time.Second) / float64(cfg.interval)
-			if actual < target*.95 || current.failed != 0 || current.limited != 0 || current.arrivals != current.finished || current.replica[0] == 0 || current.replica[1] == 0 {
+			if actual < target*.95 || current.failed != 0 || current.limited != 0 || current.arrivals != current.finished || slices.Contains(current.replica, 0) {
 				t.Fatal("data process load did not meet actual arrival or correctness gates")
 			}
 			if phase.name == "measured" {
@@ -813,12 +1038,15 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				if err != nil {
 					t.Fatal("isolated database final metrics unavailable")
 				}
-				t.Logf("data_process_database round=%d whole_isolated_server=true rows_examined_delta=%d row_lock_waits_delta=%d row_lock_wait_ms_delta=%d", round, after.examined-before.examined, after.lockWaits-before.lockWaits, after.lockWaitMS-before.lockWaitMS)
-				for _, kind := range []string{"query", "restricted", "aggregate", "relation", "crud"} {
+				t.Logf("data_process_database round=%d whole_isolated_server=true rows_examined_delta=%d prepared_rows_examined_delta=%d row_lock_waits_delta=%d row_lock_wait_ms_delta=%d", round, after.examined-before.examined, after.preparedExamined-before.preparedExamined, after.lockWaits-before.lockWaits, after.lockWaitMS-before.lockWaitMS)
+				for _, kind := range reportKinds {
 					values := current.scenarios[kind]
+					if len(values) == 0 {
+						t.Fatalf("data process measurement omitted scenario %s", kind)
+					}
 					t.Logf("data_process_result round=%d scenario=%s n=%d P95_ms=%d P99_ms=%d", round, kind, len(values), dataProcessQuantile(values, 95), dataProcessQuantile(values, 99))
 				}
-				for _, label := range []string{"create", "replay", "patch", "stale-patch", "delete", "deleted-read", "query", "query-next", "restricted", "restricted-next", "aggregate", "relation"} {
+				for _, label := range httpLabels {
 					values := current.httpLatency[label]
 					t.Logf("data_process_http round=%d kind=%s n=%d P95_ms=%d P99_ms=%d", round, label, len(values), dataProcessQuantile(values, 95), dataProcessQuantile(values, 99))
 				}
@@ -828,17 +1056,20 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	}
 	// An actual stopped process must fail at the TLS gateway, not silently route
 	// to the live replica; this separate failure window is outside timed load.
-	stops[1]()
+	faultReplica := cfg.replicas - 1
+	stops[faultReplica]()
 	var ignored c.QueryResult
-	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), map[string]string{"X-Fixture-Replica": "1"}, 502, nil)
-	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), map[string]string{"X-Fixture-Replica": "0"}, 200, &ignored)
-	if len(ignored.Data) != 16 {
-		t.Fatal("remaining real process did not preserve service")
+	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), alternateReplica, 502, nil)
+	if cfg.replicas > 1 {
+		fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), nil, 200, &ignored)
+		if len(ignored.Data) != 16 {
+			t.Fatal("remaining real process did not preserve service")
+		}
 	}
-	start(1)
-	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), map[string]string{"X-Fixture-Replica": "1"}, 200, &ignored)
+	start(faultReplica)
+	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), alternateReplica, 200, &ignored)
 	if len(ignored.Data) != 16 {
 		t.Fatal("restarted real process did not recover current query")
 	}
-	t.Log("separate process-fault window: stopped replica returns502; surviving replica remains correct; restarted replica accepts the original session")
+	t.Logf("data_process_fault replicas=%d stopped_status=502 same_port_restart=true original_session=true", cfg.replicas)
 }
