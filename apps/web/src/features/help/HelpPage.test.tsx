@@ -66,7 +66,7 @@ describe('帮助中心', () => {
     for (const query of ['如何恢复删除记录', '怎么导入Excel', '继承字段退役', '权限403', 'MCP连接']) expect(helpSearch(query).length).toBeGreaterThan(0)
   })
   it('通过指标和负载名称找到性能基线', () => {
-    for (const query of ['性能指标', 'P99', '每秒场景数', '后台任务与事务写入']) {
+    for (const query of ['性能指标', 'P99', '每秒场景数', '后台任务与事务写入', '万行热点短测']) {
       expect(helpSearch(query).some(hit => hit.article.id === 'performance')).toBe(true)
     }
   })
