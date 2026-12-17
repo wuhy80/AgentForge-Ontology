@@ -28,6 +28,7 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   const [prepared, setPrepared] = useState<PreparedImport>()
   const [enhanced, setEnhanced] = useState(false)
   const [canLink, setCanLink] = useState(false)
+  const [canTemporalLink, setCanTemporalLink] = useState(false)
   const [uncertainImport, setUncertainImport] = useState(false)
   const pendingImport = useRef<{ schemaId: string; schemaEtag: string; chunks: CSVImportRow[][]; links?: ImportLinkCreate[][]; key: string; signature: string; multi: boolean } | undefined>(undefined)
   const [extra, setExtra] = useState<ImportFile[]>([])
@@ -49,7 +50,11 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   useEffect(() => {
     const controller = new AbortController()
     if (typeof api.dataCapabilities === 'function') void api.dataCapabilities(controller.signal).then(caps => {
-      if (!controller.signal.aborted) { setEnhanced(caps.importPreview?.includes('csv') === true); setCanLink(caps.importMatches === true && caps.csvImportLinks === true) }
+      if (!controller.signal.aborted) {
+        setEnhanced(caps.importPreview?.includes('csv') === true)
+        setCanLink(caps.importMatches === true && caps.csvImportLinks === true)
+        setCanTemporalLink(caps.csvImportTemporalLinks === true)
+      }
     }).catch(() => {})
     return () => controller.abort()
   }, [api])
@@ -251,14 +256,14 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
         <p className="muted">{enhanced ? '支持 UTF-8 CSV 与 Excel .xlsx，先预览并核对字段和关联，再创建持久任务。' : '使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。'}</p>
         {repair && <p>上传失败块中剩余的 {repair.clientKeys.length} 行，保留原有顺序。</p>}
         {!!repair?.links?.length && <p className="notice">本块含 {repair.links.length} 条待创建关联。未重新配置关联列时保留原关联；重新匹配将替换本块的关联计划。</p>}
-        {enhanced ? <ImportFilePanel key={repair ? `${repair.id}-${repair.revision}` : 'new'} api={api} schema={schema} prefix="文件1" clientKeys={repair?.clientKeys} canLink={canLink} disabled={busy || uncertainImport} onPrepared={setPrepared} />
+        {enhanced ? <ImportFilePanel key={repair ? `${repair.id}-${repair.revision}` : 'new'} api={api} schema={schema} prefix="文件1" clientKeys={repair?.clientKeys} canLink={canLink} canTemporalLink={canTemporalLink} disabled={busy || uncertainImport} onPrepared={setPrepared} />
           : <label className="field">CSV 文件<input key={repair ? `${repair.id}-${repair.revision}` : 'new'} type="file" accept=".csv,text/csv" disabled={busy || uncertainImport} onChange={(event) => setFile(event.target.files?.[0])} /></label>}
         {!repair && extra.map((entry, index) => <fieldset key={entry.key} className="query-aggregate-groups" disabled={busy || uncertainImport}>
           <legend>文件 {index + 2}</legend>
           <label className="field">目标模型<select value={entry.schemaId} onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, schemaId: event.target.value, prepared: undefined } : item))}>
             {targets.map((model) => <option key={model.definition.id} value={model.definition.id}>{model.definition.name}</option>)}
           </select></label>
-          {enhanced ? <ImportFilePanel api={api} schema={targets.find(model => model.definition.id === entry.schemaId)!} prefix={`文件${index + 2}`} canLink={canLink} disabled={busy || uncertainImport} onPrepared={value => setExtra(previous => previous.map(item => item.key === entry.key ? { ...item, prepared: value } : item))} />
+          {enhanced ? <ImportFilePanel api={api} schema={targets.find(model => model.definition.id === entry.schemaId)!} prefix={`文件${index + 2}`} canLink={canLink} canTemporalLink={canTemporalLink} disabled={busy || uncertainImport} onPrepared={value => setExtra(previous => previous.map(item => item.key === entry.key ? { ...item, prepared: value } : item))} />
             : <label className="field">追加 CSV 文件<input type="file" accept=".csv,text/csv" onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, file: event.target.files?.[0] } : item))} /></label>}
           <button type="button" className="button subtle" onClick={() => setExtra(extra.filter((item) => item.key !== entry.key))}>移除此文件</button>
         </fieldset>)}

@@ -148,7 +148,7 @@ export interface CSVImportSummary {
 }
 
 export interface CSVImportRepair { schemaId: string; schemaEtag: string; revision: number; clientKeys: string[]; canSkipRows?: boolean; links?: ImportLinkCreate[] }
-export interface ImportLinkCreate { linkId: string; clientKey: string; source: { id?: string; clientKey?: string }; target: { id?: string; clientKey?: string } }
+export interface ImportLinkCreate { linkId: string; clientKey: string; source: { id?: string; clientKey?: string }; target: { id?: string; clientKey?: string }; validFrom?: string; validTo?: string }
 export interface ImportPreviewRow { rowNumber: number; cells: string[] }
 export interface ImportPreviewIssue { rowNumber: number; column: number; code: string; message: string }
 export interface ImportPreview { schemaId: string; schemaEtag: string; sheetNames: string[]; sheetName: string; headers: string[]; rows: ImportPreviewRow[]; fields: Property[]; issues: ImportPreviewIssue[] }
@@ -375,6 +375,7 @@ export interface SchemaLink {
   topology?: Link['topology'] | ''
   storageMode?: LinkStorageBinding['mode']
   hasStorageBinding?: boolean
+  hasProperties?: boolean
   linkRef: { id: string }
   direction: 'out' | 'in'
   name: string
@@ -642,6 +643,7 @@ export interface DataCapabilities {
   importPreview?: ('csv' | 'xlsx')[]
   importMatches?: boolean
   csvImportLinks?: boolean
+  csvImportTemporalLinks?: boolean
   dataQuality?: boolean
   recordHistory?: boolean
   recordHistoryRestore?: boolean

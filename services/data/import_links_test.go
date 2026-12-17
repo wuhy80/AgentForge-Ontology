@@ -83,7 +83,13 @@ type importLinkFixture struct {
 }
 
 func newImportLinkFixture(t *testing.T, cardinality string) *importLinkFixture {
+	t.Helper()
 	f, link := newTransactionLinkSQLFixture(t, cardinality)
+	return configureImportLinkFixture(t, f, link)
+}
+
+func configureImportLinkFixture(t *testing.T, f *transactionFixture, link c.CurrentDefinition) *importLinkFixture {
+	t.Helper()
 	cfg := f.core.cfg
 	cfg.SessionChecker = csvTestSessionChecker(func(_ context.Context, input c.SessionCheck) (c.Session, error) {
 		return c.Session{User: c.User{ID: f.p.Subject, TenantID: f.p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
@@ -94,6 +100,62 @@ func newImportLinkFixture(t *testing.T, cardinality string) *importLinkFixture {
 		}
 	})
 	return &importLinkFixture{transactionFixture: f, link: link, worker: &handler{cfg: cfg, client: f.core.client}, api: NewHandler(cfg)}
+}
+
+func TestMySQLCSVImportLinksTemporalRepairAndReplay(t *testing.T) {
+	base := newTransactionFixture(t)
+	f := configureImportLinkFixture(t, base, temporalTestLink(t, base, "1:1"))
+	old := f.create("MASTER")
+	first := f.edge("edge-first", "first", old.ID)
+	first.ValidFrom, first.ValidTo = "2020-01-01T08:00:00+08:00", "2020-02-01T00:00:00.000001Z"
+	second := f.edge("edge-second", "second", old.ID)
+	second.ValidFrom = "2020-02-01T00:00:00Z"
+	input := c.CSVImportRequest{SchemaID: f.second.Definition.ID, ETag: f.second.ETag,
+		Chunks: [][]c.TransactionOperation{{f.row("first", "FIRST")}, {f.row("second", "SECOND")}},
+		Links:  [][]c.TransactionLinkCreate{{first}, {second}}}
+
+	input.Links[0][0].ValidFrom = ""
+	missing := f.call(t, "POST", "/data/csv-imports", c.NewID(), input, 422)
+	if !strings.Contains(missing.Body.String(), "invalid_link_validity") {
+		t.Fatal("missing validity was not rejected during task admission")
+	}
+	input.Links[0][0] = first
+	id := c.NewID()
+	path := "/data/csv-imports/" + id
+	f.call(t, "POST", "/data/csv-imports", id, input, 202)
+	f.process(t)
+	before := transactionLinkCounts(t, base, f.link.Definition.ID)
+	f.process(t)
+	job := mutationDecode[c.CSVImportStatus](t, f.call(t, "GET", path, "", nil, 200))
+	after := transactionLinkCounts(t, base, f.link.Definition.ID)
+	if job.Status != "failed" || job.Completed != 1 || job.Error == nil || job.Error.Code != "link_interval_conflict" || after[1] != before[1] || after[2] != before[2] || after[4] != before[4] {
+		t.Fatalf("overlap did not roll back the second chunk: %s, before %v, after %v", mustMutationJSON(t, job), before, after)
+	}
+	info := mutationDecode[c.CSVImportRepair](t, f.call(t, "GET", path+"/failed-chunk", "", nil, 200))
+	if len(info.Links) != 1 || info.Links[0].ValidFrom != second.ValidFrom {
+		t.Fatalf("repair lost validity: %+v", info)
+	}
+	second.ValidFrom = first.ValidTo
+	corrected := []c.TransactionLinkCreate{second}
+	f.call(t, "PUT", path+"/failed-chunk", "", c.CSVImportCorrection{Revision: info.Revision, Chunk: input.Chunks[1], Links: &corrected}, 200)
+	f.process(t)
+	job = mutationDecode[c.CSVImportStatus](t, f.call(t, "GET", path, "", nil, 200))
+	if job.Status != "succeeded" || job.Completed != 2 {
+		t.Fatalf("adjacent interval repair failed: %+v", job)
+	}
+	f.call(t, "POST", "/data/csv-imports", id, input, 202)
+	f.process(t)
+	list := "/data/links/" + f.link.Definition.ID + "/instances?direction=out&limit=10&instanceId=" + old.ID
+	history := mutationDecode[temporalPage](t, f.call(t, "GET", list+"&allIntervals=true", "", nil, 200))
+	current := mutationDecode[temporalPage](t, f.call(t, "GET", list, "", nil, 200))
+	if len(history.Data) != 2 || len(current.Data) != 1 || current.Data[0].ValidFrom != second.ValidFrom || current.Data[0].ValidTo != "" {
+		t.Fatalf("unexpected history or current interval after replay: %+v / %+v", history, current)
+	}
+	for _, edge := range history.Data {
+		if edge.ID != current.Data[0].ID && (edge.ValidFrom != "2020-01-01T00:00:00.000000Z" || edge.ValidTo != first.ValidTo) {
+			t.Fatalf("historical interval lost precision: %+v", edge)
+		}
+	}
 }
 func (f *importLinkFixture) call(t *testing.T, method, path, key string, body any, want int) *httptest.ResponseRecorder {
 	t.Helper()

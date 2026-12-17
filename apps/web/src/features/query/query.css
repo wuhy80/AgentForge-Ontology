@@ -405,7 +405,7 @@
 .history-values pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; max-height: 24rem; overflow: auto; }
 .history-confirm p { margin: 0 0 12px; }
 .history-content > [role="status"] { display: flex; align-items: center; gap: 8px; }
-.import-file-panel { display: grid; gap: 14px; min-width: 0; margin: 16px 0; }
+.import-file-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; margin: 16px 0; }
 .import-file-panel > p { display: flex; align-items: center; gap: 8px; }
 .import-column-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .import-column { border: 1px solid var(--line); border-radius: 8px; min-width: 0; padding: 12px; display: grid; gap: 12px; }

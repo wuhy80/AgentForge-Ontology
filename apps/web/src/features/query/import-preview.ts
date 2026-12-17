@@ -1,7 +1,14 @@
-import type { CSVImportRow, ImportLinkCreate, ImportPreview, ImportPreviewIssue, JsonValue, Property } from '../../lib/types'
+import type { CSVImportRow, ImportLinkCreate, ImportPreview, ImportPreviewIssue, JsonValue, LinkValidity, Property } from '../../lib/types'
 import { parseFieldValue } from './query'
+import { temporalTime } from './temporal'
 
-export type ImportColumn = { fieldId?: string; ignored?: boolean; link?: { id: string; targetSchemaId: string; direction: 'in' | 'out'; field?: Property }; blank?: 'omit' | 'null' | 'empty' }
+export type ImportColumn = {
+  fieldId?: string
+  ignored?: boolean
+  link?: { id: string; targetSchemaId: string; direction: 'in' | 'out'; temporal?: boolean; field?: Property }
+  validity?: { linkColumn: number; bound: 'validFrom' | 'validTo' }
+  blank?: 'omit' | 'null' | 'empty'
+}
 export type PreparedImport = { rows: CSVImportRow[]; links: ImportLinkCreate[][]; sourceRows: number[] }
 export function initialImportColumns(preview: ImportPreview): ImportColumn[] {
   return preview.headers.map(header => ({ fieldId: preview.fields.find(field => field.id === header || field.name === header)?.id }))
@@ -23,17 +30,32 @@ export function importCellValue(field: Property, text: string): JsonValue {
   return value
 }
 
-export function prepareImportValues(preview: ImportPreview, columns: ImportColumn[], prefix: string, clientKeys?: string[]): { prepared: PreparedImport; issues: ImportPreviewIssue[] } {
+export function prepareImportValues(preview: ImportPreview, columns: ImportColumn[], prefix: string, clientKeys?: string[]) {
   const issues: ImportPreviewIssue[] = [...preview.issues]
   const used = new Set<string>()
+  const timeColumns = new Map<number, Partial<Record<keyof LinkValidity, number>>>()
   columns.forEach((column, index) => {
-    if (!column.fieldId && !column.link && !column.ignored) issues.push({ rowNumber: 1, column: index + 1, code: 'unbound_column', message: '请选择字段、关联或明确忽略此列' })
+    if (!column.fieldId && !column.link && !column.validity && !column.ignored) issues.push({ rowNumber: 1, column: index + 1, code: 'unbound_column', message: '请选择字段、关联或明确忽略此列' })
     if (column.fieldId && used.has(column.fieldId)) issues.push({ rowNumber: 1, column: index + 1, code: 'duplicate_field', message: '同一字段不能重复绑定' })
     if (column.fieldId) used.add(column.fieldId)
     if (column.link && !column.link.field) issues.push({ rowNumber: 1, column: index + 1, code: 'missing_match_field', message: '请选择关联对象的匹配字段' })
+    if (column.validity) {
+      const { linkColumn, bound } = column.validity
+      const mapping = timeColumns.get(linkColumn) ?? {}
+      if (!columns[linkColumn]?.link?.temporal || mapping[bound] !== undefined) {
+        issues.push({ rowNumber: 1, column: index + 1, code: 'invalid_time_column', message: '请选择时态关联，每条关联只能绑定一列生效时间和一列失效时间' })
+      } else {
+        mapping[bound] = index
+        timeColumns.set(linkColumn, mapping)
+      }
+    }
+  })
+  columns.forEach((column, index) => {
+    if (column.link?.temporal && timeColumns.get(index)?.validFrom === undefined) issues.push({ rowNumber: 1, column: index + 1, code: 'missing_time_column', message: '请将一列映射为此关联的生效时间' })
   })
   if (clientKeys && preview.rows.length !== clientKeys.length) issues.push({ rowNumber: 1, column: 1, code: 'repair_count', message: `修正文件须保留本块全部 ${clientKeys.length} 行及其顺序` })
   const prepared: PreparedImport = { rows: [], links: [], sourceRows: preview.rows.map(row => row.rowNumber) }
+  const validities: Record<number, LinkValidity>[] = []
   preview.rows.forEach((row, rowIndex) => {
     const values: Record<string, JsonValue> = {}
     columns.forEach((column, index) => {
@@ -52,8 +74,30 @@ export function prepareImportValues(preview: ImportPreview, columns: ImportColum
     }
     prepared.rows.push({ schemaId: preview.schemaId, schemaEtag: preview.schemaEtag, operation: 'create', clientKey: clientKeys?.[rowIndex] ?? `${prefix}-row-${row.rowNumber}`, values })
     prepared.links.push([])
+    const intervals: Record<number, LinkValidity> = {}
+    const reportTime = (index: number, message: string) => issues.push({ rowNumber: row.rowNumber, column: index + 1, code: 'invalid_link_validity', message })
+    function parseTime(index: number) {
+      try { return temporalTime(row.cells[index] ?? '') }
+      catch (cause) { reportTime(index, cause instanceof Error ? cause.message : '时间无效') }
+    }
+    for (const [linkIndex, mapping] of timeColumns) {
+      const { validFrom: fromIndex, validTo: toIndex } = mapping
+      if (fromIndex === undefined) continue
+      const fromText = row.cells[fromIndex]?.trim(), toText = toIndex === undefined ? '' : row.cells[toIndex]?.trim()
+      if (!row.cells[linkIndex]) {
+        if (fromText) reportTime(fromIndex, '没有关联匹配值时，请清空关系时间')
+        if (toText && toIndex !== undefined) reportTime(toIndex, '没有关联匹配值时，请清空关系时间')
+        continue
+      }
+      if (!fromText) { reportTime(fromIndex, '请填写关联生效时间'); continue }
+      const validFrom = parseTime(fromIndex), validTo = toText && toIndex !== undefined ? parseTime(toIndex) : undefined
+      if (!validFrom) continue
+      if (validTo && toIndex !== undefined && validFrom >= validTo) { reportTime(toIndex, '生效时间须早于失效时间'); continue }
+      intervals[linkIndex] = { validFrom, ...(validTo ? { validTo } : {}) }
+    }
+    validities.push(intervals)
   })
-  return { prepared, issues }
+  return { prepared, issues, validities }
 }
 
 export function chunkPreparedImports(files: PreparedImport[]): { chunks: CSVImportRow[][]; links: ImportLinkCreate[][] } {

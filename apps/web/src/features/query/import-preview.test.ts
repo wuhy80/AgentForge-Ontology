@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ImportPreview } from '../../lib/types'
-import { chunkPreparedImports, importCellValue, initialImportColumns, prepareImportValues } from './import-preview'
+import { chunkPreparedImports, importCellValue, initialImportColumns, prepareImportValues, type ImportColumn } from './import-preview'
 
 const preview: ImportPreview = { schemaId: 'model', schemaEtag: 'model-etag', sheetName: '原始表', sheetNames: ['原始表'], headers: ['编码', '金额', '未识别'],
   fields: [{ id: 'code', name: '编码', dataType: 'string', required: true }, { id: 'amount', name: '金额', dataType: 'decimal', precision: 24, scale: 3, nullable: true }],
@@ -31,4 +31,23 @@ it('按对象和关系总数切块，保持同一行的关联与对象在一起'
   expect(plan.chunks.map(chunk => chunk.length)).toEqual([50, 10])
   expect(plan.links.map(chunk => chunk.length)).toEqual([50, 10])
   expect(plan.links[1][0].source.clientKey).toBe(plan.chunks[1][0].clientKey)
+})
+
+it('按关联列分别核对时间，保留微秒并定位空值、逆序和无对应边的时间', () => {
+  const file = { ...preview, headers: ['编码', '客户', '生效', '失效'], rows: [
+    { rowNumber: 2, cells: ['A', '客户甲', '2026-12-17T08:00:00.000001+08:00', '2026-12-17T00:00:00.000002Z'] },
+    { rowNumber: 4, cells: ['B', '客户乙', '', ''] },
+    { rowNumber: 5, cells: ['C', '客户丙', '2026-12-17T00:00:00Z', '2026-12-16T00:00:00Z'] },
+    { rowNumber: 8, cells: ['D', '', '2026-12-17T00:00:00Z', ''] },
+    { rowNumber: 9, cells: ['E', '客户丁', '2026-12-17T00:00:00Z', ''] },
+    { rowNumber: 10, cells: ['F', '客户戊', '46373', ''] },
+  ] }
+  const columns: ImportColumn[] = [{ fieldId: 'code' }, { link: { id: 'link', direction: 'out', targetSchemaId: 'customer', temporal: true, field: preview.fields[0] } },
+    { validity: { linkColumn: 1, bound: 'validFrom' } }, { validity: { linkColumn: 1, bound: 'validTo' } }]
+  const result = prepareImportValues(file, columns, '文件1')
+  expect(result.issues.map(({ rowNumber, column }) => [rowNumber, column])).toEqual([[4, 3], [5, 4], [8, 3], [10, 3]])
+  expect(result.validities[0][1]).toEqual({ validFrom: '2026-12-17T00:00:00.000001Z', validTo: '2026-12-17T00:00:00.000002Z' })
+  expect(result.validities[4][1]).toEqual({ validFrom: '2026-12-17T00:00:00.000000Z' })
+  columns[3] = { validity: { linkColumn: 1, bound: 'validFrom' } }
+  expect(prepareImportValues(file, columns, '文件1').issues[0]).toMatchObject({ rowNumber: 1, column: 4, code: 'invalid_time_column' })
 })

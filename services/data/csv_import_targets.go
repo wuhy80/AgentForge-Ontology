@@ -161,8 +161,8 @@ func (h *handler) validateCSVLinks(ctx context.Context, tx *sql.Tx, p c.Principa
 	}
 	for _, link := range prepared {
 		definition := link.current.Definition.Link
-		if definition.Temporal || definition.ContextSchemaID != "" || definition.Topology != "" || definition.Ordered || len(definition.Properties) > 0 {
-			return problem(422, "import_links_unsupported", "导入只支持普通无属性的托管关系")
+		if definition.ContextSchemaID != "" || definition.Topology != "" || definition.Ordered || len(definition.Properties) > 0 {
+			return problem(422, "import_links_unsupported", "导入关系不能包含上下文、拓扑、业务顺序或关系属性")
 		}
 		if !visible {
 			continue

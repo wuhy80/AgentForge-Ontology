@@ -159,6 +159,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 `importPreview: ["csv","xlsx"]`、`importMatches: true`、`csvImportLinks: true` 分别声明文件预览、现有对象匹配和附带托管边能力。预览解析固定使用 Excelize v2.10.1；文件格式、预算、字段转换及关联支持范围唯一维护在[文件导入说明](../../docs/数据读写.md#文件预览字段映射与关联导入2026-12-13)。预览要求当前 `instance.create`，匹配要求 `instance.query` 和匹配字段读取权，返回前复核授权、模型、枚举及来源。
 
+`csvImportTemporalLinks: true` 声明导入块可附带托管时态关系。对应的 `TransactionLinkCreate` 必须提供 `validFrom`，可省略 `validTo`。接纳、修正及执行复用关系事务的区间校验，冲突使用既有任务失败及块修正接口。接入前更新全部 Data 工作器。
+
 创建请求可增加与 `chunks` 等长的 `links: TransactionLinkCreate[][]`，没有边时可省略。单块对象与边合计最多 100 项；每条边须恰好一端使用本块对象的 `clientKey`，另一端使用现有 UUID。任务按原目标 ID 执行，复用平台对象/关系事务与幂等回执。`GET failed-chunk` 在重新授权后返回 `links`；替换块时省略 `links` 保留原计划，`[]` 清空，非空数组全部替换。`skipClientKeys` 与替换对象或边互斥，跳行同步删除对应待建边。计划沿用现有 `mapped_target` JSON，结束时清除业务输入，保留必要目标身份；本批无新迁移，但须先更新全部工作器才能接收新格式。
 
 失败块修正写入时再次按数据库时间检查任务截止时间。请求处理期间到期会返回 409，原修订号、跳行记录和分块进度保持原值，后台按原期限清理任务。

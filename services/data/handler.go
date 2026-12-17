@@ -101,6 +101,7 @@ func NewHandler(cfg Config) http.Handler {
 			"importPreview":                   []string{"csv", "xlsx"},
 			"importMatches":                   true,
 			"csvImportLinks":                  true,
+			"csvImportTemporalLinks":          true,
 			"temporalLinks":                   true,
 			"schemaInheritance":               true,
 			"schemaFamilyMigrations":          true,
