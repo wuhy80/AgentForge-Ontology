@@ -1,0 +1,212 @@
+"""Review an exported RDF definition graph and publish it into a new category."""
+import argparse
+from copy import deepcopy
+import getpass
+import hashlib
+import json
+from pathlib import Path
+import sys
+import unicodedata
+from urllib.parse import quote
+
+from rdflib import URIRef
+from rdflib.exceptions import ParserError
+from rdflib.namespace import OWL, RDF, RDFS, XSD
+
+from tools.knowledge_base.client import Client, ImportFailure
+from tools.ontology_check import check_graph, read_graph
+
+
+TYPES = {XSD.string: "string", XSD.long: "int64", XSD.decimal: "decimal",
+         XSD.boolean: "boolean", XSD.dateTime: "timestamp"}
+
+
+def name(value):
+    value = unicodedata.normalize("NFC", value.strip())
+    if not 1 <= len(value) <= 128 or any(unicodedata.category(c) == "Cc" for c in value):
+        raise ImportFailure("名称须为 1 至 128 个字符，且不能包含控制字符")
+    return value
+
+
+def plan_import(graph, url, tenant, username, category, group):
+    report = check_graph(graph)
+    base = report["namespace"]
+    definitions, names = [], set()
+
+    def vocab(key):
+        return URIRef(base + "vocab/" + key)
+
+    def label(node, predicate=RDFS.label):
+        return name(str(graph.value(node, predicate)))
+
+    def add(node, kind, body):
+        title = label(node)
+        if title.casefold() in names:
+            raise ImportFailure("目标分类内的定义名称重复")
+        names.add(title.casefold())
+        definitions.append({"iri": str(node), "kind": kind, "name": title,
+                            "description": str(graph.value(node, RDFS.comment) or ""), kind: body})
+
+    for node in sorted(graph.subjects(RDF.type, vocab("Enum"))):
+        values = []
+        for option in sorted(graph.objects(node, vocab("value"))):
+            code = str(graph.value(option, vocab("code")))
+            if code != code.strip() or len(code.encode()) > 128:
+                raise ImportFailure("枚举编码含首尾空白或超过 128 字节")
+            values.append({"code": code, "label": label(option)})
+        if not 1 <= len(values) <= 1024:
+            raise ImportFailure("每个枚举须有 1 至 1024 个值")
+        add(node, "enum", {"values": values})
+
+    declared, effective = set(), {}
+    roots, family_sizes = {}, {}
+    for item in sorted(report["schemas"], key=lambda s: (s["ancestorCount"], s["iri"])):
+        node, parent = URIRef(item["iri"]), item["parent"]
+        root = roots[item["iri"]] = roots[parent] if parent else item["iri"]
+        family_sizes[root] = family_sizes.get(root, 0) + 1
+        if item["ancestorCount"] > 8 or family_sizes[root] > 32:
+            raise ImportFailure("同一继承族最多 32 个模型，每个模型最多 8 层祖先")
+        fields = set(graph.objects(node, vocab("field")))
+        inherited = effective.get(parent, set())
+        if not inherited <= fields or (fields - inherited) & declared:
+            raise ImportFailure("继承字段缺失，或同一字段由多个类声明")
+        if not 1 <= len(fields) <= 128 or len({label(f).casefold() for f in fields}) != len(fields):
+            raise ImportFailure("具体类须有 1 至 128 个名称互异的有效字段")
+        properties = []
+        for field in sorted(fields - inherited):
+            datatype = TYPES[graph.value(field, RDFS.range)]
+            prop = {"iri": str(field), "name": label(field), "dataType": datatype, "nullable": True}
+            if datatype == "decimal":
+                prop.update(precision=38, scale=10)
+            enum = graph.value(field, vocab("enum"))
+            if enum:
+                prop["enumId"] = str(enum)
+            properties.append(prop)
+        schema = {"mode": "schema_2_db", "storageLayout": "single", "properties": properties}
+        if parent:
+            schema["baseSchemaRef"] = {"id": parent}
+        add(node, "schema", schema)
+        declared.update(fields)
+        effective[item["iri"]] = fields
+
+    for node in sorted(graph.subjects(RDF.type, OWL.ObjectProperty)):
+        if graph.value(node, vocab("context")):
+            raise ImportFailure("带上下文的关系缺少必要的拓扑信息，无法反向导入")
+        add(node, "link", {"sourceSchemaId": str(graph.value(node, RDFS.domain)),
+                           "targetSchemaId": str(graph.value(node, RDFS.range)),
+                           "forwardName": label(node, vocab("forwardLabel")),
+                           "reverseName": label(node, vocab("reverseLabel")),
+                           "cardinality": "N:M", "onDelete": "restrict"})
+    if not definitions:
+        raise ImportFailure("图中没有可导入的定义")
+    return {"url": url, "tenant": tenant, "username": username, "category": name(category),
+            "group": name(group), "namespace": base, "definitions": definitions}
+
+
+def digest(plan):
+    encoded = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def resolve(item, ids, category, group):
+    payload = deepcopy(item)
+    del payload["iri"]
+    payload.update(categoryId=category, groupId=group)
+    if "schema" in payload:
+        schema = payload["schema"]
+        if "baseSchemaRef" in schema:
+            ref = schema["baseSchemaRef"]
+            ref["id"] = ids[ref["id"]]
+        for field in schema["properties"]:
+            del field["iri"]
+            if "enumId" in field:
+                field["enumId"] = ids[field["enumId"]]
+    if "link" in payload:
+        for key in ("sourceSchemaId", "targetSchemaId"):
+            payload["link"][key] = ids[payload["link"][key]]
+    return payload
+
+
+def publish(client, plan, receipt):
+    def record(**event):
+        print(json.dumps(event, ensure_ascii=False), file=receipt, flush=True)
+
+    def create_organization(kind, title, **body):
+        result = client.request("POST", "/api/metadata/" + kind, {"name": title, **body})
+        if (result["tenantId"] != plan["tenant"] or result["name"] != title or not result["id"]
+                or result.get("categoryId") != body.get("categoryId")):
+            raise ImportFailure("目录创建回执与目标不一致")
+        record(stage=kind, id=result["id"])
+        return result["id"]
+
+    record(stage="start", sha256=digest(plan))
+    category = create_organization("categories", plan["category"])
+    group = create_organization("groups", plan["group"], categoryId=category)
+    ids = {}
+    for item in plan["definitions"]:
+        payload = resolve(item, ids, category, group)
+        record(stage="creating", iri=item["iri"])
+        draft = client.request("POST", "/api/metadata/definitions", payload)
+        definition = draft["definition"]
+        identity = definition["id"]
+        if (not identity or identity in ids.values() or not draft["etag"] or draft["status"] != "draft"
+                or definition["tenantId"] != plan["tenant"]
+                or any(definition[key] != payload[key] for key in ("name", "kind", "categoryId", "groupId"))):
+            raise ImportFailure("新草稿与导入计划不一致")
+        record(stage="draft", iri=item["iri"], id=identity, etag=draft["etag"])
+        path = "/api/metadata/definitions/" + quote(identity, safe="")
+        client.request("POST", path + "/preview")
+        result = client.request("POST", path + "/publish", etag=draft["etag"])
+        if (result["status"] != "succeeded" or result["tenantId"] != plan["tenant"]
+                or result["definitionId"] != identity):
+            raise ImportFailure("定义发布未确认，请检查导入回执和工作台")
+        current = client.request("GET", path)
+        if (current["status"] != "active" or current["etag"] != draft["etag"]
+                or current["definition"]["id"] != identity or current["definition"]["tenantId"] != plan["tenant"]):
+            raise ImportFailure("发布后的当前定义与草稿不一致")
+        ids[item["iri"]] = identity
+        record(stage="active", iri=item["iri"], id=identity)
+    return {"categoryId": category, "groupId": group, "ids": ids}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="预览 N-Triples 定义，确认摘要后在新分类逐项创建并发布")
+    parser.add_argument("file", type=Path)
+    for parameter in ("url", "tenant", "username", "category-name", "group-name"):
+        parser.add_argument("--" + parameter, required=True)
+    parser.add_argument("--apply", metavar="SHA256")
+    parser.add_argument("--receipt", type=Path)
+    args = parser.parse_args()
+    if (args.apply is None) != (args.receipt is None):
+        parser.error("--apply 和 --receipt 须一起提供")
+    client = None
+    try:
+        client = Client(args.url)
+        plan = plan_import(read_graph(args.file), client.base_url, args.tenant, args.username,
+                           args.category_name, args.group_name)
+        if args.apply is None:
+            print(json.dumps({"sha256": digest(plan), "plan": plan}, ensure_ascii=False, indent=2))
+            return 0
+        if args.apply != digest(plan):
+            raise ImportFailure("计划摘要与确认值不同，请重新核对预览")
+        session = client.login(args.tenant, args.username, getpass.getpass("密码："))
+        if session["user"]["tenantId"] != args.tenant:
+            raise ImportFailure("实际登录租户与请求不一致")
+        with args.receipt.open("x", encoding="utf-8") as receipt:
+            result = publish(client, plan, receipt)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (ImportFailure, OSError, ValueError, KeyError, TypeError, ParserError) as error:
+        message = str(error) if isinstance(error, ImportFailure) else f"导入失败（{type(error).__name__}）"
+        print(message, file=sys.stderr)
+        return 1
+    finally:
+        if client is not None and client.csrf:
+            try:
+                client.logout()
+            except ImportFailure:
+                pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
