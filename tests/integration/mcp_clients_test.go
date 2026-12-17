@@ -30,7 +30,7 @@ import (
 )
 
 // Actual installed DSH Cordis plugin and independent TypeScript MCP client,
-// against real identity, OPA, typed tables, execution store and Python Docker.
+// against real identity, OPA, typed tables, execution store and Docker runners.
 // No model inference, existing account, production service or credential file.
 func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	mdsn, ddsn, edsn := os.Getenv("ONTOLOGY_TEST_METADATA_DSN"), os.Getenv("ONTOLOGY_TEST_DATA_DSN"), os.Getenv("ONTOLOGY_TEST_EXECUTION_DSN")
@@ -152,7 +152,8 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	if image == "" {
 		image = "python:3.12-alpine"
 	}
-	runner := &execution.DockerRunner{Isolation: "trusted", Image: image, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY")}
+	runner := &execution.DockerRunner{Isolation: "trusted", Image: image, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"),
+		JavaScriptImage: os.Getenv("ONTOLOGY_JAVASCRIPT_IMAGE"), GoImage: os.Getenv("ONTOLOGY_GO_IMAGE")}
 	if _, err := runner.Ready(ctx); err != nil {
 		t.Fatal("isolated Python image unavailable")
 	}
@@ -256,10 +257,35 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	visible, invisible := makeRow(admin, model.Definition.ID, "allowed"), makeRow(admin, model.Definition.ID, "hidden")
 	foreignRow := makeRow(foreignAdmin, foreignModel.Definition.ID, "allowed")
-	action := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindAction, Name: "字符计数", Action: &c.Callable{
-		Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}}, SideEffects: "none",
-		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {'字符数': str(len(inputs['正文']))}\n"},
+	relation := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindLink, Name: "验收引用", Link: &c.Link{
+		SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, ForwardName: "引用", ReverseName: "被引用",
+		Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
 	}})
+	blockedRelation := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindLink, Name: "受限引用", Link: &c.Link{
+		SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, ForwardName: "受限正向", ReverseName: "受限反向",
+		Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+	}})
+	for _, edge := range []struct{ link, source, target string }{
+		{relation.Definition.ID, visible.ID, visible.ID},
+		{relation.Definition.ID, visible.ID, invisible.ID},
+		{relation.Definition.ID, invisible.ID, visible.ID},
+		{blockedRelation.Definition.ID, visible.ID, visible.ID},
+	} {
+		admin.request("POST", dataServer.URL+"/data/links/"+edge.link+"/instances", c.LinkWriteRequest{SourceID: edge.source, TargetID: edge.target}, nil, 201, nil)
+	}
+	actions := []map[string]string{}
+	for _, runtime := range []c.ScriptRuntime{
+		{Language: "python", Entrypoint: "main", TimeoutSeconds: 5, Source: "def main(inputs):\n    return {'字符数': str(len(inputs['正文']))}\n"},
+		{Language: "javascript", Entrypoint: "main", TimeoutSeconds: 5, Source: "function main(inputs) { return {字符数: String([...inputs['正文']].length)}; }"},
+		{Language: "go", Entrypoint: "Main", TimeoutSeconds: 30, Source: "package main\nimport \"strconv\"\nfunc Main(inputs map[string]any) (map[string]any, error) { return map[string]any{\"字符数\": strconv.Itoa(len([]rune(inputs[\"正文\"].(string))))}, nil }\n"},
+	} {
+		action := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindAction, Name: runtime.Language + "字符计数", Action: &c.Callable{
+			Input: []c.Property{{Name: "正文", DataType: "string", Required: true}}, Output: []c.Property{{Name: "字符数", DataType: "int64", Required: true}},
+			SideEffects: "none", Runtime: &runtime,
+		}})
+		actions = append(actions, map[string]string{"language": runtime.Language, "id": action.Definition.ID,
+			"input": action.Definition.Action.Input[0].ID, "output": action.Definition.Action.Output[0].ID})
+	}
 	var role c.Role
 	var user c.User
 	admin.request("POST", metaServer.URL+"/metadata/admin/roles", c.RoleInput{Name: "MCP受限用户"}, nil, 201, &role)
@@ -272,7 +298,10 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 		rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: op, ResourceID: model.Definition.ID,
 			ReadFields: []string{code, zone, count, amount}, RowFilter: &c.Expression{Op: "eq", Field: zone, Value: raw("allowed")}})
 	}
-	rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "action.invoke", ResourceID: action.Definition.ID})
+	rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "link.query", ResourceID: relation.Definition.ID})
+	for _, action := range actions {
+		rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "action.invoke", ResourceID: action["id"]})
+	}
 	savePolicy := func(next []c.PermissionRule) {
 		var latest c.PolicyRecord
 		admin.request("GET", metaServer.URL+"/metadata/admin/policy", nil, nil, 200, &latest)
@@ -321,8 +350,8 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	if encoder.Encode(map[string]any{"dshPackage": installed, "endpoint": mcpServer.URL + "/mcp", "token": credential.AccessToken,
 		"category": category.ID, "schema": model.Definition.ID, "hiddenSchema": hidden.Definition.ID, "code": code, "secret": secret,
 		"count": count, "amount": amount, "secretValue": "fixture-hidden-value", "visible": visible.ID, "invisible": invisible.ID,
-		"foreignSchema": foreignModel.Definition.ID, "foreignRow": foreignRow.ID, "action": action.Definition.ID,
-		"actionInput": action.Definition.Action.Input[0].ID, "actionOutput": action.Definition.Action.Output[0].ID}) != nil {
+		"foreignSchema": foreignModel.Definition.ID, "foreignRow": foreignRow.ID,
+		"actions": actions, "relation": relation.Definition.ID, "blockedRelation": blockedRelation.Definition.ID}) != nil {
 		t.Fatal("configure real MCP client fixture")
 	}
 	complete := false
@@ -350,7 +379,7 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 		case "rotate-credential":
 			createCredential()
 		case "complete":
-			if event.Checks < 40 || event.DSH == "" || event.SDK == "" {
+			if event.Checks < 90 || event.DSH == "" || event.SDK == "" {
 				t.Fatal("incomplete real-client evidence")
 			}
 			t.Logf("DSH MCP client %s, independent TypeScript client %s: %d checks", event.DSH, event.SDK, event.Checks)

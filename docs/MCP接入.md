@@ -114,7 +114,9 @@ MCP-01核心场景已验收：本机实际安装 `@deepseek-ai/dsh` / `@deepseek
 
 真实客户端最初发现 `tools/list` 的nil Go容器被序列化为 `properties:null` / `required:null`，严格TS SDK拒绝整份目录；已修为合法空容器并加入契约回归。同时将模型目录广告上限100修为后端实际50，未扩大后端预算。最终MCP模块全量测试/vet（1.106s）、上述真实集成（7.11s）及integration vet通过，复验入口见[开发指南](开发指南.md#mcp-真实客户端复验)。新测试租户、动态表、执行与身份证据已清理，无业务账号、业务库或部署操作。
 
-这项验收证明DSH安装包的真实插件注册和网络调用；没有启动全CLI会话让模型自主选择工具，也不宣称DSH已具备内置OAuth。Python使用现有 `trusted` Docker测试运行器，不替代生产rootless/gVisor认证。已有OAuth浏览器结果仍单列；JavaScript/Go完整矩阵、生产多副本、容量及恢复继续验收。
+DSH 安装包的真实插件注册和网络调用已验收。全 CLI 模型自主选择工具、DSH 内置 OAuth、生产 rootless/gVisor、多副本、容量及恢复继续单列。已有 OAuth 浏览器结果见本说明对应章节。
+
+2026-12-17，以上两个实际客户端在隔离 MySQL 26.7.0、OPA 与三个 `trusted` Docker 运行器上共通过 104 项断言，整套 25.301 秒。逐一核对 Python、JavaScript、Go Action 的发现、精确返回、幂等和结果撤权。关系测试覆盖正反向导航和 INNER/LEFT 关联行，分别核对起点、两端行列过滤及 Link 本身的权限。复跑按[开发指南](开发指南.md#mcp-真实客户端复验)准备实际客户端和三个运行器镜像。
 
 ## 7. 本轮实现范围
 

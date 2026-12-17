@@ -118,19 +118,46 @@ async function exercise(connection) {
   check(analysis.ready === true, `${name} analyzes Chinese query`);
   const sql = await call('query_ontology_sql', { text });
   check(sql.data.length === rows.data.length && sql.data[0].id === config.visible && sql.data[0].values[config.count] === rows.data[0].values[config.count], `${name} SQL shares authorization and precision`);
+  const relatedQuery = (direction, instanceId = config.visible, linkId = config.relation) => ({
+    ...query, via: { linkId, direction, instanceId },
+  });
+  for (const direction of ['out', 'in']) {
+    const result = await call('query_objects', { query: relatedQuery(direction) });
+    check(result.data.length === 1 && result.data[0].id === config.visible, `${name} filters ${direction} relation targets`);
+    check(result.data[0].values[config.secret] === undefined, `${name} filters ${direction} relation projection`);
+  }
+  await denied(() => call('query_objects', { query: relatedQuery('out', config.invisible) }), `${name} rejects hidden relation anchor`);
+  await denied(() => call('query_objects', { query: relatedQuery('out', config.visible, config.blockedRelation) }), `${name} requires Link query permission`);
+  for (const type of ['inner', 'left']) {
+    const joined = await call('query_objects', { query: {
+      from: query.from,
+      rows: {
+        nodes: [{ id: 'n0', schemaId: config.schema, alias: '起点' }, { id: 'n1', schemaId: config.schema, alias: '终点' }],
+        joins: [{ ...(type === 'left' ? { type } : {}), from: 'n0', to: 'n1', linkId: config.relation, direction: 'out' }],
+      },
+      select: [`n0.${config.code}`, `n1.${config.count}`], page: { limit: 10 },
+    } });
+    const entities = joined.rows?.[0]?.entities;
+    check(joined.rowMode === true && joined.rows?.length === 1 && entities?.length === 2
+      && entities.every(entity => entity.instanceId === config.visible), `${name} filters both endpoints of ${type} relations`);
+  }
   const directory = await call('list_callables', { categoryId: config.category, limit: 100 });
-  check(directory.data.some(item => item.id === config.action), `${name} discovers Action`);
-  const actionDetail = await call('describe_callable', { definitionId: config.action });
-  check(!JSON.stringify(actionDetail).includes('def main'), `${name} does not disclose source`);
-  const arguments_ = { definitionId: config.action, input: { [config.actionInput]: '中文🙂' }, idempotencyKey: randomUUID() };
-  const invocation = await call('invoke_action', arguments_);
-  check(invocation.status === 'succeeded' && invocation.output[config.actionOutput] === '3', `${name} executes actual Python Action`);
-  const replay = await call('invoke_action', arguments_);
-  check(replay.id === invocation.id, `${name} invocation idempotency`);
-  const result = await call('get_invocation', { invocationId: invocation.id });
-  check(result.output[config.actionOutput] === '3', `${name} reads own result`);
-  await denied(() => call('invoke_action', { ...arguments_, draftEtag: 'a'.repeat(64), idempotencyKey: randomUUID() }), `${name} rejects draft calls`, ['invalid_arguments']);
-  return { query, invocation: invocation.id };
+  const invocations = [];
+  for (const action of config.actions) {
+    check(directory.data.some(item => item.id === action.id), `${name} discovers ${action.language} Action`);
+    const actionDetail = await call('describe_callable', { definitionId: action.id });
+    check(!/"source"\s*:|def main|function main|func Main/.test(JSON.stringify(actionDetail)), `${name} does not disclose ${action.language} source`);
+    const arguments_ = { definitionId: action.id, input: { [action.input]: '中文🙂' }, idempotencyKey: randomUUID() };
+    const invocation = await call('invoke_action', arguments_);
+    check(invocation.status === 'succeeded' && invocation.output[action.output] === '3', `${name} executes actual ${action.language} Action`);
+    const replay = await call('invoke_action', arguments_);
+    check(replay.id === invocation.id, `${name} ${action.language} invocation idempotency`);
+    const result = await call('get_invocation', { invocationId: invocation.id });
+    check(result.output[action.output] === '3', `${name} reads own ${action.language} result`);
+    await denied(() => call('invoke_action', { ...arguments_, draftEtag: 'a'.repeat(64), idempotencyKey: randomUUID() }), `${name} rejects draft calls`, ['invalid_arguments']);
+    invocations.push(invocation.id);
+  }
+  return { query, relation: relatedQuery('out'), invocations };
 }
 
 try {
@@ -149,7 +176,10 @@ try {
   for (let i = 0; i < 2; i++) {
     const connection = [dsh, independent][i];
     await denied(() => connection.call('query_objects', { query: initial[i].query }), `${connection.name} checks live query revocation`);
-    await denied(() => connection.call('get_invocation', { invocationId: initial[i].invocation }), `${connection.name} checks live Action revocation`);
+    await denied(() => connection.call('query_objects', { query: initial[i].relation }), `${connection.name} checks live relation revocation`);
+    for (const invocationId of initial[i].invocations) {
+      await denied(() => connection.call('get_invocation', { invocationId }), `${connection.name} checks live Action revocation`);
+    }
   }
   currentStage = 'policy-restoration';
   await stage('restore-policy');
