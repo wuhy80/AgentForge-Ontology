@@ -70,5 +70,6 @@ describe('帮助中心', () => {
       expect(helpSearch(query).some(hit => hit.article.id === 'performance')).toBe(true)
     }
     expect(helpSearch('万行热点短测')[0]?.section.id).toBe('data-skewed')
+    expect(helpSearch('万行热点长测')[0]?.section.id).toBe('data-steady')
   })
 })
