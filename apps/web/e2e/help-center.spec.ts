@@ -47,6 +47,9 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
   await expect(help.locator('#help-section-data')).toBeFocused()
   await expect(help.getByRole('article')).toContainText('4,320 次 HTTP 请求')
   await expect(help.getByRole('article')).toContainText('HTTP 429')
+  await expect(help.getByRole('article')).toContainText('454,244 行来自预处理语句')
+  await expect(help.getByRole('article')).toContainText('2,325/2,587')
+  await expect(help.getByRole('article')).toContainText('HTTP 500')
   // Every published topic renders its sections and all real picture assets load.
   for (const topic of catalog.articles) {
     await page.goto(`/#help/${topic.id}`)

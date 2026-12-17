@@ -71,5 +71,7 @@ describe('帮助中心', () => {
     }
     expect(helpSearch('万行热点短测')[0]?.section.id).toBe('data-skewed')
     expect(helpSearch('万行热点长测')[0]?.section.id).toBe('data-steady')
+    expect(helpSearch('万行热点复测')[0]?.section.id).toBe('data-skewed-repeat')
+    expect(helpSearch('不同 Worker 数')[0]?.section.id).toBe('worker-counts')
   })
 })
