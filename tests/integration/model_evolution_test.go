@@ -386,6 +386,15 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t = t
 		verifyXLSXCLI(t, ctx, dataConfig, accounts, &client, metaServer, dataServer, tenant, password, publish, python)
 	})
+	t.Run("OntologyFacts", func(t *testing.T) {
+		python := os.Getenv("ONTOLOGY_TEST_EXPORT_PYTHON")
+		if python == "" {
+			t.Skip("set ONTOLOGY_TEST_EXPORT_PYTHON to the local Python 3.11+ executable")
+		}
+		client := *admin
+		client.t = t
+		verifyOntologyFacts(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, category.ID, publish, python)
+	})
 	t.Run("OntologyImport", func(t *testing.T) {
 		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
 		if python == "" {
