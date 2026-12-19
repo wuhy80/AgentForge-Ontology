@@ -307,6 +307,7 @@ func TestDataProcessSeedPageEvidence(t *testing.T) {
 }
 
 type dataProcessLoadStats struct {
+	waits                                          dataProcessWaitSamples
 	mu                                             sync.Mutex
 	arrivals, finished, failed, limited, httpCalls int
 	replica                                        []int
@@ -819,6 +820,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		bad.Page.Limit = 101
 		fixtures[0].admin.request("POST", gateway.URL+"/data/query", bad, headers, 422, nil)
 	}
+	verifyDataProcessWaitEvidence(t, ctx, de.DB(), fixtures[0])
 	// Save an authentic cursor, change its authorization evidence, reject it on
 	// the other process, then restore and obtain a fresh session.
 	var firstPage c.QueryResult
@@ -864,6 +866,8 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			req.Header.Set(key, value)
 		}
 		began := time.Now()
+		stopProbe := stats.waits.watch(ctx, de.DB(), replica, label, began)
+		defer stopProbe()
 		response, err := client.Do(req)
 		if err != nil {
 			stats.recordHTTP(label, time.Since(began), 0)
@@ -1023,6 +1027,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 			cpuBefore := dataProcessCPUSnapshot(t, pids)
 			start := time.Now()
+			current.waits.origin = start
 			next := start
 			sample := start.Add(cfg.sample)
 			index := 0
@@ -1097,6 +1102,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			drain := time.Since(draining)
 			elapsed := time.Since(start)
 			cpuAfter := dataProcessCPUSnapshot(t, pids)
+			current.waits.report(t, round, phase.name)
 			if current.firstError != "" {
 				for index := range audits {
 					audits[index].Report(t, index)
