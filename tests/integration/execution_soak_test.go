@@ -560,8 +560,20 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		waitForSoakDrain(t, db, tenants, measuredStarted, measuredJobs, config.maxAge)
 		drain := time.Since(offeringEnded)
 		queueMS, finishMS := verifyJobs(measuredJobs)
-		if len(samples) < 3 || len(measuredJobs) < 5 || limited[0]+limited[1] > 0 {
-			t.Fatal("soak not a stable admitted load or insufficient samples")
+		// Preserve evidence after all admitted results have been checked, even
+		// if the rate, limits or backlog gate below rejects this window.
+		t.Logf("soak_window round=%d offered=%v accepted=%d limited=%v verified=%d actual_offers_per_s=%.3f drain_s=%.2f", round, offered, len(measuredJobs), limited, len(queueMS[0])+len(queueMS[1]), float64(offered[0]+offered[1])/offeringEnded.Sub(measuredStarted).Seconds(), drain.Seconds())
+		for index := range clients {
+			if len(queueMS[index]) == 0 {
+				continue
+			}
+			t.Logf("soak_result round=%d tenant=%d offered=%d accepted=%d limited=%d post_P95_ms=%d post_P99_ms=%d queue_P95_ms=%d queue_P99_ms=%d e2e_P95_ms=%d e2e_P99_ms=%d", round, index, offered[index], len(queueMS[index]), limited[index], soakPercentile(postMS[index], 95), soakPercentile(postMS[index], 99), soakPercentile(queueMS[index], 95), soakPercentile(queueMS[index], 99), soakPercentile(finishMS[index], 95), soakPercentile(finishMS[index], 99))
+		}
+		if limited[0]+limited[1] > 0 {
+			t.Fatalf("soak rejected by job queue limits: limited=%v", limited)
+		}
+		if len(samples) < 3 || len(measuredJobs) < 5 {
+			t.Fatal("soak insufficient samples")
 		}
 		expectedOffers := float64(config.duration) / float64(config.interval)
 		if float64(offered[0]+offered[1]) < expectedOffers*0.95 {
@@ -578,11 +590,8 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		if tail > head+1 {
 			t.Fatalf("soak queue grew: first_mean=%.2f last_mean=%.2f", head, tail)
 		}
-		for index := range clients {
-			if len(queueMS[index]) == 0 {
-				t.Fatal("soak tenant received no measured work")
-			}
-			t.Logf("soak_result round=%d tenant=%d offered=%d accepted=%d limited=%d post_P95_ms=%d post_P99_ms=%d queue_P95_ms=%d queue_P99_ms=%d e2e_P95_ms=%d e2e_P99_ms=%d", round, index, offered[index], len(queueMS[index]), limited[index], soakPercentile(postMS[index], 95), soakPercentile(postMS[index], 99), soakPercentile(queueMS[index], 95), soakPercentile(queueMS[index], 99), soakPercentile(finishMS[index], 95), soakPercentile(finishMS[index], 99))
+		if len(queueMS[0]) == 0 || len(queueMS[1]) == 0 {
+			t.Fatal("soak tenant received no measured work")
 		}
 		// Each tenant's original request can still be replayed only as the same
 		// evidence after the window; a different tenant never gains that result.
