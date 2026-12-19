@@ -163,9 +163,95 @@ type soakJob struct {
 	request c.InvocationRequest
 }
 type soakSample struct {
-	at                                 time.Duration
-	queued, running, succeeded, failed int
-	oldest                             time.Duration
+	queued, jobRunning, committing, succeeded, failed int
+	oldest                                            time.Duration
+}
+
+// Keep the original running and max_running series comparable across runs.
+func (s soakSample) running() int { return s.jobRunning + s.committing }
+
+// Match the per-tenant admission count, including writes awaiting commit.
+func (s soakSample) pending() int { return s.queued + s.running() }
+
+func (s *soakSample) addStatus(status string, count int, oldest string) error {
+	switch status {
+	case "queued":
+		s.queued += count
+	case "job_running":
+		s.jobRunning += count
+	case "committing":
+		s.committing += count
+	case "succeeded":
+		s.succeeded += count
+		return nil
+	default:
+		s.failed += count
+		return nil
+	}
+	created, err := time.Parse(time.RFC3339Nano, oldest)
+	if err != nil {
+		return err
+	}
+	s.oldest = max(s.oldest, time.Since(created))
+	return nil
+}
+
+type soakSnapshot struct {
+	at      time.Duration
+	tenants [2]soakSample
+}
+
+// The first interval starts at the measured window's zero counts. Use the
+// actual time between observations, since a synchronous POST can delay a tick.
+func (s soakSnapshot) intervalMetrics(previous soakSnapshot) string {
+	seconds := (s.at - previous.at).Seconds()
+	hot := s.tenants[0].succeeded - previous.tenants[0].succeeded
+	light := s.tenants[1].succeeded - previous.tenants[1].succeeded
+	if seconds <= 0 || hot < 0 || light < 0 {
+		return "interval_completed_per_s=unavailable tenant_interval_completed_per_s=unavailable"
+	}
+	return fmt.Sprintf("interval_s=%.3f interval_completed_per_s=%.3f tenant_interval_completed_per_s=[%.3f %.3f]",
+		seconds, float64(hot+light)/seconds, float64(hot)/seconds, float64(light)/seconds)
+}
+
+func (s soakSnapshot) sampleMetrics(previous soakSnapshot, offered, limited [2]int) (soakSample, string) {
+	var total soakSample
+	for _, tenant := range s.tenants {
+		total.queued += tenant.queued
+		total.jobRunning += tenant.jobRunning
+		total.committing += tenant.committing
+		total.succeeded += tenant.succeeded
+		total.failed += tenant.failed
+		total.oldest = max(total.oldest, tenant.oldest)
+	}
+	hot, light := s.tenants[0], s.tenants[1]
+	return total, fmt.Sprintf("elapsed_s=%.1f offered=%v limited=%v queued=%d running=%d completed=%d failed=%d oldest_ms=%d tenant_queued=[%d %d] tenant_completed=[%d %d] "+
+		"job_running=%d committing=%d tenant_job_running=[%d %d] tenant_committing=[%d %d] tenant_pending=[%d %d] %s",
+		s.at.Seconds(), offered, limited, total.queued, total.running(), total.succeeded, total.failed, total.oldest.Milliseconds(),
+		hot.queued, light.queued, hot.succeeded, light.succeeded, total.jobRunning, total.committing,
+		hot.jobRunning, light.jobRunning, hot.committing, light.committing, hot.pending(), light.pending(), s.intervalMetrics(previous))
+}
+
+type soakTimings struct {
+	queueMS, claimToFinishMS, finishMS []int64
+}
+
+func (m *soakTimings) record(created, claimed, finished time.Time) {
+	m.queueMS = append(m.queueMS, claimed.Sub(created).Milliseconds())
+	m.claimToFinishMS = append(m.claimToFinishMS, finished.Sub(claimed).Milliseconds())
+	m.finishMS = append(m.finishMS, finished.Sub(created).Milliseconds())
+}
+
+func soakClaimMetrics(values []int64) string {
+	if len(values) == 0 {
+		return "claim_to_finish_count=0"
+	}
+	var sum int64
+	for _, ms := range values {
+		sum += ms
+	}
+	return fmt.Sprintf("claim_to_finish_count=%d claim_to_finish_mean_ms=%.3f claim_to_finish_P95_ms=%d claim_to_finish_P99_ms=%d",
+		len(values), float64(sum)/float64(len(values)), soakPercentile(values, 95), soakPercentile(values, 99))
 }
 
 type soakWorkload struct {
@@ -261,22 +347,8 @@ func executionSoakSnapshot(t *testing.T, db *sql.DB, tenants [2]string, since ti
 		} else if tenant != tenants[0] {
 			return result, fmt.Errorf("snapshot tenant mismatch")
 		}
-		switch status {
-		case "queued":
-			result[index].queued += count
-		case "job_running", "committing":
-			result[index].running += count
-		case "succeeded":
-			result[index].succeeded += count
-		default:
-			result[index].failed += count
-		}
-		if status == "queued" || status == "job_running" || status == "committing" {
-			created, err := time.Parse(time.RFC3339Nano, oldest)
-			if err != nil {
-				return result, err
-			}
-			result[index].oldest = max(result[index].oldest, time.Since(created))
+		if err := result[index].addStatus(status, count, oldest); err != nil {
+			return result, err
 		}
 	}
 	return result, rows.Err()
@@ -487,6 +559,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			defer deadline.Stop()
 			sequence := 0
 			result := []soakSample{}
+			var previous soakSnapshot
 			for {
 				select {
 				case <-t.Context().Done():
@@ -505,24 +578,19 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 					if err != nil {
 						t.Fatal("soak snapshot failed")
 					}
-					combined := soakSample{at: time.Since(startAt)}
-					for _, item := range snapshot {
-						combined.queued += item.queued
-						combined.running += item.running
-						combined.succeeded += item.succeeded
-						combined.failed += item.failed
-						combined.oldest = max(combined.oldest, item.oldest)
-					}
+					current := soakSnapshot{at: time.Since(startAt), tenants: snapshot}
+					combined, metrics := current.sampleMetrics(previous, offered, limited)
 					result = append(result, combined)
-					t.Logf("soak round=%d elapsed_s=%.1f offered=%v limited=%v queued=%d running=%d completed=%d failed=%d oldest_ms=%d tenant_queued=[%d %d] tenant_completed=[%d %d]", round, combined.at.Seconds(), offered, limited, combined.queued, combined.running, combined.succeeded, combined.failed, combined.oldest.Milliseconds(), snapshot[0].queued, snapshot[1].queued, snapshot[0].succeeded, snapshot[1].succeeded)
+					t.Logf("soak round=%d %s", round, metrics)
+					previous = current
 					if combined.failed != 0 || combined.oldest > config.maxAge {
 						t.Fatalf("soak lost stability: failed=%d oldest=%v budget=%v", combined.failed, combined.oldest, config.maxAge)
 					}
 				}
 			}
 		}
-		verifyJobs := func(jobs []soakJob) ([2][]int64, [2][]int64) {
-			var queueMS, finishMS [2][]int64
+		verifyJobs := func(jobs []soakJob) [2]soakTimings {
+			var timings [2]soakTimings
 			for _, job := range jobs {
 				var result c.Invocation
 				clients[job.tenant].request("GET", path+"/"+job.id, nil, nil, 200, &result)
@@ -542,16 +610,15 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 				if finished.Sub(created) > config.maxAge {
 					t.Fatal("soak task exceeded its age budget between samples")
 				}
-				queueMS[job.tenant] = append(queueMS[job.tenant], claimed.Sub(created).Milliseconds())
-				finishMS[job.tenant] = append(finishMS[job.tenant], finished.Sub(created).Milliseconds())
+				timings[job.tenant].record(created, claimed, finished)
 			}
-			return queueMS, finishMS
+			return timings
 		}
 		warmupStarted := time.Now()
 		_ = phase(config.warmup, false)
 		warmupJobs := len(jobs)
 		waitForSoakDrain(t, db, tenants, warmupStarted, jobs, config.maxAge)
-		_, _ = verifyJobs(jobs)
+		verifyJobs(jobs)
 		t.Logf("soak round=%d warmup_s=%.1f warmup_completed=%d measured_s=%.1f interval_ms=%d sample_s=%.1f", round, config.warmup.Seconds(), warmupJobs, config.duration.Seconds(), config.interval.Milliseconds(), config.sample.Seconds())
 		measuredStarted := time.Now()
 		samples := phase(config.duration, true)
@@ -559,15 +626,18 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		measuredJobs := jobs[warmupJobs:]
 		waitForSoakDrain(t, db, tenants, measuredStarted, measuredJobs, config.maxAge)
 		drain := time.Since(offeringEnded)
-		queueMS, finishMS := verifyJobs(measuredJobs)
+		timings := verifyJobs(measuredJobs)
 		// Preserve evidence after all admitted results have been checked, even
 		// if the rate, limits or backlog gate below rejects this window.
-		t.Logf("soak_window round=%d offered=%v accepted=%d limited=%v verified=%d actual_offers_per_s=%.3f drain_s=%.2f", round, offered, len(measuredJobs), limited, len(queueMS[0])+len(queueMS[1]), float64(offered[0]+offered[1])/offeringEnded.Sub(measuredStarted).Seconds(), drain.Seconds())
-		for index := range clients {
-			if len(queueMS[index]) == 0 {
+		allClaimMS := slices.Concat(timings[0].claimToFinishMS, timings[1].claimToFinishMS)
+		t.Logf("soak_window round=%d offered=%v accepted=%d limited=%v verified=%d actual_offers_per_s=%.3f drain_s=%.2f %s", round, offered, len(measuredJobs), limited, len(allClaimMS), float64(offered[0]+offered[1])/offeringEnded.Sub(measuredStarted).Seconds(), drain.Seconds(), soakClaimMetrics(allClaimMS))
+		for index, tenant := range timings {
+			if len(tenant.queueMS) == 0 {
 				continue
 			}
-			t.Logf("soak_result round=%d tenant=%d offered=%d accepted=%d limited=%d post_P95_ms=%d post_P99_ms=%d queue_P95_ms=%d queue_P99_ms=%d e2e_P95_ms=%d e2e_P99_ms=%d", round, index, offered[index], len(queueMS[index]), limited[index], soakPercentile(postMS[index], 95), soakPercentile(postMS[index], 99), soakPercentile(queueMS[index], 95), soakPercentile(queueMS[index], 99), soakPercentile(finishMS[index], 95), soakPercentile(finishMS[index], 99))
+			t.Logf("soak_result round=%d tenant=%d offered=%d accepted=%d limited=%d post_P95_ms=%d post_P99_ms=%d queue_P95_ms=%d queue_P99_ms=%d e2e_P95_ms=%d e2e_P99_ms=%d %s",
+				round, index, offered[index], len(tenant.queueMS), limited[index], soakPercentile(postMS[index], 95), soakPercentile(postMS[index], 99),
+				soakPercentile(tenant.queueMS, 95), soakPercentile(tenant.queueMS, 99), soakPercentile(tenant.finishMS, 95), soakPercentile(tenant.finishMS, 99), soakClaimMetrics(tenant.claimToFinishMS))
 		}
 		if limited[0]+limited[1] > 0 {
 			t.Fatalf("soak rejected by job queue limits: limited=%v", limited)
@@ -590,7 +660,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		if tail > head+1 {
 			t.Fatalf("soak queue grew: first_mean=%.2f last_mean=%.2f", head, tail)
 		}
-		if len(queueMS[0]) == 0 || len(queueMS[1]) == 0 {
+		if len(timings[0].queueMS) == 0 || len(timings[1].queueMS) == 0 {
 			t.Fatal("soak tenant received no measured work")
 		}
 		// Each tenant's original request can still be replayed only as the same
@@ -632,7 +702,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			t.Fatal("soak final snapshot failed")
 		}
 		for index, tenant := range snapshot {
-			if tenant.queued != 0 || tenant.running != 0 || tenant.failed != 0 || tenant.succeeded != len(queueMS[index]) {
+			if tenant.pending() != 0 || tenant.failed != 0 || tenant.succeeded != len(timings[index].queueMS) {
 				t.Fatal("soak did not drain to the expected set of completed tasks")
 			}
 		}
@@ -640,7 +710,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		var maxOldest time.Duration
 		for _, sample := range samples {
 			maxQueued = max(maxQueued, sample.queued)
-			maxRunning = max(maxRunning, sample.running)
+			maxRunning = max(maxRunning, sample.running())
 			maxOldest = max(maxOldest, sample.oldest)
 		}
 		t.Logf("soak_round_complete round=%d offered_s=%.2f actual_offers_per_s=%.3f measured_completed=%d warmup_completed=%d worker_claims=%v drain_s=%.2f first_queue_mean=%.2f last_queue_mean=%.2f max_queued=%d max_running=%d max_oldest_ms=%d", round, offeringEnded.Sub(measuredStarted).Seconds(), float64(offered[0]+offered[1])/offeringEnded.Sub(measuredStarted).Seconds(), len(measuredJobs), warmupJobs, claims, drain.Seconds(), head, tail, maxQueued, maxRunning, maxOldest.Milliseconds())
