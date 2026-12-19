@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowRight, LoaderCircle, RefreshCw } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, Property, QueryResult, QuerySpec } from '../../lib/types'
 import { LinkContextSelector } from '../query/LinkContextSelector'
 import { propertyValueText } from '../query/query'
 import { QueryTime, temporalTime } from '../query/temporal'
+import { CompositionPreview, compositionLabel } from './CompositionPreview'
 
 export function linkPreviewFields(properties: Property[]) {
   const ordinary = properties.filter((property) => property.dataType !== 'longtext')
@@ -32,7 +33,7 @@ export function LinkDataPreview({ api, current, schemas, draft }: {
     {draft && <div className="notice">草稿尚未发布；此处查询当前生效关系和对象的数据。</div>}
     {link.composition && <p className="muted">组合归属。正向查看整体包含的部件，反向查看部件所属的整体。</p>}
     <p className="muted">{link.storageBinding.mode === 'managed' ? '此处只读预览。实际关联维护可在数据探索中完成。' : '此外部关系只读，预览不会修改外键或源表。'}</p>
-    <LinkPreviewScope key={`${current.definition.id}:${current.etag}:${source.etag}:${target.etag}`} api={api} current={current} source={source} target={target} />
+    <LinkPreviewScope key={`${current.definition.tenantId}:${current.definition.id}:${current.etag}:${source.etag}:${target.etag}`} api={api} current={current} source={source} target={target} />
   </div>
 }
 
@@ -66,8 +67,15 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
   const [asOf, setAsOf] = useState<string>()
   const originRequest = useRef<AbortController | undefined>(undefined)
   const resultRequest = useRef<AbortController | undefined>(undefined)
-  useEffect(() => () => { originRequest.current?.abort(); resultRequest.current?.abort() }, [])
+  useLayoutEffect(() => {
+    // A new session can see the same definitions with different data grants.
+    setStarts(undefined); setSelectedId(''); setResult(undefined)
+    setBusy(''); setError(''); setStale(false)
+    return () => { originRequest.current?.abort(); resultRequest.current?.abort() }
+  }, [api])
   const originFields = linkPreviewFields(origin.definition.schema!.properties)
+  const composition = current.definition.link?.composition === true && current.definition.link.storageBinding?.mode === 'managed'
+  const selected = starts?.data.find(row => row.id === selectedId)
   function cancel() {
     originRequest.current?.abort(); resultRequest.current?.abort(); setBusy('')
   }
@@ -86,7 +94,7 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
     } finally { if (!controller.signal.aborted) setBusy('') }
   }
   async function run(cursor?: string) {
-    if (!selectedId || !fields.length) return
+    if (!selected || !fields.length) return
     cancel()
     const controller = new AbortController(); resultRequest.current = controller
     setBusy('result'); setError('')
@@ -104,7 +112,10 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
     } catch (cause) {
       if (controller.signal.aborted) return
       setError(failureText(cause))
-      if (cause instanceof ApiError && [401, 403].includes(cause.status)) { setStarts(undefined); setSelectedId(''); setResult(undefined) }
+      if (cause instanceof ApiError && ([401, 403].includes(cause.status) ||
+        (composition && (cause.status === 404 || cause.code === 'authorization_changed' || cause.code === 'invalid_cursor')))) {
+        setStarts(undefined); setSelectedId(''); setResult(undefined)
+      }
       if (cause instanceof ApiError && cause.code === 'invalid_cursor') { setStale(true); setResult(undefined) }
     } finally { if (!controller.signal.aborted) setBusy('') }
   }
@@ -117,18 +128,24 @@ function LinkDirectionPreview({ api, current, direction, origin, destination, co
         {starts && <><span className="muted">起点第 {originPage} 页 · 本页 {starts.data.length} 条</span><button type="button" className="button subtle" disabled={!!busy || !starts.hasMore || !starts.nextCursor} onClick={() => void loadStarts(starts.nextCursor)}>起点下一页<ArrowRight size={14} /></button></>}
       </div>
       {!originFields.length && <p className="muted">起点没有可用于预览的普通字段。</p>}
-      {starts && <label>起点记录<select className="field" value={selectedId} disabled={!!busy} onChange={(event) => selectStart(event.target.value)}><option value="">选择一条起点记录</option>{starts.data.map((item) => <option key={item.id} value={item.id}>{starts.fields.map((field) => propertyValueText(field, item.values[field.id])).filter(Boolean).join(' · ') || '未命名记录'} · {item.id}</option>)}</select></label>}
+      {starts && <label>起点记录<select className="field" value={selectedId} disabled={!!busy} onChange={(event) => selectStart(event.target.value)}><option value="">选择一条起点记录</option>
+        {starts.data.map((item, index) => <option key={item.id} value={item.id}>{composition
+          ? `${index + 1}. ${compositionLabel(item, starts.fields)}`
+          : `${starts.fields.map((field) => propertyValueText(field, item.values[field.id])).filter(Boolean).join(' · ') || '未命名记录'} · ${item.id}`}</option>)}
+      </select></label>}
       {starts && !starts.data.length && <p className="muted">没有可见的起点记录。</p>}
     </div>
     <div className="link-preview-stage"><strong>2. 查询关联的{destination.definition.name}</strong>
       {current.definition.link?.temporal && <QueryTime value={asOf} disabled={!!busy} onChange={value => { clearResult(); setAsOf(value) }} />}
       <details className="model-preview-fields"><summary>关联返回字段（已选 {fields.length} 项）</summary><div>{destination.definition.schema!.properties.map((property) => <label key={property.id}><input type="checkbox" aria-label={`关联返回字段：${property.name}`} checked={fields.includes(property.id)} disabled={!!busy} onChange={(event) => selectField(property.id, event.target.checked)} />{property.name}</label>)}</div></details>
       <div className="model-preview-toolbar"><button type="button" className="button primary" disabled={!!busy || !selectedId || !fields.length} onClick={() => void run()}>查询关联记录</button>{busy && <><span role="status"><LoaderCircle size={14} className="model-spin" />正在读取{busy === 'origin' ? '起点' : '关联'}记录…</span><button type="button" className="button subtle" onClick={cancel}>取消读取</button></>}</div>
-      {stale && <p className="muted">请重新查询关联记录，旧游标已失效。</p>}
+      {stale && <p className="muted">{composition ? '请重新读取起点记录，旧游标已失效。' : '请重新查询关联记录，旧游标已失效。'}</p>}
       {result && <>
         {result.asOf && <p className="muted">关系有效时点：{result.asOf}</p>}
-        <div className="table-wrap model-preview-result-table"><table aria-label="关系数据预览"><thead><tr><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}</th>)}</tr></thead><tbody>{result.data.map((item) => <tr key={item.id}><td><code>{item.id}</code></td>{result.fields.map((field) => <td key={field.id}><span className="model-preview-cell">{propertyValueText(field, item.values[field.id])}</span></td>)}</tr>)}</tbody></table></div>
-        {!result.data.length && <p className="muted">此起点没有可见的关联记录。</p>}
+        {composition && starts && selected && <CompositionPreview direction={direction} origin={origin.definition.name}
+          destination={destination.definition.name} selected={selected} fields={starts.fields} result={result} page={resultPage} />}
+        <div className="table-wrap model-preview-result-table"><table aria-label="关系数据预览"><thead><tr><th>{composition ? '本页行号' : '实例 ID'}</th>{result.fields.map((field) => <th key={field.id}>{field.name}</th>)}</tr></thead><tbody>{result.data.map((item, index) => <tr key={item.id}><td>{composition ? index + 1 : <code>{item.id}</code>}</td>{result.fields.map((field) => <td key={field.id}><span className="model-preview-cell">{propertyValueText(field, item.values[field.id])}</span></td>)}</tr>)}</tbody></table></div>
+        {!composition && !result.data.length && <p className="muted">此起点没有可见的关联记录。</p>}
         <div className="model-preview-toolbar"><span className="muted">关联第 {resultPage} 页 · 本页 {result.data.length} 条</span><button type="button" className="button subtle" disabled={!!busy || stale || !result.hasMore || !result.nextCursor} onClick={() => void run(result.nextCursor)}>关联下一页<ArrowRight size={14} /></button></div>
       </>}
     </div>
