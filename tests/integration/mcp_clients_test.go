@@ -276,6 +276,11 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	firstTag, secondTag := makeTag("9007199254740993", "allowed"), makeTag("9007199254740994", "allowed")
 	hiddenTag, hiddenParentTag := makeTag("9007199254740992", "hidden"), makeTag("9007199254740995", "allowed")
+	temporal := mcpTemporalFixture{
+		notes: model.Definition.ID, tags: tags.Definition.ID, rank: rank, amount: amount, secret: tagSecret,
+		visible: visible.ID, invisible: invisible.ID, first: firstTag, second: secondTag, hidden: hiddenTag, hiddenParent: hiddenParentTag,
+	}
+	temporal.publish(admin, metaServer.URL, dataServer.URL, category.ID, group.ID)
 	tagLink := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindLink, Name: "笔记标签", Link: &c.Link{
 		SourceSchemaID: model.Definition.ID, TargetSchemaID: tags.Definition.ID, ForwardName: "标记", ReverseName: "所属笔记",
 		Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
@@ -328,6 +333,10 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "link.query", ResourceID: relation.Definition.ID})
 	rules = append(rules,
 		c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "link.query", ResourceID: tagLink.Definition.ID},
+		c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "link.query", ResourceID: temporal.link},
+		// Reverse via reads the tag anchor under the same row and column policy.
+		c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "instance.read", ResourceID: tags.Definition.ID,
+			ReadFields: []string{rank, tagZone}, RowFilter: &c.Expression{Op: "eq", Field: tagZone, Value: raw("allowed")}},
 		c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "instance.query", ResourceID: tags.Definition.ID,
 			ReadFields: []string{rank, tagZone}, RowFilter: &c.Expression{Op: "eq", Field: tagZone, Value: raw("allowed")}},
 	)
@@ -372,6 +381,7 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 			}
 		}
 	}
+	temporalCases := temporal.direct(t, credentialOwner, dataServer.URL)
 	node := os.Getenv("ONTOLOGY_TEST_NODE")
 	if node == "" {
 		node = "node"
@@ -402,6 +412,7 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 		"category": category.ID, "schema": model.Definition.ID, "hiddenSchema": hidden.Definition.ID, "code": code, "secret": secret,
 		"count": count, "amount": amount, "secretValue": "fixture-hidden-value", "visible": visible.ID, "invisible": invisible.ID,
 		"foreignSchema": foreignModel.Definition.ID, "foreignRow": foreignRow.ID,
+		"temporal": temporalCases,
 		"tags": map[string]string{"schema": tags.Definition.ID, "link": tagLink.Definition.ID, "rank": rank, "secret": tagSecret,
 			"first": firstTag, "second": secondTag, "hiddenParent": hiddenParentTag},
 		"actions": actions, "relation": relation.Definition.ID, "blockedRelation": blockedRelation.Definition.ID}) != nil {
@@ -411,34 +422,47 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		var event struct {
-			Event    string `json:"event"`
-			Checks   int    `json:"checks"`
+			Event    string         `json:"event"`
+			Checks   int            `json:"checks"`
+			Temporal map[string]int `json:"temporal"`
 			DSH, SDK string
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
 			t.Fatal("real MCP client emitted non-protocol output (redacted)")
 		}
+		response := map[string]any{"ok": true}
 		switch event.Event {
 		case "interrupt-gateway":
 			gatewayUnavailable.Store(true)
 		case "restore-gateway":
 			gatewayUnavailable.Store(false)
+		case "revoke-temporal-link":
+			savePolicy(slices.DeleteFunc(slices.Clone(rules), func(rule c.PermissionRule) bool {
+				return rule.RoleID == role.ID && rule.Operation == "link.query" && rule.ResourceID == temporal.link
+			}))
+			response["temporal"] = recheckMCPTemporal(credentialOwner, dataServer.URL, temporalCases, 403, tagLink.Definition.ID)
 		case "revoke-neighbor":
+			// Start from the original policy, restoring the Link independently.
 			savePolicy(slices.DeleteFunc(slices.Clone(rules), func(rule c.PermissionRule) bool {
 				return rule.RoleID == role.ID && rule.Operation == "instance.query" && rule.ResourceID == tags.Definition.ID
 			}))
+			response["temporal"] = recheckMCPTemporal(credentialOwner, dataServer.URL, temporalCases, 403, "")
 		case "revoke-policy":
 			savePolicy(slices.DeleteFunc(append([]c.PermissionRule(nil), rules...), func(rule c.PermissionRule) bool { return rule.RoleID == role.ID }))
 		case "restore-policy":
 			savePolicy(rules)
+			response["temporal"] = recheckMCPTemporal(credentialOwner, dataServer.URL, temporalCases, 200, "")
 		case "revoke-credential":
 			credentialOwner.request("DELETE", metaServer.URL+"/metadata/auth/connections/"+credential.Connection.ID, nil, nil, 204, nil)
 		case "rotate-credential":
 			createCredential()
+			response["token"] = credential.AccessToken
 		case "complete":
-			// 104 baseline checks plus 16 relation cases and 5 neighbor
-			// revocation/restoration checks on each of the two clients.
-			if event.Checks < 104+2*(16+5) || event.DSH == "" || event.SDK == "" {
+			// Per client: 20 temporal cases, 3 queries under each of 3
+			// policy changes, and a non-temporal control after Link revocation.
+			const temporalChecks = 20 + 3*3 + 1
+			if event.Temporal["dsh"] != temporalChecks || event.Temporal["typescript"] != temporalChecks ||
+				event.Checks < 146+2*temporalChecks || event.DSH == "" || event.SDK == "" {
 				t.Fatal("incomplete real-client evidence")
 			}
 			t.Logf("DSH MCP client %s, independent TypeScript client %s: %d checks", event.DSH, event.SDK, event.Checks)
@@ -446,10 +470,6 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 			continue
 		default:
 			t.Fatal("unknown MCP client fixture event")
-		}
-		response := map[string]any{"ok": true}
-		if event.Event == "rotate-credential" {
-			response["token"] = credential.AccessToken
 		}
 		if encoder.Encode(response) != nil {
 			t.Fatal("reply to MCP client fixture")
@@ -473,7 +493,7 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 }
 
 func safeMCPDriverStage(stderr string) string {
-	for _, stage := range []string{"startup", "baseline", "relation-filters", "service-outage", "neighbor-revocation", "policy-revocation", "policy-restoration", "credential-revocation", "credential-rotation", "done"} {
+	for _, stage := range []string{"startup", "baseline", "relation-filters", "temporal", "service-outage", "temporal-link-revocation", "neighbor-revocation", "policy-revocation", "policy-restoration", "credential-revocation", "credential-rotation", "done"} {
 		if bytes.Contains([]byte(stderr), []byte("verification failed at "+stage+"\n")) {
 			return stage
 		}

@@ -142,6 +142,37 @@ async function exerciseRelationFilters(connection, notes) {
   }
 }
 
+const temporalChecks = { dsh: 0, typescript: 0 };
+async function exerciseTemporal(connection, cases) {
+  const { name, call } = connection;
+  const before = checks;
+  let cursor;
+  for (const test of cases) {
+    const label = `${name} temporal ${currentStage} ${test.name}`;
+    const query = structuredClone(test.query);
+    if (test.resume) {
+      assert.ok(cursor, label);
+      query.page.cursor = cursor;
+    }
+    if (test.status !== 200) {
+      await denied(() => call('query_objects', { query }), label, [test.status]);
+      continue;
+    }
+    const page = await call('query_objects', { query });
+    // Compare the full JSON response with the restricted direct Data call.
+    // Opaque cursors belong to each caller and are tested by consuming them.
+    const { nextCursor, ...result } = JSON.parse(JSON.stringify(page));
+    if (test.result.hasMore) {
+      assert.ok(typeof nextCursor === 'string' && nextCursor.length > 0, label);
+      cursor = nextCursor;
+    } else {
+      assert.equal(nextCursor, undefined, label);
+    }
+    check(isDeepStrictEqual(result, test.result) && !JSON.stringify(page).includes(config.secretValue), label);
+  }
+  temporalChecks[name] += checks - before;
+}
+
 async function exercise(connection) {
   const { call, name } = connection;
   const context = await call('get_context');
@@ -217,14 +248,20 @@ try {
   for (const connection of [dsh, independent]) initial.push(await exercise(connection));
   currentStage = 'relation-filters';
   for (const connection of [dsh, independent]) await exerciseRelationFilters(connection, initial[0].query);
+  currentStage = 'temporal';
+  for (const connection of [dsh, independent]) await exerciseTemporal(connection, config.temporal);
   currentStage = 'service-outage';
   await stage('interrupt-gateway');
   for (const connection of [dsh, independent]) await denied(() => connection.call('get_context'), `${connection.name} reports gateway unavailable`, [503]);
   await stage('restore-gateway');
   for (const connection of [dsh, independent]) check((await connection.call('query_objects', { query: initial[0].query })).data.length === 1, `${connection.name} recovers after outage`);
+  currentStage = 'temporal-link-revocation';
+  const linkRevoked = await stage('revoke-temporal-link');
+  for (const connection of [dsh, independent]) await exerciseTemporal(connection, linkRevoked.temporal);
   currentStage = 'neighbor-revocation';
-  await stage('revoke-neighbor');
+  const neighborRevoked = await stage('revoke-neighbor');
   for (const connection of [dsh, independent]) {
+    await exerciseTemporal(connection, neighborRevoked.temporal);
     const notes = initial[0].query;
     const page = await connection.call('query_objects', { query: notes });
     check(page.data.length === 1 && page.data[0].id === config.visible, `${connection.name} retains root query permission`);
@@ -244,8 +281,9 @@ try {
     }
   }
   currentStage = 'policy-restoration';
-  await stage('restore-policy');
+  const restored = await stage('restore-policy');
   for (const connection of [dsh, independent]) {
+    await exerciseTemporal(connection, restored.temporal);
     const rows = await connection.call('query_objects', { query: initial[0].query });
     check(rows.data.length === 1, `${connection.name} rechecks restored policy`);
     for (const op of tagOperators) {
@@ -263,7 +301,7 @@ try {
   check(rows.data.length === 1, 'DSH reconnects with rotated credential');
   await reconnected.close();
   currentStage = 'done';
-  process.stdout.write(`${JSON.stringify({ event: 'complete', checks, dsh: pkg('@deepseek-ai/dsh-mcp-client').version, sdk: pkg('@modelcontextprotocol/client').version })}\n`);
+  process.stdout.write(`${JSON.stringify({ event: 'complete', checks, temporal: temporalChecks, dsh: pkg('@deepseek-ai/dsh-mcp-client').version, sdk: pkg('@modelcontextprotocol/client').version })}\n`);
 } catch {
   // Never include upstream error bodies, headers, arguments, or credentials.
   process.stderr.write(`MCP real-client verification failed at ${currentStage}\n`);
