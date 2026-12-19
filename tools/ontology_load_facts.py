@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.parse import quote
 from uuid import UUID
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
@@ -31,15 +32,17 @@ def parse_value(token, kind):
     return value
 
 
-def transaction(raw, base, records, selections, links, batch):
+def transaction(raw, base, records, selections, links, batch, iris=None):
     """Accept only ontology_facts' line format. No IRI resolution or lexical normalization."""
     if len(raw) > LIMIT or not raw:
         raise ImportFailure("实例文件须非空且不超过 1 MiB")
     if str(UUID(batch)) != batch:
         raise ImportFailure("批次应为小写标准 UUID")
     fields, edges = projection(records, selections, links)
-    predicates, required = {}, {}
+    predicates, required, sources = {}, {}, {}
     for schema, selected in fields.items():
+        source = iris[schema].removeprefix(base + "schema/") if iris else schema
+        sources[source] = schema
         model = records[schema]["definition"]["schema"]
         if model["mode"] != "schema_2_db" or model.get("storageBinding") or model["storageLayout"] != "single":
             raise ImportFailure("只支持默认托管单表模型")
@@ -54,9 +57,11 @@ def transaction(raw, base, records, selections, links, batch):
                 continue
             if field.get("required") and field.get("default") is None:
                 required[schema].add(identity)
-        predicates[schema] = {f"<{base}field/{owner}/{key}>": (key, kind)
-                              for key, (owner, kind) in selected.items()}
-    link_ids = {f"<{base}link/{key}>": key for key in links}
+        predicates[schema] = {}
+        for key, (owner, kind) in selected.items():
+            iri = iris[key] if iris else f"{base}field/{owner}/{quote(key, safe='')}"
+            predicates[schema][f"<{iri}>"] = (key, kind)
+    link_ids = {"<" + (iris[key] if iris else base + "link/" + key) + ">": key for key in links}
     for link in links:
         if records[link]["definition"]["link"]["storageBinding"]["mode"] != "managed":
             raise ImportFailure("只支持平台托管关系")
@@ -67,12 +72,12 @@ def transaction(raw, base, records, selections, links, batch):
             raise ImportFailure("实例语句缺少结束标记")
         subject, predicate, obj = line[:-2].split(" ", 2)
         match = instance.fullmatch(subject)
-        if not match or match[1] not in fields or str(UUID(match[2])) != match[2]:
+        if not match or match[1] not in sources or str(UUID(match[2])) != match[2]:
             raise ImportFailure("实例标识不属于所选模型或命名空间")
-        schema = match[1]
+        schema = sources[match[1]]
         row = values.setdefault(subject, {})
         if predicate == f"<{RDF}type>":
-            if obj != f"<{base}schema/{schema}>" or subject in declared:
+            if obj != f"<{base}schema/{match[1]}>" or subject in declared:
                 raise ImportFailure("实例类型重复或与标识不符")
             declared.add(subject)
         elif predicate in predicates[schema]:
@@ -84,7 +89,7 @@ def transaction(raw, base, records, selections, links, batch):
             link = link_ids[predicate]
             target = instance.fullmatch(obj)
             relation = (link, subject, obj)
-            if not target or edges.get(link) != (schema, target[1]) or relation in relations:
+            if not target or edges.get(link) != (schema, sources.get(target[1])) or relation in relations:
                 raise ImportFailure("关系重复、方向不符或不在选择范围内")
             relations.add(relation)
         else:
@@ -96,7 +101,7 @@ def transaction(raw, base, records, selections, links, batch):
     keys = {subject: f"object-{i}" for i, subject in enumerate(sorted(declared))}
     operations = []
     for subject, key in keys.items():
-        schema = instance.fullmatch(subject)[1]
+        schema = sources[instance.fullmatch(subject)[1]]
         if required[schema] - values[subject].keys():
             raise ImportFailure("对象缺少必填字段")
         operations.append(dict(schemaId=schema, schemaEtag=records[schema]["etag"], clientKey=key,
@@ -122,6 +127,10 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
         return report
     if apply != digest:
         raise ImportFailure("文件、目标、账号或定义与预览不符，请重新核对")
+    return commit(client, body, report)
+
+
+def commit(client, body, report):
     receipt = client.request("POST", "/api/data/transactions", body)
     if receipt.get("status") == "failed" and receipt.get("committed") is False:
         raise ImportFailure("事务未提交，请核对约束、权限和批次回执")
@@ -133,26 +142,88 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
     return dict(report, committed=True, replayed=receipt.get("replayed", False))
 
 
+def login(client, args):
+    user = client.login(args.tenant, args.username, getpass.getpass("密码："))["user"]
+    if user["tenantId"] != args.tenant or not user["id"]:
+        raise ImportFailure("实际登录身份与请求不符")
+    return user
+
+
+def mapped_review(client, args, base, raw):
+    # Keep RDFLib optional for copies within the original deployment.
+    from tools.ontology_import import verify_bindings
+    from tools.ontology_mapping import read_mapping, select_mapping
+
+    records, ids, iris, receipt_digest = read_mapping(args.definitions, args.definition_receipt, client.base_url,
+                                                      args.tenant, args.category, base)
+    selections, links = select_mapping(records, ids, iris, base, args.select, args.link)
+    body = transaction(raw, base, records, selections, links, args.batch, iris)
+    chosen = set(links)
+    for schema, *_ in selections:
+        while schema:
+            chosen.add(schema)
+            model = records[schema]["definition"]["schema"]
+            schema = model.get("baseSchemaRef", {}).get("id")
+    mapping = {iris[key]: key for key in sorted(chosen)}
+    for _, *fields in selections:
+        mapping.update({iris[key]: key for key in fields})
+    revisions = {key: records[key]["etag"] for key in sorted(chosen)}
+    report = dict(url=client.base_url, tenant=args.tenant, username=args.username, userId=args.user_id,
+                  categoryId=args.category, namespace=base, batch=args.batch, mapping=mapping, receipt=receipt_digest,
+                  schemas=[item[0] for item in selections], linkIds=links, etags=revisions,
+                  objects=len(body["operations"]), links=len(body["links"]))
+    report["plan"] = sha([report, args.select, args.link, hashlib.sha256(raw).hexdigest(), body])
+    if args.apply is None:
+        return report
+    if args.apply != report["plan"]:
+        raise ImportFailure("实例图、发布映射、账号或目标与预览摘要不符")
+    user = login(client, args)
+    if user["id"] != args.user_id or user["username"] != args.username:
+        raise ImportFailure("实际登录账号与映射预览不符")
+    current = catalog(client, args.tenant, args.category)
+    for key in chosen:
+        record = current.get(key)
+        expected = records[key]["definition"]
+        if (not record or record["status"] != "active" or record["etag"] != revisions[key]
+                or record["definition"]["groupId"] != expected["groupId"]):
+            raise ImportFailure("目标定义不可见、已停用或与发布回执不符")
+        verify_bindings(record["definition"], expected, effective=True)
+    if transaction(raw, base, current, selections, links, args.batch, iris) != body:
+        raise ImportFailure("目标字段、关系或事务与映射预览不符")
+    return commit(client, body, report)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="按原模型 ID 预览实例图，在同一事务内创建新对象与关系")
+    parser = argparse.ArgumentParser(description="按原模型 ID 或定义导入回执预览实例图，在同一事务内创建新对象与关系")
     parser.add_argument("file", type=Path)
     for argument in ("url", "tenant", "username", "category", "iri-base", "batch"):
         parser.add_argument("--"+argument, required=True)
     parser.add_argument("--select", nargs="+", action="append", required=True)
     parser.add_argument("--link", action="append", default=[])
+    parser.add_argument("--definitions", type=Path, help="导入时的源定义图")
+    parser.add_argument("--definition-receipt", type=Path, help="目标站点定义发布回执 JSONL")
+    parser.add_argument("--user-id", help="离线预览绑定的目标用户稳定 ID")
     parser.add_argument("--apply", help="确认预览摘要并创建新对象，重试须保留原批次")
     args = parser.parse_args()
+    options = (args.definitions, args.definition_receipt, args.user_id)
+    if any(option is not None for option in options) and not all(options):
+        parser.error("--definitions、--definition-receipt 和 --user-id 须一起提供")
     client = None
     try:
         base = namespace(args.iri_base)
         with args.file.open("rb") as stream:
             raw = stream.read(LIMIT+1)
         client = Client(args.url)
-        user = client.login(args.tenant, args.username, getpass.getpass("密码："))["user"]
-        if user["tenantId"] != args.tenant or not user["id"]:
-            raise ImportFailure("实际登录身份与请求不符")
-        print(json.dumps(review(client, args.tenant, user["id"], args.category, base,
-                                args.select, args.link, args.batch, raw, args.apply)))
+        if args.definition_receipt:
+            result = mapped_review(client, args, base, raw)
+        else:
+            user = login(client, args)
+            result = review(client, args.tenant, user["id"], args.category, base,
+                            args.select, args.link, args.batch, raw, args.apply)
+        print(json.dumps(result))
+    except ModuleNotFoundError:
+        print("映射导入需要安装 tools/ontology-requirements.txt 中的 RDFLib", file=sys.stderr)
+        return 1
     except ApiFailure as error:
         print(f"HTTP {error.status}，服务拒绝实例导入", file=sys.stderr)
         return 1

@@ -56,8 +56,9 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 	}
 	var role c.Role
 	admin.request("POST", meta.URL+"/metadata/admin/roles", c.RoleInput{Name: "事实读取"}, nil, 201, &role)
+	var reader c.User
 	admin.request("POST", meta.URL+"/metadata/admin/users", c.UserInput{Username: "rdf-facts", DisplayName: "事实图用户",
-		Password: password, Enabled: true, RoleIDs: []string{role.ID}}, nil, 201, nil)
+		Password: password, Enabled: true, RoleIDs: []string{role.ID}}, nil, 201, &reader)
 	policyPath := meta.URL + "/metadata/admin/policy"
 	savePolicy := func(allowLink bool) {
 		var policy c.PolicyRecord
@@ -180,4 +181,13 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 			t.Fatal("imported edge, endpoint or decimal mismatch")
 		}
 	}
+	t.Run("Mapped", func(t *testing.T) {
+		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+		if python == "" {
+			t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+		}
+		client := *admin
+		client.t = t
+		verifyMappedFacts(t, ctx, accounts, &client, meta, data, tenant, password, publish, python, reader, gateway.URL, certificate)
+	})
 }

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import unicodedata
 from urllib.parse import quote
+from uuid import UUID, uuid5
 
 from rdflib import URIRef
 from rdflib.exceptions import ParserError
@@ -28,7 +29,7 @@ def name(value):
     return value
 
 
-def plan_import(graph, url, tenant, username, category, group):
+def plan_import(graph, url, tenant, username, category, group, managed_links=()):
     report = check_graph(graph)
     base = report["namespace"]
     definitions, names = [], set()
@@ -89,6 +90,9 @@ def plan_import(graph, url, tenant, username, category, group):
         declared.update(fields)
         effective[item["iri"]] = fields
 
+    managed = {base + "link/" + quote(key, safe="") for key in managed_links}
+    if len(managed) != len(managed_links):
+        raise ImportFailure("托管关系不能重复选择")
     for node in sorted(graph.subjects(RDF.type, OWL.ObjectProperty)):
         if graph.value(node, vocab("context")):
             raise ImportFailure("带上下文的关系缺少必要的拓扑信息，无法反向导入")
@@ -97,6 +101,11 @@ def plan_import(graph, url, tenant, username, category, group):
                            "forwardName": label(node, vocab("forwardLabel")),
                            "reverseName": label(node, vocab("reverseLabel")),
                            "cardinality": "N:M", "onDelete": "restrict"})
+        if str(node) in managed:
+            managed.remove(str(node))
+            definitions[-1]["link"]["storageBinding"] = {"mode": "managed"}
+    if managed:
+        raise ImportFailure("指定的托管关系不在定义图中")
     if not definitions:
         raise ImportFailure("图中没有可导入的定义")
     return {"url": url, "tenant": tenant, "username": username, "category": name(category),
@@ -108,7 +117,14 @@ def digest(plan):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def resolve(item, ids, category, group):
+def field_ids(item, group):
+    # The freshly created group is the namespace. Recompute the assignment
+    # offline without relying on the order or labels in a server response.
+    return {field["iri"]: str(uuid5(UUID(group), field["iri"]))
+            for field in item.get("schema", {}).get("properties", [])}
+
+
+def resolve(item, ids, category, group, fields=None):
     payload = deepcopy(item)
     del payload["iri"]
     payload.update(categoryId=category, groupId=group)
@@ -118,7 +134,9 @@ def resolve(item, ids, category, group):
             ref = schema["baseSchemaRef"]
             ref["id"] = ids[ref["id"]]
         for field in schema["properties"]:
-            del field["iri"]
+            iri = field.pop("iri")
+            if fields is not None:
+                field["id"] = fields[iri]
             if "enumId" in field:
                 field["enumId"] = ids[field["enumId"]]
     if "link" in payload:
@@ -127,8 +145,34 @@ def resolve(item, ids, category, group):
     return payload
 
 
+def receipt_header(plan):
+    return dict(stage="start", sha256=digest(plan), username=plan["username"], category=plan["category"],
+                group=plan["group"], managed=[item["iri"] for item in plan["definitions"]
+                                              if item.get("link", {}).get("storageBinding")])
+
+
+def verify_bindings(definition, payload, *, effective=False):
+    if "schema" in payload:
+        schema = definition["schema"]
+        actual = [p for p in schema["properties"] if effective or not p.get("inheritedFrom")]
+        expected = {p["id"]: p for p in payload["schema"]["properties"]}
+        if (schema.get("baseSchemaRef") != payload["schema"].get("baseSchemaRef")
+                or len(actual) != len(expected) or {p["id"] for p in actual} != expected.keys()):
+            raise ImportFailure("字段 ID 或声明与计划不符")
+        for prop in actual:
+            planned = expected[prop["id"]]
+            if (prop.get("inheritedFrom") != planned.get("inheritedFrom")
+                    or any(prop.get(key) != value for key, value in planned.items())):
+                raise ImportFailure("字段声明与计划不符")
+    if "link" in payload and definition["link"] != payload["link"]:
+        raise ImportFailure("关系端点或存储与计划不符")
+
+
 def publish(client, plan, receipt):
+    events = []
+
     def record(**event):
+        events.append(event)
         print(json.dumps(event, ensure_ascii=False), file=receipt, flush=True)
 
     def create_organization(kind, title, **body):
@@ -139,12 +183,13 @@ def publish(client, plan, receipt):
         record(stage=kind, id=result["id"])
         return result["id"]
 
-    record(stage="start", sha256=digest(plan))
+    record(**receipt_header(plan))
     category = create_organization("categories", plan["category"])
     group = create_organization("groups", plan["group"], categoryId=category)
     ids = {}
     for item in plan["definitions"]:
-        payload = resolve(item, ids, category, group)
+        fields = field_ids(item, group)
+        payload = resolve(item, ids, category, group, fields)
         record(stage="creating", iri=item["iri"])
         draft = client.request("POST", "/api/metadata/definitions", payload)
         definition = draft["definition"]
@@ -154,6 +199,7 @@ def publish(client, plan, receipt):
                 or any(definition[key] != payload[key] for key in ("name", "kind", "categoryId", "groupId"))):
             raise ImportFailure("新草稿与导入计划不一致")
         record(stage="draft", iri=item["iri"], id=identity, etag=draft["etag"])
+        verify_bindings(definition, payload)
         path = "/api/metadata/definitions/" + quote(identity, safe="")
         client.request("POST", path + "/preview")
         result = client.request("POST", path + "/publish", etag=draft["etag"])
@@ -164,8 +210,13 @@ def publish(client, plan, receipt):
         if (current["status"] != "active" or current["etag"] != draft["etag"]
                 or current["definition"]["id"] != identity or current["definition"]["tenantId"] != plan["tenant"]):
             raise ImportFailure("发布后的当前定义与草稿不一致")
+        active = current["definition"]
+        if any(active[key] != payload[key] for key in ("kind", "categoryId", "groupId")):
+            raise ImportFailure("发布后的定义位置或类型与计划不符")
+        verify_bindings(active, payload)
         ids[item["iri"]] = identity
-        record(stage="active", iri=item["iri"], id=identity)
+        record(stage="active", iri=item["iri"], id=identity, fields=fields)
+    record(stage="complete", sha256=digest(events))
     return {"categoryId": category, "groupId": group, "ids": ids}
 
 
@@ -176,6 +227,7 @@ def main():
         parser.add_argument("--" + parameter, required=True)
     parser.add_argument("--apply", metavar="SHA256")
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--managed-link", action="append", default=[], help="按源关系 ID 显式创建托管关系，可重复指定")
     args = parser.parse_args()
     if (args.apply is None) != (args.receipt is None):
         parser.error("--apply 和 --receipt 须一起提供")
@@ -183,7 +235,7 @@ def main():
     try:
         client = Client(args.url)
         plan = plan_import(read_graph(args.file), client.base_url, args.tenant, args.username,
-                           args.category_name, args.group_name)
+                           args.category_name, args.group_name, args.managed_link)
         if args.apply is None:
             print(json.dumps({"sha256": digest(plan), "plan": plan}, ensure_ascii=False, indent=2))
             return 0
