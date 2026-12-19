@@ -6,7 +6,8 @@
     [string]$Sample = '10s',
     [ValidateRange(1, 3)][int]$Rounds = 3,
     [ValidateSet('small','skewed')][string]$Dataset = 'small',
-    [ValidateSet(1,2,4)][int]$Replicas = 2
+    [ValidateSet(1,2,4)][int]$Replicas = 2,
+    [ValidateSet('paired','rotating')][string]$Routing = 'paired'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,7 @@ if (-not $env:ONTOLOGY_TEST_METADATA_DSN -or -not $env:ONTOLOGY_TEST_DATA_DSN -o
 if (-not $Binary) { $Binary = Join-Path $repositoryRoot '.cache/data-process-server.exe' }
 $Binary = [System.IO.Path]::GetFullPath($Binary)
 $binaryDirectory = Split-Path -Parent $Binary
-$taskNames = @('GOMAXPROCS','GOWORK','ONTOLOGY_TEST_DATA_BINARY','ONTOLOGY_TEST_DATA_PROCESS_LOAD','ONTOLOGY_TEST_DATA_PROCESS_WARMUP','ONTOLOGY_TEST_DATA_PROCESS_DURATION','ONTOLOGY_TEST_DATA_PROCESS_INTERVAL','ONTOLOGY_TEST_DATA_PROCESS_SAMPLE','ONTOLOGY_TEST_DATA_PROCESS_ROUNDS','ONTOLOGY_TEST_DATA_PROCESS_DATASET','ONTOLOGY_TEST_DATA_PROCESS_REPLICAS')
+$taskNames = @('GOMAXPROCS','GOWORK','ONTOLOGY_TEST_DATA_BINARY','ONTOLOGY_TEST_DATA_PROCESS_LOAD','ONTOLOGY_TEST_DATA_PROCESS_WARMUP','ONTOLOGY_TEST_DATA_PROCESS_DURATION','ONTOLOGY_TEST_DATA_PROCESS_INTERVAL','ONTOLOGY_TEST_DATA_PROCESS_SAMPLE','ONTOLOGY_TEST_DATA_PROCESS_ROUNDS','ONTOLOGY_TEST_DATA_PROCESS_DATASET','ONTOLOGY_TEST_DATA_PROCESS_REPLICAS','ONTOLOGY_TEST_DATA_PROCESS_ROUTING')
 $taskPrior = @{}
 foreach ($taskName in $taskNames) { $taskPrior[$taskName] = [Environment]::GetEnvironmentVariable($taskName, 'Process') }
 $taskCapacityLock = New-Object System.Threading.Mutex($false, 'AgentForgeOntologyCapacityTest')
@@ -42,9 +43,10 @@ try {
     $env:ONTOLOGY_TEST_DATA_PROCESS_ROUNDS = [string]$Rounds
     $env:ONTOLOGY_TEST_DATA_PROCESS_DATASET = $Dataset.ToLowerInvariant()
     $env:ONTOLOGY_TEST_DATA_PROCESS_REPLICAS = [string]$Replicas
+    $env:ONTOLOGY_TEST_DATA_PROCESS_ROUTING = $Routing.ToLowerInvariant()
     $binaryHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLowerInvariant()
     Write-Output "Data binary SHA256=$binaryHash; only explicit local test databases are accepted."
-    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
+    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessRouting|DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
     if ($LASTEXITCODE -ne 0) { throw 'Data 独立进程验收失败；保留输出，不能以部分窗口计为通过。' }
     & go -C (Join-Path $repositoryRoot 'tests/integration') vet ./...
     if ($LASTEXITCODE -ne 0) { throw '集成模块静态检查失败。' }

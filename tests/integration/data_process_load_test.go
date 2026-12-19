@@ -36,6 +36,7 @@ type dataProcessLoadConfig struct {
 	warmup, duration, interval, sample time.Duration
 	rounds, replicas                   int
 	rows, hotFanout                    int
+	routing                            string
 }
 
 const dataProcessOrdinaryFanout = 16
@@ -49,6 +50,14 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 			return cfg, fmt.Errorf("invalid data process replica count")
 		}
 		cfg.replicas = value
+	}
+	switch routing := getenv("ONTOLOGY_TEST_DATA_PROCESS_ROUTING"); routing {
+	case "", "paired":
+		cfg.routing = "paired"
+	case "rotating":
+		cfg.routing = routing
+	default:
+		return cfg, fmt.Errorf("invalid data process routing")
 	}
 	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_DATASET") {
 	case "", "small":
@@ -91,9 +100,58 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	return cfg, nil
 }
 
+// Change only the first process for a scenario. Rotate the offset after
+// every 20 arrivals so the one-in-ten light tenant reaches every process.
+// Follow-up requests retain the same explicit cross-process checks.
+func (cfg dataProcessLoadConfig) firstReplica(index int) int {
+	if cfg.routing == "rotating" {
+		return (index + index/20) % cfg.replicas
+	}
+	return (index / 2) % cfg.replicas
+}
+
+func TestDataProcessRouting(t *testing.T) {
+	for _, count := range []int{1, 2, 4} {
+		cfg, err := readDataProcessLoadConfig(func(key string) string {
+			switch key {
+			case "ONTOLOGY_TEST_DATA_PROCESS_ROUTING":
+				return "rotating"
+			case "ONTOLOGY_TEST_DATA_PROCESS_REPLICAS":
+				return strconv.Itoa(count)
+			}
+			return ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The complete workload repeats after 100 arrivals, including the
+		// relation fanout and tenant. Each fixed position must rotate fairly.
+		for position := 0; position < 100; position++ {
+			seen := map[int]bool{}
+			for cycle := 0; cycle < count; cycle++ {
+				index := position + cycle*100
+				replica := cfg.firstReplica(index)
+				if replica < 0 || replica >= count || seen[replica] {
+					t.Fatalf("biased schedule at %d for %d processes", index, count)
+				}
+				if count == 4 && index > 0 && cfg.firstReplica(index-1) == replica {
+					t.Fatalf("consecutive starts at %d", index)
+				}
+				seen[replica] = true
+			}
+		}
+		cfg.routing = "paired"
+		for index := 0; index < 100; index++ {
+			if cfg.firstReplica(index) != (index/2)%count {
+				t.Fatal("baseline routing changed")
+			}
+		}
+	}
+}
+
 func TestDataProcessLoadConfiguration(t *testing.T) {
 	small, err := readDataProcessLoadConfig(func(string) string { return "" })
-	if err != nil || small.rows != 128 || small.hotFanout != 0 || small.replicas != 2 {
+	if err != nil || small.routing != "paired" || small.rows != 128 || small.hotFanout != 0 || small.replicas != 2 {
 		t.Fatalf("invalid default fixture: %+v %v", small, err)
 	}
 	skewed, err := readDataProcessLoadConfig(func(name string) string {
@@ -119,7 +177,7 @@ func TestDataProcessLoadConfiguration(t *testing.T) {
 	}); err == nil {
 		t.Fatal("accepted a warmup too short to reach four replicas")
 	}
-	for key, value := range map[string]string{"DURATION": "1s", "INTERVAL": "1ms", "SAMPLE": "0s", "ROUNDS": "0", "WARMUP": "1h", "DATASET": "unknown", "REPLICAS": "3"} {
+	for key, value := range map[string]string{"DURATION": "1s", "INTERVAL": "1ms", "SAMPLE": "0s", "ROUNDS": "0", "WARMUP": "1h", "DATASET": "unknown", "REPLICAS": "3", "ROUTING": "unknown"} {
 		if _, err := readDataProcessLoadConfig(func(name string) string {
 			if name == "ONTOLOGY_TEST_DATA_PROCESS_"+key {
 				return value
@@ -617,6 +675,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	}
 	verifyDataProcessPreparedMetrics(t, ctx, de.DB())
 	accounts := identity.NewStore(me.DB(), &platform.OPAAuthorizer{URL: opa}, publicSecurityOrigin)
+	t.Logf("data_process_routing strategy=%s", cfg.routing)
 	t.Logf("data_process_dataset replicas=%d rows_per_tenant=%d edges_per_tenant=%d ordinary_fanout=%d hot_fanout=%d", cfg.replicas, cfg.rows, dataProcessOrdinaryFanout+cfg.hotFanout, dataProcessOrdinaryFanout, cfg.hotFanout)
 	fixtures := []*dataProcessFixture{{tenant: "data-process-hot-" + c.NewID()}, {tenant: "data-process-light-" + c.NewID()}}
 	const password = "IndependentDataFixture!2026"
@@ -898,7 +957,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			tenant = 1
 		}
 		f := fixtures[tenant]
-		replica := (index / 2) % cfg.replicas
+		replica := cfg.firstReplica(index)
 		nextReplica := (replica + 1) % cfg.replicas
 		kind := scenarioKinds[(index+index/10)%len(scenarioKinds)]
 		if kind == "relation" && cfg.hotFanout != 0 && (index/10)%2 == 1 {
