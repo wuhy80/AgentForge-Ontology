@@ -11,7 +11,8 @@ from uuid import UUID
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_export import RDF, catalog, namespace
-from tools.ontology_facts import literal, projection
+from tools.ontology_facts import canonical_uuid, literal, projection
+from tools.ontology_temporal import Intervals
 
 
 LIMIT = 1024 * 1024
@@ -30,6 +31,27 @@ def parse_value(token, kind):
     if literal(value, kind) != token:
         raise ImportFailure("字段格式或 XSD 类型与当前定义不符")
     return value
+
+
+def temporal_creates(statements, base, edges, keys, schemas, offset):
+    intervals, creates = Intervals(), []
+    for (source_link, _), (link, parts) in sorted(statements.items()):
+        source, target = parts.get("subject"), parts.get("object")
+        src, dst, cardinality = edges[link]
+        if (len(parts) != 6 or parts.get("type") != f"<{RDF}Statement>"
+                or parts.get("predicate") != f"<{base}link/{source_link}>"
+                or schemas.get(source) != src or schemas.get(target) != dst):
+            raise ImportFailure("时间关系声明不完整、谓词不符或端点未闭合")
+        start = parse_value(parts["validFrom"], "timestamp")
+        end = None if parts["validTo"] == f"<{base}vocab/unbounded>" else parse_value(parts["validTo"], "timestamp")
+        intervals.add(link, cardinality, source, target, start, end)
+        item = dict(linkId=link, clientKey=f"edge-{offset+len(creates)}", source={"clientKey": keys[source]},
+                    target={"clientKey": keys[target]}, validFrom=start)
+        if end is not None:
+            item["validTo"] = end
+        creates.append(item)
+    intervals.check()
+    return creates
 
 
 def transaction(raw, base, records, selections, links, batch, iris=None):
@@ -66,20 +88,40 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
         if records[link]["definition"]["link"]["storageBinding"]["mode"] != "managed":
             raise ImportFailure("只支持平台托管关系")
     instance = re.compile(r"<" + re.escape(base) + r"instance/([a-z0-9-]+)/([a-z0-9-]+)>")
-    declared, values, relations = set(), {}, set()
+    edge = re.compile(r"<" + re.escape(base) + r"edge/([a-z0-9-]+)/([a-z0-9-]+)>")
+    terms = {f"<{RDF}{name}>": name for name in ("type", "subject", "predicate", "object")}
+    terms.update({f"<{base}vocab/{key}>": key for key in ("validFrom", "validTo")})
+    declared, values, relations, statements = {}, {}, set(), {}
+
+    def check_budget():
+        if len(values) + len(relations) + len(statements) > 100:
+            raise ImportFailure("一次事务最多创建 100 个对象及关系，不能拆分实例图")
+
     for line in raw.decode().removesuffix("\n").split("\n"):
         if not line.endswith(" ."):
             raise ImportFailure("实例语句缺少结束标记")
         subject, predicate, obj = line[:-2].split(" ", 2)
+        temporal = edge.fullmatch(subject)
+        if temporal:
+            link = link_ids.get(f"<{base}link/{temporal[1]}>")
+            if not link or not edges[link][2] or not canonical_uuid(temporal[2]) or predicate not in terms:
+                raise ImportFailure("时间关系标识、声明或选择不符")
+            _, parts = statements.setdefault(temporal.groups(), (link, {}))
+            term = terms[predicate]
+            if term in parts:
+                raise ImportFailure("时间关系不能重复声明同一项")
+            parts[term] = obj
+            check_budget()
+            continue
         match = instance.fullmatch(subject)
-        if not match or match[1] not in sources or str(UUID(match[2])) != match[2]:
+        if not match or match[1] not in sources or not canonical_uuid(match[2]):
             raise ImportFailure("实例标识不属于所选模型或命名空间")
         schema = sources[match[1]]
         row = values.setdefault(subject, {})
         if predicate == f"<{RDF}type>":
             if obj != f"<{base}schema/{match[1]}>" or subject in declared:
                 raise ImportFailure("实例类型重复或与标识不符")
-            declared.add(subject)
+            declared[subject] = schema
         elif predicate in predicates[schema]:
             key, kind = predicates[schema][predicate]
             if key in row:
@@ -89,25 +131,25 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
             link = link_ids[predicate]
             target = instance.fullmatch(obj)
             relation = (link, subject, obj)
-            if not target or edges.get(link) != (schema, sources.get(target[1])) or relation in relations:
+            if not target or edges[link] != (schema, sources.get(target[1]), None) or relation in relations:
                 raise ImportFailure("关系重复、方向不符或不在选择范围内")
             relations.add(relation)
         else:
             raise ImportFailure("存在未声明的谓词或字段")
-        if len(values) + len(relations) > 100:
-            raise ImportFailure("一次事务最多创建 100 个对象及关系，不能拆分实例图")
-    if not declared or declared != values.keys() or any(target not in declared for _, _, target in relations):
+        check_budget()
+    if not declared or declared.keys() != values.keys() or any(target not in declared for _, _, target in relations):
         raise ImportFailure("每个对象及关系两端均须在同一文件中声明")
     keys = {subject: f"object-{i}" for i, subject in enumerate(sorted(declared))}
     operations = []
     for subject, key in keys.items():
-        schema = sources[instance.fullmatch(subject)[1]]
+        schema = declared[subject]
         if required[schema] - values[subject].keys():
             raise ImportFailure("对象缺少必填字段")
         operations.append(dict(schemaId=schema, schemaEtag=records[schema]["etag"], clientKey=key,
                                operation="create", values=values[subject]))
     creates = [dict(linkId=link, clientKey=f"edge-{i}", source={"clientKey": keys[source]},
                     target={"clientKey": keys[target]}) for i, (link, source, target) in enumerate(sorted(relations))]
+    creates.extend(temporal_creates(statements, base, edges, keys, declared, len(creates)))
     body = dict(idempotencyKey="rdf-facts:"+batch, operations=operations, links=creates)
     if len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()) > LIMIT:
         raise ImportFailure("生成的事务超过 1 MiB")
@@ -123,11 +165,39 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
                   revisions, hashlib.sha256(raw).hexdigest(), body])
     report = dict(plan=digest, objects=len(body["operations"]), links=len(body["links"]), batch=batch,
                   schemas=[item[0] for item in selections], linkIds=links)
+    report.update(interval_counts(body))
     if apply is None:
         return report
     if apply != digest:
         raise ImportFailure("文件、目标、账号或定义与预览不符，请重新核对")
     return commit(client, body, report)
+
+
+def interval_counts(body):
+    timed = [item for item in body["links"] if "validFrom" in item]
+    if not timed:
+        return {}
+    return dict(intervals=len(timed), unbounded=sum("validTo" not in item for item in timed))
+
+
+def verify_intervals(body, receipt):
+    objects = {row["clientKey"]: row for row in receipt["results"]}
+    edges = {row["clientKey"]: row for row in receipt["linkResults"]}
+    seen = set()
+    for item in body["links"]:
+        if "validFrom" not in item:
+            continue
+        edge = edges[item["clientKey"]].get("instance", {})
+        identity = edge.get("id")
+        if (not canonical_uuid(identity) or (item["linkId"], identity) in seen
+                or edge.get("linkId") != item["linkId"] or edge.get("validFrom") != item["validFrom"]
+                or ("validTo" in edge) != ("validTo" in item) or edge.get("validTo") != item.get("validTo")):
+            raise ImportFailure("时间关系回执与预览不符，请保留原批次核对")
+        seen.add((item["linkId"], identity))
+        for side in ("source", "target"):
+            endpoint = objects[item[side]["clientKey"]].get("id")
+            if not canonical_uuid(endpoint) or edge.get(side+"Id") != endpoint:
+                raise ImportFailure("时间关系回执未指向本批新对象，请保留原批次核对")
 
 
 def commit(client, body, report):
@@ -139,6 +209,8 @@ def commit(client, body, report):
             or sorted(row["clientKey"] for row in receipt["results"]) != sorted(row["clientKey"] for row in body["operations"])
             or sorted(row["clientKey"] for row in receipt.get("linkResults", [])) != sorted(row["clientKey"] for row in body["links"])):
         raise ImportFailure("回执无法确认，请用原批次、原文件和原摘要核对")
+    if report.get("intervals"):
+        verify_intervals(body, receipt)
     return dict(report, committed=True, replayed=receipt.get("replayed", False))
 
 
@@ -172,6 +244,7 @@ def mapped_review(client, args, base, raw):
                   categoryId=args.category, namespace=base, batch=args.batch, mapping=mapping, receipt=receipt_digest,
                   schemas=[item[0] for item in selections], linkIds=links, etags=revisions,
                   objects=len(body["operations"]), links=len(body["links"]))
+    report.update(interval_counts(body))
     report["plan"] = sha([report, args.select, args.link, hashlib.sha256(raw).hexdigest(), body])
     if args.apply is None:
         return report

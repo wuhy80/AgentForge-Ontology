@@ -64,6 +64,8 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	a, b := model("映射来源", number), model("映射目标", other)
 	link := create(c.Definition{Kind: c.KindLink, Name: "映射指向", Link: &c.Link{SourceSchemaID: a, TargetSchemaID: b,
 		ForwardName: "指向", ReverseName: "来自", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}})
+	timed := create(c.Definition{Kind: c.KindLink, Name: "映射有效归属", Link: &c.Link{SourceSchemaID: a, TargetSchemaID: b,
+		ForwardName: "有效归属", ReverseName: "有效来源", Temporal: true, Cardinality: "N:1", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}})
 	instance := func(schema, value string) string {
 		var row c.Instance
 		source.admin.request("POST", source.data.URL+"/data/schemas/"+schema+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(),
@@ -73,9 +75,10 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	first, second := instance(a, "9007199254740993"), instance(b, value)
 	source.admin.request("POST", source.data.URL+"/data/transactions", c.WriteTransactionRequest{IdempotencyKey: c.NewID(),
 		Links: []c.TransactionLinkCreate{{ClientKey: "edge", LinkID: link, Source: c.TransactionEndpoint{ID: first}, Target: c.TransactionEndpoint{ID: second}}}}, nil, 200, nil)
+	intervals := seedGraphIntervals(t, source, timed, first, second)
 	folder := t.TempDir()
 	defs, facts, receipt := filepath.Join(folder, "definitions.nt"), filepath.Join(folder, "facts.nt"), filepath.Join(folder, "import.jsonl")
-	selectIDs := []string{"--select", a, field, "--select", b, field, "--link", link}
+	selectIDs := []string{"--select", a, field, "--select", b, field, "--link", link, "--link", timed}
 	export := func(module, path string, extra ...string) {
 		args := []string{"--url", source.origin, "--tenant", source.tenant, "--username", "admin", "--category", category.ID, "--iri-base", base, "--output", path}
 		if output, err := runPythonCLI(ctx, python, module, source.certificate, source.password, append(args, extra...)...); err != nil {
@@ -84,6 +87,15 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	}
 	export("tools.ontology_export", defs)
 	export("tools.ontology_facts", facts, selectIDs...)
+	exported, err := os.ReadFile(facts)
+	if err != nil {
+		t.Fatal("read temporal export")
+	}
+	for id := range intervals {
+		if bytes.Count(exported, []byte("<"+base+"edge/"+timed+"/"+id+">")) != 6 {
+			t.Fatal("temporal export lost a source edge identity")
+		}
+	}
 	run := func(module string, args ...string) string {
 		t.Helper()
 		output, err := runPythonCLI(ctx, python, module, target.certificate, target.password, args...)
@@ -93,7 +105,7 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		return output
 	}
 	args := []string{defs, "--url", target.origin, "--tenant", target.tenant, "--username", "admin", "--category-name", "实例映射新分类",
-		"--group-name", "新定义", "--managed-link", link}
+		"--group-name", "新定义", "--managed-link", link, "--managed-link", timed}
 	var plan struct{ SHA256 string }
 	var result struct {
 		CategoryID string
@@ -113,12 +125,14 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		URL, Tenant, CategoryID, UserID, Batch string
 		Mapping                                map[string]string
 		Objects, Links                         int
+		Intervals, Unbounded                   int
 		Committed, Replayed                    bool
 	}
 	const module = "tools.ontology_load_facts"
 	check := func(args []string) report {
 		var out report
-		if json.Unmarshal([]byte(run(module, args...)), &out) != nil || len(out.Plan) != 64 || out.Objects != 2 || out.Links != 1 ||
+		if json.Unmarshal([]byte(run(module, args...)), &out) != nil || len(out.Plan) != 64 || out.Objects != 2 || out.Links != 1+len(intervals) ||
+			out.Intervals != len(intervals) || out.Unbounded != 1 ||
 			out.URL != target.origin || out.Tenant != target.tenant || out.CategoryID != result.CategoryID ||
 			out.UserID != args[slices.Index(args, "--user-id")+1] || out.Batch != batch {
 			t.Fatal("invalid mapped plan")
@@ -162,6 +176,17 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		d.Link.StorageBinding == nil || d.Link.StorageBinding.Mode != "managed" {
 		t.Fatal("target Link is not bound to the new graph")
 	}
+	newTimed := result.IDs[base+"link/"+timed]
+	if newTimed == "" || newTimed == timed || newTimed == edge || preview.Mapping[base+"link/"+timed] != newTimed {
+		t.Fatal("missing temporal Link mapping")
+	}
+	var temporal c.CurrentDefinition
+	target.admin.request("GET", target.meta.URL+"/metadata/definitions/"+newTimed, nil, nil, 200, &temporal)
+	relation := temporal.Definition.Link
+	if temporal.Status != "active" || relation == nil || !relation.Temporal || relation.Cardinality != "N:1" ||
+		relation.SourceSchemaID != x || relation.TargetSchemaID != y || relation.StorageBinding == nil || relation.StorageBinding.Mode != "managed" {
+		t.Fatal("temporal Link metadata was not preserved")
+	}
 	query := func(schema, key string, via *c.LinkTraversal) []c.Instance {
 		var rows c.QueryResult
 		target.admin.request("POST", target.data.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: schema}, Via: via,
@@ -183,6 +208,7 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	if len(targets) != 1 || targets[0].ID == second || targets[0].ID != ends[0].ID || !bytes.Equal(targets[0].Values[right], raw(value)) {
 		t.Fatal("mapped edge endpoint mismatch")
 	}
+	checkGraphIntervals(t, target, newTimed, rows[0].ID, ends[0].ID, intervals)
 	if source.tenant != target.tenant {
 		export("tools.ontology_export", defs+".after")
 		export("tools.ontology_facts", facts+".after", selectIDs...)
@@ -193,5 +219,29 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 				t.Fatal("transfer changed the exported source graph")
 			}
 		}
+	} else {
+		copyArgs := append([]string{facts, "--url", source.origin, "--tenant", source.tenant, "--username", "admin",
+			"--category", category.ID, "--iri-base", base, "--batch", c.NewID()}, selectIDs...)
+		var copyPreview, copied, repeated report
+		if json.Unmarshal([]byte(run(module, copyArgs...)), &copyPreview) != nil || copyPreview.Committed ||
+			copyPreview.Objects != 2 || copyPreview.Links != 1+len(intervals) || len(copyPreview.Plan) != 64 {
+			t.Fatal("invalid temporal copy preview")
+		}
+		copyArgs = append(copyArgs, "--apply", copyPreview.Plan)
+		if json.Unmarshal([]byte(run(module, copyArgs...)), &copied) != nil || !copied.Committed || copied.Replayed ||
+			json.Unmarshal([]byte(run(module, copyArgs...)), &repeated) != nil || !repeated.Committed || !repeated.Replayed {
+			t.Fatal("temporal copy replay failed")
+		}
+		fresh := func(schema, previous string) string {
+			rows := query(schema, field, nil)
+			if len(rows) != 2 || (rows[0].ID == previous) == (rows[1].ID == previous) {
+				t.Fatal("expected exactly one new object after temporal copy replay")
+			}
+			if rows[0].ID == previous {
+				return rows[1].ID
+			}
+			return rows[0].ID
+		}
+		checkGraphIntervals(t, source, timed, fresh(a, first), fresh(b, second), intervals)
 	}
 }

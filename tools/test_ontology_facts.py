@@ -62,7 +62,7 @@ class FactTests(unittest.TestCase):
                 self.export(pages)
 
     def test_rejects_unsupported_link_semantics_and_hidden_declarations(self):
-        for flag in ("temporal", "ordered", "contextSchemaId", "properties"):
+        for flag in ("ordered", "contextSchemaId", "properties", "composition", "topology"):
             records = deepcopy(self.records)
             records["l"]["definition"]["link"][flag] = True
             with self.assertRaises(ImportFailure):

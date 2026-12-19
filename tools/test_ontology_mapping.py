@@ -15,9 +15,8 @@ from tools.ontology_load_facts import main, sha
 from tools.test_ontology_export import BASE, record
 
 
-@unittest.skipUnless(importlib.util.find_spec("rdflib"), "install tools/ontology-requirements.txt")
-class MappingTests(unittest.TestCase):
-    def setUp(self):
+class MappingFixture(unittest.TestCase):
+    def prepare(self, temporal=False):
         from tools.ontology_check import read_graph
         from tools.ontology_import import plan_import, publish
 
@@ -34,12 +33,19 @@ class MappingTests(unittest.TestCase):
             "l": record("l", "link", dict(sourceSchemaId="b", targetSchemaId="c", forwardName="归档到",
                                           reverseName="来源", storageBinding={"mode": "managed"})),
         }
+        if temporal:
+            source["l"]["definition"]["link"].update(temporal=True, cardinality="N:1")
         self.graph.write_bytes(export_graph(source, BASE))
         selections = [["b", "f", "x/y"], ["c", "f"]]
         b = dict(id=str(uuid4()), schemaId="b", values={"f": "甲", "x/y": "9007199254740993.123"})
         c = dict(id=str(uuid4()), schemaId="c", values={"f": "乙"})
         client = Mock()
-        client.request.side_effect = [dict(data=[row], hasMore=False) for row in (b, c, c)]
+        pages = [dict(data=[row], hasMore=False) for row in (b, c, c)]
+        if temporal:
+            edge = dict(id=str(uuid4()), linkId="l", sourceId=b["id"], targetId=c["id"], etag="current",
+                        validFrom="2050-01-01T00:00:00.123456Z")
+            pages[-1] = dict(data=[edge], readableFields=[], hasMore=False)
+        client.request.side_effect = pages
         self.facts.write_bytes(export_facts(client, BASE, *projection(source, selections, ["l"])))
         self.url = "https://target.test"
         self.plan = plan_import(read_graph(self.graph), self.url, "target", "publisher", "新分类", "分组", ["l"])
@@ -91,6 +97,12 @@ class MappingTests(unittest.TestCase):
             self.assertFalse(out.getvalue())
             return err.getvalue()
         return json.loads(out.getvalue())
+
+
+@unittest.skipUnless(importlib.util.find_spec("rdflib"), "install tools/ontology-requirements.txt")
+class MappingTests(MappingFixture):
+    def setUp(self):
+        self.prepare()
 
     def test_offline_plan_inherited_owner_exact_literals_and_replay(self):
         report = self.invoke()
@@ -218,3 +230,44 @@ class MappingTests(unittest.TestCase):
         self.args[self.args.index("x/y")] = "数额"
         self.assertIn("缺少明确映射", self.invoke(fail=True))
         self.client.login.assert_not_called()
+
+
+@unittest.skipUnless(importlib.util.find_spec("rdflib"), "install tools/ontology-requirements.txt")
+class TemporalMappingTests(MappingFixture):
+    def setUp(self):
+        self.prepare(temporal=True)
+
+    def test_mapped_interval_requires_explicit_storage_and_binds_exact_time(self):
+        from tools.ontology_check import read_graph
+        from tools.ontology_import import plan_import
+
+        with self.assertRaisesRegex(ImportFailure, "managed-link"):
+            plan_import(read_graph(self.graph), self.url, "target", "publisher", "新分类", "分组")
+        report = self.invoke()
+        link = report["mapping"][BASE+"link/l"]
+        definition = self.current[link]["definition"]["link"]
+        self.assertTrue(definition["temporal"])
+        self.assertEqual(definition["cardinality"], "N:1")
+        data = self.facts.read_bytes()
+        self.facts.write_bytes(data.replace(b".123456Z", b".123457Z"))
+        self.invoke("--apply", report["plan"], fail=True)
+        self.client.login.assert_not_called()
+        self.facts.write_bytes(data)
+        self.assertEqual((report["intervals"], report["unbounded"]), (1, 1))
+        left, right = str(uuid4()), str(uuid4())
+        instance = dict(id=str(uuid4()), linkId=link, sourceId=left, targetId=right,
+                        validFrom="2050-01-01T00:00:00.123456Z")
+        self.client.request.return_value = dict(atomic=True, status="committed", committed=True,
+                                                results=[dict(clientKey="object-1", id=right), dict(clientKey="object-0", id=left)],
+                                                linkResults=[dict(clientKey="edge-0", instance=instance)])
+        for change in (dict(validTo=""), dict(targetId=left), dict(validFrom="2050-01-01T00:00:00.123457Z")):
+            with patch.dict(instance, change):
+                self.assertIn("回执", self.invoke("--apply", report["plan"], fail=True))
+        self.assertTrue(self.invoke("--apply", report["plan"])["committed"])
+        body = self.client.request.call_args.args[2]
+        self.assertEqual(body["links"], [dict(linkId=link, clientKey="edge-0", source=dict(clientKey="object-0"),
+                                              target=dict(clientKey="object-1"), validFrom="2050-01-01T00:00:00.123456Z")])
+        self.client.request.reset_mock()
+        definition["temporal"] = False
+        self.invoke("--apply", report["plan"], fail=True)
+        self.client.request.assert_not_called()

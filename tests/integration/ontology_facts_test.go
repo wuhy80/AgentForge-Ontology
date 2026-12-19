@@ -28,6 +28,8 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 			{ID: scope, Name: "范围", DataType: "string", Required: true}, {ID: secret, Name: "隐藏字段", DataType: "string", Required: true}}}}).Definition.ID
 	link := publish(c.Definition{Kind: c.KindLink, Name: "目录记录", Link: &c.Link{SourceSchemaID: source, TargetSchemaID: target,
 		ForwardName: "记录", ReverseName: "所属目录", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}).Definition.ID
+	temporal := publish(c.Definition{Kind: c.KindLink, Name: "目录历史记录", Link: &c.Link{SourceSchemaID: source, TargetSchemaID: target,
+		ForwardName: "历史记录", ReverseName: "历史目录", Temporal: true, Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}).Definition.ID
 	var root c.Instance
 	admin.request("POST", data.URL+"/data/schemas/"+source+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(),
 		Values: map[string]json.RawMessage{name: raw("演示目录")}}, nil, 201, &root)
@@ -53,6 +55,14 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		}
 		hidden = result.Results[count-1].ID
 		admin.request("POST", data.URL+"/data/transactions", c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: edges}, nil, 200, nil)
+		for i := range edges {
+			edges[i].LinkID, edges[i].ValidFrom, edges[i].ValidTo = temporal, "2000-01-01T00:00:00.000001Z", "2001-01-01T00:00:00Z"
+		}
+		var historical c.WriteTransactionResult
+		admin.request("POST", data.URL+"/data/transactions", c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: edges}, nil, 200, &historical)
+		if !historical.Committed || len(historical.LinkResults) != count {
+			t.Fatal("historical RDF fixture edge count")
+		}
 	}
 	var role c.Role
 	admin.request("POST", meta.URL+"/metadata/admin/roles", c.RoleInput{Name: "事实读取"}, nil, 201, &role)
@@ -75,6 +85,7 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		}
 		if allowLink {
 			add("link.query", link, nil, nil)
+			add("link.query", temporal, nil, nil)
 		}
 		header := admin.request("PUT", policyPath, policy.Current, map[string]string{"If-Match": strconv.Quote(policy.ETag)}, 200, nil)
 		admin.request("POST", policyPath+"/publish", nil, map[string]string{"If-Match": header.Get("ETag")}, 200, nil)
@@ -83,13 +94,13 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 	gateway := startPythonCLIGateway(t, accounts, meta, data)
 	folder := t.TempDir()
 	certificate := savePythonCLICertificate(t, folder, gateway)
-	run := func(path, field string) (string, error) {
+	run := func(path, field, relation string) (string, error) {
 		return runPythonCLI(ctx, python, "tools.ontology_facts", certificate, password, "--url", gateway.URL, "--tenant", tenant,
 			"--username", "rdf-facts", "--category", category, "--iri-base", base, "--select", source, name,
-			"--select", target, field, "--link", link, "--output", path)
+			"--select", target, field, "--link", relation, "--output", path)
 	}
 	path := filepath.Join(folder, "facts.nt")
-	if output, err := run(path, amount); err != nil {
+	if output, err := run(path, amount, link); err != nil {
 		t.Fatalf("RDF facts export: %s", output)
 	}
 	content, err := os.ReadFile(path)
@@ -99,19 +110,30 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		strings.Count(graph, "\n") != 305 {
 		t.Fatal("RDF fact pagination, precision or authorization mismatch")
 	}
-	rejected := func(field string) {
+	history := filepath.Join(folder, "history.nt")
+	if output, err := run(history, amount, temporal); err != nil {
+		t.Fatalf("temporal RDF export failed: %s", output)
+	}
+	historical, err := os.ReadFile(history)
+	if err != nil || strings.Contains(string(historical), hidden) ||
+		strings.Count(string(historical), "<"+base+"edge/"+temporal+"/") != 6*101 ||
+		strings.Count(string(historical), "2000-01-01T00:00:00.000001Z") != 101 {
+		t.Fatal("temporal RDF pagination, scope or precision mismatch")
+	}
+	rejected := func(field, relation string) {
 		t.Helper()
 		blocked := filepath.Join(folder, "blocked.nt")
-		if output, err := run(blocked, field); err == nil || !strings.Contains(output, "HTTP 403") {
+		if output, err := run(blocked, field, relation); err == nil || !strings.Contains(output, "HTTP 403") {
 			t.Fatalf("expected rejected RDF export: %s", output)
 		}
 		if _, err := os.Stat(blocked); !os.IsNotExist(err) {
 			t.Fatal("denied export left an output file")
 		}
 	}
-	rejected(secret)
+	rejected(secret, link)
 	savePolicy(false)
-	rejected(amount)
+	rejected(amount, link)
+	rejected(amount, temporal)
 
 	// A separate closed graph creates fresh IDs. No exported identity may
 	// accidentally select an existing row, even when that UUID already exists.

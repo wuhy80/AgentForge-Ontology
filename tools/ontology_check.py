@@ -10,6 +10,7 @@ from rdflib.namespace import OWL, RDF, RDFS, XSD
 
 from tools.knowledge_base.client import ImportFailure
 from tools.ontology_export import TYPES, namespace
+from tools.ontology_temporal import CARDINALITIES
 
 
 MAX_GRAPH_BYTES = 8 * 1024 * 1024
@@ -41,12 +42,13 @@ def check_graph(graph):
     field_ref, enum_ref, option_ref = (annotation(name) for name in ("field", "enum", "value"))
     code, forward, reverse, context = (annotation(name) for name in ("code", "forwardLabel", "reverseLabel", "context"))
     enum_type, option_type = annotation("Enum"), annotation("EnumValue")
-    annotations = {field_ref, enum_ref, option_ref, code, forward, reverse, context}
+    temporal, cardinality = annotation("temporal"), annotation("temporalCardinality")
+    annotations = {field_ref, enum_ref, option_ref, code, forward, reverse, context, temporal, cardinality}
     types = {
         OWL.Ontology: ("", set()),
         OWL.Class: ("schema/", {RDFS.subClassOf, field_ref}),
         OWL.DatatypeProperty: ("field/", {RDFS.range, enum_ref}),
-        OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range, forward, reverse, context}),
+        OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range, forward, reverse, context, temporal, cardinality}),
         enum_type: ("enum/", {option_ref}),
         option_type: ("enum/", {code}),
         OWL.AnnotationProperty: ("vocab/", set()),
@@ -107,6 +109,12 @@ def check_graph(graph):
         references(node, RDFS.domain, classes, required=True)
         references(node, RDFS.range, classes, required=True)
         references(node, context, classes)
+        if (node, temporal, None) in graph or (node, cardinality, None) in graph:
+            if (literal(node, temporal, required=True) != "true"
+                    or literal(node, cardinality, required=True) not in CARDINALITIES
+                    or not {temporal, cardinality} <= node_types[OWL.AnnotationProperty]
+                    or (node, context, None) in graph):
+                raise ImportFailure("时间关系标记、基数或注解声明不合法，不能带上下文")
         literal(node, forward, required=True)
         literal(node, reverse, required=True)
     seen_options = set()

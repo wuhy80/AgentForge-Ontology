@@ -8,6 +8,7 @@ import sys
 from urllib.parse import quote, urlencode, urlsplit
 
 from tools.knowledge_base.client import Client, ImportFailure
+from tools.ontology_temporal import temporal_cardinality
 
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -149,6 +150,11 @@ def export_graph(records, base):
                 link(subject, af + "context", entity("schema", context))
             literal(subject, af + "forwardLabel", relation["forwardName"])
             literal(subject, af + "reverseLabel", relation["reverseName"])
+            cardinality = temporal_cardinality(relation)
+            if cardinality:
+                for key, value in (("temporal", "true"), ("temporalCardinality", cardinality)):
+                    link(af + key, RDF + "type", OWL + "AnnotationProperty")
+                    literal(subject, af + key, value)
     return ("\n".join(sorted(triples)) + "\n").encode("utf-8")
 
 

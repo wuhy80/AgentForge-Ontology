@@ -101,6 +101,10 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
                            "forwardName": label(node, vocab("forwardLabel")),
                            "reverseName": label(node, vocab("reverseLabel")),
                            "cardinality": "N:M", "onDelete": "restrict"})
+        if graph.value(node, vocab("temporal")) is not None:
+            if str(node) not in managed:
+                raise ImportFailure("时间关系须用 --managed-link 显式选择托管存储")
+            definitions[-1]["link"].update(temporal=True, cardinality=str(graph.value(node, vocab("temporalCardinality"))))
         if str(node) in managed:
             managed.remove(str(node))
             definitions[-1]["link"]["storageBinding"] = {"mode": "managed"}
