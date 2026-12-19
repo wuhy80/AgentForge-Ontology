@@ -4,13 +4,62 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// Change only the second physical session, before its admission to the pool.
+// No global settings, tables, or other clients' connections are touched.
+func TestMySQLPlatformReconnect(t *testing.T) {
+	dsn := os.Getenv("MYSQL_TEST_DSN")
+	if dsn == "" {
+		t.Skip("MYSQL_TEST_DSN is not set; real MySQL reconnect verification was not run")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	base, err := newMySQLConnector(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened atomic.Int32
+	sessions := mysqlTestConnector{base, func(ctx context.Context) (driver.Conn, error) {
+		conn, err := base.Connect(ctx)
+		if err != nil || opened.Add(1) != 2 {
+			return conn, err
+		}
+		_, err = conn.(driver.ExecerContext).ExecContext(ctx,
+			"SET SESSION time_zone = IF(@@session.time_zone = '+00:00', '+01:00', '+00:00')", nil)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}}
+	db, _, _, err := openMySQLPool(ctx, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var first, replacement int64
+	if err := db.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxIdleConns(0)
+	requireVersionError(t, db.PingContext(ctx), "platform_database_version_changed")
+	if err := db.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&replacement); err != nil {
+		t.Fatal(err)
+	}
+	if first == replacement || opened.Load() != 3 || db.Stats().OpenConnections != 0 {
+		t.Fatal("expected a rejected second session and recovery on a fresh third session")
+	}
+}
 
 // This test needs a disposable database supplied explicitly by the developer.
 // It creates only uniquely named tables and removes those same tables afterward.

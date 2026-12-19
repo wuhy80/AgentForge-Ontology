@@ -210,5 +210,18 @@ func TestExternalSourceCertificationDoesNotOpenPlatformStorage(t *testing.T) {
 			t.Fatal("new external-source certification did not open its source range", err)
 		}
 		requireVersionError(t, validatePlatformDatabaseVersion(actual), "unsupported_platform_database_version")
+
+		// A newly certified external version must also fail the independent
+		// platform check when it appears on a replacement physical session.
+		first := mysqlPhysicalConn(t, mysqlVersionFixture("26.7.0", "MySQL"), expectation{op: "ping"})
+		next := mysqlPhysicalConn(t, mysqlVersionFixture(server, "MySQL"))
+		pool, _, _, err := openMySQLPool(context.Background(), mysqlSequence(first, next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool.SetMaxIdleConns(0)
+		err = pool.PingContext(context.Background())
+		_ = pool.Close()
+		requireVersionError(t, err, "unsupported_platform_database_version")
 	}
 }

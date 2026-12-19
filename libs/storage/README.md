@@ -13,7 +13,7 @@ defer engine.Close()
 
 DSN 必须指向已有数据库，禁止 `multiStatements` 和 `interpolateParams`。连接超时默认 5 秒，时间解码采用 UTC；凭据不写入日志。`Open` 不建表、不执行迁移。池的默认上限为 10，默认空闲连接不超过 5，最大连接寿命为 5 分钟。注册表必须在首次打开前完成配置，此后只读。
 
-公共版本API为 `DatabaseVersionOptions()`、`ValidateDatabaseVersionPolicy(driver,policy,expected)` 和 `InspectDatabaseVersion(ctx,QueryRower,driver,policy,expected)`，返回产品、完整版本、系列、适配范围和内部签名；错误为不含底层驱动错误的 `VersionError{Code,Message}`。平台初始化共用检测后再核验独立用途范围；Data对每条外部物理连接包装检测。认证矩阵、确切依赖及范围唯一见[存储引擎](../../docs/存储引擎.md#版本能力登记2026-11-07首批实现)。
+公共版本API为 `DatabaseVersionOptions()`、`ValidateDatabaseVersionPolicy(driver,policy,expected)` 和 `InspectDatabaseVersion(ctx,QueryRower,driver,policy,expected)`，返回产品、完整版本、系列、适配范围和内部签名；错误为不含底层驱动错误的 `VersionError{Code,Message}`。平台 MySQL 与 Data 外部来源分别在物理连接建立或重建时检测。平台独立认证范围、连接池规则和确切依赖见[存储引擎](../../docs/存储引擎.md#版本能力登记2026-11-07首批实现)。
 
 `Engine.WithTx(ctx, func(*sql.Tx) error)` 创建 READ COMMITTED 本地事务，回调失败或 panic 时回滚。`Engine.WithSession(ctx, func(*Session) error)` 在同一个事务中混用参数化 SQL 和固定记录的 ORM `Create`，不会额外打开一个事务外连接。提交失败可能表示提交结果未知，应由业务用例按操作 ID 核对，不自动重做。
 
@@ -35,4 +35,4 @@ go vet ./...
 
 离线测试使用专用 SQL driver fixture，验证 ORM/SQL 的真实连接绑定、共同提交/回滚、panic 回滚、迁移中断拒绝重放、校验和变化及结构核对失败。它不模拟或认证 MySQL 方言。
 
-设置 `MYSQL_TEST_DSN` 后额外执行真实 MySQL 验证：ORM 与 SQL 同事务、两个迁移执行者争抢，以及待修复记录经结构检查后恢复。必须使用可丢弃的测试数据库；测试只创建随机命名的表，结束后删除这些表及相应测试迁移记录。未设置时两项测试明确跳过。以上测试不代表三库兼容性或性能验收。
+设置 `MYSQL_TEST_DSN` 后额外执行真实 MySQL 验证，未设置时跳过。必须使用可丢弃的测试数据库。`TestMySQLPlatformReconnect` 只调整测试连接的会话时区，验证重连时拒绝配置变化并恢复。其余用例验证 ORM 与 SQL 同事务、并发迁移和结构核对后恢复，结束后删除随机命名的测试表及对应迁移记录。以上测试不代表三库兼容性或性能验收。
