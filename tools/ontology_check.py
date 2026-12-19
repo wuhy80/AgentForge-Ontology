@@ -10,6 +10,7 @@ from rdflib.namespace import OWL, RDF, RDFS, XSD
 
 from tools.knowledge_base.client import ImportFailure
 from tools.ontology_export import TYPES, namespace
+from tools.ontology_properties import PROPERTY_TYPES, property_types
 from tools.ontology_temporal import CARDINALITIES
 
 
@@ -43,12 +44,14 @@ def check_graph(graph):
     code, forward, reverse, context = (annotation(name) for name in ("code", "forwardLabel", "reverseLabel", "context"))
     enum_type, option_type = annotation("Enum"), annotation("EnumValue")
     temporal, cardinality = annotation("temporal"), annotation("temporalCardinality")
+    prop, count, prop_card, index = (annotation(k) for k in ("linkProperty", "propertyCount", "propertyCardinality", "propertyIndex"))
     annotations = {field_ref, enum_ref, option_ref, code, forward, reverse, context, temporal, cardinality}
+    annotations.update((prop, count, prop_card, index))
     types = {
         OWL.Ontology: ("", set()),
         OWL.Class: ("schema/", {RDFS.subClassOf, field_ref}),
-        OWL.DatatypeProperty: ("field/", {RDFS.range, enum_ref}),
-        OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range, forward, reverse, context, temporal, cardinality}),
+        OWL.DatatypeProperty: ("field/", {RDFS.range, enum_ref, index}),
+        OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range, forward, reverse, context, temporal, cardinality, prop, count, prop_card}),
         enum_type: ("enum/", {option_ref}),
         option_type: ("enum/", {code}),
         OWL.AnnotationProperty: ("vocab/", set()),
@@ -56,8 +59,9 @@ def check_graph(graph):
     nodes = {}
     node_types = {kind: set() for kind in types}
     for subject, kind in graph.subject_objects(RDF.type):
+        edge_field = kind == OWL.DatatypeProperty and str(subject).startswith(base + "linkProperty/")
         if (not isinstance(subject, URIRef) or kind not in types or subject in nodes
-                or not str(subject).startswith(base + types[kind][0])):
+                or not (edge_field or str(subject).startswith(base + types[kind][0]))):
             raise ImportFailure("RDF 资源的类型或命名空间超出导出格式")
         if kind == OWL.AnnotationProperty and subject not in annotations:
             raise ImportFailure("图包含未声明格式的注解")
@@ -94,6 +98,8 @@ def check_graph(graph):
         return items
 
     classes, fields = node_types[OWL.Class], node_types[OWL.DatatypeProperty]
+    edge_fields = {node for node in fields if str(node).startswith(base + "linkProperty/")}
+    fields = fields - edge_fields
     enums, options = node_types[enum_type], node_types[option_type]
     for kind in literal_types:
         for node in node_types[kind]:
@@ -102,13 +108,38 @@ def check_graph(graph):
 
     field_types = {XSD[datatype] for datatype in TYPES.values()}
     for node in fields:
+        if (node, index, None) in graph:
+            raise ImportFailure("模型字段不能声明关系属性序号")
         datatype, = references(node, RDFS.range, field_types, required=True)
         if references(node, enum_ref, enums) and datatype != XSD.string:
             raise ImportFailure("绑定枚举的属性须使用字符串范围")
+    used_edge_fields = set()
+    edge_types = {XSD[TYPES[key]]: key for key in PROPERTY_TYPES}
     for node in node_types[OWL.ObjectProperty]:
         references(node, RDFS.domain, classes, required=True)
         references(node, RDFS.range, classes, required=True)
         references(node, context, classes)
+        owned = references(node, prop, edge_fields, multiple=True)
+        if owned or (node, count, None) in graph or (node, prop_card, None) in graph:
+            if (not 1 <= len(owned) <= 16 or literal(node, count, True) != str(len(owned))
+                    or not {prop, count, prop_card, index} <= node_types[OWL.AnnotationProperty]
+                    or (node, temporal, None) in graph or (node, context, None) in graph):
+                raise ImportFailure("关系属性数量、注解或组合不合法")
+            prefix = base + "linkProperty/" + str(node).removeprefix(base + "link/") + "/"
+            declared = {}
+            for field in owned:
+                position = literal(field, index, True)
+                datatype, = references(field, RDFS.range, edge_types.keys(), required=True)
+                if (not str(field).startswith(prefix) or field in used_edge_fields or position in declared
+                        or (field, enum_ref, None) in graph or (field, RDFS.comment, None) in graph):
+                    raise ImportFailure("关系属性归属或声明有歧义")
+                declared[position] = dict(id=str(field).removeprefix(prefix), name=literal(field, RDFS.label, True),
+                                          dataType=edge_types[datatype])
+                used_edge_fields.add(field)
+            if set(declared) != set(map(str, range(len(owned)))):
+                raise ImportFailure("关系属性序号不连续")
+            property_types(dict(properties=list(declared.values()), cardinality=literal(node, prop_card, True),
+                                onDelete="restrict", storageBinding={"mode": "managed"}))
         if (node, temporal, None) in graph or (node, cardinality, None) in graph:
             if (literal(node, temporal, required=True) != "true"
                     or literal(node, cardinality, required=True) not in CARDINALITIES
@@ -117,6 +148,8 @@ def check_graph(graph):
                 raise ImportFailure("时间关系标记、基数或注解声明不合法，不能带上下文")
         literal(node, forward, required=True)
         literal(node, reverse, required=True)
+    if edge_fields != used_edge_fields:
+        raise ImportFailure("关系属性缺少所属 Link")
     seen_options = set()
     for node in sorted(enums):
         owned = references(node, option_ref, options, multiple=True)
@@ -152,7 +185,7 @@ def check_graph(graph):
     report = [{"iri": str(node), "parent": str(parents[node]) if parents[node] else None,
                "ancestorCount": depths[node], "fieldCount": field_counts[node]} for node in sorted(classes)]
     return {"namespace": base, "triples": len(graph), "schemas": report, "fields": len(fields),
-            "enums": len(enums), "links": len(node_types[OWL.ObjectProperty])}
+            "enums": len(enums), "links": len(node_types[OWL.ObjectProperty]), "linkProperties": len(edge_fields)}
 
 
 def main():

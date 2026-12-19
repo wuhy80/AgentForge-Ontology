@@ -14,9 +14,18 @@ import (
 )
 
 func verifyOntologyExport(t *testing.T, ctx context.Context, accounts *identity.Store, admin *publicSecurityHTTP,
-	meta *httptest.Server, tenant, password, categoryID string, publish func(c.Definition) c.CurrentDefinition, python string) {
+	meta *httptest.Server, tenant, password string, publishDefinition func(c.Definition) c.CurrentDefinition, python string) {
 	t.Helper()
 	const namespace = "https://example.test/fixture/"
+	// This metadata-only reader has no Data endpoint. Keep its definitions
+	// separate from property-bearing Links that require a live grant check.
+	var category, group c.Organization
+	admin.request("POST", meta.URL+"/metadata/categories", map[string]string{"name": "术语导出分类"}, nil, 201, &category)
+	admin.request("POST", meta.URL+"/metadata/groups", map[string]string{"name": "术语组", "categoryId": category.ID}, nil, 201, &group)
+	publish := func(d c.Definition) c.CurrentDefinition {
+		d.CategoryID, d.GroupID = category.ID, group.ID
+		return publishDefinition(d)
+	}
 	makeSchema := func(name string) c.CurrentDefinition {
 		return publish(c.Definition{Kind: c.KindSchema, Name: name, Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single",
 			Properties: []c.Property{{Name: "外部标签", DataType: "string", Required: true}},
@@ -52,7 +61,7 @@ func verifyOntologyExport(t *testing.T, ctx context.Context, accounts *identity.
 	run := func(path string) (string, error) {
 		return runPythonCLI(ctx, python, "tools.ontology_export", certificate, password,
 			"--url", gateway.URL, "--tenant", tenant, "--username", "rdf-reader",
-			"--category", categoryID, "--iri-base", namespace, "--output", path)
+			"--category", category.ID, "--iri-base", namespace, "--output", path)
 	}
 	if output, err := run(destination); err != nil {
 		t.Fatalf("RDF export command failed: %s", output)

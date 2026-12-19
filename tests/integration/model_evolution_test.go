@@ -411,7 +411,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		client := *admin
 		client.t = t
-		verifyOntologyExport(t, ctx, accounts, &client, metaServer, tenant, password, category.ID, publish, python)
+		verifyOntologyExport(t, ctx, accounts, &client, metaServer, tenant, password, publish, python)
 	})
 	t.Run("CompositionLinks", func(t *testing.T) {
 		client, foreign := *admin, *outsider

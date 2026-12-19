@@ -8,6 +8,7 @@ import sys
 from urllib.parse import quote, urlencode, urlsplit
 
 from tools.knowledge_base.client import Client, ImportFailure
+from tools.ontology_properties import check_property_access, property_types
 from tools.ontology_temporal import temporal_cardinality
 
 
@@ -60,7 +61,7 @@ def catalog(client, tenant, category):
     return results
 
 
-def export_graph(records, base):
+def export_graph(records, base, client=None):
     triples = set()
     byte_count = 0
     af = base + "vocab/"
@@ -150,6 +151,20 @@ def export_graph(records, base):
                 link(subject, af + "context", entity("schema", context))
             literal(subject, af + "forwardLabel", relation["forwardName"])
             literal(subject, af + "reverseLabel", relation["reverseName"])
+            properties = property_types(relation)
+            if properties:
+                if client is not None:
+                    check_property_access(client, key, properties)
+                for term in ("linkProperty", "propertyCount", "propertyCardinality", "propertyIndex"):
+                    link(af + term, RDF + "type", OWL + "AnnotationProperty")
+                literal(subject, af + "propertyCount", str(len(properties)))
+                literal(subject, af + "propertyCardinality", relation["cardinality"])
+                for index, prop in enumerate(relation["properties"]):
+                    node = entity("linkProperty", key) + "/" + prop["id"]
+                    link(subject, af + "linkProperty", node)
+                    describe(node, prop, OWL + "DatatypeProperty")
+                    link(node, RDFS + "range", XSD + TYPES[prop["dataType"]])
+                    literal(node, af + "propertyIndex", str(index))
             cardinality = temporal_cardinality(relation)
             if cardinality:
                 for key, value in (("temporal", "true"), ("temporalCardinality", cardinality)):
@@ -172,8 +187,8 @@ def main():
         if session["user"]["tenantId"] != args.tenant:
             raise ImportFailure("实际登录租户与请求不一致")
         records = catalog(client, args.tenant, args.category)
-        result = export_graph(records, base)
-        if records != catalog(client, args.tenant, args.category):
+        result = export_graph(records, base, client)
+        if records != catalog(client, args.tenant, args.category) or result != export_graph(records, base, client):
             raise ImportFailure("导出期间授权目录或定义发生变化，请重试")
         if args.output:
             with args.output.open("xb") as output:

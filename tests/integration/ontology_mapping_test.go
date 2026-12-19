@@ -76,6 +76,7 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	source.admin.request("POST", source.data.URL+"/data/transactions", c.WriteTransactionRequest{IdempotencyKey: c.NewID(),
 		Links: []c.TransactionLinkCreate{{ClientKey: "edge", LinkID: link, Source: c.TransactionEndpoint{ID: first}, Target: c.TransactionEndpoint{ID: second}}}}, nil, 200, nil)
 	intervals := seedGraphIntervals(t, source, timed, first, second)
+	propertyLink, props := seedOntologyProperties(t, source, create, a, b, first, second)
 	folder := t.TempDir()
 	defs, facts, receipt := filepath.Join(folder, "definitions.nt"), filepath.Join(folder, "facts.nt"), filepath.Join(folder, "import.jsonl")
 	selectIDs := []string{"--select", a, field, "--select", b, field, "--link", link, "--link", timed}
@@ -87,6 +88,9 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	}
 	export("tools.ontology_export", defs)
 	export("tools.ontology_facts", facts, selectIDs...)
+	withProperties := append(slices.Clone(selectIDs), "--link", propertyLink)
+	propertyFile := filepath.Join(folder, "properties.nt")
+	export("tools.ontology_facts", propertyFile, withProperties...)
 	exported, err := os.ReadFile(facts)
 	if err != nil {
 		t.Fatal("read temporal export")
@@ -105,7 +109,7 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		return output
 	}
 	args := []string{defs, "--url", target.origin, "--tenant", target.tenant, "--username", "admin", "--category-name", "实例映射新分类",
-		"--group-name", "新定义", "--managed-link", link, "--managed-link", timed}
+		"--group-name", "新定义", "--managed-link", link, "--managed-link", timed, "--managed-link", propertyLink}
 	var plan struct{ SHA256 string }
 	var result struct {
 		CategoryID string
@@ -162,6 +166,15 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		}
 	}
 	x, y, edge := result.IDs[base+"schema/"+a], result.IDs[base+"schema/"+b], result.IDs[base+"link/"+link]
+	propertyArgs := append(load(session.User), "--link", propertyLink)
+	propertyArgs[0] = propertyFile
+	verifyOntologyPropertyPreview(t, ctx, python, target, base, propertyLink, result.IDs[base+"link/"+propertyLink],
+		x, y, props, propertyArgs)
+	if source.tenant == target.tenant {
+		copyArgs := append([]string{propertyFile, "--url", source.origin, "--tenant", source.tenant, "--username", "admin",
+			"--category", category.ID, "--iri-base", base, "--batch", c.NewID()}, withProperties...)
+		verifyOntologyPropertyPreview(t, ctx, python, source, base, propertyLink, propertyLink, a, b, props, copyArgs)
+	}
 	left, right := preview.Mapping[base+"field/"+a+"/"+field], preview.Mapping[base+"field/"+b+"/"+field]
 	if result.CategoryID == category.ID || x == "" || y == "" || edge == "" || left == "" || right == "" ||
 		x == a || y == b || link == edge || left == right || left == field || right == field || preview.Committed ||
@@ -212,7 +225,8 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	if source.tenant != target.tenant {
 		export("tools.ontology_export", defs+".after")
 		export("tools.ontology_facts", facts+".after", selectIDs...)
-		for _, path := range []string{defs, facts} {
+		export("tools.ontology_facts", propertyFile+".after", withProperties...)
+		for _, path := range []string{defs, facts, propertyFile} {
 			before, err := os.ReadFile(path)
 			after, readErr := os.ReadFile(path + ".after")
 			if err != nil || readErr != nil || len(before) == 0 || !bytes.Equal(before, after) {

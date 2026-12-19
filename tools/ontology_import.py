@@ -105,6 +105,14 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
             if str(node) not in managed:
                 raise ImportFailure("时间关系须用 --managed-link 显式选择托管存储")
             definitions[-1]["link"].update(temporal=True, cardinality=str(graph.value(node, vocab("temporalCardinality"))))
+        props = list(graph.objects(node, vocab("linkProperty")))
+        if props:
+            if str(node) not in managed:
+                raise ImportFailure("属性关系须用 --managed-link 显式选择托管存储")
+            props.sort(key=lambda p: int(graph.value(p, vocab("propertyIndex"))))
+            definitions[-1]["link"].update(
+                cardinality=str(graph.value(node, vocab("propertyCardinality"))),
+                properties=[dict(iri=str(p), name=label(p), dataType=TYPES[graph.value(p, RDFS.range)]) for p in props])
         if str(node) in managed:
             managed.remove(str(node))
             definitions[-1]["link"]["storageBinding"] = {"mode": "managed"}
@@ -125,7 +133,7 @@ def field_ids(item, group):
     # The freshly created group is the namespace. Recompute the assignment
     # offline without relying on the order or labels in a server response.
     return {field["iri"]: str(uuid5(UUID(group), field["iri"]))
-            for field in item.get("schema", {}).get("properties", [])}
+            for field in item[item["kind"]].get("properties", [])}
 
 
 def resolve(item, ids, category, group, fields=None):
@@ -144,6 +152,10 @@ def resolve(item, ids, category, group, fields=None):
             if "enumId" in field:
                 field["enumId"] = ids[field["enumId"]]
     if "link" in payload:
+        if fields is None and payload["link"].get("properties"):
+            fields = field_ids(item, group)
+        for prop in payload["link"].get("properties", []):
+            prop["id"] = fields[prop.pop("iri")]
         for key in ("sourceSchemaId", "targetSchemaId"):
             payload["link"][key] = ids[payload["link"][key]]
     return payload

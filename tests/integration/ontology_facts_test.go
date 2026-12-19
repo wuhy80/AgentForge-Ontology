@@ -30,6 +30,10 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		ForwardName: "记录", ReverseName: "所属目录", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}).Definition.ID
 	temporal := publish(c.Definition{Kind: c.KindLink, Name: "目录历史记录", Link: &c.Link{SourceSchemaID: source, TargetSchemaID: target,
 		ForwardName: "历史记录", ReverseName: "历史目录", Temporal: true, Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}}).Definition.ID
+	note, cost := c.NewID(), c.NewID()
+	propertyLink := publish(c.Definition{Kind: c.KindLink, Name: "目录属性记录", Link: &c.Link{SourceSchemaID: source, TargetSchemaID: target,
+		ForwardName: "附加记录", ReverseName: "附加目录", Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+		Properties: []c.LinkProperty{{ID: note, Name: "说明", DataType: "string"}, {ID: cost, Name: "金额", DataType: "decimal"}}}}).Definition.ID
 	var root c.Instance
 	admin.request("POST", data.URL+"/data/schemas/"+source+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(),
 		Values: map[string]json.RawMessage{name: raw("演示目录")}}, nil, 201, &root)
@@ -63,6 +67,10 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		if !historical.Committed || len(historical.LinkResults) != count {
 			t.Fatal("historical RDF fixture edge count")
 		}
+		if count == 2 {
+			admin.request("POST", data.URL+"/data/links/"+propertyLink+"/instances", c.LinkWriteRequest{SourceID: root.ID,
+				TargetID: result.Results[0].ID, Values: map[string]json.RawMessage{note: raw("可见"), cost: raw("12.001")}}, nil, 201, nil)
+		}
 	}
 	var role c.Role
 	admin.request("POST", meta.URL+"/metadata/admin/roles", c.RoleInput{Name: "事实读取"}, nil, 201, &role)
@@ -86,6 +94,8 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		if allowLink {
 			add("link.query", link, nil, nil)
 			add("link.query", temporal, nil, nil)
+			add("link.query", propertyLink, []string{note}, nil)
+			policy.Current.Rules[len(policy.Current.Rules)-1].LinkPropertyScope = true
 		}
 		header := admin.request("PUT", policyPath, policy.Current, map[string]string{"If-Match": strconv.Quote(policy.ETag)}, 200, nil)
 		admin.request("POST", policyPath+"/publish", nil, map[string]string{"If-Match": header.Get("ETag")}, 200, nil)
@@ -131,6 +141,21 @@ func verifyOntologyFacts(t *testing.T, ctx context.Context, accounts *identity.S
 		}
 	}
 	rejected(secret, link)
+	blocked := filepath.Join(folder, "partial.nt")
+	if output, err := run(blocked, amount, propertyLink); err == nil || !strings.Contains(output, "不可完整读取") {
+		t.Fatal("partial relationship attribute grant should refuse the entire export")
+	}
+	if _, err := os.Stat(blocked); !os.IsNotExist(err) {
+		t.Fatal("partial relationship grant left a fact file")
+	}
+	definitions := filepath.Join(folder, "partial-definitions.nt")
+	if output, err := runPythonCLI(ctx, python, "tools.ontology_export", certificate, password, "--url", gateway.URL, "--tenant", tenant,
+		"--username", "rdf-facts", "--category", category, "--iri-base", base, "--output", definitions); err == nil || !strings.Contains(output, "不可完整读取") {
+		t.Fatal("partial property grant should reject the definition graph")
+	}
+	if _, err := os.Stat(definitions); !os.IsNotExist(err) {
+		t.Fatal("partial property grant left a definition graph")
+	}
 	savePolicy(false)
 	rejected(amount, link)
 	rejected(amount, temporal)

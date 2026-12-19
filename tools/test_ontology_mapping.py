@@ -16,7 +16,7 @@ from tools.test_ontology_export import BASE, record
 
 
 class MappingFixture(unittest.TestCase):
-    def prepare(self, temporal=False):
+    def prepare(self, temporal=False, properties=None):
         from tools.ontology_check import read_graph
         from tools.ontology_import import plan_import, publish
 
@@ -35,6 +35,8 @@ class MappingFixture(unittest.TestCase):
         }
         if temporal:
             source["l"]["definition"]["link"].update(temporal=True, cardinality="N:1")
+        if properties:
+            source["l"]["definition"]["link"].update(properties=properties, cardinality="1:N", onDelete="restrict")
         self.graph.write_bytes(export_graph(source, BASE))
         selections = [["b", "f", "x/y"], ["c", "f"]]
         b = dict(id=str(uuid4()), schemaId="b", values={"f": "甲", "x/y": "9007199254740993.123"})
@@ -45,6 +47,10 @@ class MappingFixture(unittest.TestCase):
             edge = dict(id=str(uuid4()), linkId="l", sourceId=b["id"], targetId=c["id"], etag="current",
                         validFrom="2050-01-01T00:00:00.123456Z")
             pages[-1] = dict(data=[edge], readableFields=[], hasMore=False)
+        if properties:
+            edge = dict(id=str(uuid4()), linkId="l", sourceId=b["id"], targetId=c["id"], etag="current",
+                        values={properties[0]["id"]: "9007199254740993.123456789012"})
+            pages[-1] = dict(data=[edge], readableFields=[p["id"] for p in properties], hasMore=False)
         client.request.side_effect = pages
         self.facts.write_bytes(export_facts(client, BASE, *projection(source, selections, ["l"])))
         self.url = "https://target.test"

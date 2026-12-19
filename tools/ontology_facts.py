@@ -7,10 +7,10 @@ from pathlib import Path
 import re
 import sys
 from urllib.parse import quote, urlencode
-from uuid import UUID
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_export import RDF, TYPES, XSD, catalog, namespace
+from tools.ontology_properties import PropertyEdges, canonical_uuid, check_readable, check_scalar, property_types
 from tools.ontology_temporal import Intervals, temporal_cardinality
 
 
@@ -44,9 +44,11 @@ def projection(records, selections, links):
         link = active.get(identity, {}).get("link")
         if (not link or identity in edges or link["sourceSchemaId"] not in fields or link["targetSchemaId"] not in fields
                 or not link.get("storageBinding") or link.get("contextSchemaId") or link.get("composition")
-                or link.get("properties") or link.get("ordered") or link.get("topology")):
-            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文、组合归属、拓扑、属性或顺序")
-        edges[identity] = (link["sourceSchemaId"], link["targetSchemaId"], temporal_cardinality(link))
+                or link.get("ordered") or link.get("topology")):
+            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文、组合归属、拓扑或顺序")
+        props = property_types(link)
+        cardinality = link["cardinality"] if props else temporal_cardinality(link)
+        edges[identity] = (link["sourceSchemaId"], link["targetSchemaId"], cardinality, props)
     return fields, edges
 
 
@@ -60,13 +62,6 @@ def literal(value, kind):
         raise ImportFailure("精确数值格式有误")
     text = json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007F")
     return f'{text}^^<{XSD}{TYPES[kind]}>'
-
-
-def canonical_uuid(value):
-    try:
-        return isinstance(value, str) and str(UUID(value)) == value
-    except ValueError:
-        return False
 
 
 def export_facts(client, base, fields, edges):
@@ -126,39 +121,55 @@ def export_facts(client, base, fields, edges):
             yield identity, row["values"]
 
     intervals = Intervals()
+    property_edges = PropertyEdges()
     edge_ids = set()
 
-    def temporal_edges(link, source, target, cardinality, anchor):
+    def managed_edges(link, source, target, cardinality, props, anchor):
         if not canonical_uuid(anchor):
-            raise ImportFailure("时间关系锚点缺少合法对象 ID")
+            raise ImportFailure("关系锚点缺少合法对象 ID")
 
         def fetch(cursor):
-            params = dict(direction="out", instanceId=anchor, limit=100, allIntervals="true")
+            params = dict(direction="out", instanceId=anchor, limit=100)
+            if not props:
+                params["allIntervals"] = "true"
             if cursor:
                 params["cursor"] = cursor
             page = client.request("GET", "/api/data/links/" + quote(link, safe="") + "/instances?" + urlencode(params))
-            if not isinstance(page, dict) or "asOf" in page or page.get("readableFields") != []:
-                raise ImportFailure("时间关系须返回全部区间且不含属性")
+            if not isinstance(page, dict) or "asOf" in page:
+                raise ImportFailure("返回的关系列表不符合导出范围")
+            check_readable(page.get("readableFields"), props)
             return page
 
+        allowed = {"id", "linkId", "etag", "sourceId", "targetId"} | ({"values"} if props else {"validFrom", "validTo"})
         for row in paginate(fetch):
             if not isinstance(row, dict):
-                raise ImportFailure("时间关系实例格式无效")
+                raise ImportFailure("关系实例格式无效")
             edge, endpoint = row.get("id"), row.get("targetId")
             if (not canonical_uuid(edge) or (link, edge) in edge_ids or not isinstance(row.get("etag"), str) or not row["etag"]
                     or row.get("linkId") != link or row.get("sourceId") != anchor
                     or not canonical_uuid(endpoint) or endpoint not in objects[target]
-                    or set(row) - {"id", "linkId", "etag", "sourceId", "targetId", "validFrom", "validTo"}
+                    or set(row) - allowed
                     or "validTo" in row and row["validTo"] is None):
-                raise ImportFailure("时间关系实例重复、端点缺失或返回值与选择不符")
+                raise ImportFailure("关系实例重复、端点缺失或返回值与选择不符")
             edge_ids.add((link, edge))
-            start, end = row.get("validFrom"), row.get("validTo")
-            intervals.add(link, cardinality, anchor, endpoint, start, end)
             subject = iri("edge", link, edge)
             add(subject, f"<{RDF}type>", f"<{RDF}Statement>")
             add(subject, f"<{RDF}subject>", iri("instance", source, anchor))
             add(subject, f"<{RDF}predicate>", iri("link", link))
             add(subject, f"<{RDF}object>", iri("instance", target, endpoint))
+            if props:
+                property_edges.add(link, cardinality, anchor, endpoint)
+                values = row.get("values", {})
+                if not isinstance(values, dict) or not values.keys() <= props.keys():
+                    raise ImportFailure("存在未声明的关系属性或值格式不符")
+                add(subject, iri("vocab", "propertyCardinality"), literal(cardinality, "string"))
+                for key, kind in props.items():
+                    token = (literal(check_scalar(values[key], kind), kind) if key in values
+                             else iri("vocab", "unset", kind))
+                    add(subject, iri("linkProperty", link, key), token)
+                continue
+            start, end = row.get("validFrom"), row.get("validTo")
+            intervals.add(link, cardinality, anchor, endpoint, start, end)
             add(subject, iri("vocab", "validFrom"), literal(start, "timestamp"))
             add(subject, iri("vocab", "validTo"), literal(end, "timestamp") if end else iri("vocab", "unbounded"))
 
@@ -171,12 +182,12 @@ def export_facts(client, base, fields, edges):
                 if values[field] is not None:
                     add(subject, iri("field", owner, field), literal(values[field], kind))
             objects[schema][identity] = values
-    for link, (source, target, cardinality) in edges.items():
+    for link, (source, target, cardinality, props) in edges.items():
         if cardinality and not objects[source]:
-            raise ImportFailure("缺少可读来源对象，无法核对时间关系权限")
+            raise ImportFailure("缺少可读来源对象，无法核对关系权限")
         for anchor in objects[source]:
             if cardinality:
-                temporal_edges(link, source, target, cardinality, anchor)
+                managed_edges(link, source, target, cardinality, props, anchor)
                 continue
             via = {"linkId": link, "direction": "out", "instanceId": anchor}
             for identity, values in query(target, via):

@@ -65,6 +65,9 @@ def reconstruct(plan, category, group, steps):
         bind(iri, identity)
         definition = resolve(item, ids, category, group, fields)
         definition.update(id=identity, tenantId=plan["tenant"])
+        if "link" in item:
+            for source, key in fields.items():
+                bind(source, key)
         if "schema" in item:
             prefix = base + "field/" + iri.removeprefix(base + "schema/") + "/"
             for source, key in fields.items():
