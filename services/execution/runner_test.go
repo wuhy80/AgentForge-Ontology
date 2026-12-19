@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -147,6 +148,22 @@ func TestExecutionCommandHelperProcess(t *testing.T) {
 	if os.Getenv("EXECUTION_COMMAND_HELPER") != "1" {
 		return
 	}
+	switch os.Getenv("EXECUTION_COMMAND_STARTUP") {
+	case "stall":
+		time.Sleep(20 * time.Second)
+	case "bad":
+		fmt.Print("!")
+		time.Sleep(20 * time.Second)
+	case "ready", "after-input":
+		_, _ = os.Stdout.Write([]byte{6})
+		body, err := io.ReadAll(os.Stdin)
+		if err != nil || !json.Valid(body) {
+			os.Exit(2)
+		}
+		if os.Getenv("EXECUTION_COMMAND_STARTUP") == "after-input" {
+			time.Sleep(20 * time.Second)
+		}
+	}
 	value, _ := base64.StdEncoding.DecodeString(os.Getenv("EXECUTION_COMMAND_OUTPUT"))
 	fmt.Print(string(value))
 	code, _ := strconv.Atoi(os.Getenv("EXECUTION_COMMAND_EXIT"))
@@ -158,7 +175,91 @@ func helperCommand(ctx context.Context, code int, output string) *exec.Cmd {
 	return cmd
 }
 
+func pythonHelper(ctx context.Context, mode, output string) *exec.Cmd {
+	cmd := helperCommand(ctx, 0, output)
+	cmd.Env = append(cmd.Env, "EXECUTION_COMMAND_STARTUP="+mode)
+	return cmd
+}
+
+func TestPythonReplacesOnlyStalledEmptyContainer(t *testing.T) {
+	for _, mode := range []string{"stall", "bad", "after-input", "ready", "cancel", "short", "early-exit"} {
+		t.Run(mode, func(t *testing.T) {
+			timeout := 5 * time.Second
+			if mode == "short" {
+				timeout = time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			var commands []string
+			var names []string
+			runner := &DockerRunner{Isolation: "trusted", command: func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				commands = append(commands, args[0])
+				switch args[0] {
+				case "start":
+					names = append(names, args[len(args)-1])
+					if len(names) == 1 {
+						switch mode {
+						case "cancel":
+							time.AfterFunc(100*time.Millisecond, cancel)
+							return pythonHelper(ctx, "stall", "")
+						case "short":
+							return pythonHelper(ctx, "stall", "")
+						case "early-exit":
+							return helperCommand(ctx, 1, "")
+						}
+						return pythonHelper(ctx, mode, `{"ok":true}`)
+					}
+					return pythonHelper(ctx, "ready", `{"ok":true}`)
+				case "create", "rm":
+					return helperCommand(ctx, 0, "")
+				default:
+					t.Fatalf("unexpected command: %s", args[0])
+					return nil
+				}
+			}}
+			rt := &c.ScriptRuntime{Language: "python", Source: "def main(inputs): return {}", Entrypoint: "main", TimeoutSeconds: 5}
+			out, err := runner.Run(ctx, rt, nil, "sha256:"+strings.Repeat("a", 64))
+			want := "create start rm"
+			if mode == "stall" {
+				want += " create start rm"
+				if len(names) != 2 || names[0] == names[1] {
+					t.Fatal("replacement must have a fresh identity")
+				}
+			}
+			if strings.Join(commands, " ") != want {
+				t.Fatalf("incorrect cleanup or duplicate attempt: %v", commands)
+			}
+			switch mode {
+			case "stall", "ready":
+				if err != nil || string(out["ok"]) != "true" {
+					t.Fatalf("missing output: %v", err)
+				}
+			case "after-input", "short":
+				var failure *RunError
+				if !errors.As(err, &failure) || failure.Code != "execution_timeout" {
+					t.Fatal("expected original deadline")
+				}
+			case "bad", "early-exit", "cancel":
+				wantCode := "runtime_unavailable"
+				if mode == "cancel" {
+					wantCode = "execution_canceled"
+				}
+				var failure *RunError
+				if !errors.As(err, &failure) || failure.Code != wantCode || out != nil {
+					t.Fatalf("unexpected startup result: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestRunnerStopsAdmissionUntilContainerCleanupConfirmed(t *testing.T) {
+	for _, mode := range []string{"ready", "stall"} {
+		t.Run(mode, func(t *testing.T) { testRunnerCleanupAdmission(t, mode) })
+	}
+}
+
+func testRunnerCleanupAdmission(t *testing.T, mode string) {
 	cleanupFails := true
 	name := ""
 	creates := 0
@@ -174,7 +275,7 @@ func TestRunnerStopsAdmissionUntilContainerCleanupConfirmed(t *testing.T) {
 			}
 			return helperCommand(ctx, 0, "container-id")
 		case "start":
-			return helperCommand(ctx, 0, `{}`)
+			return pythonHelper(ctx, mode, `{}`)
 		case "rm":
 			if cleanupFails {
 				return helperCommand(ctx, 1, "")
@@ -192,8 +293,9 @@ func TestRunnerStopsAdmissionUntilContainerCleanupConfirmed(t *testing.T) {
 			return nil
 		}
 	}
-	ctx := context.Background()
-	runtime := &c.ScriptRuntime{Language: "python", Source: "def main(inputs): return {}", Entrypoint: "main", TimeoutSeconds: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	runtime := &c.ScriptRuntime{Language: "python", Source: "def main(inputs): return {}", Entrypoint: "main", TimeoutSeconds: 10}
 	_, err := runner.Run(ctx, runtime, nil, "sha256:"+strings.Repeat("a", 64))
 	var failure *RunError
 	if !errors.As(err, &failure) || failure.Code != "cleanup_unconfirmed" {

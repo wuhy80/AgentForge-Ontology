@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -210,6 +211,8 @@ func (d *DockerRunner) cleanup(name string) error {
 }
 
 const pythonWrapper = "import json, sys, contextlib, os\n" + pythonDataSDK + `try:
+    sys.stdout.buffer.write(bytes([6]))
+    sys.stdout.buffer.flush()
     payload = json.load(sys.stdin)
     namespace = {"__name__": "ontology_function"}
     with open(os.devnull, "w") as quiet:
@@ -369,6 +372,14 @@ func (d *DockerRunner) run(ctx context.Context, runtime *c.ScriptRuntime, input 
 	if c.ValidateScriptRuntime(runtime) != nil || d.imageFor(runtime.Language) == "" || !imageIDPattern.MatchString(imageID) {
 		return nil, &RunError{"failed", "unsupported_runtime", "未配置可运行的源码实现"}
 	}
+	payload, err := json.Marshal(map[string]any{"source": runtime.Source, "entrypoint": runtime.Entrypoint, "input": input, "operation": operation})
+	if err != nil || len(payload) > (MaxPayloadBytes+(128<<10)) {
+		return nil, &RunError{"failed", "input_budget", "运行输入超过预算"}
+	}
+	return d.runContainer(ctx, runtime, payload, imageID, true)
+}
+
+func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntime, payload []byte, imageID string, first bool) (map[string]json.RawMessage, error) {
 	d.mu.Lock()
 	pending := len(d.pending) > 0
 	d.mu.Unlock()
@@ -380,10 +391,6 @@ func (d *DockerRunner) run(ctx context.Context, runtime *c.ScriptRuntime, input 
 			return nil, &RunError{"timed_out", "execution_timeout", runtimeLabel(runtime.Language) + "计算超过执行时限"}
 		}
 		return nil, &RunError{"canceled", "execution_canceled", "请求已取消，计算未启动"}
-	}
-	payload, err := json.Marshal(map[string]any{"source": runtime.Source, "entrypoint": runtime.Entrypoint, "input": input, "operation": operation})
-	if err != nil || len(payload) > (MaxPayloadBytes+(128<<10)) {
-		return nil, &RunError{"failed", "input_budget", "运行输入超过预算"}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -413,13 +420,24 @@ func (d *DockerRunner) run(ctx context.Context, runtime *c.ScriptRuntime, input 
 		return nil, &RunError{"failed", "runtime_unavailable", "无法创建计算容器"}
 	}
 	cmd := d.exec(runCtx, "start", "--attach", "--interactive", name)
-	cmd.Stdin = bytes.NewReader(payload)
 	cmd.WaitDelay = 2 * time.Second
 	stdout := &cappedBuffer{limit: MaxPayloadBytes, cancel: cancel}
 	stderr := &cappedBuffer{limit: 16 << 10, cancel: cancel}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err = cmd.Run()
+	var err error
+	if runtime.Language == "python" {
+		// Reserve enough of the original deadline to replace a stalled
+		// container. Never retry once any user payload could have been sent.
+		var wait time.Duration
+		if deadline, ok := ctx.Deadline(); first && ok && time.Until(deadline) >= 4*time.Second {
+			wait = 2 * time.Second
+		}
+		err = startPython(runCtx, cancel, cmd, payload, wait)
+	} else {
+		cmd.Stdin = bytes.NewReader(payload)
+		err = cmd.Run()
+	}
 	// Killing the Docker client alone does not kill a container. Always remove
 	// our unique container with an independent bounded cleanup context.
 	if d.cleanup(name) != nil {
@@ -433,6 +451,15 @@ func (d *DockerRunner) run(ctx context.Context, runtime *c.ScriptRuntime, input 
 	}
 	if ctx.Err() != nil {
 		return nil, &RunError{"canceled", "execution_canceled", "请求已取消，计算已停止"}
+	}
+	if errors.Is(err, errPythonStalled) {
+		if deadline, ok := ctx.Deadline(); first && ok && time.Until(deadline) >= time.Second {
+			log.Print("execution Python startup stalled before input; replacing cleaned container once")
+			return d.runContainer(ctx, runtime, payload, imageID, false)
+		}
+	}
+	if errors.Is(err, errPythonStalled) || errors.Is(err, errPythonStartup) {
+		return nil, &RunError{"failed", "runtime_unavailable", "Python 容器未能确认启动"}
 	}
 	if err != nil {
 		return nil, runtimeSourceFailure(runtime.Language, runtime.Source, stderr.Bytes())

@@ -241,11 +241,10 @@ func Main(inputs map[string]any,ctx *OntologyContext)(map[string]any,error){retu
 func TestDataRunnerRejectsMalformedPrivateEnvelope(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"output":{},"operations":null}`, `{"output":null,"operations":[]}`, `{"output":{"nested":{}},"operations":[]}`, `{"output":{},"operations":[],"extra":true}`, `{"output":{},"operations":[{"unexpected":"value"}]}`} {
 		runner := &DockerRunner{Isolation: "trusted", command: func(ctx context.Context, _ string, args ...string) *exec.Cmd {
-			output := ""
 			if args[0] == "start" {
-				output = raw
+				return pythonHelper(ctx, "ready", raw)
 			}
-			return helperCommand(ctx, 0, output)
+			return helperCommand(ctx, 0, "")
 		}}
 		result, err := runner.RunWithData(context.Background(), sdkRuntime("python", "def main(inputs,ctx): return {}"), nil, "sha256:"+strings.Repeat("a", 64))
 		if err == nil || result.Output != nil || len(result.Operations) != 0 {

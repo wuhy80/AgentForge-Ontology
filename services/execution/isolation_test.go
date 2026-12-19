@@ -84,7 +84,7 @@ func TestPublicRunAlwaysSelectsGVisor(t *testing.T) {
 			}
 			return helperCommand(ctx, 0, "container")
 		case "start":
-			return helperCommand(ctx, 0, `{}`)
+			return pythonHelper(ctx, "ready", `{}`)
 		case "rm":
 			return helperCommand(ctx, 0, "")
 		default:
