@@ -48,15 +48,35 @@ func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, curr
 	if current.Definition.Schema.StorageBinding != nil {
 		return h.withMappedMutationStore(ctx, p, current, fn)
 	}
-	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+	timing := createTiming(ctx)
+	if timing != nil {
+		timing.attempts++
+	}
+	// WithTx owns BeginTx and Commit. Measure time to callback entry and
+	// time after callback return separately, including errors and retries.
+	end := timing.stage(createTxBegin)
+	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) (callbackErr error) {
+		end()
+		if timing != nil {
+			defer func() {
+				if callbackErr == nil && ctx.Err() == nil {
+					end = timing.stage(createCommitTail)
+				} else {
+					end = timing.stage(createRollbackTail)
+				}
+			}()
+		}
 		if err := h.checkGate(ctx, tx, p, current, singleCreate); err != nil {
 			return err
 		}
 		return fn(&platformMutationStore{h: h, tx: tx, p: p, current: current})
 	})
+	end()
+	return err
 }
 
 func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch) (c.Instance, bool, error) {
+	defer createTiming(ctx).stage(createLookup)()
 	id := match.ID
 	if match.Index != nil {
 		conditions := []string{"`tenant_id`=?"}
@@ -101,7 +121,10 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 		marks = append(marks, "?")
 		args = append(args, value)
 	}
+	timing := createTiming(ctx)
+	endInsert := timing.stage(createInsert)
 	_, err := s.tx.ExecContext(ctx, "INSERT INTO "+quote(tableName(out.SchemaID))+" ("+strings.Join(cols, ",")+") VALUES ("+strings.Join(marks, ",")+")", args...)
+	endInsert()
 	if err != nil {
 		return err
 	}
@@ -112,6 +135,7 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 	if err != nil {
 		return err
 	}
+	defer timing.stage(createHistory)()
 	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryCreate, nil, &out)
 }
 
@@ -186,11 +210,16 @@ func (s *platformMutationStore) Receipt(ctx context.Context, operation, key stri
 		// UPDATE. Claim it before touching business uniqueness constraints.
 		// A concurrent retry waits here for the first commit or rollback.
 		owner := "pending:" + c.NewID()
+		timing := createTiming(ctx)
+		endClaim := timing.stage(createClaim)
 		_, err = s.tx.ExecContext(ctx, "INSERT INTO af_data_idempotency (tenant_id,schema_id,subject_id,request_key,request_hash,entity_id,response) VALUES (?,?,?,?,'','',?) ON DUPLICATE KEY UPDATE request_key=request_key", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, owner)
+		endClaim()
 		if err != nil {
 			return "", "", false, err
 		}
+		endRead := timing.stage(createReceiptRead)
 		err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_idempotency WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key).Scan(&hash, &raw)
+		endRead()
 		if err != nil {
 			return "", "", false, err
 		}
@@ -216,6 +245,7 @@ func (s *platformMutationStore) Receipt(ctx context.Context, operation, key stri
 
 func (s *platformMutationStore) SaveReceipt(ctx context.Context, operation, key, hash, raw string) error {
 	if operation == "create" {
+		defer createTiming(ctx).stage(createReceiptSave)()
 		var saved mutationSaved
 		if json.Unmarshal([]byte(raw), &saved) != nil || len(saved.Items) != 1 {
 			return problem(500, "idempotency_corrupt", "无法保存创建结果")

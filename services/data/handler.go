@@ -392,7 +392,10 @@ func (h *handler) checkGate(ctx context.Context, tx *sql.Tx, p c.Principal, curr
 		query = lookup + " FOR SHARE"
 	}
 	var status, actual string
+	timing := createTiming(ctx)
+	endSQL := timing.stage(createGateSQL)
 	err := tx.QueryRowContext(ctx, query, p.TenantID, current.Definition.ID).Scan(&status, &actual)
+	endSQL()
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(409, "mapping_unavailable", "Schema 物理映射未就绪")
 	}
@@ -405,7 +408,9 @@ func (h *handler) checkGate(ctx context.Context, tx *sql.Tx, p c.Principal, curr
 	if current.Definition.Kind == c.KindLink && current.Definition.Link != nil &&
 		current.Definition.Link.StorageBinding != nil && current.Definition.Link.StorageBinding.Mode == "managed" ||
 		current.Definition.Kind == c.KindSchema && current.Definition.Schema != nil {
+		endMetadata := timing.stage(createGateMetadata)
 		latest, err := h.current(ctx, p.TenantID, current.Definition.ID)
+		endMetadata()
 		if err != nil {
 			return err
 		}

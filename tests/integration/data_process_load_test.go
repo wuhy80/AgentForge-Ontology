@@ -33,6 +33,7 @@ import (
 )
 
 type dataProcessLoadConfig struct {
+	createTimings                      bool
 	warmup, duration, interval, sample time.Duration
 	rounds, replicas                   int
 	rows, hotFanout                    int
@@ -44,6 +45,9 @@ const dataProcessSeedAmount = "9007199254740993.10"
 
 func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfig, error) {
 	cfg := dataProcessLoadConfig{warmup: time.Minute, duration: 10 * time.Minute, interval: 500 * time.Millisecond, sample: 10 * time.Second, rounds: 3, replicas: 2, rows: 128}
+	// The lock-wait probe and its validation remain mandatory. Only opt-in
+	// diagnostic runs ask the child to add server-side timing evidence.
+	cfg.createTimings = getenv("ONTOLOGY_TEST_DATA_PROCESS_CREATE_TIMINGS") == "1"
 	if raw := getenv("ONTOLOGY_TEST_DATA_PROCESS_REPLICAS"); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || (value != 1 && value != 2 && value != 4) {
@@ -380,6 +384,7 @@ type dataProcessLoadStats struct {
 // user identity, headers, bodies, statements or query results.
 type dataProcessAuditTail struct {
 	mu       sync.Mutex
+	creates  dataProcessCreateWindow
 	pending  []byte
 	dropping bool
 	events   []struct {
@@ -418,6 +423,29 @@ func (a *dataProcessAuditTail) Write(raw []byte) (int, error) {
 // Called under mu after a complete bounded log line has arrived. A child
 // process's stderr writes may contain fragments or multiple audit records.
 func (a *dataProcessAuditTail) recordLine(line []byte) {
+	if bytes.HasPrefix(line, []byte("data.create_timing ")) {
+		if window := &a.creates; !window.origin.IsZero() {
+			sample, ok := parseDataProcessCreate(line)
+			if !ok {
+				window.invalid++
+				return
+			}
+			window.count++
+			if sample.us[0] > window.peak.us[0] {
+				window.peak = sample
+			}
+			if sample.us[0] >= int64(c.MaxDataQueueWaitMS)*1000 {
+				sample.at = time.Since(window.origin)
+				if len(window.samples) == 32 {
+					copy(window.samples, window.samples[1:])
+					window.samples = window.samples[:31]
+					window.dropped++
+				}
+				window.samples = append(window.samples, sample)
+			}
+		}
+		return
+	}
 	if offset := bytes.IndexByte(line, '{'); offset >= 0 {
 		var event platform.AuditEvent
 		if json.Unmarshal(bytes.TrimSpace(line[offset:]), &event) == nil && event.Event == "security.request" && event.Service == "data" {
@@ -430,6 +458,188 @@ func (a *dataProcessAuditTail) recordLine(line []byte) {
 				a.events = a.events[len(a.events)-32:]
 			}
 		}
+	}
+}
+
+// Fixed numeric fields only. The service emits them in this order. Do not
+// retain the original bytes, unrecognized fields, or strings from the child.
+var dataProcessCreateKeys = [...]string{
+	"total_us", "queue_us", "slot_us", "session_us", "metadata_us", "authorize_us",
+	"tx_begin_us", "gate_sql_us", "gate_metadata_us", "claim_us", "receipt_read_us",
+	"lookup_us", "build_us", "insert_us", "history_us", "mentions_us", "event_us",
+	"receipt_save_us", "reauthorize_us", "enum_recheck_us", "commit_tail_us", "rollback_tail_us",
+}
+
+type dataProcessCreateSample struct {
+	at               time.Duration
+	status, attempts int
+	replayed         bool
+	us               [len(dataProcessCreateKeys)]int64
+}
+
+func parseDataProcessCreate(line []byte) (dataProcessCreateSample, bool) {
+	var sample dataProcessCreateSample
+	fields := strings.Fields(string(line))
+	if len(fields) != 4+len(dataProcessCreateKeys) || fields[0] != "data.create_timing" {
+		return sample, false
+	}
+	read := func(token, key string) (int64, bool) {
+		value, ok := strings.CutPrefix(token, key+"=")
+		n, err := strconv.ParseUint(value, 10, 63)
+		return int64(n), ok && err == nil
+	}
+	status, ok := read(fields[1], "status")
+	if !ok || status < 100 || status > 599 || (fields[2] != "replayed=true" && fields[2] != "replayed=false") {
+		return sample, false
+	}
+	attempts, ok := read(fields[3], "attempts")
+	if !ok || attempts > 3 {
+		return sample, false
+	}
+	sample.status, sample.attempts, sample.replayed = int(status), int(attempts), fields[2] == "replayed=true"
+	for i, name := range dataProcessCreateKeys {
+		value, ok := read(fields[4+i], name)
+		if !ok {
+			return sample, false
+		}
+		sample.us[i] = value
+	}
+	total, queue, slot := sample.us[0], sample.us[1], sample.us[2]
+	// Whole microseconds are truncated independently.
+	if queue > total || slot > total-queue || total-queue-slot > 1 {
+		return sample, false
+	}
+	for _, elapsed := range sample.us[3:] {
+		if elapsed > slot {
+			return sample, false
+		}
+	}
+	return sample, true
+}
+
+type dataProcessCreateWindow struct {
+	origin         time.Time
+	round          int
+	phase          string
+	samples        []dataProcessCreateSample
+	dropped        int
+	count, invalid int
+	peak           dataProcessCreateSample
+}
+
+// Drain before the verdict. Keep the window open for delayed pipe writes
+// until the next phase or process cleanup. Never log while holding mu.
+func (a *dataProcessAuditTail) takeCreateWindow(closeWindow bool) dataProcessCreateWindow {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	window := a.creates
+	a.creates = dataProcessCreateWindow{origin: window.origin, round: window.round, phase: window.phase}
+	if closeWindow {
+		a.creates = dataProcessCreateWindow{}
+	}
+	return window
+}
+
+func (a *dataProcessAuditTail) startCreateWindow(start time.Time, round int, phase string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.creates = dataProcessCreateWindow{origin: start, round: round, phase: phase}
+}
+
+func (window dataProcessCreateWindow) report(t *testing.T, replica int) {
+	t.Helper()
+	if window.count > 0 || window.invalid > 0 {
+		t.Logf("data_process_create_summary round=%d phase=%s replica=%d count=%d invalid=%d slow=%d peak_us=%d", window.round, window.phase, replica, window.count, window.invalid, len(window.samples)+window.dropped, window.peak.us[0])
+		if window.invalid != 0 {
+			t.Error("invalid managed create timing records")
+		}
+	}
+	if window.dropped != 0 {
+		t.Logf("data_process_slow_create_overflow round=%d phase=%s replica=%d dropped=%d", window.round, window.phase, replica, window.dropped)
+	}
+	for _, s := range window.samples {
+		var fields strings.Builder
+		for i, key := range dataProcessCreateKeys {
+			fmt.Fprintf(&fields, " %s=%d", key, s.us[i])
+		}
+		t.Logf("data_process_slow_create round=%d phase=%s replica=%d observed_ms=%d status=%d replayed=%t attempts=%d%s",
+			window.round, window.phase, replica, s.at.Milliseconds(), s.status, s.replayed, s.attempts, fields.String())
+	}
+}
+
+func TestDataProcessCreateTimingOptIn(t *testing.T) {
+	for _, raw := range []string{"", "0", "true", "1"} {
+		cfg, err := readDataProcessLoadConfig(func(key string) string {
+			switch key {
+			case "ONTOLOGY_TEST_DATA_PROCESS_CREATE_TIMINGS":
+				return raw
+			case "ONTOLOGY_DATA_CREATE_TIMINGS":
+				return "1"
+			}
+			return ""
+		})
+		if err != nil || cfg.createTimings != (raw == "1") {
+			t.Fatal("child timing diagnostics require explicit test configuration")
+		}
+	}
+}
+
+func TestDataProcessCreateTimingEvidence(t *testing.T) {
+	const line = "data.create_timing status=201 replayed=false attempts=1 total_us=250000 queue_us=1000 slot_us=249000 session_us=3" +
+		" metadata_us=4 authorize_us=5 tx_begin_us=6 gate_sql_us=7 gate_metadata_us=8 claim_us=9 receipt_read_us=10" +
+		" lookup_us=11 build_us=12 insert_us=13 history_us=14 mentions_us=15 event_us=16 receipt_save_us=17" +
+		" reauthorize_us=18 enum_recheck_us=19 commit_tail_us=20 rollback_tail_us=0"
+	for _, bad := range []string{
+		"prefix " + line, line + " tenant=private", strings.TrimSuffix(line, " rollback_tail_us=0"),
+		strings.Replace(line, "slot_us=249000", "slot_us=249001", 1),
+		strings.Replace(line, "status=201", "status=900", 1),
+		strings.Replace(line, "replayed=false", "replayed=private", 1),
+		strings.Replace(line, "attempts=1", "attempts=4", 1),
+		strings.Replace(line, "gate_metadata_us", "gate_sql_us", 1),
+		strings.Replace(line, "history_us", "unknown", 1),
+		strings.Replace(line, "insert_us=13", "insert_us=-1", 1),
+		strings.Replace(line, "claim_us=9", "claim_us=9223372036854775808", 1),
+		strings.Replace(line, "event_us=16", "event_us=249001", 1),
+	} {
+		if _, ok := parseDataProcessCreate([]byte(bad)); ok {
+			t.Fatal("unexpected sample from malformed input")
+		}
+	}
+	a := &dataProcessAuditTail{}
+	write := func(chunk string) {
+		t.Helper()
+		if n, err := a.Write([]byte(chunk)); err != nil || n != len(chunk) {
+			t.Fatal("failed to consume timing evidence")
+		}
+	}
+	write(line + "\n")
+	if len(a.takeCreateWindow(true).samples) != 0 {
+		t.Fatal("collected timings outside the configured window")
+	}
+	a.startCreateWindow(time.Now(), 2, "measured")
+	write(strings.Replace(line, "250000 queue_us=1000", "249999 queue_us=999", 1) + "\n")
+	write(line[:23])
+	write(line[23:] + "\n" + strings.Repeat("x", 17<<10))
+	failure := strings.Replace(line, "status=201", "status=503", 1)
+	write(line + "\n" + failure + "\n" + line + " private=secret\n")
+	window := a.takeCreateWindow(false)
+	if window.count != 3 || window.invalid != 1 || window.peak.us[0] != 250000 || window.round != 2 || window.phase != "measured" || window.dropped != 0 || len(window.samples) != 2 ||
+		window.samples[0].status != 201 || window.samples[1].status != 503 || window.samples[0].attempts != 1 ||
+		window.samples[0].us[0] != 250000 || window.samples[0].us[7] != 7 || window.samples[0].us[20] != 20 {
+		t.Fatal("fragmented slow success or failed create evidence was lost")
+	}
+	// Delayed stderr and an early-failure cleanup must not duplicate samples.
+	write(failure + "\n")
+	late := a.takeCreateWindow(true)
+	if len(late.samples) != 1 || late.samples[0].status != 503 || late.round != 2 || len(a.takeCreateWindow(true).samples) != 0 {
+		t.Fatal("late samples were lost, duplicated or mislabeled")
+	}
+	a.startCreateWindow(time.Now(), 3, "warmup")
+	write(strings.Repeat(line+"\n", 34) + failure + "\n")
+	window = a.takeCreateWindow(true)
+	if len(window.samples) != 32 || window.dropped != 3 || window.samples[31].status != 503 ||
+		window.round != 3 || window.phase != "warmup" || len(a.pending) != 0 || a.dropping {
+		t.Fatal("slow create tail did not keep only the last 32 samples")
 	}
 }
 
@@ -730,6 +940,19 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	stops := make([]func(), cfg.replicas)
 	pids := make([]int, cfg.replicas)
 	audits := make([]dataProcessAuditTail, cfg.replicas)
+	var timingCount, expectedTimings int
+	reportCreates := func(closeWindow bool) {
+		if cfg.createTimings {
+			for i := range audits {
+				window := audits[i].takeCreateWindow(closeWindow)
+				timingCount += window.count
+				window.report(t, i)
+			}
+		}
+	}
+	// Register before the child stop callbacks. On early Fatal, cmd.Wait
+	// will have drained stderr by the time this final report runs.
+	t.Cleanup(func() { reportCreates(true) })
 	start := func(index int) {
 		listenAddress := "127.0.0.1:0"
 		if targets[index] != nil {
@@ -744,9 +967,13 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		processCtx, stop := context.WithCancel(ctx)
 		cmd := exec.CommandContext(processCtx, binary)
 		for _, value := range os.Environ() {
-			if !strings.HasPrefix(value, "ONTOLOGY_") && !strings.HasPrefix(value, "GOMAXPROCS=") {
+			key, _, _ := strings.Cut(value, "=")
+			if !strings.HasPrefix(value, "ONTOLOGY_") && !strings.HasPrefix(value, "GOMAXPROCS=") && !strings.EqualFold(key, "ONTOLOGY_DATA_CREATE_TIMINGS") {
 				cmd.Env = append(cmd.Env, value)
 			}
+		}
+		if cfg.createTimings {
+			cmd.Env = append(cmd.Env, "ONTOLOGY_DATA_CREATE_TIMINGS=1")
 		}
 		cmd.Env = append(cmd.Env, "GOMAXPROCS=2", "ONTOLOGY_MYSQL_DSN="+ddsn, "ONTOLOGY_LISTEN="+addr, "ONTOLOGY_METADATA_URL="+internalMetadata.URL, "ONTOLOGY_SERVICE_TOKEN="+serviceToken, "ONTOLOGY_CURSOR_SECRET="+cursorSecret, "ONTOLOGY_TRUSTED_PROXY_CIDRS=127.0.0.1/32")
 		cmd.Stdout, cmd.Stderr = io.Discard, &audits[index]
@@ -1079,6 +1306,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			name     string
 			duration time.Duration
 		}{{"warmup", cfg.warmup}, {"measured", cfg.duration}} {
+			reportCreates(true)
 			current := stats()
 			before, err := readDataProcessMetrics(ctx, de.DB())
 			if err != nil {
@@ -1087,6 +1315,11 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			cpuBefore := dataProcessCPUSnapshot(t, pids)
 			start := time.Now()
 			current.waits.origin = start
+			if cfg.createTimings {
+				for i := range audits {
+					audits[i].startCreateWindow(start, round, phase.name)
+				}
+			}
 			next := start
 			sample := start.Add(cfg.sample)
 			index := 0
@@ -1162,6 +1395,27 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			elapsed := time.Since(start)
 			cpuAfter := dataProcessCPUSnapshot(t, pids)
 			current.waits.report(t, round, phase.name)
+			if cfg.createTimings && current.firstError == "" {
+				expectedTimings += len(current.httpLatency["create"]) + len(current.httpLatency["replay"])
+				// Stderr and HTTP use different pipes. Allow pending log writes
+				// to arrive after the timed phase, before changing its label.
+				for until := time.Now().Add(time.Second); time.Now().Before(until); {
+					n := timingCount
+					for i := range audits {
+						audits[i].mu.Lock()
+						n += audits[i].creates.count
+						audits[i].mu.Unlock()
+					}
+					if n >= expectedTimings {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			reportCreates(false)
+			if cfg.createTimings && current.firstError == "" && timingCount != expectedTimings {
+				t.Fatalf("managed create timing count=%d want=%d", timingCount, expectedTimings)
+			}
 			if current.firstError != "" {
 				for index := range audits {
 					audits[index].Report(t, index)
@@ -1199,6 +1453,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 		}
 	}
+	reportCreates(true)
 	// An actual stopped process must fail at the TLS gateway, not silently route
 	// to the live replica; this separate failure window is outside timed load.
 	faultReplica := cfg.replicas - 1

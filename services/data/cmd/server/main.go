@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -80,7 +81,14 @@ func run() error {
 		addr = "127.0.0.1:18081"
 	}
 	log.Printf("Data listening on %s", addr)
-	protected, err := platform.TrustTLSProxy(platform.AuditRequests("data", data.ProtectResources(platform.ProtectSessionRoutes(service, false, checker, app))), os.Getenv("ONTOLOGY_TRUSTED_PROXY_CIDRS"))
+	session := platform.ProtectSessionRoutes(service, false, checker, app)
+	var business http.Handler
+	if os.Getenv("ONTOLOGY_DATA_CREATE_TIMINGS") == "1" {
+		business = data.ProtectResourcesWithCreateTimings(session, log.New(os.Stderr, "", 0))
+	} else {
+		business = data.ProtectResources(session)
+	}
+	protected, err := platform.TrustTLSProxy(platform.AuditRequests("data", business), os.Getenv("ONTOLOGY_TRUSTED_PROXY_CIDRS"))
 	if err != nil {
 		return err
 	}

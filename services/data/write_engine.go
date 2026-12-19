@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/go-sql-driver/mysql"
@@ -195,16 +196,21 @@ func mutationKey(match mutationMatch) string {
 }
 
 func (h *handler) recheckMutations(ctx context.Context, p c.Principal, current c.CurrentDefinition, decisions mutationDecisions) error {
+	timing := createTiming(ctx)
 	names := make([]string, 0, len(decisions))
 	for name := range decisions {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := h.recheck(ctx, p, name, current.Definition.ID, decisions[name]); err != nil {
+		done := timing.stage(createReauthorize)
+		err := h.recheck(ctx, p, name, current.Definition.ID, decisions[name])
+		done()
+		if err != nil {
 			return err
 		}
 	}
+	defer timing.stage(createEnumRecheck)()
 	return h.recheckEnums(ctx, current)
 }
 
@@ -445,14 +451,22 @@ func (h *handler) upsertHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) prepareMutation(ctx context.Context, p c.Principal, schemaID, operation, policy string) (c.CurrentDefinition, mutationDecisions, error) {
+	timing := createTiming(ctx)
+	endMetadata := timing.stage(createMetadata)
 	current, err := h.current(ctx, p.TenantID, schemaID)
+	endMetadata()
 	if err != nil {
 		return current, nil, err
 	}
 	if err = validateSchema(current.Definition); err != nil {
 		return current, nil, err
 	}
+	if timing != nil && operation == "create" && !timing.entered.IsZero() {
+		timing.managed = current.Definition.Schema.StorageBinding == nil
+	}
+	endAuthorize := timing.stage(createAuthorize)
 	decisions, err := h.mutationDecisions(ctx, p, current.Definition.ID, operation, policy)
+	endAuthorize()
 	if err == nil {
 		err = validateWriteContext(current, mutationContextDecisions(decisions), map[string]bool{current.Definition.ID: true})
 	}
@@ -480,6 +494,10 @@ func (h *handler) prepareMutation(ctx context.Context, p c.Principal, schemaID, 
 // singleMutationHTTP preserves the existing wire shapes and create receipt
 // namespace while sharing every field/row/storage rule with bulk and upsert.
 func (h *handler) singleMutationHTTP(w http.ResponseWriter, r *http.Request, operation string) {
+	timing := createTiming(r.Context())
+	if timing != nil && operation == "create" {
+		timing.entered = time.Now()
+	}
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)
@@ -531,6 +549,9 @@ func (h *handler) singleMutationHTTP(w http.ResponseWriter, r *http.Request, ope
 	}
 	req := mutationRequest{Operation: operation, ReceiptOp: operation, IdempotencyKey: body.IdempotencyKey, Hash: digest(body.Values), Commands: []mutationCommand{command}}
 	result, err := h.executeMutations(mutationContext(r), p, current, req, decisions)
+	if timing != nil {
+		timing.replayed = result.Replayed
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -669,6 +690,7 @@ func replayMutation(ctx context.Context, store mutationStore, current c.CurrentD
 
 // applyMutation runs one logical write in its caller-owned transaction.
 func applyMutation(ctx context.Context, store mutationStore, current c.CurrentDefinition, req mutationRequest, decisions mutationDecisions, command mutationCommand, seen map[string]bool) (mutationSavedItem, error) {
+	timing := createTiming(ctx)
 	old, exists, err := store.Lookup(ctx, command.Match)
 	if err != nil {
 		return mutationSavedItem{}, err
@@ -744,7 +766,9 @@ func applyMutation(ctx context.Context, store mutationStore, current c.CurrentDe
 				}
 			}
 		}
+		endBuild := timing.stage(createBuild)
 		values, err := mutationBuild(ctx, store, current.Definition.Schema, input, old.Values, relevant, creating)
+		endBuild()
 		if err != nil {
 			return mutationSavedItem{}, err
 		}
@@ -787,7 +811,10 @@ func applyMutation(ctx context.Context, store mutationStore, current c.CurrentDe
 			return mutationSavedItem{}, err
 		}
 		if platformStore, ok := store.(*platformMutationStore); ok {
-			if err := platformStore.notifyMentions(ctx, old, item.Instance, input); err != nil {
+			endMentions := timing.stage(createMentions)
+			err = platformStore.notifyMentions(ctx, old, item.Instance, input)
+			endMentions()
+			if err != nil {
 				if exists {
 					err = &noticeFailure{cause: err, schema: old.SchemaID, record: old.ID}
 				}
@@ -795,7 +822,10 @@ func applyMutation(ctx context.Context, store mutationStore, current c.CurrentDe
 			}
 		}
 	}
-	if err = store.Emit(ctx, "instance."+item.Outcome, item.Instance); err != nil {
+	endEvent := timing.stage(createEvent)
+	err = store.Emit(ctx, "instance."+item.Outcome, item.Instance)
+	endEvent()
+	if err != nil {
 		return mutationSavedItem{}, err
 	}
 	return item, nil
