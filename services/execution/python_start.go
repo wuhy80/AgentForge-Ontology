@@ -40,6 +40,7 @@ func startPython(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, 
 		return errPythonStartup
 	}
 	defer input.Close()
+	endAck := startJobStage(ctx, stagePythonAck)
 	if err := cmd.Start(); err != nil {
 		return errPythonStartup
 	}
@@ -75,6 +76,7 @@ func startPython(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, 
 			<-done
 			return errPythonStartup
 		}
+		endAck()
 	}
 	if _, err = input.Write(payload); err != nil {
 		cancel()

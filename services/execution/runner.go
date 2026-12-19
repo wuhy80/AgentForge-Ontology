@@ -106,6 +106,7 @@ func (d *DockerRunner) ReadyRuntime(ctx context.Context, language string) (strin
 	if err := d.recoverContainers(ctx); err != nil {
 		return "", err
 	}
+	defer startJobStage(ctx, stageImage)()
 	cmd := d.exec(ctx, "image", "inspect", "--format", "{{.Id}} {{.Os}}", image)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -123,6 +124,7 @@ func (d *DockerRunner) ReadyRuntime(ctx context.Context, language string) (strin
 // Only expired containers carrying our fixed marker are recovered across
 // process restarts. Live containers belonging to other replicas are untouched.
 func (d *DockerRunner) recoverContainers(ctx context.Context) error {
+	defer startJobStage(ctx, stageRecovery)()
 	cmd := d.exec(ctx, "ps", "--all", "--filter", "label=ontology.execution.runtime", "--format", `{{.Names}} {{.Label "ontology.execution.deadline"}}`)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -195,7 +197,8 @@ func (d *DockerRunner) cleanupName(ctx context.Context, name string) error {
 	return errors.New("cannot confirm execution container cleanup")
 }
 
-func (d *DockerRunner) cleanup(name string) error {
+func (d *DockerRunner) cleanup(jobCtx context.Context, name string) error {
+	defer startJobStage(jobCtx, stageCleanup)()
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
 	if err := d.cleanupName(ctx, name); err != nil {
@@ -408,17 +411,20 @@ func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntim
 	// Complete creation separately before starting user code. Browser
 	// cancellation cannot race a successful create response and its cleanup.
 	createCtx, stopCreate := context.WithTimeout(context.Background(), 5*time.Second)
+	endCreate := startJobStage(ctx, stageCreate)
 	create := d.exec(createCtx, args...)
 	create.Stdout = io.Discard
 	create.Stderr = io.Discard
 	createErr := create.Run()
+	endCreate()
 	stopCreate()
 	if createErr != nil {
-		if d.cleanup(name) != nil {
+		if d.cleanup(ctx, name) != nil {
 			return nil, &RunError{"failed", "cleanup_unconfirmed", "计算容器清理尚未确认，运行器已停止接收新计算"}
 		}
 		return nil, &RunError{"failed", "runtime_unavailable", "无法创建计算容器"}
 	}
+	endStart := startJobStage(ctx, stageStart)
 	cmd := d.exec(runCtx, "start", "--attach", "--interactive", name)
 	cmd.WaitDelay = 2 * time.Second
 	stdout := &cappedBuffer{limit: MaxPayloadBytes, cancel: cancel}
@@ -438,9 +444,10 @@ func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntim
 		cmd.Stdin = bytes.NewReader(payload)
 		err = cmd.Run()
 	}
+	endStart()
 	// Killing the Docker client alone does not kill a container. Always remove
 	// our unique container with an independent bounded cleanup context.
-	if d.cleanup(name) != nil {
+	if d.cleanup(ctx, name) != nil {
 		return nil, &RunError{"failed", "cleanup_unconfirmed", "计算容器清理尚未确认，运行器已停止接收新计算"}
 	}
 	if stdout.overflow || stderr.overflow {

@@ -477,16 +477,22 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 	var verifiedJobs []soakJob
 	for round := 1; round <= config.rounds; round++ {
 		logs, stopWorkers := startSoakWorkers(config.workers, start)
+		// Only read stderr after the processes and their log writers exit.
+		// Cleanup also covers a drained window rejected by a stability gate.
+		verifiedCount := -1
+		stopAndReport := sync.OnceFunc(func() {
+			finishSoakWorkers(t, stopWorkers, logs, config.workload, round, verifiedCount)
+		})
 		t.Cleanup(func() {
-			stopWorkers()
+			stopAndReport()
 			if !t.Failed() {
 				return
 			}
 			for worker := range logs {
 				var evidence []string
 				for _, line := range strings.Split(logs[worker].String(), "\n") {
-					if strings.Contains(line, "execution job ") {
-						evidence = append(evidence, line)
+					if match := soakWorkerEvidence.FindStringSubmatch(line); match != nil {
+						evidence = append(evidence, match[1])
 					}
 				}
 				for _, line := range evidence[max(0, len(evidence)-12):] {
@@ -630,6 +636,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		// Preserve evidence after all admitted results have been checked, even
 		// if the rate, limits or backlog gate below rejects this window.
 		allClaimMS := slices.Concat(timings[0].claimToFinishMS, timings[1].claimToFinishMS)
+		verifiedCount = warmupJobs + len(allClaimMS)
 		t.Logf("soak_window round=%d offered=%v accepted=%d limited=%v verified=%d actual_offers_per_s=%.3f drain_s=%.2f %s", round, offered, len(measuredJobs), limited, len(allClaimMS), float64(offered[0]+offered[1])/offeringEnded.Sub(measuredStarted).Seconds(), drain.Seconds(), soakClaimMetrics(allClaimMS))
 		for index, tenant := range timings {
 			if len(tenant.queueMS) == 0 {
@@ -640,6 +647,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 				soakPercentile(tenant.queueMS, 95), soakPercentile(tenant.queueMS, 99), soakPercentile(tenant.finishMS, 95), soakPercentile(tenant.finishMS, 99), soakClaimMetrics(tenant.claimToFinishMS))
 		}
 		if limited[0]+limited[1] > 0 {
+			stopAndReport()
 			t.Fatalf("soak rejected by job queue limits: limited=%v", limited)
 		}
 		if len(samples) < 3 || len(measuredJobs) < 5 {
@@ -680,7 +688,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			}
 			clients[1-index].request("GET", path+"/"+selected.id, nil, nil, 404, nil)
 		}
-		stopWorkers()
+		stopAndReport()
 		var replacements int
 		for i := range logs {
 			replacements += bytes.Count(logs[i].Bytes(), []byte("execution Python startup stalled before input; replacing cleaned container once"))

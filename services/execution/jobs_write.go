@@ -99,7 +99,9 @@ func (h *handler) resolveJobTransaction(ctx context.Context, record Record) {
 	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		request.RecordRead = &c.ExecutionRecordWriteGuard{InstanceID: actionRecordInstanceID(record), ETag: record.RecordReadETag, Authorization: record.RecordReadAuthorization}
 	}
+	endData := startJobStage(ctx, stageData)
 	result, err := h.cfg.DataTransactions.Execute(callCtx, request)
+	endData()
 	if err != nil || (result.Status != "committed" && result.Status != "failed") {
 		return
 	}
@@ -120,7 +122,11 @@ func (h *handler) resolveJobTransaction(ctx context.Context, record Record) {
 	record.PreparedOutput = nil
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	if _, err := h.cfg.Store.Finish(saveCtx, record); err != nil {
+	endFinish := startJobStage(ctx, stageFinish)
+	saved, err := h.cfg.Store.Finish(saveCtx, record)
+	endFinish()
+	noteJobSave(ctx, saved, err, record.Invocation.Status)
+	if err != nil {
 		log.Printf("execution write job completion failed: %T", err)
 	}
 }

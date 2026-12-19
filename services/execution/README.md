@@ -121,9 +121,30 @@ go run ./cmd/server
 | `ONTOLOGY_DOCKER_BINARY` | 可选的可信 Docker CLI 路径 |
 | `ONTOLOGY_EXECUTION_ISOLATION` | 默认sandbox；仅受控开发显式设trusted，具体边界见Function |
 | `ONTOLOGY_EXECUTION_MAX_CONCURRENT` | 每进程计算及源码工具并发上限，默认4，仅接受1～4 |
+| `ONTOLOGY_EXECUTION_JOB_TIMINGS` | 默认关闭。Worker 或 combined 进程启动时设为 `1` 开启后台任务分阶段计时 |
 | `ONTOLOGY_TRUSTED_PROXY_CIDRS` | 可选的可信TLS终止代理网段，默认不信任；规则见[权限设计](../../docs/权限/权限设计.md#当前实现协议2026-11-07) |
 
 在仓库根目录显式准备默认镜像：`docker pull python:3.12-alpine`、`docker pull node:22-alpine`、`docker build -t agentforge-go:1.26.10 -f deploy/execution/go/Dockerfile deploy/execution/go`。当前Dockerfile和默认标签均升级为Go 1.26.10；显式配置的旧镜像不会自动更新。`scripts/start-dev.ps1`包含这些准备步骤；`-DependenciesOnly`只启动数据库/OPA。管理员自选Go镜像须预先准备，普通服务启动和请求不构建镜像。
+
+### 后台任务分阶段计时
+
+诊断 JOB-01 时，在每个 Worker 启动前开启计时并采集该进程的标准错误日志。每次领取进入 `runJob` 后，在返回时输出一行 `execution job_timing`。只记录固定阶段、次数、耗时及处理标记，不含任务或租户标识、会话、源码、输入输出和底层错误。关闭时不创建计时记录。采集不增加数据库查询、容器命令或对外请求。
+
+`total_us` 从进入任务处理到返回前计时，含结果落库，排除领取前的等待及领取事务。该时间与任务时间戳计算的领取至完成耗时起止点不同。`attempt` 是本次任务尝试序号，`resume=true` 表示领取了待确认的事务。`saved=true` 表示本轮的结果或重新排队状态保存成功，`succeeded=true` 仅表示已保存成功终态。分析首次成功的正常路径时筛选 `resume=false attempt=1 saved=true succeeded=true`，另列重试、恢复及未成功的样本。
+
+各阶段的 `_us` 为本次领取内累计微秒数，`_n` 为次数，未完成计时的阶段省略。子阶段已计入上层耗时，不能重复相加。
+
+| 字段前缀 | 计时范围 |
+| --- | --- |
+| `access` | 各次任务会话、权限和定义复核合计 |
+| `ready` | 运行器就绪检查，含遗留容器检查及回收 `recovery` 和本地镜像解析 `image` |
+| `runner` | 运行器调用，含容器创建 `create`、附加启动至进程退出 `start` 和独立清理确认 `cleanup` |
+| `python_ack` | `start` 内从发起启动到收到有效 Python 确认，仅确认成功时记录。输入前替换容器时，各次启动和清理耗时分别累计 |
+| `prepare`、`data`、`finish` | 持久化待提交计划、调用 Data 事务或核对回执、保存本次结果或重新排队状态 |
+
+启用计时后，[稳态测试](../../tests/integration/execution_soak_test.go)在 Worker 停止后按轮汇总，包含预热和正式窗口首次成功的任务，排除单独的撤权探针。已排空并逐项核验的限流窗口也输出统计，仍按原门槛判失败。`soak_worker_timings` 核对样本总数，`soak_worker_stage` 按阶段报告任务样本数、调用总次数、逐任务耗时均值和 P95/P99（微秒）。按任务累计重复调用，不合并嵌套阶段。对账仅比较数量，不关联任务标识。
+
+可用 `go test -p=1 -count=1 -short -run '^TestJobTimings' .` 验证计时、恢复、撤权和清理失败路径。真实容量对照需固定 Worker 数、槽位、负载及采样窗口，同时核对限流、排队趋势和排空结果。日志本身带来额外开销，计时用例不证明吞吐提升。
 
 ## 验证
 

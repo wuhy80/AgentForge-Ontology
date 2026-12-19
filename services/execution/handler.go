@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -37,9 +39,10 @@ type Config struct {
 }
 
 type handler struct {
-	cfg   Config
-	slots chan struct{}
-	jobs  jobStore
+	cfg          Config
+	slots        chan struct{}
+	jobs         jobStore
+	jobTimingLog *log.Logger
 }
 type apiError struct {
 	status        int
@@ -72,6 +75,9 @@ func newExecutionHandler(cfg Config) *handler {
 	h := &handler{cfg: cfg, slots: make(chan struct{}, limit)}
 	if (cfg.WorkerContext != nil || cfg.ExternalWorkers) && cfg.SessionChecker != nil && cfg.Runner != nil {
 		h.jobs, _ = cfg.Store.(jobStore)
+		if cfg.WorkerContext != nil && !cfg.ExternalWorkers && os.Getenv("ONTOLOGY_EXECUTION_JOB_TIMINGS") == "1" {
+			h.jobTimingLog = log.Default()
+		}
 	}
 	return h
 }

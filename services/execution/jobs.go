@@ -302,6 +302,11 @@ func closeJob(record *Record, status, code, message string) {
 }
 
 func (h *handler) runJob(ctx context.Context, record Record) {
+	if h.jobTimingLog != nil {
+		timings := &jobTimings{started: time.Now()}
+		ctx = context.WithValue(ctx, jobTimingKey{}, timings)
+		defer timings.report(h.jobTimingLog, record.Invocation.Status == "committing", record.Invocation.Attempt)
+	}
 	leaseCtx, cancelLease := context.WithCancel(ctx)
 	defer cancelLease()
 	runCtx, cancel := context.WithTimeout(leaseCtx, 50*time.Second)
@@ -319,7 +324,9 @@ func (h *handler) runJob(ctx context.Context, record Record) {
 	defer stop()
 	if record.Invocation.Status == "committing" {
 		store := h.jobs.(asyncWriteJobStore)
+		endPrepare := startJobStage(ctx, stagePrepare)
 		saved, err := store.prepareWriteJob(saveCtx, record)
+		endPrepare()
 		if err != nil {
 			log.Printf("execution write job preparation failed: %T", err)
 		}
@@ -328,7 +335,10 @@ func (h *handler) runJob(ctx context.Context, record Record) {
 		}
 		return
 	}
+	endFinish := startJobStage(ctx, stageFinish)
 	saved, err := h.jobs.finishJob(saveCtx, record)
+	endFinish()
+	noteJobSave(ctx, saved, err, record.Invocation.Status)
 	if err != nil {
 		log.Printf("execution job completion failed: %T", err)
 		return
@@ -375,7 +385,9 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 	}
 	runtime := definitionCallable(record.Implementation).Runtime
 	readinessCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	endReady := startJobStage(ctx, stageReady)
 	image, err := readyRuntime(readinessCtx, h.cfg.Runner, runtime.Language)
+	endReady()
 	cancel()
 	if err != nil {
 		retryJob(record, "runtime_unavailable", "运行器尚未就绪")
@@ -403,16 +415,19 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 	}
 	scriptCtx, stop := context.WithTimeout(ctx, time.Duration(runtime.TimeoutSeconds)*time.Second)
 	var result c.ScriptExecutionResult
-	if asyncWriteAction(record.Root, record.Implementation) {
-		if !h.asyncWritesReady() {
-			stop()
-			retryJob(record, "data_transactions_unavailable", "异步数据事务服务尚未配置")
-			return
-		}
+	write := asyncWriteAction(record.Root, record.Implementation)
+	if write && !h.asyncWritesReady() {
+		stop()
+		retryJob(record, "data_transactions_unavailable", "异步数据事务服务尚未配置")
+		return
+	}
+	endRunner := startJobStage(ctx, stageRunner)
+	if write {
 		result, err = h.cfg.Runner.(DataRunner).RunWithData(scriptCtx, runtime, input, image)
 	} else {
 		result.Output, err = h.cfg.Runner.Run(scriptCtx, runtime, input, image)
 	}
+	endRunner()
 	stop()
 	if err != nil {
 		var failure *RunError
@@ -456,6 +471,7 @@ func (h *handler) computeJob(ctx context.Context, record *Record) {
 }
 
 func (h *handler) checkJobAccess(ctx context.Context, record Record) error {
+	defer startJobStage(ctx, stageAccess)()
 	p, err := h.jobPrincipal(ctx, record)
 	if err == nil {
 		err = h.jobPlan(ctx, p, record)
