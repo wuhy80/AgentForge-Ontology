@@ -429,18 +429,23 @@ func dataProcessQuantile(values []time.Duration, percent int) int64 {
 	return ordered[index].Milliseconds()
 }
 
+// Installed on supported hosts. A missing reader is never reported as zero CPU.
+var readDataProcessCPU func(int) (time.Duration, error)
+
 type dataProcessDatabaseMetrics struct {
 	lockWaits, lockWaitMS, examined, preparedExamined int64
 	threads, running, waiting                         int64
+	bytesRead, bytesWritten                           int64
 }
 
 func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabaseMetrics, error) {
 	var result dataProcessDatabaseMetrics
-	rows, err := db.QueryContext(ctx, "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_row_lock_waits','Innodb_row_lock_time','Innodb_row_lock_current_waits','Threads_connected','Threads_running')")
+	rows, err := db.QueryContext(ctx, "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_row_lock_waits','Innodb_row_lock_time','Innodb_row_lock_current_waits','Threads_connected','Threads_running','Innodb_data_read','Innodb_data_written')")
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
+	var haveRead, haveWritten bool
 	for rows.Next() {
 		var name, value string
 		if err := rows.Scan(&name, &value); err != nil {
@@ -461,10 +466,17 @@ func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabas
 			result.threads = n
 		case "Threads_running":
 			result.running = n
+		case "Innodb_data_read":
+			result.bytesRead, haveRead = n, true
+		case "Innodb_data_written":
+			result.bytesWritten, haveWritten = n, true
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return result, err
+	}
+	if !haveRead || !haveWritten || result.bytesRead < 0 || result.bytesWritten < 0 {
+		return result, fmt.Errorf("missing or invalid InnoDB byte counters")
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(SUM_ROWS_EXAMINED),0),
  COALESCE(SUM(CASE WHEN EVENT_NAME='statement/com/Execute' THEN SUM_ROWS_EXAMINED ELSE 0 END),0)
@@ -473,6 +485,67 @@ func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabas
 		return result, err
 	}
 	return result, nil
+}
+
+// CPU snapshots span scheduling through drain, excluding fixture setup,
+// warmup (for measured rounds) and the separate restart check.
+func dataProcessCPUSnapshot(t *testing.T, pids []int) []time.Duration {
+	t.Helper()
+	if readDataProcessCPU == nil {
+		return nil
+	}
+	snapshot := make([]time.Duration, len(pids))
+	for i, pid := range pids {
+		value, err := readDataProcessCPU(pid)
+		if err != nil {
+			t.Errorf("Data replica %d CPU unavailable: %v", i, err)
+			return nil
+		}
+		snapshot[i] = value
+	}
+	return snapshot
+}
+
+func dataProcessResources(t *testing.T, before, after dataProcessDatabaseMetrics, first, last []time.Duration, elapsed time.Duration) string {
+	t.Helper()
+	if after.bytesRead < before.bytesRead || after.bytesWritten < before.bytesWritten || len(first) != len(last) || elapsed <= 0 {
+		t.Error("invalid resource interval or InnoDB counter reset")
+		return "resources=unavailable"
+	}
+	ioStats := fmt.Sprintf("elapsed_ms=%d innodb_read_bytes=%d innodb_written_bytes=%d", elapsed.Milliseconds(), after.bytesRead-before.bytesRead, after.bytesWritten-before.bytesWritten)
+	if len(first) == 0 {
+		return ioStats + " data_cpu=unavailable"
+	}
+	var total time.Duration
+	cpuMS := make([]int64, len(first))
+	for i := range first {
+		delta := last[i] - first[i]
+		if delta < 0 {
+			t.Error("Data CPU counter reset")
+			return ioStats + " data_cpu=unavailable"
+		}
+		total += delta
+		cpuMS[i] = delta.Milliseconds()
+	}
+	return fmt.Sprintf("%s data_replica_cpu_ms=%v data_avg_cores=%.4f", ioStats, cpuMS, float64(total)/float64(elapsed))
+}
+
+func TestDataProcessResourceEvidence(t *testing.T) {
+	before := dataProcessDatabaseMetrics{bytesRead: 100, bytesWritten: 400}
+	after := dataProcessDatabaseMetrics{bytesRead: 100, bytesWritten: 650}
+	got := dataProcessResources(t, before, after, []time.Duration{time.Second, 2 * time.Second}, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}, 4*time.Second)
+	if got != "elapsed_ms=4000 innodb_read_bytes=0 innodb_written_bytes=250 data_replica_cpu_ms=[500 1500] data_avg_cores=0.5000" {
+		t.Fatal(got)
+	}
+	if !strings.HasSuffix(dataProcessResources(t, before, after, nil, nil, time.Second), "data_cpu=unavailable") {
+		t.Fatal("unmeasured CPU reported as zero")
+	}
+	if readDataProcessCPU != nil {
+		values := dataProcessCPUSnapshot(t, []int{os.Getpid()})
+		if len(values) != 1 || values[0] < 0 || values[0] > time.Hour {
+			t.Fatalf("unexpected CPU time: %v", values)
+		}
+	}
 }
 
 func verifyDataProcessPreparedMetrics(t *testing.T, ctx context.Context, db *sql.DB) {
@@ -595,6 +668,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	}))
 	targets := make([]*url.URL, cfg.replicas)
 	stops := make([]func(), cfg.replicas)
+	pids := make([]int, cfg.replicas)
 	audits := make([]dataProcessAuditTail, cfg.replicas)
 	start := func(index int) {
 		listenAddress := "127.0.0.1:0"
@@ -642,6 +716,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		if !ready {
 			t.Fatal("actual Data process readiness failed")
 		}
+		pids[index] = cmd.Process.Pid
 		t.Logf("data_process replica=%d pid=%d GOMAXPROCS=2", index, cmd.Process.Pid)
 	}
 	for index := range cfg.replicas {
@@ -946,6 +1021,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal("isolated server-wide database metrics unavailable")
 			}
+			cpuBefore := dataProcessCPUSnapshot(t, pids)
 			start := time.Now()
 			next := start
 			sample := start.Add(cfg.sample)
@@ -1019,11 +1095,14 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			draining := time.Now()
 			requests.Wait()
 			drain := time.Since(draining)
+			elapsed := time.Since(start)
+			cpuAfter := dataProcessCPUSnapshot(t, pids)
 			if current.firstError != "" {
 				for index := range audits {
 					audits[index].Report(t, index)
 				}
 				if metrics, err := readDataProcessMetrics(ctx, de.DB()); err == nil {
+					t.Logf("data_process_partial_resources round=%d phase=%s %s", round, phase.name, dataProcessResources(t, before, metrics, cpuBefore, cpuAfter, elapsed))
 					t.Logf("data_process_failure_database connections=%d running=%d current_waits=%d lock_waits_delta=%d lock_wait_ms_delta=%d", metrics.threads, metrics.running, metrics.waiting, metrics.lockWaits-before.lockWaits, metrics.lockWaitMS-before.lockWaitMS)
 				}
 				t.Fatalf("data process round=%d phase=%s failed=%d %s", round, phase.name, current.failed, current.firstError)
@@ -1038,6 +1117,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				if err != nil {
 					t.Fatal("isolated database final metrics unavailable")
 				}
+				t.Logf("data_process_resources round=%d %s", round, dataProcessResources(t, before, after, cpuBefore, cpuAfter, elapsed))
 				t.Logf("data_process_database round=%d whole_isolated_server=true rows_examined_delta=%d prepared_rows_examined_delta=%d row_lock_waits_delta=%d row_lock_wait_ms_delta=%d", round, after.examined-before.examined, after.preparedExamined-before.preparedExamined, after.lockWaits-before.lockWaits, after.lockWaitMS-before.lockWaitMS)
 				for _, kind := range reportKinds {
 					values := current.scenarios[kind]

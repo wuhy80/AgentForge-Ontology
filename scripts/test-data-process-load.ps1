@@ -44,7 +44,7 @@ try {
     $env:ONTOLOGY_TEST_DATA_PROCESS_REPLICAS = [string]$Replicas
     $binaryHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLowerInvariant()
     Write-Output "Data binary SHA256=$binaryHash; only explicit local test databases are accepted."
-    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
+    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
     if ($LASTEXITCODE -ne 0) { throw 'Data 独立进程验收失败；保留输出，不能以部分窗口计为通过。' }
     & go -C (Join-Path $repositoryRoot 'tests/integration') vet ./...
     if ($LASTEXITCODE -ne 0) { throw '集成模块静态检查失败。' }
