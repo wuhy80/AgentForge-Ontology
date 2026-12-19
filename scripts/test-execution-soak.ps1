@@ -5,7 +5,7 @@ param(
     [ValidateRange(1,60)][int]$SampleSeconds=10,
     [ValidateRange(1,5)][int]$Rounds=3,
     [ValidateRange(1,60)][int]$MaxAgeSeconds=15,
-    [ValidateSet(1,2,4)][int]$Workers=2,
+    [ValidateSet(1,2,4,6,8)][int]$Workers=2,
     [ValidateSet('compute','managed-create')][string]$Workload='compute'
 )
 $ErrorActionPreference='Stop'

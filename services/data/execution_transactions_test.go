@@ -211,3 +211,79 @@ func TestExecutionTransactionGuardBindsDefinitionsInvokeAndDeclaredWrites(t *tes
 		t.Fatal("async guarded update accepted a substituted ETag")
 	}
 }
+
+func TestMySQLExecutionTransactionGuardPasses(t *testing.T) {
+	f := newTransactionFixture(t)
+	model := f.current.Definition.ID
+	fn := c.Definition{ID: c.NewID(), TenantID: f.p.TenantID, Kind: c.KindFunction, Function: &c.Callable{
+		SideEffects: "dataWrite", DataWrite: []c.DataWriteCapability{{SchemaID: model, Operations: []string{"create"}}},
+		Runtime: &c.ScriptRuntime{Language: "python", Entrypoint: "main", Source: "def main(inputs,ctx): return {}", TimeoutSeconds: 5},
+	}}
+	direct := c.Definition{ID: c.NewID(), TenantID: f.p.TenantID, Kind: c.KindAction, Action: fn.Function}
+	bound := c.Definition{ID: c.NewID(), TenantID: f.p.TenantID, Kind: c.KindAction, Action: &c.Callable{FunctionID: fn.ID, SideEffects: "dataWrite", DataWrite: fn.Function.DataWrite}}
+	for _, d := range []c.Definition{fn, direct, bound} {
+		f.defs[d.ID] = c.CurrentDefinition{Definition: d, Status: "active", ETag: digest(d)}
+	}
+	session := c.Session{User: c.User{ID: f.p.Subject, TenantID: f.p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	invoke := func(action, impl c.Definition, key, code string, lookup bool, deny string, pass int) (int, c.WriteTransactionResult) {
+		t.Helper()
+		calls := map[string]int{}
+		body := c.ExecutionTransactionRequest{InvocationID: key, Session: c.SessionCheck{Method: "GET", SessionFingerprint: strings.Repeat("a", 64)},
+			DefinitionID: action.ID, DefinitionDigest: digest(action), ImplementationID: impl.ID, ImplementationDigest: digest(impl),
+			Transaction: c.WriteTransactionRequest{IdempotencyKey: "execution:" + key, Operations: []c.TransactionOperation{transactionCreate(model, "one", code)}}, Lookup: lookup}
+		f.core.cfg.SessionChecker = transactionSessionFunc(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
+			if check != body.Session {
+				t.Fatal("wrong session")
+			}
+			return session, nil
+		})
+		f.core.cfg.Authorizer = transactionAuthorityFunc(func(_ context.Context, _ c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+			calls[req.Operation]++
+			return c.Decision{Allow: req.Operation != deny || calls[req.Operation] != pass, ReadFields: []string{"*"}, WriteFields: []string{"*"}, State: "state"}, nil
+		})
+		r := httptest.NewRequest("POST", "/internal/execution/transactions", bytes.NewReader(mustMutationJSON(t, body)))
+		r.Header.Set("Authorization", "Bearer "+f.core.cfg.ServiceToken)
+		w := httptest.NewRecorder()
+		f.core.executionTransactionHTTP(w, r)
+		want := 2
+		if pass == 1 {
+			want = 1
+		}
+		if calls["action.invoke"] != want || (action.ID == impl.ID && calls["function.invoke"] != 0) || (action.ID != impl.ID && calls["function.invoke"] != want) {
+			t.Fatalf("unexpected checks %v, status=%d", calls, w.Code)
+		}
+		if pass == 1 && calls["instance.create"] != 0 {
+			t.Fatal("called object authorizer after invoke denial")
+		}
+		var result c.WriteTransactionResult
+		if w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatal("invalid transaction response")
+		}
+		return w.Code, result
+	}
+	for _, pair := range []struct {
+		action, impl c.Definition
+		invoke, code string
+	}{{direct, direct, "action.invoke", "DIRECT"}, {bound, fn, "function.invoke", "BOUND"}} {
+		original := f.transactionCounts()
+		if status, _ := invoke(pair.action, pair.impl, c.NewID(), pair.code, false, pair.invoke, 1); status != 403 || f.transactionCounts() != original {
+			t.Fatal("invoke denial reached business transaction")
+		}
+		before := original
+		before[3]++
+		if status, r := invoke(pair.action, pair.impl, c.NewID(), pair.code, false, pair.invoke, 2); status != 200 || r.Committed || r.Status != "failed" || r.Error == nil || r.Error.Code != "forbidden" || f.transactionCounts() != before {
+			t.Fatalf("precommit denial did not roll back: http=%d, status=%s, error=%v", status, r.Status, r.Error)
+		}
+		key := c.NewID()
+		if status, r := invoke(pair.action, pair.impl, key, pair.code, false, "", 0); status != 200 || !r.Committed {
+			t.Fatal("commit failed")
+		}
+		after := f.transactionCounts()
+		if status, _ := invoke(pair.action, pair.impl, key, pair.code, true, pair.invoke, 2); status != 403 || f.transactionCounts() != after {
+			t.Fatal("replay did not recheck authority")
+		}
+		if status, r := invoke(pair.action, pair.impl, key, pair.code, true, "", 0); status != 200 || !r.Committed || !r.Replayed || f.transactionCounts() != after {
+			t.Fatal("replay modified transaction")
+		}
+	}
+}

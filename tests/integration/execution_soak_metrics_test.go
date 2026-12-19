@@ -59,7 +59,7 @@ func TestExecutionSoakSampleOccupancyAndLimits(t *testing.T) {
 	}
 	current := soakSnapshot{at: 5 * time.Second, tenants: [2]soakSample{hot, light}}
 	total, line := current.sampleMetrics(soakSnapshot{}, [2]int{54, 3}, [2]int{3, 0})
-	if total.running() != 4 || total.pending() != 33 || total.failed != 1 || light.oldest <= 0 {
+	if total.running() != 4 || total.pending() != 33 || total.failed != 1 || light.oldest <= 0 || light.oldestStatus != "committing" {
 		t.Fatalf("incorrect aggregate or missing committing age: %+v", total)
 	}
 	for _, part := range []string{

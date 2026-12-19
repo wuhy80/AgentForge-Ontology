@@ -60,10 +60,9 @@ func (h *handler) executionTransactionHTTP(w http.ResponseWriter, r *http.Reques
 		}
 		return h.checkExecutionTransaction(ctx, p, body)
 	}
-	if err = guard(r.Context()); err != nil {
-		writeError(w, err)
-		return
-	}
+	// executeGuardedWriteTransaction calls guard before it resolves any
+	// business definition or receipt, then again before commit or replay.
+	// Do not repeat the same remote checks around local request-size checks.
 	fingerprint := body.JobSessionFingerprint
 	if fingerprint == "" {
 		fingerprint = body.Session.SessionFingerprint
@@ -173,8 +172,13 @@ func (h *handler) checkExecutionTransaction(ctx context.Context, p c.Principal, 
 	if root.Definition.ID != implementation.Definition.ID && (root.Definition.Kind != c.KindAction || rootCall.FunctionID != implementation.Definition.ID || rootCall.Runtime != nil || rootCall.ArtifactRef != "" || implementation.Definition.Kind != c.KindFunction) {
 		return problem(422, "invalid_execution_context", "Action实现绑定不一致")
 	}
-	for _, d := range []c.Definition{root.Definition, implementation.Definition} {
-		if err := h.authorizeExecutionCallable(ctx, p, d); err != nil {
+	// A direct action uses the identical definition as implementation.
+	// Bound actions still require separate grants on both definitions.
+	if err := h.authorizeExecutionCallable(ctx, p, root.Definition); err != nil {
+		return err
+	}
+	if implementation.Definition.ID != root.Definition.ID {
+		if err := h.authorizeExecutionCallable(ctx, p, implementation.Definition); err != nil {
 			return err
 		}
 	}

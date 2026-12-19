@@ -120,6 +120,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 2026-11-15增加`valueRefs:{UUID属性ID:{clientKey:"前项"}}`，只引用本事务前面create/upsert的实际结果ID，支持create/update/upsert目标及仅引用值的正文。字段名称、非UUID、前向/自身/循环/未知引用、update/delete来源、字段值/ETag选择器、与字面值或match.values同字段均拒绝。按依赖调整目标执行顺序，Schema gate仍稳定排序，响应仍为请求顺序；解析后复用普通写授权及类型校验。原始引用进入幂等摘要，status/重试保持完整原文，重放只交付原回执，不重建引用。能力返回`transactionValueRefs=true`、`transactionValueRefTargetTypes=["uuid"]`及`transactionValueRefSourceOperations=["create","upsert"]`；旧请求不变，无新增迁移。引用不是Link事实，真实关系使用下文独立links数组。完整协议及示例唯一见[数据读写](../../docs/数据读写.md#事务内结果id引用2026-11-15已实现2026-11-16实库通过)。
 
+内部执行事务在准备业务操作前和提交或重放交付前分别复核原会话、定义摘要、调用权和写计划。直接动作在同一次复核中仅检查一次相同的调用定义，绑定动作仍分别校验 Action 和 Function。事务状态查询未找到回执时也复核授权。不同阶段不复用授权结果。
+
 所有Schema按稳定ID排序获取发布gate，在同一个`*sql.Tx`内执行类型化SQL、实例写入和outbox；结果按输入顺序返回。事务共用15秒及8MiB请求、响应和保留证据预算，不按项重置总预算。提交前复核当前授权和Schema摘要；内部执行桥另通过guard复核原会话及Action/Function身份，其服务身份不能代替业务权限。该机制不承诺跨服务原子撤权。
 
 2026-12-19，公开事务能力 `transactionLinkProperties=true` 表示普通托管关系创建项支持 `linkEtag` 与 `values`。属性写入、回执、授权及与文件导入和运行器计划的边界见[对象与关系事务](../../docs/数据读写.md#6-对象和-link-一起保存)。无新增表迁移。

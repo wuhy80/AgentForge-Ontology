@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -99,9 +100,27 @@ func (h *handler) resolveJobTransaction(ctx context.Context, record Record) {
 	if record.Root.Action != nil && record.Root.Action.RecordRead != nil {
 		request.RecordRead = &c.ExecutionRecordWriteGuard{InstanceID: actionRecordInstanceID(record), ETag: record.RecordReadETag, Authorization: record.RecordReadAuthorization}
 	}
-	endData := startJobStage(ctx, stageData)
-	result, err := h.cfg.DataTransactions.Execute(callCtx, request)
-	endData()
+	submit := func() (c.WriteTransactionResult, error) {
+		defer startJobStage(ctx, stageData)()
+		return h.cfg.DataTransactions.Execute(callCtx, request)
+	}
+	result, err := submit()
+	// Respect the Data admission delay, then back off with jitter to avoid
+	// resynchronizing concurrent workers. The same resolution deadline applies
+	// across all attempts. Never retry ambiguous responses here.
+	for retry := 0; err == errDataAdmissionBusy && retry < 3; retry++ {
+		delay := (time.Second << retry) + rand.N(250*time.Millisecond)
+		select {
+		case <-callCtx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if h.checkJobAccess(callCtx, record) != nil || callCtx.Err() != nil {
+			return
+		}
+		request.Lookup = request.Lookup || !time.Now().Before(record.Job.ExpiresAt)
+		result, err = submit()
+	}
 	if err != nil || (result.Status != "committed" && result.Status != "failed") {
 		return
 	}

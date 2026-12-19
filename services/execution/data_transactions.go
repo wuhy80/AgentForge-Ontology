@@ -42,6 +42,28 @@ func (d *RemoteDataTransactions) configured() bool {
 	return err == nil && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "http" || u.Scheme == "https")
 }
 
+// Only this response denotes a refusal before Data entered its handler.
+// Keep the public error indistinguishable from other pending transactions.
+var errDataAdmissionBusy = problem(503, "transaction_pending", "数据事务尚未返回可核对的终态，请使用原请求标识核对")
+
+func dataAdmissionBusy(response *http.Response) bool {
+	if response.StatusCode != http.StatusTooManyRequests || len(response.Header.Values("Retry-After")) != 1 || response.Header.Get("Retry-After") != "1" {
+		return false
+	}
+	const maxBusyResponse = 1024
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxBusyResponse+1))
+	if err != nil || len(body) > maxBusyResponse {
+		return false
+	}
+	var rejected struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(&rejected) == nil && decoder.Decode(new(any)) == io.EOF && rejected.Code == "data_busy"
+}
+
 func (d *RemoteDataTransactions) Execute(ctx context.Context, input c.ExecutionTransactionRequest) (c.WriteTransactionResult, error) {
 	var out c.WriteTransactionResult
 	if !d.configured() {
@@ -69,6 +91,9 @@ func (d *RemoteDataTransactions) Execute(ctx context.Context, input c.ExecutionT
 		return out, problem(503, "transaction_pending", "尚不能确认事务提交结果，请使用原请求标识核对")
 	}
 	defer response.Body.Close()
+	if dataAdmissionBusy(response) {
+		return out, errDataAdmissionBusy
+	}
 	if response.StatusCode != http.StatusOK {
 		return out, problem(503, "transaction_pending", "数据事务尚未返回可核对的终态，请使用原请求标识核对")
 	}

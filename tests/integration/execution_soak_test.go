@@ -31,7 +31,7 @@ func parseExecutionSoak(getenv func(string) string) (executionSoakConfig, error)
 	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3, workers: 2, workload: "compute"}
 	if value := getenv("ONTOLOGY_TEST_SOAK_WORKERS"); value != "" {
 		workers, err := strconv.Atoi(value)
-		if err != nil || (workers != 1 && workers != 2 && workers != 4) {
+		if err != nil || !slices.Contains([]int{1, 2, 4, 6, 8}, workers) {
 			return config, fmt.Errorf("invalid soak WORKERS")
 		}
 		config.workers = workers
@@ -165,6 +165,7 @@ type soakJob struct {
 type soakSample struct {
 	queued, jobRunning, committing, succeeded, failed int
 	oldest                                            time.Duration
+	oldestStatus                                      string
 }
 
 // Keep the original running and max_running series comparable across runs.
@@ -192,7 +193,9 @@ func (s *soakSample) addStatus(status string, count int, oldest string) error {
 	if err != nil {
 		return err
 	}
-	s.oldest = max(s.oldest, time.Since(created))
+	if age := time.Since(created); age > s.oldest {
+		s.oldest, s.oldestStatus = age, status
+	}
 	return nil
 }
 
@@ -226,10 +229,10 @@ func (s soakSnapshot) sampleMetrics(previous soakSnapshot, offered, limited [2]i
 	}
 	hot, light := s.tenants[0], s.tenants[1]
 	return total, fmt.Sprintf("elapsed_s=%.1f offered=%v limited=%v queued=%d running=%d completed=%d failed=%d oldest_ms=%d tenant_queued=[%d %d] tenant_completed=[%d %d] "+
-		"job_running=%d committing=%d tenant_job_running=[%d %d] tenant_committing=[%d %d] tenant_pending=[%d %d] %s",
+		"job_running=%d committing=%d tenant_job_running=[%d %d] tenant_committing=[%d %d] tenant_pending=[%d %d] oldest_status=[%s %s] %s",
 		s.at.Seconds(), offered, limited, total.queued, total.running(), total.succeeded, total.failed, total.oldest.Milliseconds(),
 		hot.queued, light.queued, hot.succeeded, light.succeeded, total.jobRunning, total.committing,
-		hot.jobRunning, light.jobRunning, hot.committing, light.committing, hot.pending(), light.pending(), s.intervalMetrics(previous))
+		hot.jobRunning, light.jobRunning, hot.committing, light.committing, hot.pending(), light.pending(), hot.oldestStatus, light.oldestStatus, s.intervalMetrics(previous))
 }
 
 type soakTimings struct {
@@ -369,7 +372,7 @@ func waitForSoakDrain(t *testing.T, db *sql.DB, tenants [2]string, since time.Ti
 		var completed [2]int
 		for index, tenant := range snapshot {
 			if tenant.failed != 0 || tenant.oldest > maxAge {
-				t.Fatalf("soak lost stability while draining: tenant=%d failed=%d oldest=%v budget=%v", index, tenant.failed, tenant.oldest, maxAge)
+				t.Fatalf("soak lost stability while draining: tenant=%d failed=%d oldest=%v budget=%v oldest_status=%s queued=%d running=%d committing=%d", index, tenant.failed, tenant.oldest, maxAge, tenant.oldestStatus, tenant.queued, tenant.jobRunning, tenant.committing)
 			}
 			completed[index] = tenant.succeeded
 		}
@@ -406,14 +409,14 @@ func startSoakWorkers(count int, start func(io.Writer) func()) ([]bytes.Buffer, 
 }
 
 func TestExecutionSoakWorkerCounts(t *testing.T) {
-	for _, count := range []int{0, 1, 2, 3, 4, 5} {
+	for _, count := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9} {
 		cfg, err := parseExecutionSoak(func(key string) string {
 			if key == "ONTOLOGY_TEST_SOAK_WORKERS" {
 				return strconv.Itoa(count)
 			}
 			return ""
 		})
-		if count != 1 && count != 2 && count != 4 {
+		if count != 1 && count != 2 && count != 4 && count != 6 && count != 8 {
 			if err == nil {
 				t.Fatalf("invalid count accepted: %d", count)
 			}

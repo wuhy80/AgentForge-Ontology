@@ -142,6 +142,8 @@ go run ./cmd/server
 | `python_ack` | `start` 内从发起启动到收到有效 Python 确认，仅确认成功时记录。输入前替换容器时，各次启动和清理耗时分别累计 |
 | `prepare`、`data`、`finish` | 持久化待提交计划、调用 Data 事务或核对回执、保存本次结果或重新排队状态 |
 
+后台事务遇到明确的 Data 准入限流时，按[执行与调度](../../docs/执行与调度.md#job-01-首批持久计算任务)有限重试。`data_n` 记录实际请求次数，`data_us` 累计各次请求耗时。请求之间的等待计入 `total_us`，复核计入 `access_us`。任务首次执行成功仍可能经历多次 Data 请求。
+
 启用计时后，[稳态测试](../../tests/integration/execution_soak_test.go)在 Worker 停止后按轮汇总，包含预热和正式窗口首次成功的任务，排除单独的撤权探针。已排空并逐项核验的限流窗口也输出统计，仍按原门槛判失败。`soak_worker_timings` 核对样本总数，`soak_worker_stage` 按阶段报告任务样本数、调用总次数、逐任务耗时均值和 P95/P99（微秒）。按任务累计重复调用，不合并嵌套阶段。对账仅比较数量，不关联任务标识。
 
 可用 `go test -p=1 -count=1 -short -run '^Test(JobTimings|WorkerReadiness)' .` 验证计时、恢复、撤权和清理失败路径。真实容量对照需固定 Worker 数、槽位、负载及采样窗口，同时核对限流、排队趋势和排空结果。日志本身带来额外开销，计时用例不证明吞吐提升。

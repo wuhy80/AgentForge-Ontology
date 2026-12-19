@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +26,14 @@ import (
 func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSession, otherTenant *executionHTTP, metaServer, dataServer *httptest.Server, fn c.Definition, db *sql.DB, newSession func() *executionHTTP) {
 	metadata := httptest.NewServer(metaServer.Config.Handler)
 	defer metadata.Close()
-	data := httptest.NewServer(dataServer.Config.Handler)
+	var probe atomic.Pointer[soakDataProbe]
+	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next := dataServer.Config.Handler
+		if p := probe.Load(); p != nil {
+			next = p.wrap(next)
+		}
+		next.ServeHTTP(w, r)
+	}))
 	defer data.Close()
 	start := func(t *testing.T, mode, addr string, stderr io.Writer) func() {
 		t.Helper()
@@ -122,6 +130,9 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		hot.t, light.t = t, t
 		lightFn := prepareLoadTenant(&light, metaServer.URL)
 		light.client = gateway.Client()
+		dataProbe := &soakDataProbe{}
+		probe.Store(dataProbe)
+		t.Cleanup(func() { probe.Store(nil); dataProbe.report(t) })
 		verifyExecutionSoak(t, db, &hot, &light, path, fn, lightFn, func(log io.Writer) func() { return start(t, "worker", addr, log) }, newSession, metaServer, dataServer)
 	})
 	t.Run("MultiWorkerQueue", func(t *testing.T) {
