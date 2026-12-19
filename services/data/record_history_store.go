@@ -16,7 +16,8 @@ func withHistoryRestore(ctx context.Context, revisionID string) context.Context 
 }
 
 // saveRecordRevision runs inside the same transaction and Schema gate as its
-// mutation. The gate also serializes the record-local ordinal allocation.
+// mutation. Existing-object writes hold the exclusive gate. A single create
+// owns the new object row before allocating its first history ordinal.
 // A revision is evidence, not a replacement for the event outbox or receipt.
 func saveRecordRevision(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition, operation string, before, after *c.Instance) error {
 	if current.Definition.Schema == nil || current.Definition.Schema.StorageBinding != nil ||

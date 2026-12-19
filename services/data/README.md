@@ -112,7 +112,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 能力发现返回八个`name/allowed/reason/writeFields`及安全fields、matchModes、uniqueKeys、overwriteAllowed、overwriteWriteFields、overwriteUniqueKeyIds、maxBulkItems和请求/响应预算。基础check与可选overwrite分别描述字段/唯一键，额外覆盖规则不收窄check。来源维护或未启用、无写权和关系限制均可使操作不可用，执行时仍重新核验，UI提示不授予权限。
 
-托管只读查询与写入、发布之间的锁定规则见[托管查询的共享准入锁](../../docs/发布与迁移.md#托管查询的共享准入锁)。用隔离 MySQL 运行 `TestMySQLManagedReadGateCompatibility` 可复核并发读、写入互斥及撤权拒绝。
+托管只读查询与写入、发布之间的锁定规则见[托管查询的共享准入锁](../../docs/发布与迁移.md#托管查询的共享准入锁)。用隔离 MySQL 运行 `TestMySQLManagedReadGateCompatibility` 和 `TestMySQLMutationCreate(Admission|ConcurrentReceipts)` 可复核并发读、单条创建、独占写入与发布互斥、撤权回滚和同键重放。
 
 ## 默认平台存储事务
 

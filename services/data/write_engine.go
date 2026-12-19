@@ -256,11 +256,12 @@ func (h *handler) executeMutations(ctx context.Context, p c.Principal, current c
 	if err := validateWriteContext(current, mutationContextDecisions(decisions), map[string]bool{current.Definition.ID: true}); err != nil {
 		return c.BulkWriteResult{}, err
 	}
-	// A gate serializes platform requests; retries are still bounded for source
-	// unique-key races, deadlocks and first-use idempotency insert contention.
+	// Only the single-create endpoint assigns a fresh object ID and claims
+	// the request key before insertion. All other writes retain exclusivity.
+	singleCreate := req.Operation == "create" && req.ReceiptOp == "create" && !req.Bulk && len(req.Commands) == 1 && validWriteKey(req.IdempotencyKey)
 	for attempt := 0; attempt < 3; attempt++ {
 		result.Results, result.Replayed = []c.WriteResult{}, false
-		err := h.withMutationStore(ctx, p, current, func(store mutationStore) error {
+		err := h.withMutationAdmission(ctx, p, current, singleCreate, func(store mutationStore) error {
 			if req.IdempotencyKey != "" {
 				hash, raw, found, err := store.Receipt(ctx, req.ReceiptOp, req.IdempotencyKey)
 				if err != nil {

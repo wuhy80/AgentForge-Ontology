@@ -379,8 +379,8 @@ func (h *handler) gate(ctx context.Context, tx *sql.Tx, p c.Principal, current c
 	return h.checkGate(ctx, tx, p, current, false)
 }
 
-// Only read-only paths over platform tables opt into compatible locks. Writes,
-// publication and external mappings keep the original exclusive protocol.
+// Platform readers share admission with each other and single-object creates.
+// Closing admission for publication still requires the exclusive row lock.
 func (h *handler) readGate(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition) error {
 	return h.checkGate(ctx, tx, p, current, true)
 }

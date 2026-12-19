@@ -31,20 +31,25 @@ type mutationStore interface {
 }
 
 type platformMutationStore struct {
-	h       *handler
-	tx      *sql.Tx
-	p       c.Principal
-	current c.CurrentDefinition
+	h           *handler
+	tx          *sql.Tx
+	p           c.Principal
+	current     c.CurrentDefinition
+	createClaim string
 }
 
 func (s *platformMutationStore) Tx() *sql.Tx { return s.tx }
 
 func (h *handler) withMutationStore(ctx context.Context, p c.Principal, current c.CurrentDefinition, fn func(mutationStore) error) error {
+	return h.withMutationAdmission(ctx, p, current, false, fn)
+}
+
+func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, current c.CurrentDefinition, singleCreate bool, fn func(mutationStore) error) error {
 	if current.Definition.Schema.StorageBinding != nil {
 		return h.withMappedMutationStore(ctx, p, current, fn)
 	}
 	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.gate(ctx, tx, p, current); err != nil {
+		if err := h.checkGate(ctx, tx, p, current, singleCreate); err != nil {
 			return err
 		}
 		return fn(&platformMutationStore{h: h, tx: tx, p: p, current: current})
@@ -177,17 +182,29 @@ func (s *platformMutationStore) Delete(ctx context.Context, old c.Instance) erro
 
 func (s *platformMutationStore) Receipt(ctx context.Context, operation, key string) (hash, raw string, found bool, err error) {
 	if operation == "create" {
-		// Preserve already-issued single-create idempotency keys and their
-		// request hashes through the shared engine refactor.
-		err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_idempotency WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key).Scan(&hash, &raw)
-		if err == nil {
-			var instance c.Instance
-			if json.Unmarshal([]byte(raw), &instance) != nil {
-				return "", "", false, problem(500, "idempotency_corrupt", "无法核对原创建结果")
-			}
-			encoded, e := json.Marshal(mutationSaved{Items: []mutationSavedItem{{Instance: instance, Outcome: "created", Operation: "instance.create"}}})
-			return hash, string(encoded), true, e
+		// At READ COMMITTED a missing key cannot be reserved by SELECT FOR
+		// UPDATE. Claim it before touching business uniqueness constraints.
+		// A concurrent retry waits here for the first commit or rollback.
+		owner := "pending:" + c.NewID()
+		_, err = s.tx.ExecContext(ctx, "INSERT INTO af_data_idempotency (tenant_id,schema_id,subject_id,request_key,request_hash,entity_id,response) VALUES (?,?,?,?,'','',?) ON DUPLICATE KEY UPDATE request_key=request_key", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, owner)
+		if err != nil {
+			return "", "", false, err
 		}
+		err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_idempotency WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key).Scan(&hash, &raw)
+		if err != nil {
+			return "", "", false, err
+		}
+		if raw == owner {
+			s.createClaim = owner
+			return "", "", false, nil
+		}
+		// Issued receipts keep their original single-instance wire format.
+		var instance c.Instance
+		if json.Unmarshal([]byte(raw), &instance) != nil {
+			return "", "", false, problem(500, "idempotency_corrupt", "无法核对原创建结果")
+		}
+		encoded, e := json.Marshal(mutationSaved{Items: []mutationSavedItem{{Instance: instance, Outcome: "created", Operation: "instance.create"}}})
+		return hash, string(encoded), true, e
 	} else {
 		err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_write_receipts WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key).Scan(&hash, &raw)
 	}
@@ -208,8 +225,21 @@ func (s *platformMutationStore) SaveReceipt(ctx context.Context, operation, key,
 		if err != nil {
 			return err
 		}
-		_, err = s.tx.ExecContext(ctx, "INSERT INTO af_data_idempotency (tenant_id,schema_id,subject_id,request_key,request_hash,entity_id,response) VALUES (?,?,?,?,?,?,?)", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, hash, instance.ID, string(body))
-		return err
+		if s.createClaim == "" {
+			return problem(500, "idempotency_corrupt", "创建幂等键尚未锁定")
+		}
+		updated, err := s.tx.ExecContext(ctx, "UPDATE af_data_idempotency SET request_hash=?,entity_id=?,response=? WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? AND request_hash='' AND response=?", hash, instance.ID, string(body), s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, s.createClaim)
+		if err != nil {
+			return err
+		}
+		count, err := updated.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return problem(500, "idempotency_corrupt", "无法确认创建幂等回执")
+		}
+		return nil
 	}
 	_, err := s.tx.ExecContext(ctx, "INSERT INTO af_data_write_receipts (tenant_id,schema_id,subject_id,operation,request_key,request_hash,response) VALUES (?,?,?,?,?,?,?)", s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key, hash, raw)
 	return err
