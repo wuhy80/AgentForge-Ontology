@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,12 +23,19 @@ import (
 
 type executionSoakConfig struct {
 	warmup, duration, interval, sample, maxAge time.Duration
-	rounds                                     int
+	rounds, workers                            int
 	workload                                   string
 }
 
 func parseExecutionSoak(getenv func(string) string) (executionSoakConfig, error) {
-	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3, workload: "compute"}
+	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3, workers: 2, workload: "compute"}
+	if value := getenv("ONTOLOGY_TEST_SOAK_WORKERS"); value != "" {
+		workers, err := strconv.Atoi(value)
+		if err != nil || (workers != 1 && workers != 2 && workers != 4) {
+			return config, fmt.Errorf("invalid soak WORKERS")
+		}
+		config.workers = workers
+	}
 	if workload := getenv("ONTOLOGY_TEST_SOAK_WORKLOAD"); workload != "" {
 		if workload != "compute" && workload != "managed-create" {
 			return config, fmt.Errorf("invalid soak WORKLOAD")
@@ -113,7 +121,7 @@ func TestExecutionSoakConfiguration(t *testing.T) {
 		}
 	}
 	config, err := parseExecutionSoak(func(string) string { return "" })
-	if err != nil || config.rounds != 3 || config.duration != 30*time.Minute || config.workload != "compute" {
+	if err != nil || config.rounds != 3 || config.duration != 30*time.Minute || config.workload != "compute" || config.workers != 2 {
 		t.Fatal("invalid default soak")
 	}
 	config, err = parseExecutionSoak(func(key string) string {
@@ -312,6 +320,53 @@ func soakPercentile(values []int64, p int) int64 {
 	return sorted[(p*len(sorted)+99)/100-1]
 }
 
+func startSoakWorkers(count int, start func(io.Writer) func()) ([]bytes.Buffer, func()) {
+	logs := make([]bytes.Buffer, count)
+	stops := make([]func(), count)
+	for i := range logs {
+		stops[i] = start(&logs[i])
+	}
+	return logs, sync.OnceFunc(func() {
+		for _, stop := range stops {
+			stop()
+		}
+	})
+}
+
+func TestExecutionSoakWorkerCounts(t *testing.T) {
+	for _, count := range []int{0, 1, 2, 3, 4, 5} {
+		cfg, err := parseExecutionSoak(func(key string) string {
+			if key == "ONTOLOGY_TEST_SOAK_WORKERS" {
+				return strconv.Itoa(count)
+			}
+			return ""
+		})
+		if count != 1 && count != 2 && count != 4 {
+			if err == nil {
+				t.Fatalf("invalid count accepted: %d", count)
+			}
+			continue
+		}
+		if err != nil || cfg.workers != count {
+			t.Fatalf("invalid selection for %d: %v", count, err)
+		}
+		started, stopped := 0, 0
+		logs, stop := startSoakWorkers(cfg.workers, func(log io.Writer) func() {
+			started++
+			return func() {
+				stopped++
+				fmt.Fprintf(log, "execution job claimed attempt=1 queue_age_ms=%d\n", stopped)
+			}
+		})
+		stop()
+		stop()
+		ages, claims := workerQueueSamples(t, logs, count)
+		if started != count || stopped != count || len(claims) != count || ages[count-1] != count {
+			t.Fatalf("worker population mismatch: started=%d stopped=%d claims=%v", started, stopped, claims)
+		}
+	}
+}
+
 func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, path string, hotFn, lightFn c.Definition, start func(io.Writer) func(), newSession func() *executionHTTP, meta, data *httptest.Server) {
 	t.Helper()
 	config, err := parseExecutionSoak(os.Getenv)
@@ -328,7 +383,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			workloads[index] = prepareManagedCreateSoak(&setup, meta, workloads[index].definition)
 		}
 	}
-	t.Logf("soak_workload=%s", config.workload)
+	t.Logf("soak_workload=%s workers=%d slots_per_worker=1", config.workload, config.workers)
 	// Independently verify a newly accepted original session cannot be replaced
 	// by the admin's still-valid session when a Worker resumes the queued job.
 	probe := newSession()
@@ -340,21 +395,18 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 	throughAPI.request("POST", path, workloads[0].request(2, probeKey), map[string]string{"Idempotency-Key": probeKey}, 202, &queued)
 	probe.request("POST", meta.URL+"/metadata/auth/logout", nil, nil, 204, nil)
 	throughAPI.request("GET", path+"/"+queued.ID, nil, nil, 401, nil)
-	stopProbeA, stopProbeB := start(io.Discard), start(io.Discard)
+	_, stopProbe := startSoakWorkers(config.workers, start)
 	rejected := waitForJobHTTP(t, hot, path+"/"+queued.ID)
-	stopProbeA()
-	stopProbeB()
+	stopProbe()
 	if rejected.Status != "failed" || rejected.Error == nil || rejected.Error.Code != "authorization_or_definition_changed" || len(rejected.Output) != 0 || rejected.Transaction != nil {
 		t.Fatal("soak worker accepted revoked original session")
 	}
 	t.Log("soak_session_probe=passed revoked original session rejected by independent workers")
 	var verifiedJobs []soakJob
 	for round := 1; round <= config.rounds; round++ {
-		var logs [2]bytes.Buffer
-		stopA, stopB := start(&logs[0]), start(&logs[1])
+		logs, stopWorkers := startSoakWorkers(config.workers, start)
 		t.Cleanup(func() {
-			stopA()
-			stopB()
+			stopWorkers()
 			if !t.Failed() {
 				return
 			}
@@ -549,9 +601,13 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			}
 			clients[1-index].request("GET", path+"/"+selected.id, nil, nil, 404, nil)
 		}
-		stopA()
-		stopB()
-		_, claims := workerQueueSamples(t, &logs, len(jobs))
+		stopWorkers()
+		var replacements int
+		for i := range logs {
+			replacements += bytes.Count(logs[i].Bytes(), []byte("execution Python startup stalled before input; replacing cleaned container once"))
+		}
+		t.Logf("soak_python_startup round=%d replacements=%d", round, replacements)
+		_, claims := workerQueueSamples(t, logs, len(jobs))
 		if config.workload == "managed-create" {
 			verifiedJobs = append(verifiedJobs, jobs...)
 			var records [2]int

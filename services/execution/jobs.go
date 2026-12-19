@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -242,19 +243,26 @@ func (h *handler) listJobs(w http.ResponseWriter, r *http.Request, p c.Principal
 	return nil
 }
 
+// Give each poll its own phase so regularly arriving jobs don't always
+// reach the same worker first. The mean idle interval stays at one second.
+func jobPollInterval() time.Duration {
+	return 750*time.Millisecond + rand.N(500*time.Millisecond)
+}
+
 func (h *handler) workJobs(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(jobPollInterval())
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		ready, err := h.jobs.hasReadyJob(checkCtx)
 		cancel()
 		if err != nil || !ready {
+			timer.Reset(jobPollInterval())
 			continue
 		}
 		// Idle polling does not occupy synchronous execution slots. Once
@@ -275,6 +283,13 @@ func (h *handler) workJobs(ctx context.Context) {
 			log.Printf("execution job lease failed: %T", err)
 		}
 		<-h.slots
+		// Probe for a backlog after returning the slot. A lost lease race
+		// or storage error must still back off, even when work was visible.
+		if err == nil {
+			timer.Reset(0)
+		} else {
+			timer.Reset(jobPollInterval())
+		}
 	}
 }
 

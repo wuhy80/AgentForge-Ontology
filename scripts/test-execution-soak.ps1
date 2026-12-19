@@ -5,6 +5,7 @@ param(
     [ValidateRange(1,60)][int]$SampleSeconds=10,
     [ValidateRange(1,5)][int]$Rounds=3,
     [ValidateRange(1,60)][int]$MaxAgeSeconds=15,
+    [ValidateSet(1,2,4)][int]$Workers=2,
     [ValidateSet('compute','managed-create')][string]$Workload='compute'
 )
 $ErrorActionPreference='Stop'
@@ -17,7 +18,7 @@ $taskCache=Join-Path $taskRoot '.cache'
 New-Item -ItemType Directory -Force -Path $taskCache | Out-Null
 $taskBinary=Join-Path $taskCache 'execution-soak-server.exe'
 if ($env:OS -ne 'Windows_NT') { $taskBinary=Join-Path $taskCache 'execution-soak-server' }
-$taskNames=@('GOWORK','GOMAXPROCS','EXECUTION_TEST_DOCKER','ONTOLOGY_TEST_EXECUTION_BINARY','ONTOLOGY_TEST_WORKER_SOAK','ONTOLOGY_TEST_SOAK_WARMUP','ONTOLOGY_TEST_SOAK_DURATION','ONTOLOGY_TEST_SOAK_INTERVAL','ONTOLOGY_TEST_SOAK_SAMPLE','ONTOLOGY_TEST_SOAK_ROUNDS','ONTOLOGY_TEST_SOAK_MAX_AGE','ONTOLOGY_TEST_SOAK_WORKLOAD')
+$taskNames=@('GOWORK','GOMAXPROCS','EXECUTION_TEST_DOCKER','ONTOLOGY_TEST_EXECUTION_BINARY','ONTOLOGY_TEST_WORKER_SOAK','ONTOLOGY_TEST_SOAK_WARMUP','ONTOLOGY_TEST_SOAK_DURATION','ONTOLOGY_TEST_SOAK_INTERVAL','ONTOLOGY_TEST_SOAK_SAMPLE','ONTOLOGY_TEST_SOAK_ROUNDS','ONTOLOGY_TEST_SOAK_MAX_AGE','ONTOLOGY_TEST_SOAK_WORKLOAD','ONTOLOGY_TEST_SOAK_WORKERS')
 $taskPrior=@{}
 foreach($taskName in $taskNames){$taskPrior[$taskName]=[Environment]::GetEnvironmentVariable($taskName,'Process')}
 $taskEventProcess=$null
@@ -60,6 +61,7 @@ try {
     $env:ONTOLOGY_TEST_SOAK_SAMPLE="$($SampleSeconds)s"
     $env:ONTOLOGY_TEST_SOAK_ROUNDS="$Rounds"
     $env:ONTOLOGY_TEST_SOAK_MAX_AGE="$($MaxAgeSeconds)s"
+    $env:ONTOLOGY_TEST_SOAK_WORKERS=[string]$Workers
     $env:ONTOLOGY_TEST_SOAK_WORKLOAD=$Workload.ToLowerInvariant()
     $taskEventPath=Join-Path $taskCache ("execution-soak-events-"+(Get-Date -Format 'yyyyMMddHHmmss')+'.log')
     $taskEventErrors=$taskEventPath+'.stderr'

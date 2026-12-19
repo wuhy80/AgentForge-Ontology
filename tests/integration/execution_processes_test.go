@@ -207,7 +207,7 @@ func verifyMultiWorkerQueue(t *testing.T, client *executionHTTP, path string, fn
 	}
 	stopFirst()
 	stopSecond()
-	queueMS, claims := workerQueueSamples(t, &logs, limit)
+	queueMS, claims := workerQueueSamples(t, logs[:], limit)
 	if !lastFinish.After(started) {
 		t.Fatal("invalid last completion time")
 	}
@@ -228,11 +228,11 @@ func verifyMultiWorkerQueue(t *testing.T, client *executionHTTP, path string, fn
 	}
 }
 
-// Read the child logs only after both processes have stopped and drained stderr.
-func workerQueueSamples(t *testing.T, logs *[2]bytes.Buffer, expected int) ([]int, [2]int) {
+// Read the child logs only after all processes have stopped and drained stderr.
+func workerQueueSamples(t *testing.T, logs []bytes.Buffer, expected int) ([]int, []int) {
 	t.Helper()
 	var ages []int
-	var claims [2]int
+	claims := make([]int, len(logs))
 	for i := range logs {
 		for _, line := range strings.Split(logs[i].String(), "\n") {
 			_, suffix, found := strings.Cut(line, "execution job claimed attempt=1 queue_age_ms=")
@@ -247,8 +247,8 @@ func workerQueueSamples(t *testing.T, logs *[2]bytes.Buffer, expected int) ([]in
 			claims[i]++
 		}
 	}
-	if len(ages) != expected || claims[0] == 0 || claims[1] == 0 {
-		t.Fatalf("expected two workers to claim %d tasks, got %v", expected, claims)
+	if len(logs) == 0 || len(ages) != expected || slices.Contains(claims, 0) {
+		t.Fatalf("expected all %d workers to claim %d tasks in total, got %v", len(logs), expected, claims)
 	}
 	slices.Sort(ages)
 	return ages, claims
@@ -315,7 +315,7 @@ func verifySustainedWorkerQueue(t *testing.T, client *executionHTTP, path string
 	}
 	stopFirst()
 	stopSecond()
-	ages, claims := workerQueueSamples(t, &logs, len(accepted))
+	ages, claims := workerQueueSamples(t, logs[:], len(accepted))
 	if completedDuringLoad == 0 {
 		t.Fatal("no worker completed a task during submission")
 	}

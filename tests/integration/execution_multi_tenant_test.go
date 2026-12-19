@@ -148,7 +148,7 @@ func verifyMultiTenantWorkerQueue(t *testing.T, path string, hot, light *executi
 	}
 	stopFirst()
 	stopSecond()
-	_, claims := workerQueueSamples(t, &logs, len(seen))
+	_, claims := workerQueueSamples(t, logs[:], len(seen))
 	t.Logf("offer_s=%.2f worker_claims=%v total_completed=%d drain_after_s=%.2f", ended.Sub(started).Seconds(), claims, len(seen), max(0, lastFinish.Sub(ended).Seconds()))
 	hot.request("GET", path+"/"+second, nil, nil, 404, nil)
 	light.request("GET", path+"/"+first, nil, nil, 404, nil)
