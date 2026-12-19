@@ -145,6 +145,10 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /internal/authorization/object-value", h.objectContextHTTP)
 	mux.HandleFunc("POST /data/transactions", h.writeTransactionHTTP(false))
 	mux.HandleFunc("POST /data/transactions/status", h.writeTransactionHTTP(true))
+	const cascadeRoute = "POST /data/schemas/{schemaId}/instances/{entityId}/cascade-delete"
+	mux.HandleFunc(cascadeRoute+"/preview", h.cascadeHTTP)
+	mux.HandleFunc(cascadeRoute, h.cascadeHTTP)
+	mux.HandleFunc(cascadeRoute+"/status", h.cascadeHTTP)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/storage-mapping", h.storageMappingHTTP)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/instances", h.create)
 	mux.HandleFunc("GET /data/schemas/{schemaId}/instances/{entityId}", h.read)

@@ -12,6 +12,13 @@ const (
 	compositionOrphansMessage = "已有部件缺少组合归属，请先为所有部件建立归属"
 )
 
+func validateCascadeDeleteChange(current, candidate *c.Link) error {
+	if current != nil && candidate != nil && current.CascadeDeleteParts != candidate.CascadeDeleteParts {
+		return problem(422, "migration_required", "显式级联删除部件只能在新建托管组合关系时设置，已生效后不能开启或关闭")
+	}
+	return nil
+}
+
 func validateOwnerRoots(parts map[string][]string, required map[string]bool) error {
 	if !c.CompositionRootsReachable(parts, required) {
 		return problem(422, "composition_without_root", "强制归属的部件模型必须能从无需整体的模型经组合关系到达")

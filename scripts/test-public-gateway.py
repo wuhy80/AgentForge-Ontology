@@ -131,6 +131,27 @@ func main() {
                        'X-Real-IP': '198.51.100.5', 'Cookie': 'ontology_session='+synthetic,
                        'X-CSRF-Token': synthetic, 'Origin': 'https://47.100.85.94:30011',
                        'If-Match': '"'+synthetic+'"', 'Idempotency-Key': synthetic}
+            cascade = '/data/schemas/model/instances/record/cascade-delete'
+            for suffix in ('/preview', '', '/status'):
+                path = cascade + suffix
+                payload = {} if suffix == '/preview' else {'idempotencyKey': synthetic, 'confirmation': synthetic}
+                status, response_headers, value = request('POST', '/api'+path,
+                    {**headers, 'Content-Type': 'application/json'}, json.dumps(payload))
+                assert status == 200 and value['method'] == 'POST' and value['path'] == path, (path, status)
+                assert response_headers.get('x-review-match') == headers['If-Match'], path
+                assert response_headers.get('cache-control') == 'no-store', path
+                assert value['cookie'] == headers['Cookie'] and value['csrf'] == synthetic and value['origin'] == headers['Origin'], path
+                assert all(value[key] == '' for key in ['authorization', 'tenant', 'user', 'roles']), path
+                checks += 1
+                for method, denied in [
+                    ('POST', '/api/ontoapp-ontology'+path),
+                    ('POST', '/api'+path+'/extra'),
+                    ('POST', '/api'+path+'/'),
+                    *((verb, '/api'+path) for verb in ('GET', 'PUT', 'PATCH', 'DELETE')),
+                ]:
+                    status, _, _ = request(method, denied)
+                    assert status == 404, (method, denied, status)
+                    checks += 1
             for method, path, expected_path in [
                 ('GET', '/api/metadata/definitions/test?review_marker='+synthetic, '/metadata/definitions/test?review_marker='+synthetic),
                 ('GET', '/api/metadata/definitions/test/dependencies?view=draft', '/metadata/definitions/test/dependencies?view=draft'),

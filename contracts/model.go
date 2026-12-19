@@ -123,19 +123,20 @@ type LinkProperty struct {
 }
 
 type Link struct {
-	Composition     bool           `json:"composition,omitempty"`
-	RequiredOwner   bool           `json:"requiredOwner,omitempty"`
-	Temporal        bool           `json:"temporal,omitempty"`
-	Ordered         bool           `json:"ordered,omitempty"`
-	Properties      []LinkProperty `json:"properties,omitempty"`
-	ContextSchemaID string         `json:"contextSchemaId,omitempty"`
-	SourceSchemaID  string         `json:"sourceSchemaId"`
-	TargetSchemaID  string         `json:"targetSchemaId"`
-	ForwardName     string         `json:"forwardName"`
-	ReverseName     string         `json:"reverseName"`
-	Cardinality     string         `json:"cardinality"`
-	OnDelete        string         `json:"onDelete"`
-	Topology        string         `json:"topology,omitempty"`
+	Composition        bool           `json:"composition,omitempty"`
+	RequiredOwner      bool           `json:"requiredOwner,omitempty"`
+	CascadeDeleteParts bool           `json:"cascadeDeleteParts,omitempty"`
+	Temporal           bool           `json:"temporal,omitempty"`
+	Ordered            bool           `json:"ordered,omitempty"`
+	Properties         []LinkProperty `json:"properties,omitempty"`
+	ContextSchemaID    string         `json:"contextSchemaId,omitempty"`
+	SourceSchemaID     string         `json:"sourceSchemaId"`
+	TargetSchemaID     string         `json:"targetSchemaId"`
+	ForwardName        string         `json:"forwardName"`
+	ReverseName        string         `json:"reverseName"`
+	Cardinality        string         `json:"cardinality"`
+	OnDelete           string         `json:"onDelete"`
+	Topology           string         `json:"topology,omitempty"`
 	// An omitted binding preserves definition-only Links. Runtime traversal
 	// requires an explicit binding and a successful Data publication.
 	StorageBinding *LinkStorageBinding `json:"storageBinding,omitempty"`

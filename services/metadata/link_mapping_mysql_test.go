@@ -209,13 +209,14 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		LinkRef struct {
 			ID string `json:"id"`
 		} `json:"linkRef"`
-		Direction      string `json:"direction"`
-		Name           string `json:"name"`
-		SourceSchemaID string `json:"sourceSchemaId"`
-		TargetSchemaID string `json:"targetSchemaId"`
-		Cardinality    string `json:"cardinality"`
-		StorageMode    string `json:"storageMode"`
-		RequiredOwner  bool   `json:"requiredOwner"`
+		Direction          string `json:"direction"`
+		Name               string `json:"name"`
+		SourceSchemaID     string `json:"sourceSchemaId"`
+		TargetSchemaID     string `json:"targetSchemaId"`
+		Cardinality        string `json:"cardinality"`
+		StorageMode        string `json:"storageMode"`
+		RequiredOwner      bool   `json:"requiredOwner"`
+		CascadeDeleteParts bool   `json:"cascadeDeleteParts"`
 	}
 	directory := func(schemaID, tenantID, subject string, status int) []navigation {
 		t.Helper()
@@ -323,6 +324,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	part := compositionDefinition()
 	part.ID, part.TenantID, part.CategoryID, part.GroupID = "", "", category.ID, group.ID
 	part.Name = "标签部件"
+	part.Link.CascadeDeleteParts = true
 	part.Link.SourceSchemaID, part.Link.TargetSchemaID = target.Definition.ID, target.Definition.ID
 	var optional, required c.CurrentDefinition
 	decode(request("POST", "/metadata/definitions", tenant, "", part), 201, &optional)
@@ -330,8 +332,12 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	part = cloneLinkDefinition(optional.Definition)
 	part.Link.RequiredOwner = true
 	path := "/metadata/definitions/" + part.ID
+	removed := cloneLinkDefinition(optional.Definition)
+	removed.Link.CascadeDeleteParts = false
+	decode(request("PUT", path+"/draft", tenant, optional.ETag, removed), 422, nil)
 	decode(request("PUT", path+"/draft", tenant, optional.ETag, part), 200, &required)
 	entry := cloneLinkDefinition(optional.Definition)
+	entry.Link.CascadeDeleteParts = false
 	entry.ID, entry.Name, entry.Link.SourceSchemaID = "", "笔记组合标签", source.Definition.ID
 	var root c.CurrentDefinition
 	decode(request("POST", "/metadata/definitions", tenant, "", entry), 201, &root)
@@ -343,6 +349,9 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		}
 	}
 	publish(tenant, root)
+	added := cloneLinkDefinition(root.Definition)
+	added.Link.CascadeDeleteParts = true
+	decode(request("PUT", "/metadata/definitions/"+added.ID+"/draft", tenant, root.ETag, added), 422, nil)
 	rejectOrphans.Store(true)
 	want := c.Error{Code: "composition_orphans", Message: "已有部件缺少组合归属，请先为所有部件建立归属"}
 	var preview c.Error
@@ -359,6 +368,9 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	publish(tenant, required)
 	var directions []string
 	for _, item := range directory(target.Definition.ID, tenant, "link-author", http.StatusOK) {
+		if item.CascadeDeleteParts != (item.LinkRef.ID == part.ID) {
+			t.Fatalf("cascade setting differs from the published Link: %+v", item)
+		}
 		if item.RequiredOwner {
 			if item.LinkRef.ID != part.ID {
 				t.Fatal("another Link inherited the declaration")

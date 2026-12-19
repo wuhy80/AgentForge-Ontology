@@ -20,7 +20,7 @@
 
 ## 构建与运行
 
-2026-12-17，托管 Link 定义支持 `composition`。正反向关系目录均返回该标记及本关系的[强制归属声明](../../docs/模块/Link.md#强制归属) `requiredOwner`。整体和部件按定义方向判断，见[托管组合归属](../../docs/模块/Link.md#托管组合归属)。
+2026-12-17，托管 Link 定义支持 `composition`。正反向关系目录均返回该标记、[级联删除配置](../../docs/模块/Link.md#显式级联删除) `cascadeDeleteParts` 和本关系的[强制归属声明](../../docs/模块/Link.md#强制归属) `requiredOwner`。整体和部件按定义方向判断，见[托管组合归属](../../docs/模块/Link.md#托管组合归属)。
 
 2026-11-15：公开 `GET /metadata/schemas/{schemaId}/links` 在原方向/基数目录中增加逻辑 `storageMode`（managed/junction/foreign_key）。它不返回数据源凭据、物理映射或授予关系写权；OntoApp据此排除不支持事务维护的关系。创建/删除及两端行权限仍由Data独立校验，详见[数据读写](../../docs/数据读写.md#6-对象和-link-一起保存)。
 

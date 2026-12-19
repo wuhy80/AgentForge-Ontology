@@ -344,6 +344,7 @@ export type LinkValues = Record<string, string | boolean>
 export interface Link {
   composition?: boolean
   requiredOwner?: boolean
+  cascadeDeleteParts?: boolean
   temporal?: boolean
   ordered?: boolean
   properties?: LinkProperty[]
@@ -373,6 +374,7 @@ export interface LinkStorageBinding {
 export interface SchemaLink {
   composition?: boolean
   requiredOwner?: boolean
+  cascadeDeleteParts?: boolean
   temporal?: boolean
   ordered?: boolean
   contextSchemaId?: string
@@ -546,6 +548,19 @@ export interface QuerySpec {
   page: { limit: number; cursor?: string }
 }
 export interface Instance { id: string; schemaId: string; values: Values; etag: string }
+export interface CascadeDeleteNode {
+  schemaId: string; id: string; depth: number
+  parentId?: string; parentSchemaId?: string; linkId?: string; edgeId?: string
+}
+export interface CascadeDeletePreview {
+  objectCount: number; linkCount: number; maxDepth: number; objects: CascadeDeleteNode[]
+  confirmation: string; expiresAt: string
+}
+export interface CascadeDeleteRequest { idempotencyKey: string; confirmation: string }
+export interface CascadeDeleteResult {
+  status: 'committed' | 'failed' | 'not_found'; committed: boolean; replayed: boolean
+  objectCount?: number; linkCount?: number; error?: { code: string; message: string }
+}
 export interface RowQueryNode { id: string; schemaId: string; alias: string }
 export interface RowQueryJoin { type?: 'left'; from: string; to: string; linkId: string; direction: 'out' | 'in' }
 export interface RowQuery { nodes: RowQueryNode[]; joins: RowQueryJoin[] }

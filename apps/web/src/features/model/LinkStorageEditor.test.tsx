@@ -44,6 +44,34 @@ it('强制归属只接受合法托管组合，不能以普通编辑解除生效�
   expect(validateLinkStorage(managed, [schema('notes', 'external'), schemas[1]])).toContain('平台默认存储')
 })
 
+it('级联删除仅可在新建托管组合设置，与强制归属兼容，保持限制删除', () => {
+  const managed: Link = { ...link, composition: true, requiredOwner: true, cardinality: '1:N', storageBinding: { mode: 'managed' } }
+  const cascade = { ...managed, cascadeDeleteParts: true }
+  expect(validateLinkStorage(cascade, schemas)).toBeUndefined()
+  for (const patch of [{ composition: false }, { storageBinding: undefined }, { temporal: true }, { onDelete: 'cascade' }, { cardinality: 'N:M' }]) {
+    expect(validateLinkStorage({ ...cascade, ...patch } as Link, schemas)).toBeTruthy()
+  }
+  expect(validateLinkStorage(cascade, schemas, false, false)).toContain('发布后不能更改')
+  expect(validateLinkStorage(managed, schemas, true, true)).toContain('发布后不能更改')
+  const onChange = vi.fn()
+  const editor = (value: Link, locked: boolean) => <LinkStorageEditor api={{} as ApiClient} schemas={schemas} active
+    locked={locked} link={value} onChange={onChange} />
+  const view = render(editor(managed, false))
+  const control = () => screen.getByLabelText('允许级联删除部件') as HTMLInputElement
+  expect(control().checked).toBe(false)
+  fireEvent.click(control())
+  expect(onChange).toHaveBeenCalledWith(cascade)
+  view.rerender(editor(cascade, false))
+  expect(screen.getByLabelText(/组合归属（来源/).matches(':disabled')).toBe(true)
+  fireEvent.click(control())
+  expect(onChange.mock.lastCall?.[0].cascadeDeleteParts).toBeUndefined()
+  for (const value of [managed, cascade]) {
+    view.rerender(editor(value, true))
+    expect(control().disabled).toBe(true)
+    expect(control().checked).toBe(!!value.cascadeDeleteParts)
+  }
+})
+
 it('时间型只在新建普通托管关系配置，与成员顺序互斥并在发布后锁定', () => {
   function Harness({ locked = false }: { locked?: boolean }) {
     const [value, setValue] = useState<Link>({ ...link, temporal: locked, storageBinding: { mode: 'managed' } })

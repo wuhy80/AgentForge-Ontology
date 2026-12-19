@@ -147,12 +147,44 @@ func TestLinkCompositionOrphansAllowlist(t *testing.T) {
 	}
 }
 
+func TestLinkCascadeDeletePublication(t *testing.T) {
+	optional := compositionDefinition()
+	cascade := cloneLinkDefinition(optional)
+	cascade.Link.CascadeDeleteParts = true
+	if err := canonicalDefinition(&cascade, false); err != nil {
+		t.Fatal(err)
+	}
+	if digestDefinition(cascade) == digestDefinition(optional) {
+		t.Fatal("cascade setting missing from definition digest")
+	}
+	both := cloneLinkDefinition(cascade)
+	both.Link.RequiredOwner = true
+	both.Link.ForwardName = "直接部件"
+	if err := canonicalDefinition(&both, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := compatibleUpdate(cascade, both); err != nil {
+		t.Fatalf("unchanged cascade must allow strengthening ownership: %v", err)
+	}
+	for _, pair := range [][2]c.Definition{{optional, cascade}, {cascade, optional}, {optional, both}} {
+		if err, ok := compatibleUpdate(pair[0], pair[1]).(*apiError); !ok || err.status != 422 || err.code != "migration_required" {
+			t.Fatalf("published cascade change was not blocked: %v", err)
+		}
+	}
+	invalid := cloneLinkDefinition(cascade)
+	invalid.Link.Composition = false
+	if err, ok := canonicalDefinition(&invalid, false).(*apiError); !ok || err.status != 422 || err.code != "invalid_link_topology" {
+		t.Fatalf("ordinary Link accepted cascade: %v", err)
+	}
+}
+
 func TestLinkRequiredOwnerDirectoryAuthorization(t *testing.T) {
 	d := compositionDefinition()
 	d.Link.RequiredOwner = true
 	optional := cloneLinkDefinition(d)
 	optional.ID = "optional"
 	optional.Link.RequiredOwner = false
+	d.Link.CascadeDeleteParts = true
 	p := c.Principal{Subject: "reader", TenantID: d.TenantID}
 	for _, tc := range []struct{ start, other, direction, name, cardinality string }{
 		{"source", "target", "out", d.Link.ForwardName, "1:N"},
@@ -192,7 +224,8 @@ func TestLinkRequiredOwnerDirectoryAuthorization(t *testing.T) {
 				if !reflect.DeepEqual(item["linkRef"], map[string]any{"id": want[i].ID}) ||
 					item["direction"] != tc.direction || item["name"] != tc.name || item["cardinality"] != tc.cardinality ||
 					item["sourceSchemaId"] != tc.start || item["targetSchemaId"] != tc.other ||
-					item["composition"] != true || item["requiredOwner"] != want[i].Link.RequiredOwner {
+					item["composition"] != true || item["requiredOwner"] != want[i].Link.RequiredOwner ||
+					item["cascadeDeleteParts"] != want[i].Link.CascadeDeleteParts {
 					t.Fatalf("wrong navigation: %+v", item)
 				}
 			}

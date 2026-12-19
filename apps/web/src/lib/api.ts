@@ -9,6 +9,7 @@ import type {
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
   RecordHistoryPage, RecordHistoryDetail, RecordHistoryRestoreRequest, RecordHistoryRestoreResult,
+  CascadeDeletePreview, CascadeDeleteRequest, CascadeDeleteResult,
   DataQualityCatalog, DataQualityCheckRequest, DataQualityCheckResult,
   ImportPreview, ImportMatches, ImportLinkCreate, JsonValue,
 } from './types'
@@ -636,6 +637,18 @@ export class ApiClient {
   }
   deleteInstance(schemaId: string, id: string, etag: string): Promise<void> {
     return this.request(`/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}`, { method: 'DELETE', etag })
+  }
+  private cascadePath(schemaId: string, id: string) {
+    return `/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/cascade-delete`
+  }
+  previewCascadeDelete(schemaId: string, id: string, etag: string, signal?: AbortSignal): Promise<CascadeDeletePreview> {
+    return this.request(this.cascadePath(schemaId, id) + '/preview', { method: 'POST', body: {}, etag: etag ?? '', expectedStatus: 200, signal })
+  }
+  cascadeDelete(schemaId: string, id: string, etag: string, { idempotencyKey, confirmation }: CascadeDeleteRequest): Promise<CascadeDeleteResult> {
+    return this.request(this.cascadePath(schemaId, id), { method: 'POST', body: { idempotencyKey, confirmation }, etag: etag ?? '', expectedStatus: 200 })
+  }
+  cascadeDeleteStatus(schemaId: string, id: string, etag: string, { idempotencyKey, confirmation }: CascadeDeleteRequest): Promise<CascadeDeleteResult> {
+    return this.request(this.cascadePath(schemaId, id) + '/status', { method: 'POST', body: { idempotencyKey, confirmation }, etag: etag ?? '', expectedStatus: 200 })
   }
   metadataCapabilities(signal?: AbortSignal): Promise<MetadataCapabilities> { return this.request('/api/metadata/capabilities', { signal }) }
   dataCapabilities(signal?: AbortSignal): Promise<DataCapabilities> { return this.request('/api/data/capabilities', { signal }) }

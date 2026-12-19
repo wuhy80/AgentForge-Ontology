@@ -446,6 +446,9 @@ func compatibleUpdate(old, next contracts.Definition) error {
 	if old.ID != next.ID || old.TenantID != next.TenantID || old.Kind != next.Kind {
 		return problem(422, "unsupported_change", "定义不能改变身份或类型")
 	}
+	if err := validateCascadeDeleteChange(old.Link, next.Link); err != nil {
+		return err
+	}
 	a, b := withoutDisplayMetadata(old), withoutDisplayMetadata(next)
 	a.CategoryID, b.CategoryID = "", ""
 	a.GroupID, b.GroupID = "", ""

@@ -8,6 +8,7 @@ import type { FieldDrafts } from './query';
 import { useSchemaWrites } from './useSchemaWrites';
 import { RecordLifecyclePanel } from './RecordLifecyclePanel';
 import { RecordHistoryPanel } from './RecordHistoryPanel';
+import { CascadeDeleteDialog, useCascadeReceipts } from './CascadeDeleteDialog';
 
 type Props = {
   api: ApiClient;
@@ -58,6 +59,8 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
   const [success, setSuccess] = useState('');
   const [uncertain, setUncertain] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [cascade, setCascade] = useState(false);
+  const pending = useCascadeReceipts(api);
   const [deleted, setDeleted] = useState(false);
   const [lastId, setLastId] = useState<string>();
   const [reload, setReload] = useState(0);
@@ -66,6 +69,12 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
   const intents = createIntents ?? localIntents.current;
   const schemaId = schema.definition.id;
   const currentId = record?.id ?? instanceId ?? lastId;
+  const unresolved = pending.find(item => item.schemaId === schemaId && item.id === currentId);
+  // A committed root may already be gone. Reopening an unresolved command
+  // must not depend on a fresh instance read, or reveal a stale value.
+  const [opened] = useState(() => ({ api, receipt: unresolved }));
+  const recovery = opened.api === api && opened.receipt?.schemaId === schemaId && opened.receipt.id === instanceId
+    ? opened.receipt : undefined;
 
   useEffect(() => {
     alive.current = true;
@@ -78,7 +87,7 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
   }, [writes.capabilities, instanceId]);
 
   useEffect(() => {
-    if (!instanceId) return;
+    if (!instanceId || recovery) return;
     const controller = new AbortController();
     setLoading(true);
     setError('');
@@ -98,7 +107,7 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
     return () => controller.abort();
     // Properties are immutable within the parent workspace, which is keyed by definition ETag.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, schemaId, instanceId, reload]);
+  }, [api, schemaId, instanceId, reload, recovery]);
 
   function updateDraft(id: string, patch: Partial<FieldDrafts[string]>) {
     setDrafts((previous) => ({ ...previous, [id]: { ...previous[id], ...patch } }));
@@ -185,6 +194,18 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
     setConfirmDelete(false);
   }
 
+  if (recovery) return <CascadeDeleteDialog api={api} root={recovery} pending={recovery} onClose={onClose}
+    onForbidden={onForbidden} onCommitted={onChanged} />;
+  if (cascade && opened.api === api && record && record.schemaId === schemaId && (!instanceId || record.id === instanceId)) {
+    return <CascadeDeleteDialog key={JSON.stringify([schemaId, record.id, record.etag])} api={api}
+      root={record} onForbidden={message => { setCascade(false); setRecord(undefined); setError(message); onForbidden?.(message); }}
+      onClose={() => { setCascade(false); if (unresolved) { onChanged('级联删除结果尚未确认'); onClose(); } }}
+      onCommitted={message => {
+        setCascade(false); setDeleted(true); setLastId(record.id); setRecord(undefined); setEditing(false);
+        setDrafts({}); setError(''); setSuccess(message); onChanged(message);
+      }} />;
+  }
+
   return <Dialog title={record || instanceId ? '实例详情' : '新建实例'}
     description={`${schema.definition.name} · 字段读写权限与行条件由服务端校验。`}
     onClose={() => { if (!busy) onClose(); }} wide>
@@ -236,7 +257,12 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
           {record && !editing && schema.definition.schema?.lifecycle &&
             <RecordLifecyclePanel key={`${schemaId}/${record.id}`} api={api} schemaId={schemaId} recordId={record.id} />}
           <div className="query-dialog-footer">
-            <div>{record && writes.allowed('delete') && !editing && !confirmDelete && <button type="button" className="button subtle query-danger-text" disabled={busy} onClick={() => { setConfirmDelete(true); setSuccess(''); }}><Trash2 size={16} />删除实例</button>}{readOnly && <span className="muted">当前未开放此记录的写入操作</span>}</div>
+            <div className="query-related-toolbar">{record && writes.allowed('delete') && !editing && !confirmDelete && <>
+              <button type="button" className="button subtle query-danger-text" disabled={busy} onClick={() => { setConfirmDelete(true); setSuccess(''); }}><Trash2 size={16} />删除实例</button>
+              {!schema.definition.schema?.storageBinding && record.schemaId === schemaId && (!instanceId || record.id === instanceId) && !!record.etag &&
+                <button type="button" className="button subtle query-danger-text" disabled={busy}
+                  onClick={() => { setError(''); setSuccess(''); setCascade(true); }}>预览级联删除</button>}
+            </>}{readOnly && <span className="muted">当前未开放此记录的写入操作</span>}</div>
             <div className="query-actions">
               {record && editing ? <button type="button" className="button" onClick={resetEdit} disabled={busy}>放弃修改</button>
                 : <button type="button" className="button" onClick={onClose} disabled={busy}>关闭</button>}

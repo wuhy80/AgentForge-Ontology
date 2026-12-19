@@ -3,6 +3,9 @@ package contracts
 import "fmt"
 
 func ValidateLinkTopology(link *Link) error {
+	if link.CascadeDeleteParts && !link.Composition {
+		return fmt.Errorf("仅托管组合归属关系可以开启显式级联删除部件")
+	}
 	if link.RequiredOwner && !link.Composition {
 		return fmt.Errorf("仅组合归属关系可以要求部件必须有整体")
 	}

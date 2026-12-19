@@ -549,6 +549,15 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 		if row.d.Kind != d.Kind {
 			return problem(422, "unsupported_change", "定义不能改变类型")
 		}
+		if d.Link != nil && row.current.Valid {
+			current, err := parseDefinition(row.current)
+			if err != nil {
+				return err
+			}
+			if err := validateCascadeDeleteChange(current.Link, d.Link); err != nil {
+				return err
+			}
+		}
 		if row.d.CategoryID != d.CategoryID {
 			if err := h.authorize(r.Context(), p, "organization.edit", "", ""); err != nil {
 				return err
@@ -813,6 +822,7 @@ func (h *handler) writeLinkDirectory(w http.ResponseWriter, r *http.Request, p c
 				"hasProperties": len(l.Properties) > 0, "topology": l.Topology,
 				"ordered": l.Ordered, "temporal": l.Temporal,
 				"composition": l.Composition, "requiredOwner": l.RequiredOwner,
+				"cascadeDeleteParts": l.CascadeDeleteParts,
 			}
 			if l.ContextSchemaID != "" {
 				item["contextSchemaId"] = l.ContextSchemaID

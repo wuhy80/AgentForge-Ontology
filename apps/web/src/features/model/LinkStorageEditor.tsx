@@ -13,8 +13,10 @@ function newPropertyId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], requiredOwnerLocked = false): string | undefined {
+export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], requiredOwnerLocked = false, publishedCascade?: boolean): string | undefined {
   const binding = link.storageBinding
+  if (publishedCascade !== undefined && !!link.cascadeDeleteParts !== publishedCascade) return '级联删除部件只可在新建组合关系时设置，发布后不能更改。'
+  if (link.cascadeDeleteParts && link.composition !== true) return '级联删除部件只能用于平台托管的组合归属关系。'
   if (requiredOwnerLocked && !link.requiredOwner) return '已生效的强制归属不能通过编辑关闭，请重新勾选或重新读取当前定义。'
   if (link.requiredOwner && link.composition !== true) return '强制归属只能用于组合归属关系。'
   if (link.composition && (binding?.mode !== 'managed' || !['1:1', '1:N'].includes(link.cardinality) || link.onDelete !== 'restrict'
@@ -48,13 +50,14 @@ export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], req
   }
 }
 
-export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, requiredOwnerLocked = topologyLocked && !!link.requiredOwner, active, onChange, onSources }: {
+export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, requiredOwnerLocked = topologyLocked && !!link.requiredOwner, publishedCascade, active, onChange, onSources }: {
   api: ApiClient
   link: Link
   schemas: DefinitionRecord[]
   locked: boolean
   topologyLocked?: boolean
   requiredOwnerLocked?: boolean
+  publishedCascade?: boolean
   active: boolean
   onChange: (link: Link) => void
   onSources?: () => void
@@ -73,7 +76,8 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   const inspectedTable = binding?.mode === 'foreign_key' ? foreignStorage?.table : binding?.table
   const inspectedNamespace = binding?.mode === 'foreign_key' ? foreignStorage?.namespace : binding?.namespace
   const ownerHint = useId()
-  const validation = validateLinkStorage(link, schemas, requiredOwnerLocked)
+  const cascadeHint = useId()
+  const validation = validateLinkStorage(link, schemas, requiredOwnerLocked, publishedCascade)
   const dataSource = sources.find((item) => item.id === binding?.dataSourceId)
   const crossSource = !!sourceStorage && !!targetStorage && sourceStorage.dataSourceId !== targetStorage.dataSourceId
 
@@ -110,7 +114,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
 
   function update(patch: Partial<LinkStorageBinding>) { if (binding) onChange({ ...link, storageBinding: { ...binding, ...patch } }) }
   function chooseMode(mode: string) {
-    if (mode !== 'managed' && (link.composition || link.requiredOwner)) {
+    if (mode !== 'managed' && (link.composition || link.requiredOwner || link.cascadeDeleteParts)) {
       setError('请先关闭组合归属，再切换存储方式。')
       return
     }
@@ -138,7 +142,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
     <div className="form-grid">
       <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed">平台关联表（可维护关系）</option><option value="junction">映射已有的关联表（只读）</option><option value="foreign_key">映射对象表中的外键（只读）</option></select></label>
       {binding?.mode === 'managed' && <label className="model-checkbox model-span-full">
-        <input type="checkbox" checked={!!link.composition} disabled={topologyLocked || !!link.requiredOwner || !!link.topology || !!link.temporal || !!link.ordered
+        <input type="checkbox" checked={!!link.composition} disabled={topologyLocked || !!link.requiredOwner || !!link.cascadeDeleteParts || !!link.topology || !!link.temporal || !!link.ordered
           || (!link.composition && !['1:1', '1:N'].includes(link.cardinality))}
           onChange={event => { setError(''); onChange({ ...link, composition: event.target.checked || undefined }) }} />组合归属（来源为整体，目标为部件）
       </label>}
@@ -152,9 +156,19 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
         <p className="muted model-storage-explanation model-span-full" id={ownerHint}>
           声明生效后，本租户该模型的每个部件必须恰有一个整体。指向该模型的任一托管组合关系均可满足。
           {link.requiredOwner
-            ? '发布和恢复时，若已有部件缺少整体，或组合约束没有根，校验将失败。解除归属时须在同一事务内重新指定整体或删除部件。支持跨关系转移，不会级联删除。'
+            ? '发布和恢复时，若已有部件缺少整体，或组合约束没有根，校验将失败。解除归属时须在同一事务内重新指定整体或删除部件。支持跨关系转移。'
             : '未勾选时，其他生效关系仍可能要求该模型的部件必须有整体。'}
           {requiredOwnerLocked ? '已发布的声明不能通过编辑关闭。停用仅解除本关系的声明。' : '发布后不能通过编辑关闭。'}
+        </p>
+      </>}
+      {(link.composition || link.cascadeDeleteParts) && <>
+        <label className="model-checkbox model-span-full">
+          <input type="checkbox" checked={!!link.cascadeDeleteParts} aria-describedby={cascadeHint}
+            disabled={topologyLocked || (!link.cascadeDeleteParts && !!validateLinkStorage({ ...link, cascadeDeleteParts: true }, schemas))}
+            onChange={event => { setError(''); onChange({ ...link, cascadeDeleteParts: event.target.checked || undefined }) }} />允许级联删除部件
+        </label>
+        <p className="muted model-storage-explanation model-span-full" id={cascadeHint}>
+          仅新建时可设置，发布后锁定。每一级组合关系都须开启。请从根对象的实例详情预览并单独确认，普通删除仍受关联限制。
         </p>
       </>}
       {binding?.mode === 'managed' && !topologyLocked && !['1:1', '1:N'].includes(link.cardinality) && <p className="muted">使用组合归属需先将关系基数设为一对一或一对多。</p>}

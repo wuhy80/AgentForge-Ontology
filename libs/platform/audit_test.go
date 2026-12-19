@@ -10,6 +10,41 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func TestCascadeDeleteAuditAndAccess(t *testing.T) {
+	const base = "/data/schemas/PRIVATE_MODEL/instances/PRIVATE_ROOT/cascade-delete"
+	for suffix, label := range map[string]string{
+		"/preview": "instance.cascade_delete_preview",
+		"":         "instance.cascade_delete",
+		"/status":  "instance.cascade_delete_status",
+	} {
+		path := base + suffix
+		if _, ok := AccessRoute(http.MethodPost, path); ok {
+			t.Fatal("cascade endpoint exposed to external credentials")
+		}
+		var events []AuditEvent
+		h := auditRequests("data", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"confirmation":"PRIVATE_RESPONSE"}`))
+		}), func(e AuditEvent) { events = append(events, e) })
+		body := `{"idempotencyKey":"PRIVATE_KEY","confirmation":"PRIVATE_CONFIRMATION"}`
+		if suffix == "/preview" {
+			body = "{}"
+		}
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.Header.Set("If-Match", `"PRIVATE_ETAG"`)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		raw, err := json.Marshal(events)
+		if err != nil || len(events) != 1 || events[0].Operation != label || events[0].Status != 200 || strings.Contains(string(raw), "PRIVATE_") {
+			t.Fatalf("missing or unsafe audit event for %s", label)
+		}
+		if auditOperation(http.MethodGet, path) == label || auditOperation(http.MethodPost, path+"/extra") == label {
+			t.Fatal("audit classified a different route as cascade")
+		}
+	}
+	if auditOperation(http.MethodDelete, "/data/schemas/model/instances/record") != "instance.delete" {
+		t.Fatal("ordinary delete label changed")
+	}
+}
+
 func TestPrivacyAuditUsesOnlyAuthoritativeIdentity(t *testing.T) {
 	const secret = "DO_NOT_LOG_SYNTHETIC_SECRET"
 	for _, authenticated := range []bool{false, true} {

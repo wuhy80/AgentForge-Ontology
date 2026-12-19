@@ -418,6 +418,11 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t, foreign.t = t, t
 		verifyCompositionLinks(t, &client, &foreign, metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("CascadeDelete", func(t *testing.T) {
+		client, foreignClient := *admin, *outsider
+		client.t, foreignClient.t = t, t
+		verifyCascadeDelete(t, &client, &foreignClient, metaServer.URL, dataServer.URL, tenant, password, login, publish)
+	})
 	t.Run("TemporalLinks", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

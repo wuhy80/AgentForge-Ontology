@@ -1,0 +1,215 @@
+package data
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+)
+
+// The confirmation carries only versioned identities and the scope digest.
+// Domain separation prevents a page cursor from serving as confirmation.
+// Never store the token, cookie or session fingerprint in the receipt.
+func (h *handler) cascadeMAC(p c.Principal, session, payload string) string {
+	mac := hmac.New(sha256.New, []byte(h.cfg.CursorSecret))
+	input, _ := json.Marshal([]string{"ontology/cascade-delete/1", p.TenantID, p.Subject, session, payload})
+	mac.Write(input)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (h *handler) signCascade(p c.Principal, session string, plan cascadePlan) (string, error) {
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	return payload + "." + h.cascadeMAC(p, session, payload), nil
+}
+
+func (h *handler) parseCascade(p c.Principal, session, token string, root c.CascadeDeleteNode, etag string) (cascadePlan, error) {
+	var plan cascadePlan
+	invalid := problem(422, "invalid_cascade_confirmation", "级联删除确认无效，请重新预览")
+	if len(token) > 64<<10 {
+		return plan, invalid
+	}
+	payload, sig, ok := strings.Cut(token, ".")
+	if !ok || !hmac.Equal([]byte(sig), []byte(h.cascadeMAC(p, session, payload))) {
+		return plan, invalid
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil || json.Unmarshal(raw, &plan) != nil || len(plan.Nodes) < 2 || 2*len(plan.Nodes)-1 > c.MaxBulkWriteItems || len(plan.Objects) != len(plan.Nodes) || len(plan.Edges) != len(plan.Nodes)-1 || plan.Nodes[0] != root || plan.Scope == "" {
+		return plan, invalid
+	}
+	if plan.Objects[0] != etag {
+		return plan, problem(412, "precondition_failed", "整体版本与预览不一致")
+	}
+	return plan, nil
+}
+
+func (h *handler) cascadeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, err := h.principal(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	session := computeFingerprint(r)
+	if session == "" {
+		writeError(w, problem(403, "browser_session_required", "级联删除需要登录会话"))
+		return
+	}
+	if h.cfg.Engine == nil || len(h.cfg.CursorSecret) < 32 || h.cfg.SessionChecker == nil {
+		writeError(w, problem(503, "cascade_unavailable", "级联删除暂不可用"))
+		return
+	}
+	root := c.CascadeDeleteNode{SchemaID: r.PathValue("schemaId"), ID: strings.ToLower(r.PathValue("entityId"))}
+	if !uuidPattern.MatchString(root.SchemaID) || !uuidPattern.MatchString(root.ID) || r.URL.RawQuery != "" {
+		writeError(w, problem(422, "invalid_cascade", "请指定有效的整体模型与记录"))
+		return
+	}
+	etag, err := mutationETag(r.Header.Get("If-Match"))
+	if err != nil || len(r.Header.Values("If-Match")) != 1 {
+		writeError(w, problem(428, "precondition_required", "需要整体记录的单个强 If-Match"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(mutationContext(r), dataRequestTimeout)
+	defer cancel()
+	if strings.HasSuffix(r.Pattern, "/preview") {
+		var body *struct{}
+		if err = decode(w, r, &body); err != nil {
+			writeError(w, err)
+			return
+		}
+		if body == nil {
+			writeError(w, problem(422, "invalid_cascade", "预览需要空对象"))
+			return
+		}
+		preview, err := h.previewCascade(ctx, p, session, root, etag)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, preview)
+		return
+	}
+	var body c.CascadeDeleteRequest
+	if err = decode(w, r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	if !validWriteKey(body.IdempotencyKey) {
+		writeError(w, problem(422, "invalid_cascade", "需要级联删除幂等键"))
+		return
+	}
+	plan, err := h.parseCascade(p, session, body.Confirmation, root, etag)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := h.executeCascade(ctx, p, session, body, plan, strings.HasSuffix(r.Pattern, "/status"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (h *handler) executeCascade(ctx context.Context, p c.Principal, session string, body c.CascadeDeleteRequest, plan cascadePlan, lookup bool) (c.CascadeDeleteResult, error) {
+	var result c.CascadeDeleteResult
+	access, scope, err := h.cascadeAccess(ctx, p, plan)
+	if err != nil {
+		return result, err
+	}
+	if scope != plan.Scope {
+		return result, cascadeChanged()
+	}
+	key := "cascade:" + digest(body.IdempotencyKey)
+	hash := digest([]string{"cascade-delete", body.Confirmation})
+	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		raw, found, err := lockTransactionReceipt(ctx, tx, p, key, hash, !lookup)
+		if err != nil {
+			return err
+		}
+		if err = h.cascadeGates(ctx, tx, p, access, lookup || found); err != nil {
+			return err
+		}
+		var saved transactionSaved
+		switch {
+		case found:
+			if json.Unmarshal([]byte(raw), &saved) != nil {
+				return problem(500, "idempotency_corrupt", "无法核对级联删除回执")
+			}
+			replay, err := replayWriteTransaction(ctx, tx, p, access.operations, saved)
+			if err != nil {
+				return err
+			}
+			if replay.Committed {
+				if _, err = replayTransactionLinkDeletes(ctx, tx, p, access.links, saved); err != nil {
+					return err
+				}
+				if err = access.checkHistoricalParts(ctx, tx, p, saved); err != nil {
+					return err
+				}
+			}
+			result.Replayed = true
+		case lookup:
+			result.Status = "not_found"
+			return h.cascadeRecheck(ctx, p, session, access)
+		default:
+			if plan.Expires <= time.Now().Unix() {
+				return problem(409, "cascade_expired", "级联删除确认已过期，请重新预览")
+			}
+			inspected, err := inspectCascade(ctx, tx, p, access, plan, plan.Objects[0])
+			if err != nil {
+				return err
+			}
+			if digest(inspected) != digest(plan) {
+				return cascadeChanged()
+			}
+			if _, err = tx.ExecContext(ctx, "SAVEPOINT cascade_writes"); err != nil {
+				return err
+			}
+			saved = transactionSaved{Status: "committed", Items: make([]mutationSaved, len(access.operations))}
+			_, err = applyTransactionLinkDeletes(ctx, tx, p, access.links, &saved)
+			if err == nil {
+				_, err = h.applyWriteTransaction(ctx, tx, p, access.operations, &saved)
+			}
+			if err == nil {
+				err = checkFinalOwners(ctx, tx, p.TenantID, &saved, access.links)
+			}
+			if err != nil {
+				failure, safe := transactionFailure(err)
+				if !safe {
+					return err
+				}
+				if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT cascade_writes"); rollbackErr != nil {
+					return rollbackErr
+				}
+				saved = transactionSaved{Status: "failed", Error: failure}
+			}
+			if err = saveTransactionReceipt(ctx, tx, p, key, hash, saved); err != nil {
+				return err
+			}
+		}
+		if err = h.cascadeRecheck(ctx, p, session, access); err != nil {
+			return err
+		}
+		if !found && plan.Expires <= time.Now().Unix() {
+			return problem(409, "cascade_expired", "级联删除确认已过期，请重新预览")
+		}
+		result.Status, result.Error = saved.Status, saved.Error
+		result.Committed = saved.Status == "committed"
+		if result.Committed {
+			result.ObjectCount, result.LinkCount = len(plan.Nodes), len(plan.Edges)
+		}
+		return nil
+	})
+	return result, err
+}

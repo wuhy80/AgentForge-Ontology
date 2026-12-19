@@ -30,6 +30,32 @@ describe('关系详情可视化编辑', () => {
   const owner = () => screen.getByLabelText(/强制归属（部件/) as HTMLInputElement
   const mapping = () => fireEvent.click(screen.getByRole('tab', { name: '数据映射' }))
 
+  it.each([true, false])('已发布组合不能通过不一致的草稿切换级联开关，原值 %s', async enabled => {
+    const active = composition()
+    active.definition.link!.cascadeDeleteParts = enabled
+    const draft = composition()
+    draft.definition.link!.cascadeDeleteParts = !enabled
+    const { props, api } = fixture({ ...draft, status: 'draft', hasCurrent: true })
+    render(<LinkVisualEditor {...props} currentEntries={[...schemas, active]} />)
+    fireEvent.click(screen.getByRole('button', { name: '发布定义' }))
+    expect(screen.getByText(/发布后不能更改/)).toBeTruthy()
+    expect(api.publish).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('允许级联删除部件').matches(':disabled')).toBe(true)
+  })
+
+  it('生效组合改名保留级联开关，服务回显丢失时禁止发布', async () => {
+    const active = composition(true)
+    active.definition.link!.cascadeDeleteParts = true
+    const { props, api } = fixture(active)
+    api.saveDraft.mockResolvedValueOnce({ ...composition(true), status: 'draft' })
+    render(<LinkVisualEditor {...props} currentEntries={[...schemas, active]} />)
+    fireEvent.change(screen.getByLabelText('业务名称'), { target: { value: '改名' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await screen.findByText(/级联删除配置与提交内容不符/)
+    expect(api.saveDraft.mock.calls[0][1].link).toEqual(active.definition.link)
+    expect(screen.getByRole('button', { name: '发布定义' }).matches(':disabled')).toBe(true)
+  })
+
   it('已有组合可开启强制归属，草稿可反悔，发布后立即锁定', async () => {
     const active = composition()
     const { props, api } = fixture(active)

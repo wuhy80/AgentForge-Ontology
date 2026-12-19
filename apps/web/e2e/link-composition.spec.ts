@@ -54,6 +54,7 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
   await expect.poll(() => saved?.link).toMatchObject({ composition: true, sourceSchemaId: 'notes', targetSchemaId: 'notes',
     cardinality: '1:N', storageBinding: { mode: 'managed' } })
   expect(saved?.link).not.toHaveProperty('requiredOwner')
+  expect(saved?.link).not.toHaveProperty('cascadeDeleteParts')
 })
 
 for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白']) for (const mode of ['新建', '已有组合', '已强制']) {
@@ -63,7 +64,7 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
     const creating = mode === '新建'
     const active = state.current.find(item => item.definition.id === 'note-tags')!
     active.definition.link = { ...active.definition.link!, cardinality: '1:N', composition: true,
-      requiredOwner: mode === '已强制' || undefined, storageBinding: { mode: 'managed' } }
+      requiredOwner: mode === '已强制' || undefined, cascadeDeleteParts: mode === '已强制' || undefined, storageBinding: { mode: 'managed' } }
     let saved: Definition | undefined
     await page.route(creating ? '**/api/metadata/definitions' : '**/api/metadata/definitions/note-tags/draft', route => {
       if (route.request().method() !== (creating ? 'POST' : 'PUT')) return route.fallback()
@@ -108,6 +109,17 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
     }
     await expect(owner).toBeChecked()
     await expect(owner).toHaveAccessibleDescription(/任一托管组合关系均可满足.*发布和恢复.*同一事务/)
+    const cascade = editor.getByRole('checkbox', { name: '允许级联删除部件' })
+    await cascade.scrollIntoViewIfNeeded()
+    await expect(cascade).toBeInViewport()
+    if (creating) {
+      await expect(cascade).not.toBeChecked()
+      await owner.press('Tab')
+      await expect(cascade).toBeFocused()
+      await cascade.press('Space')
+    } else await expect(cascade).toBeDisabled()
+    await expect(cascade).toBeChecked({ checked: mode !== '已有组合' })
+    await expect(cascade).toHaveAccessibleDescription(/每一级组合关系都须开启.*普通删除仍受关联限制/)
     await expect(composition).toBeDisabled()
     const mapping = editor.getByRole('tab', { name: '数据映射' })
     await mapping.press('ArrowLeft')
@@ -122,6 +134,8 @@ for (const width of [1440, 390]) for (const theme of ['深空蓝', '精密白'])
     await save.click()
     await expect.poll(() => saved?.link).toMatchObject({ composition: true, requiredOwner: true, sourceSchemaId: 'notes',
       targetSchemaId: 'tags', onDelete: 'restrict', cardinality: '1:N', storageBinding: { mode: 'managed' } })
+    if (mode === '已有组合') expect(saved?.link).not.toHaveProperty('cascadeDeleteParts')
+    else expect(saved?.link?.cascadeDeleteParts).toBe(true)
     expect(state.errors).toEqual([])
     expect(state.businessRequests).toEqual([])
   })
