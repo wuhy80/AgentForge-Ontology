@@ -9,7 +9,6 @@ from tools.ontology_temporal import CARDINALITIES
 
 
 PROPERTY_TYPES = ("string", "boolean", "int64", "decimal")
-UNSUPPORTED = "公开对象关系事务不支持关系属性，整图仅可预览，未提交任何写入"
 
 
 def canonical_uuid(value):
@@ -66,12 +65,18 @@ def check_readable(fields, properties):
         raise ImportFailure("关系属性不可完整读取或声明已变化")
 
 
-def check_property_access(client, link_id, properties):
+def check_property_access(client, link_id, properties, *, writing=None):
     caps = client.request("GET", "/api/data/links/" + quote(link_id, safe="") + "/write-capabilities")
     if (not isinstance(caps, dict) or caps.get("linkId") != link_id or caps.get("canQuery") is not True
             or caps.get("ordered") is not False or caps.get("temporal") is not False):
         raise ImportFailure("无法核对普通关系属性读取权限")
     check_readable(caps.get("readableFields"), properties)
+    if writing is not None:
+        writable = caps.get("writableFields")
+        if (caps.get("canCreate") is not True or not isinstance(writable, list)
+                or not all(isinstance(key, str) and key in properties for key in writable)
+                or len(set(writable)) != len(writable) or not writing.issubset(writable)):
+            raise ImportFailure("无权建立关系或写入所选关系属性，未提交事务")
 
 
 class PropertyEdges:

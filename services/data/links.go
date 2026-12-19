@@ -478,13 +478,7 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	for id := range request.Values {
-		if !edgeFieldAllowed(decision.WriteFields, id) {
-			writeError(w, problem(403, "forbidden_field", "无权写入关系属性"))
-			return
-		}
-	}
-	if err := validateEdgeValues(current.Definition.Link, request.Values); err != nil {
+	if err := validateCreateEdgeValues(current.Definition.Link, decision, request.Values); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -525,6 +519,15 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", `"`+out.ETag+`"`)
 	writeJSON(w, 201, out)
+}
+
+func validateCreateEdgeValues(link *c.Link, decision c.Decision, values map[string]json.RawMessage) error {
+	for id := range values {
+		if !edgeFieldAllowed(decision.WriteFields, id) {
+			return problem(403, "forbidden_field", "无权写入关系属性")
+		}
+	}
+	return validateEdgeValues(link, values)
 }
 
 func validateEdgeValues(link *c.Link, values map[string]json.RawMessage) error {

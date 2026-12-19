@@ -129,6 +129,9 @@ func validateCSVLinkShape(chunk []c.TransactionOperation, links []c.TransactionL
 		keys[row.ClientKey] = true
 	}
 	for _, link := range links {
+		if link.LinkETag != "" || link.Values != nil {
+			return problem(422, "invalid_import_links", "文件导入不支持关系属性和关系定义标记")
+		}
 		if link.ContextID != "" || (link.Source.ClientKey == "") == (link.Target.ClientKey == "") {
 			return problem(422, "invalid_import_links", "导入关系须连接本块新对象和一个已有对象")
 		}

@@ -12,7 +12,7 @@ from uuid import UUID
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_export import RDF, catalog, namespace
 from tools.ontology_facts import literal, projection
-from tools.ontology_properties import (UNSUPPORTED, PropertyEdges, canonical_uuid, check_property_access,
+from tools.ontology_properties import (PropertyEdges, canonical_uuid, check_property_access,
                                        check_scalar, property_types)
 from tools.ontology_temporal import Intervals
 
@@ -35,7 +35,7 @@ def parse_value(token, kind):
     return value
 
 
-def statement_plans(statements, base, edges, keys, schemas, offset):
+def statement_plans(statements, base, edges, keys, schemas, offset, records):
     intervals, creates = Intervals(), []
     property_edges = PropertyEdges()
     for (source_link, _), (link, parts) in sorted(statements.items()):
@@ -54,10 +54,16 @@ def statement_plans(statements, base, edges, keys, schemas, offset):
             if parts["propertyCardinality"] != literal(cardinality, "string"):
                 raise ImportFailure("属性关系基数不符")
             property_edges.add(link, cardinality, source, target)
-            # Local preview only. Never submit property values to TransactionLinkCreate.
-            item["propertyPreview"] = {
+            # Even an all-unset edge depends on the target property declarations.
+            etag = records[link].get("etag")
+            if not isinstance(etag, str) or not etag or etag.strip() != etag:
+                raise ImportFailure("目标关系缺少有效的定义 ETag")
+            item["linkEtag"] = etag
+            values = {
                 key: check_scalar(parse_value(parts[key], kind), kind)
                 for key, kind in props.items() if parts[key] != f"<{base}vocab/unset/{kind}>"}
+            if values:
+                item["values"] = values
             continue
         start = parse_value(parts["validFrom"], "timestamp")
         end = None if parts["validTo"] == f"<{base}vocab/unbounded>" else parse_value(parts["validTo"], "timestamp")
@@ -171,31 +177,45 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
                                operation="create", values=values[subject]))
     creates = [dict(linkId=link, clientKey=f"edge-{i}", source={"clientKey": keys[source]},
                     target={"clientKey": keys[target]}) for i, (link, source, target) in enumerate(sorted(relations))]
-    creates.extend(statement_plans(statements, base, edges, keys, declared, len(creates)))
+    creates.extend(statement_plans(statements, base, edges, keys, declared, len(creates), records))
     body = dict(idempotencyKey="rdf-facts:"+batch, operations=operations, links=creates)
     if len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()) > LIMIT:
         raise ImportFailure("生成的事务超过 1 MiB")
     return body
 
 
-def review(client, tenant, user_id, category, base, selections, links, batch, raw, apply):
-    records = catalog(client, tenant, category)
-    body = transaction(raw, base, records, selections, links, batch)
+def check_link_access(client, records, links, body, *, writing):
+    # An all-unset edge still needs link.create, but no property write grant.
+    required = {}
+    if writing:
+        for item in body["links"]:
+            required.setdefault(item["linkId"], set()).update(item.get("values", {}))
     for link in links:
         props = property_types(records[link]["definition"]["link"])
         if props:
-            check_property_access(client, link, props)
+            check_property_access(client, link, props, writing=required.get(link))
+
+
+def review(client, tenant, user_id, category, base, selections, links, batch, raw, apply):
+    records = catalog(client, tenant, category)
+    body = transaction(raw, base, records, selections, links, batch)
     chosen = [item[0] for item in selections] + links
     revisions = {key: records[key]["etag"] for key in chosen}
-    digest = sha([client.base_url, tenant, user_id, category, base, selections, links,
-                  revisions, hashlib.sha256(raw).hexdigest(), body])
+    inputs = [client.base_url, tenant, user_id, category, base, selections, links,
+              revisions, hashlib.sha256(raw).hexdigest(), body]
+    declarations = {key: records[key]["definition"]["link"] for key in links
+                    if records[key]["definition"]["link"].get("properties")}
+    if declarations:
+        inputs.append(declarations)
+    digest = sha(inputs)
     report = dict(plan=digest, objects=len(body["operations"]), links=len(body["links"]), batch=batch,
                   schemas=[item[0] for item in selections], linkIds=links)
     report.update(edge_counts(body))
+    if apply is not None and apply != digest:
+        raise ImportFailure("文件、目标、账号或定义与预览不符，请重新核对")
+    check_link_access(client, records, links, body, writing=apply is not None)
     if apply is None:
         return report
-    if apply != digest:
-        raise ImportFailure("文件、目标、账号或定义与预览不符，请重新核对")
     return commit(client, body, report)
 
 
@@ -204,45 +224,74 @@ def edge_counts(body):
     report = {}
     if timed:
         report.update(intervals=len(timed), unbounded=sum("validTo" not in item for item in timed))
-    props = [item["propertyPreview"] for item in body["links"] if "propertyPreview" in item]
+    props = [item for item in body["links"] if "linkEtag" in item]
     if props:
-        report.update(propertyEdges=len(props), propertyValues=sum(map(len, props)), canApply=False, reason=UNSUPPORTED)
+        report.update(propertyEdges=len(props), propertyValues=sum(len(item.get("values", {})) for item in props),
+                      canApply=True)
     return report
 
 
-def verify_intervals(body, receipt):
-    objects = {row["clientKey"]: row for row in receipt["results"]}
-    edges = {row["clientKey"]: row for row in receipt["linkResults"]}
+def receipt_rows(items, rows):
+    if (not isinstance(rows, list) or len(rows) != len(items)
+            or not all(isinstance(row, dict) and isinstance(row.get("clientKey"), str) for row in rows)):
+        raise ImportFailure("回执项不完整，请保留原批次核对")
+    indexed = {row["clientKey"]: row for row in rows}
+    if indexed.keys() != {item["clientKey"] for item in items}:
+        raise ImportFailure("回执项缺失或重复，请保留原批次核对")
+    return indexed
+
+
+def verify_edges(body, objects, edges, *, whole_graph):
+    if whole_graph:
+        created = set()
+        for item in body["operations"]:
+            identity = objects[item["clientKey"]].get("id")
+            if not canonical_uuid(identity) or (item["schemaId"], identity) in created:
+                raise ImportFailure("对象回执 ID 无效或重复，请保留原批次核对")
+            created.add((item["schemaId"], identity))
     seen = set()
     for item in body["links"]:
-        if "validFrom" not in item:
+        if not whole_graph and "validFrom" not in item:
             continue
         edge = edges[item["clientKey"]].get("instance", {})
+        if not isinstance(edge, dict):
+            raise ImportFailure("关系回执格式不符，请保留原批次核对")
         identity = edge.get("id")
         if (not canonical_uuid(identity) or (item["linkId"], identity) in seen
-                or edge.get("linkId") != item["linkId"] or edge.get("validFrom") != item["validFrom"]
-                or ("validTo" in edge) != ("validTo" in item) or edge.get("validTo") != item.get("validTo")):
-            raise ImportFailure("时间关系回执与预览不符，请保留原批次核对")
+                or edge.get("linkId") != item["linkId"]
+                or whole_graph and not canonical_uuid(edge.get("etag"))
+                or "etag" in edge and (not isinstance(edge["etag"], str) or not edge["etag"])
+                or set(edge) - {"id", "linkId", "sourceId", "targetId", "etag", "validFrom", "validTo"}
+                or any((k in edge) != (k in item) or edge.get(k) != item.get(k) for k in ("validFrom", "validTo"))):
+            raise ImportFailure("关系回执与预览不符，请保留原批次核对")
         seen.add((item["linkId"], identity))
         for side in ("source", "target"):
             endpoint = objects[item[side]["clientKey"]].get("id")
             if not canonical_uuid(endpoint) or edge.get(side+"Id") != endpoint:
-                raise ImportFailure("时间关系回执未指向本批新对象，请保留原批次核对")
+                raise ImportFailure("关系回执未指向本批新对象，请保留原批次核对")
 
 
 def commit(client, body, report):
-    if any("propertyPreview" in item for item in body["links"]):
-        raise ImportFailure(UNSUPPORTED)
+    # Older Data services may ignore unknown Link fields. Check every attempt,
+    # including replays and all-unset edges (linkEtag without values).
+    whole_graph = any("linkEtag" in item or "values" in item for item in body["links"])
+    if whole_graph:
+        capabilities = client.request("GET", "/api/data/capabilities")
+        if not isinstance(capabilities, dict) or capabilities.get("transactionLinkProperties") is not True:
+            raise ImportFailure("目标 Data 未明确启用 transactionLinkProperties，未提交整图事务")
     receipt = client.request("POST", "/api/data/transactions", body)
+    if not isinstance(receipt, dict):
+        raise ImportFailure("回执格式无法确认，请保留原批次核对")
     if receipt.get("status") == "failed" and receipt.get("committed") is False:
         raise ImportFailure("事务未提交，请核对约束、权限和批次回执")
     if (receipt.get("atomic") is not True or receipt.get("committed") is not True
-            or receipt.get("status") != "committed"
-            or sorted(row["clientKey"] for row in receipt["results"]) != sorted(row["clientKey"] for row in body["operations"])
-            or sorted(row["clientKey"] for row in receipt.get("linkResults", [])) != sorted(row["clientKey"] for row in body["links"])):
+            or receipt.get("status") != "committed" or not isinstance(receipt.get("replayed", False), bool)
+            or receipt.get("error") is not None or receipt.get("linkDeleteResults")):
         raise ImportFailure("回执无法确认，请用原批次、原文件和原摘要核对")
-    if report.get("intervals"):
-        verify_intervals(body, receipt)
+    objects = receipt_rows(body["operations"], receipt.get("results"))
+    edges = receipt_rows(body["links"], receipt.get("linkResults", []))
+    if report.get("intervals") or whole_graph:
+        verify_edges(body, objects, edges, whole_graph=whole_graph)
     return dict(report, committed=True, replayed=receipt.get("replayed", False))
 
 
@@ -284,8 +333,6 @@ def mapped_review(client, args, base, raw):
         return report
     if args.apply != report["plan"]:
         raise ImportFailure("实例图、发布映射、账号或目标与预览摘要不符")
-    if report.get("canApply") is False:
-        raise ImportFailure(UNSUPPORTED)
     user = login(client, args)
     if user["id"] != args.user_id or user["username"] != args.username:
         raise ImportFailure("实际登录账号与映射预览不符")
@@ -299,6 +346,7 @@ def mapped_review(client, args, base, raw):
         verify_bindings(record["definition"], expected, effective=True)
     if transaction(raw, base, current, selections, links, args.batch, iris) != body:
         raise ImportFailure("目标字段、关系或事务与映射预览不符")
+    check_link_access(client, current, links, body, writing=True)
     return commit(client, body, report)
 
 

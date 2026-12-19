@@ -576,6 +576,9 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	if err = json.Unmarshal(raw, &chunks); err != nil || len(chunks) != total || index < 0 || index >= total {
 		return errors.New("invalid stored CSV import")
 	}
+	if err := validateCSVLinkShape(chunks[index], selected.Links); err != nil {
+		return err
+	}
 	if selected.SchemaID != "" {
 		if err := validateCSVChunk(selected.SchemaID, selected.ETag, chunks[index]); err != nil {
 			return err

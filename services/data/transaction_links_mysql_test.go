@@ -216,3 +216,70 @@ func TestMySQLTransactionLinksReplayChecksHistoricalAndCurrentRows(t *testing.T)
 		t.Fatal("row denial changed original Link receipt")
 	}
 }
+
+func TestMySQLTransactionLinkPropertyWriteAndRecovery(t *testing.T) {
+	f := newTransactionFixture(t)
+	field := c.LinkProperty{ID: c.NewID(), Name: "用量", DataType: "decimal"}
+	link := f.addLinkDefinition(t, "1:N", "", field)
+	body := mixedLinkRequest(f, link)
+	const amount = "9007199254740993.123456789012"
+	body.Links[0].LinkETag = link.ETag
+	body.Links[0].Values = map[string]json.RawMessage{field.ID: raw(amount)}
+	setGrant := func(fields ...string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.policy["link.create"] = c.Decision{Allow: true, State: "mutation-policy-1", LinkPropertyScope: true, WriteFields: fields}
+		f.policy["link.query"] = c.Decision{Allow: false, State: "mutation-policy-1"}
+	}
+	setGrant(field.ID)
+	before := transactionLinkCounts(t, f, link.Definition.ID)
+	duplicate := body
+	duplicate.IdempotencyKey = c.NewID()
+	conflict := body.Links[0]
+	conflict.ClientKey = "duplicate"
+	duplicate.Links = []c.TransactionLinkCreate{body.Links[0], conflict}
+	failed := f.transaction(duplicate, false, 200)
+	before[3]++
+	if failed.Status != "failed" || failed.Error == nil || failed.Error.Code != "constraint_conflict" || len(failed.LinkResults) > 0 || transactionLinkCounts(t, f, link.Definition.ID) != before {
+		t.Fatal("duplicate edge did not roll back values, objects and events")
+	}
+	result := f.transaction(body, false, 200)
+	if !result.Committed || len(result.LinkResults) != 1 || result.LinkResults[0].Instance.Values != nil {
+		t.Fatal("write-only property was rejected or returned")
+	}
+	edge := result.LinkResults[0].Instance
+	var payload []byte
+	if err := f.engine.DB().QueryRow("SELECT edge_values FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND id=?", f.p.TenantID, edge.ID).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]string
+	if json.Unmarshal(payload, &values) != nil || len(values) != 1 || values[field.ID] != amount {
+		t.Fatal("edge property lost precision")
+	}
+	var receipt, event []byte
+	if err := f.engine.DB().QueryRow("SELECT response FROM af_data_transaction_receipts WHERE tenant_id=? AND subject_id=? AND request_key=?", f.p.TenantID, f.p.Subject, body.IdempotencyKey).Scan(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine.DB().QueryRow("SELECT payload FROM af_data_outbox WHERE tenant_id=? AND entity_id=? AND event_type='link.created'", f.p.TenantID, edge.ID).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(receipt, []byte(amount)) || bytes.Contains(event, []byte(amount)) {
+		t.Fatal("edge value appeared in event or receipt")
+	}
+	after := transactionLinkCounts(t, f, link.Definition.ID)
+	changed := body
+	changed.Links = append([]c.TransactionLinkCreate(nil), body.Links...)
+	changed.Links[0].Values = map[string]json.RawMessage{field.ID: raw("2")}
+	setGrant()
+	for _, lookup := range []bool{false, true} {
+		f.transaction(body, lookup, 403)
+	}
+	setGrant(field.ID)
+	for _, lookup := range []bool{false, true} {
+		f.transaction(changed, lookup, 409)
+		replay := f.transaction(body, lookup, 200)
+		if !replay.Replayed || !replay.Committed || digest(replay.LinkResults) != digest(result.LinkResults) || transactionLinkCounts(t, f, link.Definition.ID) != after {
+			t.Fatal("recovery changed edge state or returned private values")
+		}
+	}
+}

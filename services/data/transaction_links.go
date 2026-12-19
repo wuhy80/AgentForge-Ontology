@@ -108,6 +108,21 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 			return nil, nil, problem(422, "transaction_link_storage_unsupported", "关系事务仅支持默认平台 managed Link")
 		}
 		if deletion == nil {
+			if len(request.Values) > 0 && request.LinkETag == "" {
+				return nil, nil, problem(422, "missing_link_etag", "写入关系属性需要当前关系定义的 linkEtag")
+			}
+			if request.LinkETag != "" && request.LinkETag != current.ETag {
+				return nil, nil, problem(409, "definition_changed", "目标关系定义已改变，请重新预检")
+			}
+			if request.LinkETag != "" {
+				rel := current.Definition.Link
+				if len(rel.Properties) == 0 || rel.Composition || rel.Ordered || rel.Temporal || rel.ContextSchemaID != "" || rel.Topology != "" || rel.OnDelete != "restrict" {
+					return nil, nil, problem(422, "unsupported_transaction_link_properties", "事务属性写入仅支持已声明属性的普通托管关系")
+				}
+				if err := validateCreateEdgeValues(current.Definition.Link, decision, request.Values); err != nil {
+					return nil, nil, &transactionFieldError{cause: err, clientKey: request.ClientKey}
+				}
+			}
 			request.ValidFrom, request.ValidTo, err = c.NormalizeLinkValidity(current.Definition.Link.Temporal, request.ValidFrom, request.ValidTo)
 			if err != nil {
 				return nil, nil, problem(422, "invalid_link_validity", err.Error())
@@ -279,7 +294,11 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if err = claimComposition(ctx, tx, link.current.Definition, out); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
-		if err = insertManagedEdge(ctx, tx, p, out, link.current.Definition.Link.Ordered, 0); err != nil {
+		// Only the storage write receives values. Receipts and events expose
+		// edge identity, even for a caller with write-only fields.
+		edge := out
+		edge.Values = link.request.Values
+		if err = insertManagedEdge(ctx, tx, p, edge, link.current.Definition.Link.Ordered, 0); err != nil {
 			return nil, err
 		}
 		if err = emitLink(ctx, tx, p, link.plan, "link.created", out); err != nil {
@@ -316,6 +335,9 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 	for i, link := range creates {
 		history := saved.Links[i]
 		out := history.Result.Instance
+		if out.Values != nil {
+			return nil, problem(500, "idempotency_corrupt", "事务关系回执不应含有属性值")
+		}
 		if out.ValidFrom != link.request.ValidFrom || out.ValidTo != link.request.ValidTo {
 			return nil, problem(500, "idempotency_corrupt", "无法核对原事务关系有效时间")
 		}

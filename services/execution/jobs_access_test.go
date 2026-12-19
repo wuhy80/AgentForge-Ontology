@@ -109,6 +109,13 @@ func TestAsyncLinkPlanPreservesReferencesAndChecksBothDeclarations(t *testing.T)
 		digest(record.Transaction.Links) != digest(result.Links) || digest(record.Transaction.LinkDeletes) != digest(result.LinkDeletes) {
 		t.Fatal("prepared job lost its relation operations")
 	}
+	withValues := result
+	withValues.Links = append([]c.TransactionLinkCreate(nil), result.Links...)
+	withValues.Links[0].Values = map[string]json.RawMessage{c.NewID(): json.RawMessage(`false`)}
+	forbidden := Record{Root: action, Implementation: function}
+	if err := prepareJobPlan(&forbidden, withValues); err == nil || forbidden.Transaction != nil {
+		t.Fatal("runner gained undeclared Link property writes")
+	}
 	for _, dropRoot := range []bool{false, true} {
 		rejected := Record{Root: action, Implementation: function}
 		if dropRoot {

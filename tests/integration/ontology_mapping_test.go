@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,17 @@ type graphSite struct {
 	admin                                 *publicSecurityHTTP
 	meta, data                            *httptest.Server
 	tenant, password, origin, certificate string
+}
+
+type ontologyGraphReport struct {
+	Plan                                   string
+	URL, Tenant, CategoryID, UserID, Batch string
+	Mapping, ETags                         map[string]string
+	Objects, Links                         int
+	Intervals, Unbounded                   int
+	PropertyEdges, PropertyValues          int
+	CanApply, Committed                    bool
+	Replayed                               *bool
 }
 
 // Separate TLS origins and categories share the isolated test backend.
@@ -76,7 +88,7 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 	source.admin.request("POST", source.data.URL+"/data/transactions", c.WriteTransactionRequest{IdempotencyKey: c.NewID(),
 		Links: []c.TransactionLinkCreate{{ClientKey: "edge", LinkID: link, Source: c.TransactionEndpoint{ID: first}, Target: c.TransactionEndpoint{ID: second}}}}, nil, 200, nil)
 	intervals := seedGraphIntervals(t, source, timed, first, second)
-	propertyLink, props := seedOntologyProperties(t, source, create, a, b, first, second)
+	propertyLink, props, originalPropertyEdge := seedOntologyProperties(t, source, create, a, b, first, second)
 	folder := t.TempDir()
 	defs, facts, receipt := filepath.Join(folder, "definitions.nt"), filepath.Join(folder, "facts.nt"), filepath.Join(folder, "import.jsonl")
 	selectIDs := []string{"--select", a, field, "--select", b, field, "--link", link, "--link", timed}
@@ -104,7 +116,7 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		t.Helper()
 		output, err := runPythonCLI(ctx, python, module, target.certificate, target.password, args...)
 		if err != nil {
-			t.Fatalf("mapped import failed: %s", output)
+			t.Fatalf("%s failed during graph transfer (output redacted)", module)
 		}
 		return output
 	}
@@ -119,61 +131,75 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		json.Unmarshal([]byte(run("tools.ontology_import", append(args, "--apply", plan.SHA256, "--receipt", receipt)...)), &result) != nil {
 		t.Fatal("invalid target definition report")
 	}
-	batch := c.NewID()
-	load := func(user c.User) []string {
-		return append([]string{facts, "--url", target.origin, "--tenant", target.tenant, "--username", user.Username, "--user-id", user.ID,
-			"--category", result.CategoryID, "--iri-base", base, "--batch", batch, "--definitions", defs, "--definition-receipt", receipt}, selectIDs...)
-	}
-	type report struct {
-		Plan                                   string
-		URL, Tenant, CategoryID, UserID, Batch string
-		Mapping                                map[string]string
-		Objects, Links                         int
-		Intervals, Unbounded                   int
-		Committed, Replayed                    bool
-	}
 	const module = "tools.ontology_load_facts"
-	check := func(args []string) report {
-		var out report
-		if json.Unmarshal([]byte(run(module, args...)), &out) != nil || len(out.Plan) != 64 || out.Objects != 2 || out.Links != 1+len(intervals) ||
-			out.Intervals != len(intervals) || out.Unbounded != 1 ||
-			out.URL != target.origin || out.Tenant != target.tenant || out.CategoryID != result.CategoryID ||
-			out.UserID != args[slices.Index(args, "--user-id")+1] || out.Batch != batch {
-			t.Fatal("invalid mapped plan")
+	load := func(user c.User, path string, selection []string) []string {
+		return append([]string{path, "--url", target.origin, "--tenant", target.tenant, "--username", user.Username, "--user-id", user.ID,
+			"--category", result.CategoryID, "--iri-base", base, "--batch", c.NewID(), "--definitions", defs, "--definition-receipt", receipt}, selection...)
+	}
+	disclosesValues := func(output string) bool {
+		return strings.Contains(output, "9007199254740993") || strings.Contains(output, "-9223372036854775808") ||
+			strings.Contains(output, "原样文本") || strings.Contains(output, `\u539f\u6837\u6587\u672c`) || strings.Contains(output, `"values"`)
+	}
+	check := func(args []string) ontologyGraphReport {
+		t.Helper()
+		output := run(module, args...)
+		var out ontologyGraphReport
+		if json.Unmarshal([]byte(output), &out) != nil || len(out.Plan) != 64 || out.Objects != 2 ||
+			out.Intervals != len(intervals) || out.Unbounded != 1 || out.Batch != args[slices.Index(args, "--batch")+1] ||
+			out.Committed != slices.Contains(args, "--apply") || (!out.Committed && out.Replayed != nil) || disclosesValues(output) {
+			t.Fatal("invalid or unredacted graph import report")
+		}
+		if args[0] == propertyFile {
+			if !out.CanApply || out.Links != 2+len(intervals) || out.PropertyEdges != 1 || out.PropertyValues != 4 {
+				t.Fatal("expected two objects, one ordinary edge, three intervals and one property edge")
+			}
+		} else if out.Links != 1+len(intervals) || out.PropertyEdges != 0 || out.PropertyValues != 0 {
+			t.Fatal("invalid ordinary and temporal graph report")
+		}
+		if slices.Contains(args, "--definition-receipt") && (out.URL != target.origin || out.Tenant != target.tenant ||
+			out.CategoryID != result.CategoryID || out.UserID != args[slices.Index(args, "--user-id")+1]) {
+			t.Fatal("invalid mapped target or user")
 		}
 		return out
 	}
 	reject := func(args []string, digest, reason string) {
-		output, err := runPythonCLI(ctx, python, module, target.certificate, target.password, append(args, "--apply", digest)...)
-		if err == nil || !strings.Contains(output, reason) {
-			t.Fatalf("expected %s, got %s", reason, output)
+		t.Helper()
+		output, err := runPythonCLI(ctx, python, module, target.certificate, target.password, append(slices.Clone(args), "--apply", digest)...)
+		if err == nil || !strings.Contains(output, reason) || disclosesValues(output) {
+			t.Fatalf("expected redacted import rejection: %s", reason)
 		}
 	}
 	if source.tenant == target.tenant {
-		reject(load(reader), check(load(reader)).Plan, "事务未提交")
+		// Keep the original server-side transaction denial. Property graphs
+		// additionally have an earlier client-side capability check.
+		plain := load(reader, facts, selectIDs)
+		reject(plain, check(plain).Plan, "事务未提交")
 	}
-	reject(load(session.User), "wrong", "摘要")
-	preview := check(load(session.User))
+	mappedArgs := load(session.User, propertyFile, withProperties)
+	reject(mappedArgs, "wrong", "摘要")
+	preview := check(mappedArgs)
 	if source.tenant != target.tenant {
 		for _, mismatch := range []struct{ option, replacement, reason string }{
 			{"--url", source.origin, "发布计划不符"},
 			{"--tenant", source.tenant, "发布计划不符"},
 			{"--category", category.ID, "目标分类不符"},
 		} {
-			wrong := load(session.User)
+			wrong := slices.Clone(mappedArgs)
 			wrong[slices.Index(wrong, mismatch.option)+1] = mismatch.replacement
 			reject(wrong, preview.Plan, mismatch.reason)
 		}
 	}
 	x, y, edge := result.IDs[base+"schema/"+a], result.IDs[base+"schema/"+b], result.IDs[base+"link/"+link]
-	propertyArgs := append(load(session.User), "--link", propertyLink)
-	propertyArgs[0] = propertyFile
-	verifyOntologyPropertyPreview(t, ctx, python, target, base, propertyLink, result.IDs[base+"link/"+propertyLink],
-		x, y, props, propertyArgs)
+	newProperty := result.IDs[base+"link/"+propertyLink]
+	if newProperty == propertyLink || newProperty == edge || newProperty == result.IDs[base+"link/"+timed] {
+		t.Fatal("property Link was not independently rebound")
+	}
+	mappedProps := verifyOntologyPropertyPreview(t, target, base, propertyLink, newProperty, x, y, props, propertyFile, preview)
 	if source.tenant == target.tenant {
-		copyArgs := append([]string{propertyFile, "--url", source.origin, "--tenant", source.tenant, "--username", "admin",
-			"--category", category.ID, "--iri-base", base, "--batch", c.NewID()}, withProperties...)
-		verifyOntologyPropertyPreview(t, ctx, python, source, base, propertyLink, propertyLink, a, b, props, copyArgs)
+		readerArgs := load(reader, propertyFile, withProperties)
+		verifyOntologyPropertyRevocation(t, target, reader, newProperty, mappedProps,
+			func() string { return check(readerArgs).Plan },
+			func(plan, reason string) { reject(readerArgs, plan, reason) })
 	}
 	left, right := preview.Mapping[base+"field/"+a+"/"+field], preview.Mapping[base+"field/"+b+"/"+field]
 	if result.CategoryID == category.ID || x == "" || y == "" || edge == "" || left == "" || right == "" ||
@@ -204,24 +230,46 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 		var rows c.QueryResult
 		target.admin.request("POST", target.data.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: schema}, Via: via,
 			Select: []string{key}, Page: c.Page{Limit: 10}}, nil, 200, &rows)
+		if rows.HasMore || rows.NextCursor != "" {
+			t.Fatal("unexpected extra page of graph objects")
+		}
 		return rows.Data
 	}
 	if len(query(x, left, nil))+len(query(y, right, nil)) != 0 {
 		t.Fatal("preview or denied mapping mutated target")
 	}
-	apply := append(load(session.User), "--apply", preview.Plan)
-	created, replay := check(apply), check(apply)
-	rows, ends := query(x, left, nil), query(y, right, nil)
-	if created.Plan != preview.Plan || replay.Plan != preview.Plan ||
-		!created.Committed || created.Replayed || !replay.Committed || !replay.Replayed || len(rows) != 1 ||
-		rows[0].ID == first || string(rows[0].Values[left]) != `"9007199254740993"` || len(ends) != 1 {
-		t.Fatal("mapped transaction replay or int64 mismatch")
+	// The two-object, five-edge graph is the only successful transaction
+	// per destination. Inspect storage via public reads before AND after retry.
+	applyGraph := func(args []string, plan ontologyGraphReport, read func() c.LinkInstance) {
+		t.Helper()
+		apply := append(slices.Clone(args), "--apply", plan.Plan)
+		var initial c.LinkInstance
+		for _, replay := range []bool{false, true} {
+			out := check(apply)
+			if out.Plan != plan.Plan || !out.Committed || out.Replayed == nil || *out.Replayed != replay ||
+				!reflect.DeepEqual(out.Mapping, plan.Mapping) || !reflect.DeepEqual(out.ETags, plan.ETags) {
+				t.Fatal("graph commit or replay differs from confirmed plan")
+			}
+			actual := read()
+			if replay && !reflect.DeepEqual(actual, initial) {
+				t.Fatal("replay changed the property edge, endpoints, ETag or persisted values")
+			}
+			initial = actual
+		}
 	}
-	targets := query(y, right, &c.LinkTraversal{LinkID: edge, Direction: "out", InstanceID: rows[0].ID})
-	if len(targets) != 1 || targets[0].ID == second || targets[0].ID != ends[0].ID || !bytes.Equal(targets[0].Values[right], raw(value)) {
-		t.Fatal("mapped edge endpoint mismatch")
-	}
-	checkGraphIntervals(t, target, newTimed, rows[0].ID, ends[0].ID, intervals)
+	applyGraph(mappedArgs, preview, func() c.LinkInstance {
+		rows, ends := query(x, left, nil), query(y, right, nil)
+		if len(rows) != 1 || len(ends) != 1 || rows[0].ID == first || ends[0].ID == second ||
+			!bytes.Equal(rows[0].Values[left], raw("9007199254740993")) || !bytes.Equal(ends[0].Values[right], raw(value)) {
+			t.Fatal("mapped transaction object identity, count or precision mismatch")
+		}
+		targets := query(y, right, &c.LinkTraversal{LinkID: edge, Direction: "out", InstanceID: rows[0].ID})
+		if len(targets) != 1 || targets[0].ID != ends[0].ID || !bytes.Equal(targets[0].Values[right], raw(value)) {
+			t.Fatal("mapped edge endpoint mismatch")
+		}
+		checkGraphIntervals(t, target, newTimed, rows[0].ID, ends[0].ID, intervals)
+		return readOntologyPropertyEdge(t, target, newProperty, rows[0].ID, ends[0].ID, originalPropertyEdge, mappedProps)
+	})
 	if source.tenant != target.tenant {
 		export("tools.ontology_export", defs+".after")
 		export("tools.ontology_facts", facts+".after", selectIDs...)
@@ -234,17 +282,12 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 			}
 		}
 	} else {
-		copyArgs := append([]string{facts, "--url", source.origin, "--tenant", source.tenant, "--username", "admin",
-			"--category", category.ID, "--iri-base", base, "--batch", c.NewID()}, selectIDs...)
-		var copyPreview, copied, repeated report
-		if json.Unmarshal([]byte(run(module, copyArgs...)), &copyPreview) != nil || copyPreview.Committed ||
-			copyPreview.Objects != 2 || copyPreview.Links != 1+len(intervals) || len(copyPreview.Plan) != 64 {
-			t.Fatal("invalid temporal copy preview")
-		}
-		copyArgs = append(copyArgs, "--apply", copyPreview.Plan)
-		if json.Unmarshal([]byte(run(module, copyArgs...)), &copied) != nil || !copied.Committed || copied.Replayed ||
-			json.Unmarshal([]byte(run(module, copyArgs...)), &repeated) != nil || !repeated.Committed || !repeated.Replayed {
-			t.Fatal("temporal copy replay failed")
+		copyArgs := append([]string{propertyFile, "--url", source.origin, "--tenant", source.tenant, "--username", "admin",
+			"--category", category.ID, "--iri-base", base, "--batch", c.NewID()}, withProperties...)
+		copyPreview := check(copyArgs)
+		verifyOntologyPropertyPreview(t, source, base, propertyLink, propertyLink, a, b, props, propertyFile, copyPreview)
+		if len(query(a, field, nil)) != 1 || len(query(b, field, nil)) != 1 {
+			t.Fatal("local preview created graph objects")
 		}
 		fresh := func(schema, previous string) string {
 			rows := query(schema, field, nil)
@@ -256,6 +299,14 @@ func verifyGraphTransfer(t *testing.T, ctx context.Context, source, target graph
 			}
 			return rows[0].ID
 		}
-		checkGraphIntervals(t, source, timed, fresh(a, first), fresh(b, second), intervals)
+		applyGraph(copyArgs, copyPreview, func() c.LinkInstance {
+			from, to := fresh(a, first), fresh(b, second)
+			targets := query(b, field, &c.LinkTraversal{LinkID: link, Direction: "out", InstanceID: from})
+			if len(targets) != 1 || targets[0].ID != to || !bytes.Equal(targets[0].Values[field], raw(value)) {
+				t.Fatal("copied ordinary edge does not join the two fresh objects")
+			}
+			checkGraphIntervals(t, source, timed, from, to, intervals)
+			return readOntologyPropertyEdge(t, source, propertyLink, from, to, originalPropertyEdge, props)
+		})
 	}
 }

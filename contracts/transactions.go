@@ -41,7 +41,7 @@ func (c *Callable) AllowsDataWrite(schemaID, linkID, operation string) bool {
 
 func (c *Callable) AllowsLinkPlan(links []TransactionLinkCreate, deletes []TransactionLinkDelete) bool {
 	for _, link := range links {
-		if link.LinkID == "" || !c.AllowsDataWrite("", link.LinkID, "create") {
+		if link.LinkID == "" || link.Values != nil || link.LinkETag != "" || !c.AllowsDataWrite("", link.LinkID, "create") {
 			return false
 		}
 	}
@@ -92,14 +92,18 @@ type TransactionEndpoint struct {
 
 // TransactionLinkCreate creates a managed Link after all object mutations.
 // Replacement uses explicit LinkDeletes and Links in the same transaction.
+// Nonempty Values require the current Link definition ETag. These fields
+// belong to public transactions only, not callable or CSV plans.
 type TransactionLinkCreate struct {
-	ValidFrom string              `json:"validFrom,omitempty"`
-	ValidTo   string              `json:"validTo,omitempty"`
-	ContextID string              `json:"contextId,omitempty"`
-	LinkID    string              `json:"linkId"`
-	ClientKey string              `json:"clientKey"`
-	Source    TransactionEndpoint `json:"source"`
-	Target    TransactionEndpoint `json:"target"`
+	LinkETag  string                     `json:"linkEtag,omitempty"`
+	Values    map[string]json.RawMessage `json:"values,omitempty"`
+	ValidFrom string                     `json:"validFrom,omitempty"`
+	ValidTo   string                     `json:"validTo,omitempty"`
+	ContextID string                     `json:"contextId,omitempty"`
+	LinkID    string                     `json:"linkId"`
+	ClientKey string                     `json:"clientKey"`
+	Source    TransactionEndpoint        `json:"source"`
+	Target    TransactionEndpoint        `json:"target"`
 }
 
 type TransactionLinkResult struct {

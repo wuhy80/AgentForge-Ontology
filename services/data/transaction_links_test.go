@@ -239,7 +239,7 @@ func TestTransactionLinksRejectCorruptReceiptBeforeReadingRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, broken := range []string{"count", "client_key", "endpoint", "etag"} {
+	for _, broken := range []string{"count", "client_key", "endpoint", "etag", "values"} {
 		source := c.Instance{SchemaID: f.source.Definition.ID, ID: body.Links[0].Source.ID}
 		target := c.Instance{SchemaID: f.target.Definition.ID, ID: body.Links[0].Target.ID}
 		out := c.LinkInstance{ID: c.NewID(), LinkID: f.link.Definition.ID, SourceID: source.ID, TargetID: target.ID, ETag: c.NewID()}
@@ -251,6 +251,8 @@ func TestTransactionLinksRejectCorruptReceiptBeforeReadingRows(t *testing.T) {
 			saved.Links[0].Result.ClientKey = "other"
 		case "endpoint":
 			saved.Links[0].Result.Instance.SourceID = c.NewID()
+		case "values":
+			saved.Links[0].Result.Instance.Values = map[string]json.RawMessage{c.NewID(): raw("sensitive")}
 		case "etag":
 			saved.Links[0].Result.Instance.ETag = "invalid"
 		}
@@ -290,8 +292,9 @@ func TestTransactionLinkHTTPRejectsUnsupportedCommandsAndCombinedBudget(t *testi
 	var caps struct {
 		Operations []string `json:"transactionLinkOperations"`
 		Storage    string   `json:"transactionLinkStorage"`
+		Properties bool     `json:"transactionLinkProperties"`
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || !reflect.DeepEqual(caps.Operations, []string{"create", "delete"}) || caps.Storage != "managed" {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || !reflect.DeepEqual(caps.Operations, []string{"create", "delete"}) || caps.Storage != "managed" || !caps.Properties {
 		t.Fatal("Link transaction capability boundary missing")
 	}
 }
@@ -392,5 +395,61 @@ func TestTransactionLinkDeleteReplayRejectsCorruptOrChangedAuthorization(t *test
 				t.Fatalf("invalid deletion receipt reached business SQL: %v", err)
 			}
 		})
+	}
+}
+
+func TestTransactionLinkPropertyConstraints(t *testing.T) {
+	f := newTransactionLinkFixture(t)
+	field := c.LinkProperty{ID: c.NewID(), Name: "用量", DataType: "decimal"}
+	f.link.Definition.Link.Properties = []c.LinkProperty{field}
+	f.link.ETag = digest(f.link.Definition)
+	f.definitions[f.link.Definition.ID] = f.link
+	body := f.body()
+	link := &body.Links[0]
+	link.Values = map[string]json.RawMessage{field.ID: raw("9007199254740993.123")}
+	expect := func(code string) {
+		t.Helper()
+		_, _, err := f.prepare(body)
+		var api *apiError
+		if !errors.As(err, &api) || api.code != code {
+			t.Fatalf("expected %s, got %v", code, err)
+		}
+	}
+	expect("missing_link_etag")
+	link.LinkETag = "old"
+	expect("definition_changed")
+	link.LinkETag = f.link.ETag
+	if _, _, err := f.prepare(body); err != nil {
+		t.Fatal(err)
+	}
+	link.Values = map[string]json.RawMessage{c.NewID(): raw("1")}
+	expect("unknown_field")
+	f.link.Definition.Link.Ordered = true
+	expect("unsupported_transaction_link_properties")
+	f.link.Definition.Link.Ordered = false
+	link.Values = map[string]json.RawMessage{field.ID: raw("not-a-number")}
+	if _, _, err := f.prepare(body); err == nil {
+		t.Fatal("invalid decimal accepted")
+	}
+	allow := f.authorize
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		if req.Operation == "link.create" {
+			return c.Decision{Allow: true, LinkPropertyScope: true, State: "link-state"}
+		}
+		return allow(req)
+	}
+	expect("forbidden_field")
+	link.Values = nil
+	link.Source = c.TransactionEndpoint{ID: c.NewID()}
+	if validateCSVLinkShape(body.Operations, body.Links) == nil {
+		t.Fatal("CSV accepted Link definition marker")
+	}
+	link.LinkETag = ""
+	if err := validateCSVLinkShape(body.Operations, body.Links); err != nil {
+		t.Fatal(err)
+	}
+	link.Values = map[string]json.RawMessage{field.ID: raw("1")}
+	if validateCSVLinkShape(body.Operations, body.Links) == nil {
+		t.Fatal("CSV accepted Link values")
 	}
 }

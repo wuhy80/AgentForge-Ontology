@@ -24,3 +24,28 @@ func TestTransactionOptionalExtensionsPreserveOriginalReceiptIntent(t *testing.T
 		t.Fatal("empty optional Link plan changed old receipt hashes")
 	}
 }
+
+func TestTransactionLinkFieldsArePublicOnly(t *testing.T) {
+	const old = `{"linkId":"relation","clientKey":"edge","source":{"clientKey":"parent"},"target":{"clientKey":"child"}}`
+	var edge TransactionLinkCreate
+	if err := json.Unmarshal([]byte(old), &edge); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(edge)
+	if err != nil || string(data) != old {
+		t.Fatal("old Link intent changed")
+	}
+	call := Callable{SideEffects: "dataWrite", DataWrite: []DataWriteCapability{{LinkID: edge.LinkID, Operations: []string{"create"}}}}
+	if !call.AllowsLinkPlan([]TransactionLinkCreate{edge}, nil) {
+		t.Fatal("plain edge denied")
+	}
+	edge.LinkETag = "current"
+	if call.AllowsLinkPlan([]TransactionLinkCreate{edge}, nil) {
+		t.Fatal("runner accepted Link definition marker")
+	}
+	edge.LinkETag = ""
+	edge.Values = map[string]json.RawMessage{"property": json.RawMessage(`true`)}
+	if call.AllowsLinkPlan([]TransactionLinkCreate{edge}, nil) {
+		t.Fatal("runner accepted edge values")
+	}
+}
