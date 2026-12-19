@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const input = lines[Symbol.asyncIterator]();
@@ -93,6 +94,54 @@ async function sdkConnect(token) {
   return result;
 }
 
+const tagOperators = ['exists', 'not_exists'];
+const equal = (field, value) => ({ op: 'eq', field, value });
+const visibleNote = { id: config.visible, schemaId: config.schema, values: {
+  [config.code]: '客户端记录', [config.count]: '9007199254740993', [config.amount]: '123456789012345678.901',
+} };
+function tagQuery(notes, direction, operator, where) {
+  const { tags } = config;
+  const root = direction === 'out' ? notes : {
+    from: { schemaId: tags.schema }, select: [tags.rank],
+    orderBy: [{ field: tags.rank, direction: 'asc' }], page: notes.page,
+  };
+  return { ...root, relation: { linkId: tags.link, direction, operator, ...(where ? { where } : {}) } };
+}
+const matchingTagQuery = (notes, op) => tagQuery(notes, 'out', op, equal(config.tags.rank, '9007199254740993'));
+
+async function checkRelationPage({ name, call }, query, expected) {
+  const page = await call('query_objects', { query });
+  const actual = page.data.map(({ id, schemaId, values }) => ({ id, schemaId, values: { ...values } }));
+  const { direction, operator } = query.relation;
+  check(page.hasMore === false && !page.nextCursor && isDeepStrictEqual(page.fields.map(field => field.id), query.select)
+    && isDeepStrictEqual(actual, expected)
+    && !JSON.stringify(page).includes(config.secretValue), `${name} exact ${direction} ${operator} page`);
+}
+
+async function exerciseRelationFilters(connection, notes) {
+  const { tags } = config;
+  const tag = (id, rank) => ({ id, schemaId: tags.schema, values: { [tags.rank]: rank } });
+  const linked = [tag(tags.first, '9007199254740993'), tag(tags.second, '9007199254740994')];
+  const hiddenParent = [tag(tags.hiddenParent, '9007199254740995')];
+  const query = (direction, op, where) => tagQuery(notes, direction, op, where);
+  const reject = (query, reason) => denied(() => connection.call('query_objects', { query }),
+    `${connection.name} ${query.relation.operator} rejects ${reason}`, [403]);
+  for (const op of tagOperators) {
+    const exists = op === 'exists';
+    // Two visible matches still yield one root. The adjacent lower rank is
+    // linked but hidden, and would collide with the first rank as a JS Number.
+    await checkRelationPage(connection, query('out', op), exists ? [visibleNote] : []);
+    await checkRelationPage(connection, matchingTagQuery(notes, op), exists ? [visibleNote] : []);
+    await checkRelationPage(connection, query('out', op, equal(tags.rank, '9007199254740992')), exists ? [] : [visibleNote]);
+    // The third visible tag is attached only to an inaccessible note.
+    await checkRelationPage(connection, query('in', op, equal(config.amount, '123456789012345678.901')), exists ? linked : hiddenParent);
+    await checkRelationPage(connection, query('in', op, equal(config.amount, '123456789012345678.902')), exists ? [] : [...linked, ...hiddenParent]);
+    await reject(query('out', op, { op: 'isNotNull', field: tags.secret }), 'hidden tag field');
+    await reject(query('in', op, { op: 'isNotNull', field: config.secret }), 'hidden note field');
+    await reject({ ...notes, relation: { linkId: config.blockedRelation, direction: 'out', operator: op } }, 'unauthorized Link');
+  }
+}
+
 async function exercise(connection) {
   const { call, name } = connection;
   const context = await call('get_context');
@@ -166,11 +215,24 @@ try {
   currentStage = 'baseline';
   const initial = [];
   for (const connection of [dsh, independent]) initial.push(await exercise(connection));
+  currentStage = 'relation-filters';
+  for (const connection of [dsh, independent]) await exerciseRelationFilters(connection, initial[0].query);
   currentStage = 'service-outage';
   await stage('interrupt-gateway');
   for (const connection of [dsh, independent]) await denied(() => connection.call('get_context'), `${connection.name} reports gateway unavailable`, [503]);
   await stage('restore-gateway');
   for (const connection of [dsh, independent]) check((await connection.call('query_objects', { query: initial[0].query })).data.length === 1, `${connection.name} recovers after outage`);
+  currentStage = 'neighbor-revocation';
+  await stage('revoke-neighbor');
+  for (const connection of [dsh, independent]) {
+    const notes = initial[0].query;
+    const page = await connection.call('query_objects', { query: notes });
+    check(page.data.length === 1 && page.data[0].id === config.visible, `${connection.name} retains root query permission`);
+    for (const op of tagOperators) {
+      const query = matchingTagQuery(notes, op);
+      await denied(() => connection.call('query_objects', { query }), `${connection.name} ${op} rechecks neighbor permission`, [403]);
+    }
+  }
   currentStage = 'policy-revocation';
   await stage('revoke-policy');
   for (let i = 0; i < 2; i++) {
@@ -186,6 +248,9 @@ try {
   for (const connection of [dsh, independent]) {
     const rows = await connection.call('query_objects', { query: initial[0].query });
     check(rows.data.length === 1, `${connection.name} rechecks restored policy`);
+    for (const op of tagOperators) {
+      await checkRelationPage(connection, matchingTagQuery(initial[0].query, op), op === 'exists' ? [visibleNote] : []);
+    }
   }
   currentStage = 'credential-revocation';
   await stage('revoke-credential');

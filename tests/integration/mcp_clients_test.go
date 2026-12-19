@@ -257,6 +257,29 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	visible, invisible := makeRow(admin, model.Definition.ID, "allowed"), makeRow(admin, model.Definition.ID, "hidden")
 	foreignRow := makeRow(foreignAdmin, foreignModel.Definition.ID, "allowed")
+	// Distinct endpoints expose direction errors and let us revoke only the
+	// neighbor's query permission while the root and Link remain authorized.
+	rank, tagZone, tagSecret := c.NewID(), c.NewID(), c.NewID()
+	tags := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindSchema, Name: "验收标签", Schema: &c.Schema{
+		Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{
+			{ID: rank, Name: "标签序号", DataType: "int64", Required: true},
+			{ID: tagZone, Name: "标签区域", DataType: "string", Required: true},
+			{ID: tagSecret, Name: "标签机密", DataType: "string", Nullable: true},
+		},
+	}})
+	makeTag := func(number, area string) string {
+		var tag c.Instance
+		admin.request("POST", dataServer.URL+"/data/schemas/"+tags.Definition.ID+"/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{
+			rank: raw(number), tagZone: raw(area), tagSecret: raw("fixture-hidden-value"),
+		}}, nil, 201, &tag)
+		return tag.ID
+	}
+	firstTag, secondTag := makeTag("9007199254740993", "allowed"), makeTag("9007199254740994", "allowed")
+	hiddenTag, hiddenParentTag := makeTag("9007199254740992", "hidden"), makeTag("9007199254740995", "allowed")
+	tagLink := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindLink, Name: "笔记标签", Link: &c.Link{
+		SourceSchemaID: model.Definition.ID, TargetSchemaID: tags.Definition.ID, ForwardName: "标记", ReverseName: "所属笔记",
+		Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
+	}})
 	relation := publishExecutionDefinition(admin, metaServer.URL, category.ID, group.ID, c.Definition{Kind: c.KindLink, Name: "验收引用", Link: &c.Link{
 		SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, ForwardName: "引用", ReverseName: "被引用",
 		Cardinality: "N:M", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"},
@@ -270,6 +293,10 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 		{relation.Definition.ID, visible.ID, invisible.ID},
 		{relation.Definition.ID, invisible.ID, visible.ID},
 		{blockedRelation.Definition.ID, visible.ID, visible.ID},
+		{tagLink.Definition.ID, visible.ID, firstTag},
+		{tagLink.Definition.ID, visible.ID, secondTag},
+		{tagLink.Definition.ID, visible.ID, hiddenTag},
+		{tagLink.Definition.ID, invisible.ID, hiddenParentTag},
 	} {
 		admin.request("POST", dataServer.URL+"/data/links/"+edge.link+"/instances", c.LinkWriteRequest{SourceID: edge.source, TargetID: edge.target}, nil, 201, nil)
 	}
@@ -299,6 +326,11 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 			ReadFields: []string{code, zone, count, amount}, RowFilter: &c.Expression{Op: "eq", Field: zone, Value: raw("allowed")}})
 	}
 	rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "link.query", ResourceID: relation.Definition.ID})
+	rules = append(rules,
+		c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "link.query", ResourceID: tagLink.Definition.ID},
+		c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "instance.query", ResourceID: tags.Definition.ID,
+			ReadFields: []string{rank, tagZone}, RowFilter: &c.Expression{Op: "eq", Field: tagZone, Value: raw("allowed")}},
+	)
 	for _, action := range actions {
 		rules = append(rules, c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "action.invoke", ResourceID: action["id"]})
 	}
@@ -320,6 +352,25 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 	credentialOwner.request("POST", dataServer.URL+"/data/query", c.QuerySpec{From: c.Source{SchemaID: model.Definition.ID}, Select: []string{code, count, amount}, Page: c.Page{Limit: 10}}, nil, 200, &direct)
 	if len(direct.Data) != 1 || direct.Data[0].ID != visible.ID || string(direct.Data[0].Values[count]) != `"9007199254740993"` || string(direct.Data[0].Values[amount]) != `"123456789012345678.901"` {
 		t.Fatal("direct public Data query fixture differs from MCP client expectations")
+	}
+	for _, tc := range []struct {
+		operator string
+		want     []string
+	}{{"exists", []string{firstTag, secondTag}}, {"not_exists", []string{hiddenParentTag}}} {
+		var result c.QueryResult
+		credentialOwner.request("POST", dataServer.URL+"/data/query", c.QuerySpec{
+			From: c.Source{SchemaID: tags.Definition.ID}, Select: []string{rank}, OrderBy: []c.Order{{Field: rank, Direction: "asc"}}, Page: c.Page{Limit: 10},
+			Relation: &c.RelationFilter{LinkID: tagLink.Definition.ID, Direction: "in", Operator: tc.operator,
+				Where: &c.Expression{Op: "eq", Field: amount, Value: raw("123456789012345678.901")}},
+		}, nil, 200, &result)
+		if result.HasMore || len(result.Data) != len(tc.want) {
+			t.Fatalf("unexpected direct Data relation page for %s", tc.operator)
+		}
+		for i, id := range tc.want {
+			if result.Data[i].ID != id {
+				t.Fatalf("unexpected direct Data relation identity for %s", tc.operator)
+			}
+		}
 	}
 	node := os.Getenv("ONTOLOGY_TEST_NODE")
 	if node == "" {
@@ -351,6 +402,8 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 		"category": category.ID, "schema": model.Definition.ID, "hiddenSchema": hidden.Definition.ID, "code": code, "secret": secret,
 		"count": count, "amount": amount, "secretValue": "fixture-hidden-value", "visible": visible.ID, "invisible": invisible.ID,
 		"foreignSchema": foreignModel.Definition.ID, "foreignRow": foreignRow.ID,
+		"tags": map[string]string{"schema": tags.Definition.ID, "link": tagLink.Definition.ID, "rank": rank, "secret": tagSecret,
+			"first": firstTag, "second": secondTag, "hiddenParent": hiddenParentTag},
 		"actions": actions, "relation": relation.Definition.ID, "blockedRelation": blockedRelation.Definition.ID}) != nil {
 		t.Fatal("configure real MCP client fixture")
 	}
@@ -370,6 +423,10 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 			gatewayUnavailable.Store(true)
 		case "restore-gateway":
 			gatewayUnavailable.Store(false)
+		case "revoke-neighbor":
+			savePolicy(slices.DeleteFunc(slices.Clone(rules), func(rule c.PermissionRule) bool {
+				return rule.RoleID == role.ID && rule.Operation == "instance.query" && rule.ResourceID == tags.Definition.ID
+			}))
 		case "revoke-policy":
 			savePolicy(slices.DeleteFunc(append([]c.PermissionRule(nil), rules...), func(rule c.PermissionRule) bool { return rule.RoleID == role.ID }))
 		case "restore-policy":
@@ -379,7 +436,9 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 		case "rotate-credential":
 			createCredential()
 		case "complete":
-			if event.Checks < 90 || event.DSH == "" || event.SDK == "" {
+			// 104 baseline checks plus 16 relation cases and 5 neighbor
+			// revocation/restoration checks on each of the two clients.
+			if event.Checks < 104+2*(16+5) || event.DSH == "" || event.SDK == "" {
 				t.Fatal("incomplete real-client evidence")
 			}
 			t.Logf("DSH MCP client %s, independent TypeScript client %s: %d checks", event.DSH, event.SDK, event.Checks)
@@ -414,7 +473,7 @@ func TestMCPRealClientsSessionsAndOPAEndToEnd(t *testing.T) {
 }
 
 func safeMCPDriverStage(stderr string) string {
-	for _, stage := range []string{"startup", "baseline", "service-outage", "policy-revocation", "policy-restoration", "credential-revocation", "credential-rotation", "done"} {
+	for _, stage := range []string{"startup", "baseline", "relation-filters", "service-outage", "neighbor-revocation", "policy-revocation", "policy-restoration", "credential-revocation", "credential-rotation", "done"} {
 		if bytes.Contains([]byte(stderr), []byte("verification failed at "+stage+"\n")) {
 			return stage
 		}
