@@ -376,8 +376,23 @@ func (h *handler) resolve(ctx context.Context, p c.Principal, source c.Source) (
 // Holding this row lock serializes requests against publication admission. A
 // publication cannot close the gate until admitted local transactions drain.
 func (h *handler) gate(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition) error {
+	return h.checkGate(ctx, tx, p, current, false)
+}
+
+// Only read-only paths over platform tables opt into compatible locks. Writes,
+// publication and external mappings keep the original exclusive protocol.
+func (h *handler) readGate(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition) error {
+	return h.checkGate(ctx, tx, p, current, true)
+}
+
+func (h *handler) checkGate(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition, shared bool) error {
+	const lookup = "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+	query := lookup + " FOR UPDATE"
+	if shared {
+		query = lookup + " FOR SHARE"
+	}
 	var status, actual string
-	err := tx.QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", p.TenantID, current.Definition.ID).Scan(&status, &actual)
+	err := tx.QueryRowContext(ctx, query, p.TenantID, current.Definition.ID).Scan(&status, &actual)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(409, "mapping_unavailable", "Schema 物理映射未就绪")
 	}

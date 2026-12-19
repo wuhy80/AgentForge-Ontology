@@ -95,7 +95,7 @@ func rollupDecision(decision c.Decision, plans []relationCalculation) c.Decision
 
 func (h *handler) gateRollups(ctx context.Context, tx *sql.Tx, p c.Principal, root c.CurrentDefinition, plans []relationCalculation) error {
 	if len(plans) == 0 {
-		return h.gate(ctx, tx, p, root)
+		return h.readGate(ctx, tx, p, root)
 	}
 	// Match ordinary Link writers: lock endpoint gates by ID, then Link gates.
 	models := map[string]c.CurrentDefinition{root.Definition.ID: root}
@@ -113,7 +113,7 @@ func (h *handler) gateRollups(ctx context.Context, tx *sql.Tx, p c.Principal, ro
 		}
 		slices.Sort(ids)
 		for _, id := range ids {
-			if err := h.gate(ctx, tx, p, group[id]); err != nil {
+			if err := h.readGate(ctx, tx, p, group[id]); err != nil {
 				return err
 			}
 		}

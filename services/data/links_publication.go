@@ -15,6 +15,11 @@ import (
 // endpoint gate too, so relation changes and endpoint deletion serialize without
 // relying on a check performed outside the transaction.
 func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, link *c.CurrentDefinition) error {
+	return h.lockLinkGates(ctx, tx, p, plan, link, false)
+}
+
+func (h *handler) lockLinkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, link *c.CurrentDefinition, readOnly bool) error {
+	shared := readOnly && link != nil && link.Definition.Link.StorageBinding.Mode == "managed"
 	endpoints := []c.CurrentDefinition{plan.source, plan.target}
 	if plan.contextModel != nil {
 		endpoints = append(endpoints, *plan.contextModel)
@@ -26,12 +31,12 @@ func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan
 			continue
 		}
 		previous = current.Definition.ID
-		if err := h.gate(ctx, tx, p, current); err != nil {
+		if err := h.checkGate(ctx, tx, p, current, shared); err != nil {
 			return err
 		}
 	}
 	if link != nil {
-		return h.gate(ctx, tx, p, *link)
+		return h.checkGate(ctx, tx, p, *link, shared)
 	}
 	return nil
 }

@@ -153,7 +153,7 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 	var lastValue json.RawMessage
 	var fingerprint string
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.linkGates(ctx, tx, p, plan.linkPlan, &plan.link); err != nil {
+		if err := h.lockLinkGates(ctx, tx, p, plan.linkPlan, &plan.link, true); err != nil {
 			return err
 		}
 		var predicate sqlPredicate

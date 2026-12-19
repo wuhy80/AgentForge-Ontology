@@ -277,7 +277,7 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 	bound := linkBoundDecision(targetDecision, originDecision, linkDecision, plan, current)
 	var fingerprint string
 	var lastValue json.RawMessage
-	err = h.linkFactTx(ctx, p, plan, current, func(tx *sql.Tx) error {
+	err = h.readLinkFactTx(ctx, p, plan, current, func(tx *sql.Tx) error {
 		if current.Definition.Link.StorageBinding.Mode == "managed" {
 			if !uuidPattern.MatchString(via.InstanceID) {
 				return problem(422, "invalid_link_query", "平台对象实例标识必须为UUID")
@@ -837,7 +837,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		NextCursor     string           `json:"nextCursor,omitempty"`
 		HasMore        bool             `json:"hasMore"`
 	}{AsOf: asOf, Data: []c.LinkInstance{}, ReadableFields: readableFields}
-	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
+	err = h.readLinkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		if _, err := selectInstance(r.Context(), tx, origin.Definition, p.TenantID, anchor, originDecision.RowFilter, false); err != nil {
 			return err
 		}

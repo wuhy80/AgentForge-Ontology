@@ -275,7 +275,7 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 	}
 	all := []c.AggregateRow{}
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if e := h.gate(ctx, tx, p, current); e != nil {
+		if e := h.readGate(ctx, tx, p, current); e != nil {
 			return e
 		}
 		rows, e := tx.QueryContext(ctx, compiled.SQL, compiled.Args...)

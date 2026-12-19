@@ -112,6 +112,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 能力发现返回八个`name/allowed/reason/writeFields`及安全fields、matchModes、uniqueKeys、overwriteAllowed、overwriteWriteFields、overwriteUniqueKeyIds、maxBulkItems和请求/响应预算。基础check与可选overwrite分别描述字段/唯一键，额外覆盖规则不收窄check。来源维护或未启用、无写权和关系限制均可使操作不可用，执行时仍重新核验，UI提示不授予权限。
 
+托管只读查询与写入、发布之间的锁定规则见[托管查询的共享准入锁](../../docs/发布与迁移.md#托管查询的共享准入锁)。用隔离 MySQL 运行 `TestMySQLManagedReadGateCompatibility` 可复核并发读、写入互斥及撤权拒绝。
+
 ## 默认平台存储事务
 
 正文为`WriteTransactionRequest{idempotencyKey,operations}`，每项`{schemaId,operation,clientKey,id?,ifMatch?,match?,values?,valueRefs?,conflictPolicy?}`；DTO见[transactions.go](../../contracts/transactions.go)。只接受当前用户租户内默认平台存储的已生效Schema，映射Schema和跨来源事务以`transaction_storage_unsupported`明确拒绝。总项数1～100，clientKey在整笔内唯一，逐项复用八写接口的字段、旧/新行权限、强ETag和upsert规则；同一实际对象不能重复修改。`conflictPolicy`仅upsert可填，覆盖仍须额外授权。

@@ -86,8 +86,16 @@ func (h *handler) recheckLinkContext(ctx context.Context, p c.Principal, plan *l
 }
 
 func (h *handler) linkFactTx(ctx context.Context, p c.Principal, plan *linkPlan, current c.CurrentDefinition, apply func(*sql.Tx) error) error {
+	return h.withLinkGates(ctx, p, plan, current, false, apply)
+}
+
+func (h *handler) readLinkFactTx(ctx context.Context, p c.Principal, plan *linkPlan, current c.CurrentDefinition, apply func(*sql.Tx) error) error {
+	return h.withLinkGates(ctx, p, plan, current, true, apply)
+}
+
+func (h *handler) withLinkGates(ctx context.Context, p c.Principal, plan *linkPlan, current c.CurrentDefinition, readOnly bool, apply func(*sql.Tx) error) error {
 	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.linkGates(ctx, tx, p, plan, &current); err != nil {
+		if err := h.lockLinkGates(ctx, tx, p, plan, &current, readOnly); err != nil {
 			return err
 		}
 		if err := plan.checkContextRow(ctx, tx, p); err != nil {

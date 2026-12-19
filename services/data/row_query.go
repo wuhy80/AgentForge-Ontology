@@ -852,7 +852,7 @@ func (h *handler) rowQueryGates(ctx context.Context, tx *sql.Tx, p c.Principal, 
 				continue
 			}
 			previous = current.Definition.ID
-			if err := h.gate(ctx, tx, p, current); err != nil {
+			if err := h.checkGate(ctx, tx, p, current, plan.nodes[0].platformStorage()); err != nil {
 				return err
 			}
 		}
