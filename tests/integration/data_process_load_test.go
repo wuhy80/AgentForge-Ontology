@@ -58,7 +58,7 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	switch routing := getenv("ONTOLOGY_TEST_DATA_PROCESS_ROUTING"); routing {
 	case "", "paired":
 		cfg.routing = "paired"
-	case "rotating":
+	case "rotating", "blocks":
 		cfg.routing = routing
 	default:
 		return cfg, fmt.Errorf("invalid data process routing")
@@ -98,7 +98,11 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	if cfg.sample > cfg.duration/2 || cfg.duration/cfg.interval < 20 {
 		return cfg, fmt.Errorf("data process window requires at least two samples and twenty arrivals")
 	}
-	if cfg.warmup/cfg.interval < time.Duration(2*(cfg.replicas-1)+1) {
+	span := 2
+	if cfg.routing == "blocks" {
+		span = 4
+	}
+	if cfg.warmup/cfg.interval < time.Duration(span*(cfg.replicas-1)+1) {
 		return cfg, fmt.Errorf("data process warmup must offer work to every replica")
 	}
 	return cfg, nil
@@ -108,6 +112,9 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 // every 20 arrivals so the one-in-ten light tenant reaches every process.
 // Follow-up requests retain the same explicit cross-process checks.
 func (cfg dataProcessLoadConfig) firstReplica(index int) int {
+	if cfg.routing == "blocks" {
+		return (index / 4) % cfg.replicas
+	}
 	if cfg.routing == "rotating" {
 		return (index + index/20) % cfg.replicas
 	}
@@ -144,6 +151,18 @@ func TestDataProcessRouting(t *testing.T) {
 				seen[replica] = true
 			}
 		}
+		cfg.routing = "blocks"
+		for position := 0; position < 100; position++ {
+			seen := map[int]bool{}
+			for cycle := 0; cycle < count; cycle++ {
+				index := position + cycle*100
+				replica := cfg.firstReplica(index)
+				if replica != (index/4)%count || seen[replica] {
+					t.Fatalf("biased block schedule at %d for %d processes", index, count)
+				}
+				seen[replica] = true
+			}
+		}
 		cfg.routing = "paired"
 		for index := 0; index < 100; index++ {
 			if cfg.firstReplica(index) != (index/2)%count {
@@ -154,6 +173,19 @@ func TestDataProcessRouting(t *testing.T) {
 }
 
 func TestDataProcessLoadConfiguration(t *testing.T) {
+	for _, seconds := range []int{12, 13} {
+		cfg, err := readDataProcessLoadConfig(func(key string) string {
+			return map[string]string{
+				"ONTOLOGY_TEST_DATA_PROCESS_ROUTING":  "blocks",
+				"ONTOLOGY_TEST_DATA_PROCESS_REPLICAS": "4",
+				"ONTOLOGY_TEST_DATA_PROCESS_INTERVAL": "1s",
+				"ONTOLOGY_TEST_DATA_PROCESS_WARMUP":   fmt.Sprintf("%ds", seconds),
+			}[key]
+		})
+		if (err != nil) != (seconds < 13) || cfg.routing != "blocks" {
+			t.Fatalf("unexpected block warmup validation at %ds: %v", seconds, err)
+		}
+	}
 	small, err := readDataProcessLoadConfig(func(string) string { return "" })
 	if err != nil || small.routing != "paired" || small.rows != 128 || small.hotFanout != 0 || small.replicas != 2 {
 		t.Fatalf("invalid default fixture: %+v %v", small, err)
@@ -705,11 +737,18 @@ type dataProcessDatabaseMetrics struct {
 	lockWaits, lockWaitMS, examined, preparedExamined int64
 	threads, running, waiting                         int64
 	bytesRead, bytesWritten                           int64
+	commitIO                                          dataProcessCommitCounters
+	commits                                           dataProcessCommits
 }
 
-func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabaseMetrics, error) {
+// Only fixed status names are included. Unsupported variables are absent
+// from SHOW GLOBAL STATUS, independently of the other counters.
+var dataProcessGlobalStatus = "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_row_lock_waits','Innodb_row_lock_time','Innodb_row_lock_current_waits','Threads_connected','Threads_running','Innodb_data_read','Innodb_data_written','" +
+	strings.Join(dataProcessCommitNames[:], "','") + "')"
+
+func readDataProcessGlobalStatus(ctx context.Context, db *sql.DB) (dataProcessDatabaseMetrics, error) {
 	var result dataProcessDatabaseMetrics
-	rows, err := db.QueryContext(ctx, "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_row_lock_waits','Innodb_row_lock_time','Innodb_row_lock_current_waits','Threads_connected','Threads_running','Innodb_data_read','Innodb_data_written')")
+	rows, err := db.QueryContext(ctx, dataProcessGlobalStatus)
 	if err != nil {
 		return result, err
 	}
@@ -719,6 +758,9 @@ func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabas
 		var name, value string
 		if err := rows.Scan(&name, &value); err != nil {
 			return result, err
+		}
+		if result.commitIO.record(name, value) {
+			continue
 		}
 		n, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
@@ -747,10 +789,21 @@ func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabas
 	if !haveRead || !haveWritten || result.bytesRead < 0 || result.bytesWritten < 0 {
 		return result, fmt.Errorf("missing or invalid InnoDB byte counters")
 	}
+	return result, nil
+}
+
+func readDataProcessMetrics(ctx context.Context, db *sql.DB) (dataProcessDatabaseMetrics, error) {
+	result, err := readDataProcessGlobalStatus(ctx, db)
+	if err != nil {
+		return result, err
+	}
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(SUM_ROWS_EXAMINED),0),
- COALESCE(SUM(CASE WHEN EVENT_NAME='statement/com/Execute' THEN SUM_ROWS_EXAMINED ELSE 0 END),0)
+ COALESCE(SUM(CASE WHEN EVENT_NAME='statement/com/Execute' THEN SUM_ROWS_EXAMINED ELSE 0 END),0),
+ MAX(CASE WHEN EVENT_NAME='statement/sql/commit' THEN COUNT_STAR END),
+ MAX(CASE WHEN EVENT_NAME='statement/sql/commit' THEN SUM_TIMER_WAIT END),
+ MAX(CASE WHEN EVENT_NAME='statement/sql/commit' THEN MAX_TIMER_WAIT END)
  FROM performance_schema.events_statements_summary_global_by_event_name
- WHERE EVENT_NAME LIKE 'statement/sql/%' OR EVENT_NAME='statement/com/Execute'`).Scan(&result.examined, &result.preparedExamined); err != nil {
+ WHERE EVENT_NAME LIKE 'statement/sql/%' OR EVENT_NAME='statement/com/Execute'`).Scan(&result.examined, &result.preparedExamined, &result.commits.count, &result.commits.totalPS, &result.commits.maxPS); err != nil {
 		return result, err
 	}
 	return result, nil
@@ -800,6 +853,7 @@ func dataProcessResources(t *testing.T, before, after dataProcessDatabaseMetrics
 }
 
 func TestDataProcessResourceEvidence(t *testing.T) {
+	t.Run("commit_io", checkDataProcessCommitIO)
 	before := dataProcessDatabaseMetrics{bytesRead: 100, bytesWritten: 400}
 	after := dataProcessDatabaseMetrics{bytesRead: 100, bytesWritten: 650}
 	got := dataProcessResources(t, before, after, []time.Duration{time.Second, 2 * time.Second}, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}, 4*time.Second)
@@ -1312,6 +1366,15 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal("isolated server-wide database metrics unavailable")
 			}
+			commitIO := dataProcessCommitWindow{start: before.commitIO, previous: before.commitIO}
+			previousCommits := before.commits
+			var previousAt time.Duration
+			sampleCommits := func(at time.Duration, current dataProcessDatabaseMetrics) {
+				if cfg.createTimings {
+					reportDataProcessCommits(t, round, phase.name, previousAt, at, previousCommits, current.commits)
+					previousCommits, previousAt = current.commits, at
+				}
+			}
 			cpuBefore := dataProcessCPUSnapshot(t, pids)
 			start := time.Now()
 			current.waits.origin = start
@@ -1380,6 +1443,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 					current.mu.Lock()
 					t.Logf("data_process_sample round=%d phase=%s elapsed_s=%.1f arrivals=%d completed=%d http=%d errors=%d limited=%d active=%d missed=%d db_connections=%d db_running=%d db_current_waits=%d", round, phase.name, time.Since(start).Seconds(), current.arrivals, current.finished, current.httpCalls, current.failed, current.limited, current.active.Load(), missed, metrics.threads, metrics.running, metrics.waiting)
 					current.mu.Unlock()
+					at := time.Since(start)
+					commitIO.report(t, round, phase.name, "sample", at, metrics.commitIO)
+					sampleCommits(at, metrics)
 					sample = sample.Add(cfg.sample)
 				}
 				current.mu.Lock()
@@ -1413,6 +1479,23 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				}
 			}
 			reportCreates(false)
+			// Reuse the final database snapshot for the original resource checks.
+			// Without timing diagnostics warmup only needs SHOW GLOBAL STATUS. Keep the extra read outside
+			// the timed window and do not add an acceptance gate for diagnostics.
+			readFinal := readDataProcessMetrics
+			if phase.name == "warmup" && current.firstError == "" && !cfg.createTimings {
+				readFinal = readDataProcessGlobalStatus
+			}
+			after, finalErr := readFinal(ctx, de.DB())
+			window := "drained"
+			if current.firstError != "" {
+				window = "partial"
+			}
+			if finalErr != nil {
+				after = dataProcessDatabaseMetrics{}
+			}
+			commitIO.report(t, round, phase.name, window, elapsed, after.commitIO)
+			sampleCommits(elapsed, after)
 			if cfg.createTimings && current.firstError == "" && timingCount != expectedTimings {
 				t.Fatalf("managed create timing count=%d want=%d", timingCount, expectedTimings)
 			}
@@ -1420,9 +1503,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				for index := range audits {
 					audits[index].Report(t, index)
 				}
-				if metrics, err := readDataProcessMetrics(ctx, de.DB()); err == nil {
-					t.Logf("data_process_partial_resources round=%d phase=%s %s", round, phase.name, dataProcessResources(t, before, metrics, cpuBefore, cpuAfter, elapsed))
-					t.Logf("data_process_failure_database connections=%d running=%d current_waits=%d lock_waits_delta=%d lock_wait_ms_delta=%d", metrics.threads, metrics.running, metrics.waiting, metrics.lockWaits-before.lockWaits, metrics.lockWaitMS-before.lockWaitMS)
+				if finalErr == nil {
+					t.Logf("data_process_partial_resources round=%d phase=%s %s", round, phase.name, dataProcessResources(t, before, after, cpuBefore, cpuAfter, elapsed))
+					t.Logf("data_process_failure_database connections=%d running=%d current_waits=%d lock_waits_delta=%d lock_wait_ms_delta=%d", after.threads, after.running, after.waiting, after.lockWaits-before.lockWaits, after.lockWaitMS-before.lockWaitMS)
 				}
 				t.Fatalf("data process round=%d phase=%s failed=%d %s", round, phase.name, current.failed, current.firstError)
 			}
@@ -1432,8 +1515,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				t.Fatal("data process load did not meet actual arrival or correctness gates")
 			}
 			if phase.name == "measured" {
-				after, err := readDataProcessMetrics(ctx, de.DB())
-				if err != nil {
+				if finalErr != nil {
 					t.Fatal("isolated database final metrics unavailable")
 				}
 				t.Logf("data_process_resources round=%d %s", round, dataProcessResources(t, before, after, cpuBefore, cpuAfter, elapsed))
