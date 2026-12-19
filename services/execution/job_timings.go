@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// One accumulator per lease, written only by the worker's synchronous path.
-// The lease monitor never writes timings. No task data is retained or logged.
+// One accumulator per lease. Image and recovery update distinct array
+// elements, and readiness joins both before reporting. The lease monitor
+// never writes timings. No task data is retained or logged.
 type jobTimingKey struct{}
 
 type jobStage int

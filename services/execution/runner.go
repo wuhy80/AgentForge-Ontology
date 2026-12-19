@@ -103,9 +103,22 @@ func (d *DockerRunner) ReadyRuntime(ctx context.Context, language string) (strin
 	if err := d.CheckIsolation(ctx); err != nil {
 		return "", err
 	}
-	if err := d.recoverContainers(ctx); err != nil {
+	// Both checks are prerequisites, but inspecting the local image does not
+	// depend on the container list. Join both before returning, including on
+	// cancellation, so a failed image check never interrupts cleanup.
+	recovery := make(chan error, 1)
+	go func() { recovery <- d.recoverContainers(ctx) }()
+	id, imageErr := d.inspectRuntimeImage(ctx, image)
+	if err := <-recovery; err != nil {
 		return "", err
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return id, imageErr
+}
+
+func (d *DockerRunner) inspectRuntimeImage(ctx context.Context, image string) (string, error) {
 	defer startJobStage(ctx, stageImage)()
 	cmd := d.exec(ctx, "image", "inspect", "--format", "{{.Id}} {{.Os}}", image)
 	var out bytes.Buffer
