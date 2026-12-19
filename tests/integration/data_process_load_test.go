@@ -58,7 +58,7 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	switch routing := getenv("ONTOLOGY_TEST_DATA_PROCESS_ROUTING"); routing {
 	case "", "paired":
 		cfg.routing = "paired"
-	case "rotating", "blocks":
+	case "rotating", "blocks", "least-active":
 		cfg.routing = routing
 	default:
 		return cfg, fmt.Errorf("invalid data process routing")
@@ -99,7 +99,7 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 		return cfg, fmt.Errorf("data process window requires at least two samples and twenty arrivals")
 	}
 	span := 2
-	if cfg.routing == "blocks" {
+	if cfg.routing == "blocks" || cfg.routing == "least-active" {
 		span = 4
 	}
 	if cfg.warmup/cfg.interval < time.Duration(span*(cfg.replicas-1)+1) {
@@ -112,7 +112,7 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 // every 20 arrivals so the one-in-ten light tenant reaches every process.
 // Follow-up requests retain the same explicit cross-process checks.
 func (cfg dataProcessLoadConfig) firstReplica(index int) int {
-	if cfg.routing == "blocks" {
+	if cfg.routing == "blocks" || cfg.routing == "least-active" {
 		return (index / 4) % cfg.replicas
 	}
 	if cfg.routing == "rotating" {
@@ -401,6 +401,7 @@ func TestDataProcessSeedPageEvidence(t *testing.T) {
 }
 
 type dataProcessLoadStats struct {
+	router                                         *dataLoadRouter
 	waits                                          dataProcessWaitSamples
 	mu                                             sync.Mutex
 	arrivals, finished, failed, limited, httpCalls int
@@ -1192,7 +1193,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		reportKinds = append(reportKinds, "relation-hot")
 		httpLabels = append(httpLabels, "relation-hot")
 	}
-	call := func(stats *dataProcessLoadStats, browser *publicSecurityHTTP, replica int, label, method, path string, body any, extra map[string]string, want int, out any) error {
+	send := func(stats *dataProcessLoadStats, browser *publicSecurityHTTP, replica int, label, method, path string, body any, extra map[string]string, want int, out any) error {
 		var payload io.Reader
 		if body != nil {
 			raw, err := json.Marshal(body)
@@ -1238,6 +1239,16 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			tenant = 1
 		}
 		f := fixtures[tenant]
+		route := dataLoadRoute{first: -1}
+		call := func(browser *publicSecurityHTTP, preferred int, label, method, path string, body any, extra map[string]string, want int, out any) error {
+			actual := preferred
+			if stats.router != nil {
+				var release func()
+				actual, release = stats.router.reserve(&route, preferred)
+				defer release()
+			}
+			return send(stats, browser, actual, label, method, path, body, extra, want, out)
+		}
 		replica := cfg.firstReplica(index)
 		nextReplica := (replica + 1) % cfg.replicas
 		kind := scenarioKinds[(index+index/10)%len(scenarioKinds)]
@@ -1249,7 +1260,11 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		defer stats.active.Add(-1)
 		defer func() {
 			stats.mu.Lock()
-			stats.replica[replica]++
+			first := replica
+			if route.first >= 0 {
+				first = route.first
+			}
+			stats.replica[first]++
 			stats.scenarios[kind] = append(stats.scenarios[kind], time.Since(began))
 			stats.mu.Unlock()
 		}()
@@ -1264,7 +1279,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				browser = f.reader
 				stride = 2
 			}
-			if err := call(stats, browser, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
+			if err := call(browser, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
 				return err
 			}
 			if err := checkDataProcessSeedPage(f, result, 0, stride, spec.Page.Limit, true); err != nil {
@@ -1272,7 +1287,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 			spec.Page.Cursor = result.NextCursor
 			var next c.QueryResult
-			if err := call(stats, browser, nextReplica, kind+"-next", "POST", path, spec, nil, 200, &next); err != nil {
+			if err := call(browser, nextReplica, kind+"-next", "POST", path, spec, nil, 200, &next); err != nil {
 				return err
 			}
 			if err := checkDataProcessSeedPage(f, next, stride*spec.Page.Limit, stride, spec.Page.Limit, true); err != nil {
@@ -1285,7 +1300,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			spec.Select = nil
 			spec.OrderBy = nil
 			spec.Aggregate = &c.AggregateQuery{Measures: []c.AggregateMeasure{{ID: "mCount", Op: "count"}, {ID: "mSum", Op: "sum", Field: f.amount}}}
-			if err := call(stats, f.admin, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
+			if err := call(f.admin, replica, kind, "POST", path, spec, nil, 200, &result); err != nil {
 				return err
 			}
 			if len(result.AggregateRows) != 1 || string(result.AggregateRows[0].Values["mCount"]) != expectedCount || string(result.AggregateRows[0].Values["mSum"]) != expectedSum {
@@ -1302,7 +1317,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			pageReplica := replica
 			for offset := 0; offset < fanout/2; {
 				result = c.QueryResult{}
-				if err := call(stats, f.reader, pageReplica, kind, "POST", path, spec, nil, 200, &result); err != nil {
+				if err := call(f.reader, pageReplica, kind, "POST", path, spec, nil, 200, &result); err != nil {
 					return err
 				}
 				count := min(spec.Page.Limit, fanout/2-offset)
@@ -1322,11 +1337,11 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			key := c.NewID()
 			var row c.Instance
 			input := c.WriteRequest{IdempotencyKey: key, Values: map[string]json.RawMessage{f.name: raw("temporary-" + key), f.area: raw("temporary"), f.amount: raw("9007199254740993.10")}}
-			if err := call(stats, f.admin, replica, "create", "POST", base, input, nil, 201, &row); err != nil {
+			if err := call(f.admin, replica, "create", "POST", base, input, nil, 201, &row); err != nil {
 				return err
 			}
 			var replay c.Instance
-			if err := call(stats, f.admin, nextReplica, "replay", "POST", base, input, nil, 200, &replay); err != nil {
+			if err := call(f.admin, nextReplica, "replay", "POST", base, input, nil, 200, &replay); err != nil {
 				return err
 			}
 			if replay.ID != row.ID || replay.ETag != row.ETag {
@@ -1334,19 +1349,19 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 			var patched c.Instance
 			patch := c.WriteRequest{Values: map[string]json.RawMessage{f.name: raw("updated-" + key)}}
-			if err := call(stats, f.admin, nextReplica, "patch", "PATCH", base+"/"+row.ID, patch, map[string]string{"If-Match": strconv.Quote(row.ETag)}, 200, &patched); err != nil {
+			if err := call(f.admin, nextReplica, "patch", "PATCH", base+"/"+row.ID, patch, map[string]string{"If-Match": strconv.Quote(row.ETag)}, 200, &patched); err != nil {
 				return err
 			}
 			if patched.ID != row.ID || patched.ETag == row.ETag {
 				return fmt.Errorf("patch concurrency token")
 			}
-			if err := call(stats, f.admin, replica, "stale-patch", "PATCH", base+"/"+row.ID, c.WriteRequest{Values: patch.Values}, map[string]string{"If-Match": strconv.Quote(row.ETag)}, 412, nil); err != nil {
+			if err := call(f.admin, replica, "stale-patch", "PATCH", base+"/"+row.ID, c.WriteRequest{Values: patch.Values}, map[string]string{"If-Match": strconv.Quote(row.ETag)}, 412, nil); err != nil {
 				return err
 			}
-			if err := call(stats, f.admin, replica, "delete", "DELETE", base+"/"+row.ID, nil, map[string]string{"If-Match": strconv.Quote(patched.ETag)}, 204, nil); err != nil {
+			if err := call(f.admin, replica, "delete", "DELETE", base+"/"+row.ID, nil, map[string]string{"If-Match": strconv.Quote(patched.ETag)}, 204, nil); err != nil {
 				return err
 			}
-			if err := call(stats, f.admin, nextReplica, "deleted-read", "GET", base+"/"+row.ID, nil, nil, 404, nil); err != nil {
+			if err := call(f.admin, nextReplica, "deleted-read", "GET", base+"/"+row.ID, nil, nil, 404, nil); err != nil {
 				return err
 			}
 		}
@@ -1362,6 +1377,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		}{{"warmup", cfg.warmup}, {"measured", cfg.duration}} {
 			reportCreates(true)
 			current := stats()
+			if cfg.routing == "least-active" {
+				current.router = newDataLoadRouter(cfg.replicas)
+			}
 			before, err := readDataProcessMetrics(ctx, de.DB())
 			if err != nil {
 				t.Fatal("isolated server-wide database metrics unavailable")
@@ -1461,6 +1479,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			elapsed := time.Since(start)
 			cpuAfter := dataProcessCPUSnapshot(t, pids)
 			current.waits.report(t, round, phase.name)
+			if current.router != nil {
+				current.router.report(t, round, phase.name, current.httpCalls)
+			}
 			if cfg.createTimings && current.firstError == "" {
 				expectedTimings += len(current.httpLatency["create"]) + len(current.httpLatency["replay"])
 				// Stderr and HTTP use different pipes. Allow pending log writes

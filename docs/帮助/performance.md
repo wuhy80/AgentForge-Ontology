@@ -28,7 +28,7 @@ related: query,automation,troubleshooting
 | 后台写入 | 4 | 每秒 3 项 | 5 分钟 | 每秒 4 项三批分别限流 185、229、199 次 |
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[级联删除](performance#cascade-limit)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[级联删除](performance#cascade-limit)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
 
@@ -419,6 +419,65 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 | 累计提交耗时（毫秒） | 1,027.930 | 499.990 | 1,297.217 | 147.324 | 331.889 |
 
 累计耗时由相邻快照间的提交语句耗时相加，按微秒截断后换算。多个连接可以同时提交。
+
+## 按在途请求数分配的五分钟对照 {#data-least}
+
+2026-12-20，四个 Data 进程，每个租户 10,000 个对象、1,040 条关系。客户端仍以连续四个场景从同一进程开始为首选，发送前优先选择在途请求最少的可用进程。保留跨进程续页和重放、单进程一个执行槽、250 毫秒排队上限。未修改线上网关。
+
+| 阶段 | HTTP 请求 | 四个进程分别承接 | 偏离首选进程 | 选中时已有在途请求 |
+| --- | ---: | --- | ---: | ---: |
+| 预热 30 秒 | 348 | 88、85、83、92 | 18 | 0 |
+| 正式 5 分钟 | 3,480 | 870、869、867、874 | 25 | 0 |
+
+实测每秒 4 个场景，正式完成 1,200 个场景，各进程分别承接 300、298、302、300 个场景的首个请求。零失败、限流和漏发。停止一个进程后其他进程可读，原端口重启后原会话可用。
+
+单次短测通过。正式测量时整库显式提交的峰值为 68.496 毫秒，未复现此前约 700 毫秒的提交波动。不能据此认定选路消除了限流，或推断生产网关的容量。
+
+## 按在途请求数分配时的操作耗时 {#data-least-time}
+
+以下为每秒 4 场景的正式测量，单位为毫秒。场景从计划提交到结束，包含所有后续请求。HTTP 按单次请求统计。
+
+| 范围与操作 | 次数 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| 场景 · 普通查询 | 240 | 57 | 87 |
+| 场景 · 受限查询 | 240 | 57 | 71 |
+| 场景 · 聚合 | 240 | 37 | 64 |
+| 场景 · 普通关系 | 120 | 51 | 72 |
+| 场景 · 对象写入 | 240 | 163 | 214 |
+| 场景 · 完整热点关系 | 120 | 272 | 304 |
+| HTTP · 创建 | 240 | 52 | 84 |
+| HTTP · 幂等重放 | 240 | 21 | 41 |
+| HTTP · 修改 | 240 | 32 | 52 |
+| HTTP · 旧版本修改被拒 | 240 | 13 | 16 |
+| HTTP · 删除 | 240 | 33 | 39 |
+| HTTP · 删除后回读 | 240 | 14 | 17 |
+| HTTP · 普通查询首页 | 240 | 35 | 64 |
+| HTTP · 普通查询续页 | 240 | 22 | 24 |
+| HTTP · 受限查询首页 | 240 | 35 | 48 |
+| HTTP · 受限查询续页 | 240 | 22 | 30 |
+| HTTP · 聚合 | 240 | 36 | 64 |
+| HTTP · 普通关系 | 120 | 51 | 71 |
+| HTTP · 热点关系单页 | 720 | 49 | 62 |
+
+创建与重放共 480 条服务端计时，至少 250 毫秒的有 0 条，最高 93.080 毫秒。调度滞后 P99 和排空耗时均不足 1 毫秒。四进程 CPU 时间分别为 1781、1812、1593、2453 毫秒，合计平均占用 0.0255 核。
+
+隔离数据库共扫描 13,642,683 行，其中预处理语句扫描 13,628,040 行。InnoDB 读取 0 字节、写入 101,292,544 字节。行锁等待 1 次，共 1 毫秒。
+
+## 按在途请求数分配时的数据库指标 {#data-least-io}
+
+预热和正式测量分别统计。整库增量包括所有连接，累计耗时按相邻快照的提交语句耗时相加，不能归到某个单独请求。
+
+| 指标 | 预热 30 秒 | 正式 5 分钟 |
+| --- | ---: | ---: |
+| 显式提交次数 | 1,632 | 16,320 |
+| 日志写请求数 | 1,606 | 15,055 |
+| 日志写入次数 | 303 | 2,791 |
+| 日志写入字节数 | 509,440 | 4,736,512 |
+| 日志缓冲等待次数 | 0 | 0 |
+| 日志同步次数 | 182 | 1,598 |
+| 数据文件同步次数 | 397 | 3,179 |
+| 数据写入次数 | 1,227 | 8,870 |
+| 累计提交耗时（毫秒） | 851.926 | 6,238.126 |
 
 ## 组合级联删除的单次耗时 {#cascade-limit}
 
