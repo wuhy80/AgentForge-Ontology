@@ -115,4 +115,5 @@ func verifyCompositionLinks(t *testing.T, admin, outsider *publicSecurityHTTP, m
 		t.Fatal("wrong whole for part on second page")
 	}
 
+	verifyRequiredOwner(t, admin, outsider, meta, data, publish)
 }

@@ -31,6 +31,19 @@ it('组合归属限制基数与其他模式，发布后锁定', () => {
   expect(control.checked && control.disabled).toBe(true)
 })
 
+it('强制归属只接受合法托管组合，不能以普通编辑解除生效声明', () => {
+  const managed: Link = { ...link, composition: true, requiredOwner: true, cardinality: '1:N', storageBinding: { mode: 'managed' } }
+  expect(validateLinkStorage(managed, schemas)).toBeUndefined()
+  expect(validateLinkStorage({ ...managed, cardinality: '1:1' }, schemas)).toBeUndefined()
+  expect(validateLinkStorage({ ...managed, requiredOwner: false }, schemas, true)).toContain('不能通过编辑关闭')
+  for (const patch of [{ composition: undefined }, { composition: false }, { storageBinding: { mode: 'junction' } },
+    { temporal: true }, { topology: 'dag' }, { ordered: true }, { contextSchemaId: 'notes' },
+    { cardinality: 'N:1' }, { onDelete: 'cascade' }] as Partial<Link>[]) {
+    expect(validateLinkStorage({ ...managed, ...patch }, schemas)).toContain('组合归属')
+  }
+  expect(validateLinkStorage(managed, [schema('notes', 'external'), schemas[1]])).toContain('平台默认存储')
+})
+
 it('时间型只在新建普通托管关系配置，与成员顺序互斥并在发布后锁定', () => {
   function Harness({ locked = false }: { locked?: boolean }) {
     const [value, setValue] = useState<Link>({ ...link, temporal: locked, storageBinding: { mode: 'managed' } })

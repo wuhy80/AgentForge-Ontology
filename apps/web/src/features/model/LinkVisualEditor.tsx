@@ -28,6 +28,8 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   const [initialDefinition] = useState(() => initialValue(props))
   const [definition, setDefinition] = useState(() => initialValue(props))
   const [record, setRecord] = useState(initialRecord)
+  // A successful publication can precede the refresh of the authorized directory.
+  const [ownerPublished, setOwnerPublished] = useState(initialRecord?.status === 'active' && !!initialRecord.definition.link?.requiredOwner)
   const [groups, setGroups] = useState<Organization[]>([])
   const [groupsLoading, setGroupsLoading] = useState(false)
   const [groupError, setGroupError] = useState('')
@@ -82,6 +84,8 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   const storageLocked = locked && !!(record?.status === 'active' ? record.definition.link?.storageBinding : current?.definition.link?.storageBinding ?? (initialRecord?.status === 'active' ? initialRecord.definition.link?.storageBinding : undefined))
   const bindingReady = !!category && !!definition.groupId && ((!!record && !directoryChanged) || !groupsLoading && groups.some((group) => group.id === definition.groupId && group.categoryId === directoryCategoryId))
   const link = definition.link!
+  const requiredOwnerLocked = ownerPublished || !!current?.definition.link?.requiredOwner ||
+    (locked && !current && !!record?.definition.link?.requiredOwner)
   const source = schemas.find((item) => item.definition.id === link.sourceSchemaId)
   const target = schemas.find((item) => item.definition.id === link.targetSchemaId)
   const changeRef = useRef(props.onDefinitionChange)
@@ -147,6 +151,10 @@ export function LinkVisualEditor(props: ModelEditorProps) {
 
   function update(patch: Partial<Definition>) { setDefinition((value) => ({ ...value, ...patch })); setMessage(''); setPreview(undefined) }
   function changeEndpoints(sourceSchemaId: string, targetSchemaId: string) {
+    if (link.requiredOwner) {
+      setError('请先在「数据映射」取消强制归属，再更换关系两端。')
+      return
+    }
     updateLink({ sourceSchemaId, targetSchemaId, storageBinding: undefined, topology: undefined, contextSchemaId: undefined, composition: undefined })
   }
   function updateLink(patch: Partial<Link>) { update({ link: { ...link, ...patch } }) }
@@ -157,30 +165,46 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   async function save() {
     if (disabled) return
     if (!bindingReady) { setTab('business'); setError('请先选择当前分类下的已有分组。'); return }
-    const invalid = validateDefinition(definition) ?? validateLinkStorage(link, schemas)
-    if (invalid) { setError(invalid); setTab(/数据源|关联表|外键|跨数据源|平台默认存储/.test(invalid) ? 'mapping' : 'business'); return }
+    const invalid = validateDefinition(definition)
+    if (invalid) { setError(invalid); chooseTab('business'); return }
+    const mappingError = validateLinkStorage(link, schemas, requiredOwnerLocked)
+    if (mappingError) { setError(source && target ? '' : mappingError); chooseTab('mapping'); return }
     setBusy('save'); setError(''); setMessage('')
     try {
       const saved = record ? await api.saveDraft(record.definition.id, definition, record.etag) : await api.createDefinition(definition)
       saved.hasCurrent = locked
+      if (link.requiredOwner && (!saved.definition.link?.requiredOwner || validateLinkStorage(saved.definition.link, schemas))) {
+        setRecord(saved)
+        setConflict(true)
+        setError('服务器返回的草稿缺少有效的强制归属声明。请保留本地修改，核对服务支持情况后重新载入。')
+        return
+      }
       setRecord(saved); setDefinition(cloneDefinition(saved.definition)); setConflict(false); setPreview(undefined); setPublication(undefined)
       setMessage('草稿已保存。预览并发布后，关系定义才会生效。')
       try { await onSaved(saved) } catch { setMessage('草稿已保存，目录刷新失败；可稍后刷新目录。') }
     } catch (cause) { report(cause) } finally { setBusy('') }
   }
+  function invalidOwnerDeclaration() {
+    if (!link.requiredOwner && !requiredOwnerLocked) return false
+    const invalid = validateLinkStorage(link, schemas, requiredOwnerLocked)
+    if (!invalid) return false
+    setError(source && target ? '' : invalid); chooseTab('mapping')
+    return true
+  }
   async function showPreview() {
-    if (!record || dirty || disabled) return
+    if (!record || dirty || disabled || invalidOwnerDeclaration()) return
     setBusy('preview'); setError(''); setMessage('')
     try { setPreview(await api.preview(record.definition.id)) } catch (cause) { report(cause) } finally { setBusy('') }
   }
   async function publish() {
-    if (!record || dirty || busy || conflict || suspended) return
+    if (!record || dirty || busy || conflict || suspended || (!uncertain && invalidOwnerDeclaration())) return
     setBusy('publish'); setError(''); setMessage('')
     try {
       const completed = await api.publish(record.definition.id, record.etag)
       setPublication(completed)
       if (completed.status !== 'succeeded') { onPending({ record, publication: completed }); setError('发布尚未完成，请保留当前记录并继续恢复。'); return }
       const published: DefinitionRecord = { ...record, status: 'active', hasCurrent: true }
+      setOwnerPublished(!!published.definition.link?.requiredOwner)
       setRecord(published); setDefinition(cloneDefinition(published.definition))
       try { await onPublished(published); setMessage('发布成功，当前定义已生效。') } catch { setMessage('发布成功，目录刷新失败；可稍后刷新目录。') }
     } catch (cause) {
@@ -199,6 +223,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
       let latest: DefinitionRecord
       try { latest = await api.getDraft(record.definition.id) } catch (cause) { if (!(cause instanceof ApiError) || cause.status !== 404) throw cause; latest = await api.getCurrent(record.definition.id) }
       latest.hasCurrent = locked || latest.status === 'active'
+      if (latest.status === 'active') setOwnerPublished(!!latest.definition.link?.requiredOwner)
       setRecord(latest); setDefinition(cloneDefinition(latest.definition)); setConflict(false); setPreview(undefined); setMessage('已载入服务器最新内容。')
       try { await onSaved(latest) } catch { /* The authoritative record is already present. */ }
     } catch (cause) { report(cause) } finally { setBusy('') }
@@ -224,7 +249,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
 
   return <section className={`model-editor-page link-visual-editor ${embedded ? 'link-editor-embedded' : ''}`} aria-label="模型编辑">
     <div className="model-editor link-editor-body">
-      <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{link.storageBinding ? link.storageBinding.mode === 'managed' ? '平台托管' : '外部只读' : '仅定义'}</span>{dirty && <span className="model-unsaved">有未保存修改</span>}
+      <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{link.storageBinding ? link.storageBinding.mode === 'managed' ? '平台托管' : '外部只读' : '仅定义'}</span>{link.requiredOwner && <span className="badge">强制归属</span>}{dirty && <span className="model-unsaved">有未保存修改</span>}
         {capabilities?.discardPublishedDraft && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
           disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
         {deletion.button}
@@ -233,8 +258,8 @@ export function LinkVisualEditor(props: ModelEditorProps) {
         {lifecycleAllowed && !confirmLifecycle && <button type="button" className="button subtle" disabled={dirty || !!busy || uncertain} onClick={() => void changeLifecycle(false)}>{suspended ? '恢复定义' : '停用定义'}</button>}
       </div>
       {deletion.notice}
-      {confirmLifecycle && <div className="notice"><p>{suspended ? (unbound ? '恢复后可继续编辑关系定义和配置存储。' : '恢复后，可按权限查询并维护这条关系。') : (unbound ? '停用前会检查定义引用、保存查询和定向策略。' : '停用前会检查关系记录、保存查询和定向策略。')}</p><div className="model-inline-actions"><button type="button" className="button primary" disabled={dirty || !!busy} onClick={() => void changeLifecycle(true)}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" disabled={!!busy} onClick={() => setConfirmLifecycle(false)}>取消</button></div></div>}
-      {locked && !suspended && <div className="notice model-lock-notice">{storageLocked ? '此关系已生效。两端、基数、删除策略与数据绑定保持锁定；可修改中文名称和描述。' : '此关系定义已生效。可补充关系存储映射；关系两端、基数及删除策略保持锁定。'}</div>}
+      {confirmLifecycle && <div className="notice"><p>{suspended ? (unbound ? '恢复后可继续编辑关系定义和配置存储。' : '恢复后，可按权限查询并维护这条关系。') : (unbound ? '停用前会检查定义引用、保存查询和定向策略。' : '停用前会检查关系记录、保存查询和定向策略。')}</p>{link.requiredOwner && <p>{suspended ? '恢复前会重新校验存量部件归属和组合根。' : '停用仅解除本关系的强制归属声明。其他生效声明仍然有效。'}</p>}<div className="model-inline-actions"><button type="button" className="button primary" disabled={dirty || !!busy} onClick={() => void changeLifecycle(true)}>{suspended ? '确认恢复' : '确认停用'}</button><button type="button" className="button subtle" disabled={!!busy} onClick={() => setConfirmLifecycle(false)}>取消</button></div></div>}
+      {locked && !suspended && <div className="notice model-lock-notice">{storageLocked ? '此关系已生效。两端、基数、删除策略与数据绑定保持锁定。可修改中文名称和描述。' + (link.composition && !requiredOwnerLocked ? '可在「数据映射」开启强制归属。' : '') : '此关系定义已生效。可补充关系存储映射；关系两端、基数及删除策略保持锁定。'}</div>}
       {uncertain && <div className="notice notice-error" role="status"><strong>发布结果待确认</strong><p>编辑已暂停。请使用同一份已保存内容继续恢复发布。</p><span className="muted">阶段：{publication?.status}</span></div>}
       {error && <div className="notice notice-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
       {message && <div className="notice notice-success" role="status"><Check size={16} />{message}</div>}
@@ -258,7 +283,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
               <p className="link-cardinality-hint">{cardinalityText(link, source?.definition.name ?? '来源对象', target?.definition.name ?? '目标对象')}</p>
               {!link.storageBinding && <div className="notice link-definition-only">此关系尚未配置数据存储。请在“数据映射”中完成配置，发布后才能查询真实关联数据。</div>}
             </section>
-            <section role="tabpanel" hidden={tab !== 'mapping'} id={`${tabId}-panel-mapping`} aria-labelledby={`${tabId}-mapping`} className="link-config-panel">{source && target ? <LinkStorageEditor api={api} link={link} schemas={schemas} locked={storageLocked} topologyLocked={locked} active={active && tab === 'mapping'} onSources={onSources} onChange={(value) => update({ link: value })} /> : <div className="notice">请先选择两个可见的已生效对象模型，才可配置或查看物理映射。</div>}</section>
+            <section role="tabpanel" hidden={tab !== 'mapping'} id={`${tabId}-panel-mapping`} aria-labelledby={`${tabId}-mapping`} className="link-config-panel">{source && target ? <LinkStorageEditor api={api} link={link} schemas={schemas} locked={storageLocked} topologyLocked={locked} requiredOwnerLocked={requiredOwnerLocked} active={active && tab === 'mapping'} onSources={onSources} onChange={(value) => update({ link: value })} /> : <div className="notice">请先选择两个可见的已生效对象模型，才可配置或查看物理映射。</div>}</section>
           </fieldset>
           <section role="tabpanel" hidden={tab !== 'data'} id={`${tabId}-panel-data`} aria-labelledby={`${tabId}-data`} className="link-config-panel">{active && tab === 'data' && !uncertain && !busy && <LinkDataPreview api={api} current={current} schemas={schemas} draft={dirty || record?.status !== 'active'} />}</section>
         </div>

@@ -190,6 +190,9 @@ func (h *handler) activate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
+		if err := lockOwnerTarget(r.Context(), tx, current.Definition); err != nil {
+			return err
+		}
 		var operation, digest, status string
 		if err := tx.QueryRowContext(r.Context(), "SELECT operation_id,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", tenant, req.DefinitionID).Scan(&operation, &digest, &status); err != nil {
 			return err
@@ -199,6 +202,14 @@ func (h *handler) activate(w http.ResponseWriter, r *http.Request) {
 		}
 		if operation != req.OperationID || digest != req.Digest || (status != "prepared" && status != "ready") {
 			return problem(409, "publication_conflict", "操作并非已完成准备的当前映射")
+		}
+		if current.Definition.Link != nil && current.Definition.Link.RequiredOwner {
+			if err := validateOwnerChange(r.Context(), tx, current.Definition, false, false); err != nil {
+				return err
+			}
+			if err := verifyComposition(r.Context(), tx, current.Definition, true); err != nil {
+				return err
+			}
 		}
 		if err := h.activateMappedWriteGate(r.Context(), current, req); err != nil {
 			return err

@@ -47,6 +47,24 @@ function fixture(navigation = out, currentLink = link) {
   return { api, props }
 }
 
+it.each(['out', 'in'] as const)('强制归属目录 %s 说明角色并阻止单独解除，保留查询能力', async direction => {
+  const navigation: SchemaLink = { ...out, composition: true, requiredOwner: true, direction,
+    ...(direction === 'in' ? { sourceSchemaId: 'tags', targetSchemaId: 'notes', name: '所属笔记' } : {}), cardinality: direction === 'in' ? 'N:1' : '1:N' }
+  const { api, props } = fixture(navigation, { ...link, definition: { ...link.definition,
+    link: { ...link.definition.link!, cardinality: '1:N', composition: true, requiredOwner: true } } })
+  render(<RelatedInstances {...props} schema={direction === 'in' ? target : schema} instanceId={direction === 'in' ? 'tag-1' : 'note-1'} />)
+  expect(await screen.findByRole('option', { name: /强制归属/ })).toBeTruthy()
+  expect(await screen.findByText(direction === 'in' ? /当前对象是部件。每个部件必须/ : /当前对象是整体。每个部件必须/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '维护对象关系' }))
+  await waitFor(() => expect(screen.getByText('读取已有关系').matches(':disabled')).toBe(false))
+  fireEvent.click(screen.getByText('读取已有关系'))
+  const remove = await screen.findByRole('button', { name: '移除关系' })
+  expect(remove.matches(':disabled')).toBe(true)
+  fireEvent.click(remove)
+  expect(screen.queryByText('确认移除关系')).toBeNull()
+  expect(api.deleteLinkInstance).not.toHaveBeenCalled()
+})
+
 it('时间型事实范围与有效期更正保留微秒、原边和强凭证，冲突后重新读取', async () => {
   const temporal = { ...link, definition: { ...link.definition, link: { ...link.definition.link!, temporal: true } } }
   const { api, props } = fixture({ ...out, temporal: true }, temporal)

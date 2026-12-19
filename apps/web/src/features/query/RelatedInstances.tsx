@@ -45,7 +45,7 @@ export function RelatedInstances({ api, schema, instanceId, onClose, onForbidden
       {loading ? <p className="muted"><LoaderCircle size={15} className="query-spin" />正在读取可用关系…</p>
         : error ? <div className="notice notice-error" role="alert">{error}</div>
           : !links.length ? <div className="empty-state"><Link2 size={28} /><h3>此对象暂无可见的生效关系</h3><p className="muted">在模型管理中配置并发布 Link 后，再从这里查询。</p></div>
-            : <><label className="field">查询关系<select aria-label="查询关系" value={selected} disabled={writing} onChange={(event) => setSelected(event.target.value)}>{links.map((item) => <option key={`${item.linkRef.id}:${item.direction}`} value={`${item.linkRef.id}:${item.direction}`}>{item.name} · {item.direction === 'out' ? '正向' : '反向'} · {item.cardinality}</option>)}</select></label>
+            : <><label className="field">查询关系<select aria-label="查询关系" value={selected} disabled={writing} onChange={(event) => setSelected(event.target.value)}>{links.map((item) => <option key={`${item.linkRef.id}:${item.direction}`} value={`${item.linkRef.id}:${item.direction}`}>{item.name} · {item.direction === 'out' ? '正向' : '反向'} · {item.cardinality}{item.requiredOwner ? ' · 强制归属' : ''}</option>)}</select></label>
               {navigation && <LinkContextSelector key={selected} api={api} schemaId={navigation.contextSchemaId} disabled={writing}>
                 {contextId => <RelationshipWorkspace api={api} navigation={navigation} instanceId={instanceId} contextId={contextId} onForbidden={onForbidden} onWriting={setWriting} />}
               </LinkContextSelector>}</>}
@@ -150,7 +150,9 @@ function RelationshipQuery({ api, model, navigation, instanceId, contextId, onFo
   const result = executed?.result
   return <>
     <div className="query-related-heading"><strong>{navigation.name}</strong><ArrowRight size={15} /><span>{model.target.definition.name}</span><span className="badge">{navigation.direction === 'out' ? '正向' : '反向'} · {navigation.cardinality}</span></div>
-    {model.link.definition.link?.composition && <p className="muted">{navigation.direction === 'out' ? '当前对象是整体。每个部件只能归属一个整体。' : '当前对象是部件，只能归属一个整体。'}解除归属不会删除对象。</p>}
+    {model.link.definition.link?.composition && <p className="muted">{navigation.direction === 'out' ? '当前对象是整体。' : '当前对象是部件。'}{model.link.definition.link.requiredOwner
+      ? '每个部件必须恰有一个整体。不能单独移除归属，请在同一事务内转移到其他整体或删除部件。'
+      : '每个部件最多归属一个整体。若其他组合关系要求强制归属，也不能单独移除归属。'}</p>}
     {!managed && <p className="muted">已有数据库映射 · 只读关系</p>}
     {temporal && <QueryTime value={asOf} disabled={mutationBusy} onChange={value => { change(); setAsOf(value) }} />}
     <fieldset disabled={mutationBusy} className="query-related-fields"><legend>返回字段</legend>{properties.map((field) => <label key={field.id}><input type="checkbox" aria-label={`关联字段：${field.name}`} checked={select.includes(field.id)} onChange={(event) => { change(); setSelect(event.target.checked ? [...select, field.id] : select.filter((id) => id !== field.id)) }} />{field.name}</label>)}</fieldset>
@@ -164,7 +166,7 @@ function RelationshipQuery({ api, model, navigation, instanceId, contextId, onFo
     {stale && result && <div className="notice" role="status">关联查询配置或数据已改变，请重新查询；续页已停用。</div>}
     {result?.asOf && <p className="muted">关系有效时点：{result.asOf}（续页沿用此时点）</p>}
     {result && <section aria-label="关联查询结果" className="query-related-results"><div className="table-wrap"><table><thead><tr><th>实例 ID</th>{result.fields.map((field) => <th key={field.id}>{field.name}</th>)}</tr></thead><tbody>{result.data.map((instance) => <tr key={instance.id}><td><code>{instance.id}</code></td>{result.fields.map((field) => <td key={field.id}>{propertyValueText(field, instance.values[field.id])}</td>)}</tr>)}</tbody></table></div>{!result.data.length && <p className="muted">没有匹配的关联对象。</p>}<div className="query-related-toolbar"><span className="muted">第 {executed!.page} 页 · 本页 {result.data.length} 条</span><button type="button" className="button" disabled={busy || stale || !result.hasMore || !result.nextCursor} onClick={() => void run(result.nextCursor)}>关联下一页<ArrowRight size={14} /></button></div></section>}
-    {managed && managing && <ManagedRelations temporal={temporal} ordered={!!model.link.definition.link?.ordered && navigation.direction === 'out'} key={JSON.stringify([instanceId, contextId])} properties={model.link.definition.link?.properties ?? []} contextId={contextId} api={api} navigation={navigation} instanceId={instanceId} target={model.target} fields={select} onChanged={changed} onForbidden={onForbidden} onWriting={writingChanged} />}
+    {managed && managing && <ManagedRelations requiredOwner={!!model.link.definition.link?.requiredOwner} temporal={temporal} ordered={!!model.link.definition.link?.ordered && navigation.direction === 'out'} key={JSON.stringify([instanceId, contextId])} properties={model.link.definition.link?.properties ?? []} contextId={contextId} api={api} navigation={navigation} instanceId={instanceId} target={model.target} fields={select} onChanged={changed} onForbidden={onForbidden} onWriting={writingChanged} />}
   </>
 }
 
@@ -185,9 +187,10 @@ function EdgeFields({ properties, values, editable, onChange }: {
     </label>)}</div>
 }
 
-function ManagedRelations({ temporal, ordered, properties, api, navigation, instanceId, contextId, target, fields, onChanged, onForbidden, onWriting }: {
+function ManagedRelations({ requiredOwner, temporal, ordered, properties, api, navigation, instanceId, contextId, target, fields, onChanged, onForbidden, onWriting }: {
   contextId?: string
   properties: LinkProperty[]
+  requiredOwner: boolean
   ordered: boolean
   temporal: boolean
   api: ApiClient; navigation: SchemaLink; instanceId: string; target: DefinitionRecord; fields: string[]
@@ -255,7 +258,7 @@ function ManagedRelations({ temporal, ordered, properties, api, navigation, inst
     finally { if (!controller.signal.aborted) setLoading(false) }
   }
   async function write(edge?: LinkInstance, replace = false) {
-    if (writing || !access || !edge && !selected) return
+    if (writing || !access || !edge && !selected || edge && !replace && requiredOwner) return
     setWriting(true); onWriting(true); setError(''); setNotice('')
     try {
       if (edge && replace) {
@@ -331,7 +334,7 @@ function ManagedRelations({ temporal, ordered, properties, api, navigation, inst
     return `${values || target.definition.name}（${instance.id}）`
   }
   return <section className="query-related-manage" aria-label="维护对象关系">
-    <h3>维护对象关系</h3><p className="muted">添加或移除关联，不会删除两端对象。只显示当前有权访问的实例。</p>
+    <h3>维护对象关系</h3><p className="muted">{requiredOwner ? '强制归属生效，不能单独移除关系。' : '添加或移除关联，不会删除两端对象。'}只显示当前有权访问的实例。</p>
     {error && <div className="notice notice-error" role="alert">{error}</div>}{notice && <div className="notice" role="status"><Check size={15} />{notice}</div>}
     <fieldset disabled={writing || loading || !access} className="query-related-manage-fields"><div className="query-related-toolbar"><button type="button" className="button" disabled={!access?.canCreate} onClick={() => void readCandidates()}><RefreshCw size={14} />读取可关联对象</button>{candidates?.hasMore && <button type="button" className="button" disabled={!candidates.nextCursor} onClick={() => void readCandidates(candidates.nextCursor)}>更多可关联对象</button>}</div>
       {candidates && <div className="query-related-add"><label className="field">选择{target.definition.name}<select aria-label="选择要关联的对象" value={selected} onChange={(event) => { setSelected(event.target.value); setDraft({}) }}><option value="">{candidates.data.length ? '选择对象' : '本页没有可关联对象'}</option>{candidates.data.map((instance) => <option key={instance.id} value={instance.id}>{candidateLabel(instance)}</option>)}</select></label>
@@ -369,7 +372,7 @@ function ManagedRelations({ temporal, ordered, properties, api, navigation, inst
         </span>}
         {editable.length > 0 && <button type="button" className="button" onClick={() => { setNotice(''); setConfirmRemove(undefined); setValidityEdit(undefined); setEditing(edge) }}>编辑属性</button>}
         {temporal && <button type="button" className="button" disabled={!access?.canQuery || !access.canCreate || !access.canDelete} onClick={() => { setError(''); setNotice(''); setEditing(undefined); setConfirmRemove(undefined); setValidityEdit(edge) }}>编辑有效期</button>}
-        <button type="button" className="button subtle" disabled={!access?.canDelete} onClick={() => { setEditing(undefined); setValidityEdit(undefined); setConfirmRemove(edge) }}><Trash2 size={14} />{temporal ? '删除事实' : '移除关系'}</button></td></tr>)}</tbody></table>{!edges.data.length && <p className="muted">暂无可见关系。</p>}</div>}
+        <button type="button" className="button subtle" disabled={requiredOwner || !access?.canDelete} onClick={() => { setEditing(undefined); setValidityEdit(undefined); setConfirmRemove(edge) }}><Trash2 size={14} />{temporal ? '删除事实' : '移除关系'}</button></td></tr>)}</tbody></table>{!edges.data.length && <p className="muted">暂无可见关系。</p>}</div>}
       {validityEdit && <section className="edge-editor" aria-label="编辑关系有效期"><h3>编辑关系有效期</h3>
         <p className="muted">关联对象 {navigation.direction === 'out' ? validityEdit.targetId : validityEdit.sourceId}。更正时间区间会重新检查重叠及基数约束。</p>
         <TemporalFields from={validityEdit.validFrom ?? ''} to={validityEdit.validTo ?? ''} onChange={(validFrom, validTo) => setValidityEdit({ ...validityEdit, validFrom, validTo })} />

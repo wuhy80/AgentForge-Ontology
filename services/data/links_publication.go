@@ -69,13 +69,16 @@ func (h *handler) previewLink(ctx context.Context, req c.PrepareRequest) (c.Prep
 		return result, err
 	}
 	defer plan.close()
+	if err = validateOwnerChange(ctx, h.cfg.Engine.DB(), req.Definition, false, true); err != nil {
+		return result, err
+	}
 	var signature, status string
 	err = h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT storage_signature,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&signature, &status)
 	if err == nil {
 		if status != "ready" {
 			return result, problem(409, "publication_busy", "关系映射正在生效，请先恢复发布")
 		}
-		if signature != linkStorageSignature(req.Definition) {
+		if !compatibleOwnerSignature(req.Definition, signature) {
 			return result, problem(422, "unsupported_migration", "已生效的关系端点、存储映射和基数不能直接修改")
 		}
 		if req.Definition.Link.StorageBinding.Mode == "managed" {
@@ -197,6 +200,9 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 					return problem(409, "unmanaged_table", "目标存在未纳管关系表，不能直接接管")
 				}
 			}
+			if err = validateOwnerChange(ctx, tx, req.Definition, false, false); err != nil {
+				return err
+			}
 			_, err = tx.ExecContext(ctx, "INSERT INTO af_data_gates (tenant_id,definition_id,digest,previous_digest,operation_id,status,definition,storage_signature) VALUES (?,?,?,?,?,'preparing',?,?)", req.Definition.TenantID, req.Definition.ID, req.Digest, req.PreviousDigest, req.OperationID, string(body), signature)
 			initial = true
 			return err
@@ -217,8 +223,11 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 		if oldDigest != req.PreviousDigest {
 			return problem(409, "publication_conflict", "当前关系映射摘要已改变")
 		}
-		if oldSignature != signature {
+		if !compatibleOwnerSignature(req.Definition, oldSignature) {
 			return problem(422, "unsupported_migration", "已生效的关系端点、存储映射和基数不能直接修改")
+		}
+		if err = validateOwnerChange(ctx, tx, req.Definition, false, false); err != nil {
+			return err
 		}
 		if err := checkLinkTopology(ctx, tx, req.Definition, nil, true); err != nil {
 			return err

@@ -58,13 +58,19 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Pr
 			status := "prepare_failed"
 			release := false
 			var rejected *prepareRejection
-			if errors.As(err, &rejected) && (pub.canReject && (rejected.status == 400 || rejected.status == 422) ||
-				rejected.status == 422 && rejected.code == "field_retirement_blocked") {
+			// Data checks existing parts before reserving the Link gate, so a
+			// confirmed orphan rejection is terminal even on a prepare retry.
+			orphans := errors.As(err, &rejected) && rejected.compositionOrphans(pub.candidate)
+			if rejected != nil && (pub.canReject && (rejected.status == 400 || rejected.status == 422) ||
+				rejected.status == 422 && rejected.code == "field_retirement_blocked" || orphans) {
 				status = "rejected"
 				release = true
 			}
 			pub.p.Status = status
 			pub.p.Error = err.Error()
+			if orphans {
+				pub.p.Error = compositionOrphansMessage
+			}
 			if saveErr := h.savePublicationFailure(r.Context(), &pub, release); saveErr != nil {
 				return saveErr
 			}
@@ -76,6 +82,8 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Pr
 				failure := contracts.Error{Code: "publication_not_completed", Message: "Data准备未完成；按相同If-Match重试可恢复，预检拒绝后可修改草稿"}
 				if release && rejected.code == "field_retirement_blocked" {
 					failure = contracts.Error{Code: rejected.code, Message: "字段退役受阻，请重新预览存储计划"}
+				} else if orphans {
+					failure = contracts.Error{Code: compositionOrphansCode, Message: compositionOrphansMessage}
 				}
 				writeJSON(w, code, map[string]any{"publication": pub.p, "error": failure})
 				return nil
@@ -438,6 +446,9 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition,
 		if err := validateLinkEndpoints(d.Link, refs[d.Link.SourceSchemaID], refs[d.Link.TargetSchemaID], d.TenantID); err != nil {
 			return err
 		}
+		if err := checkCompositionRoots(ctx, tx, d, true); err != nil {
+			return err
+		}
 	}
 	for _, c := range []*contracts.Callable{d.Action, d.Function} {
 		if c != nil {
@@ -610,6 +621,10 @@ type prepareRejection struct {
 	code   string
 }
 
+func (e *prepareRejection) compositionOrphans(d contracts.Definition) bool {
+	return d.Kind == contracts.KindLink && d.Link != nil && e.status == http.StatusUnprocessableEntity && e.code == compositionOrphansCode
+}
+
 func (e *prepareRejection) Error() string {
 	return fmt.Sprintf("Data preflight rejected (HTTP %d)", e.status)
 }
@@ -700,7 +715,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 				return err
 			}
 		}
-		return nil
+		return checkCompositionRoots(r.Context(), tx, d, true)
 	}); err != nil {
 		return err
 	}
@@ -727,6 +742,9 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	if err != nil {
 		var rejection *prepareRejection
 		if errors.As(err, &rejection) {
+			if rejection.compositionOrphans(d) {
+				return problem(422, compositionOrphansCode, compositionOrphansMessage)
+			}
 			return problem(rejection.status, "preview_rejected", "候选不能进入当前Data存储计划，未执行或生效")
 		}
 		return problem(503, "preview_unavailable", "无法完成Data计划预览；候选未执行或生效")

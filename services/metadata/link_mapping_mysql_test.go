@@ -41,7 +41,12 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		}
 	}()
 	var mappedPrepares, mappedActivations atomic.Int32
+	var rejectOrphans atomic.Bool
 	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rejectOrphans.Load() && (r.URL.Path == "/internal/publications/preview" || r.URL.Path == "/internal/publications/prepare") {
+			writeJSON(w, 422, c.Error{Code: "composition_orphans", Message: "private Data details", FieldID: "hidden"})
+			return
+		}
 		if r.URL.Path == "/internal/publications/prepare" {
 			var req c.PrepareRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -49,7 +54,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 			}
 			if req.Definition.Link != nil && req.Definition.Link.StorageBinding != nil {
 				mappedPrepares.Add(1)
-				if req.PreviousDigest == "" || req.Definition.Link.StorageBinding.Mode != "managed" {
+				if req.PreviousDigest == "" && !req.Definition.Link.Composition || req.Definition.Link.StorageBinding.Mode != "managed" {
 					t.Error("one-time binding lost previous identity")
 				}
 			}
@@ -210,6 +215,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		TargetSchemaID string `json:"targetSchemaId"`
 		Cardinality    string `json:"cardinality"`
 		StorageMode    string `json:"storageMode"`
+		RequiredOwner  bool   `json:"requiredOwner"`
 	}
 	directory := func(schemaID, tenantID, subject string, status int) []navigation {
 		t.Helper()
@@ -310,5 +316,61 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	decode(request("POST", "/metadata/definitions/"+bound.ID+"/publish", tenant, draft.ETag, nil), 422, nil)
 	if mappedPrepares.Load() != 1 {
 		t.Fatal("unsupported binding removal reached Data")
+	}
+
+	// A required self-composition may be enabled only once a different
+	// active managed composition makes the part model reachable from a root.
+	part := compositionDefinition()
+	part.ID, part.TenantID, part.CategoryID, part.GroupID = "", "", category.ID, group.ID
+	part.Name = "标签部件"
+	part.Link.SourceSchemaID, part.Link.TargetSchemaID = target.Definition.ID, target.Definition.ID
+	var optional, required c.CurrentDefinition
+	decode(request("POST", "/metadata/definitions", tenant, "", part), 201, &optional)
+	publish(tenant, optional)
+	part = cloneLinkDefinition(optional.Definition)
+	part.Link.RequiredOwner = true
+	path := "/metadata/definitions/" + part.ID
+	decode(request("PUT", path+"/draft", tenant, optional.ETag, part), 200, &required)
+	entry := cloneLinkDefinition(optional.Definition)
+	entry.ID, entry.Name, entry.Link.SourceSchemaID = "", "笔记组合标签", source.Definition.ID
+	var root c.CurrentDefinition
+	decode(request("POST", "/metadata/definitions", tenant, "", entry), 201, &root)
+	for _, route := range []string{"/preview", "/publish"} {
+		var failure c.Error
+		decode(request("POST", path+route, tenant, required.ETag, nil), 422, &failure)
+		if failure.Code != "composition_without_root" {
+			t.Fatalf("draft or ordinary Link counted as a root: %+v", failure)
+		}
+	}
+	publish(tenant, root)
+	rejectOrphans.Store(true)
+	want := c.Error{Code: "composition_orphans", Message: "已有部件缺少组合归属，请先为所有部件建立归属"}
+	var preview c.Error
+	decode(request("POST", path+"/preview", tenant, required.ETag, nil), 422, &preview)
+	var rejected struct {
+		Publication c.Publication
+		Error       c.Error
+	}
+	decode(request("POST", path+"/publish", tenant, required.ETag, nil), 422, &rejected)
+	if preview != want || rejected.Error != want || rejected.Publication.Status != "rejected" || rejected.Publication.Error != want.Message {
+		t.Fatalf("unsafe or missing orphan rejection: %+v, %+v", preview, rejected)
+	}
+	rejectOrphans.Store(false)
+	publish(tenant, required)
+	var directions []string
+	for _, item := range directory(target.Definition.ID, tenant, "link-author", http.StatusOK) {
+		if item.RequiredOwner {
+			if item.LinkRef.ID != part.ID {
+				t.Fatal("another Link inherited the declaration")
+			}
+			directions = append(directions, item.Direction)
+		}
+	}
+	if strings.Join(directions, ",") != "out,in" {
+		t.Fatalf("missing required ownership in directory: %v", directions)
+	}
+	decode(request("POST", "/metadata/definitions/"+root.Definition.ID+"/disable", tenant, root.ETag, nil), 422, &preview)
+	if preview.Code != "composition_without_root" {
+		t.Fatal("last path to an independent whole was removed")
 	}
 }

@@ -124,6 +124,7 @@ type LinkProperty struct {
 
 type Link struct {
 	Composition     bool           `json:"composition,omitempty"`
+	RequiredOwner   bool           `json:"requiredOwner,omitempty"`
 	Temporal        bool           `json:"temporal,omitempty"`
 	Ordered         bool           `json:"ordered,omitempty"`
 	Properties      []LinkProperty `json:"properties,omitempty"`

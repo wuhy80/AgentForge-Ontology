@@ -3,6 +3,9 @@ package contracts
 import "fmt"
 
 func ValidateLinkTopology(link *Link) error {
+	if link.RequiredOwner && !link.Composition {
+		return fmt.Errorf("仅组合归属关系可以要求部件必须有整体")
+	}
 	if link.Composition && (link.StorageBinding == nil || link.StorageBinding.Mode != "managed" ||
 		link.Cardinality != "1:N" && link.Cardinality != "1:1" || link.OnDelete != "restrict" ||
 		link.Temporal || link.Ordered || link.ContextSchemaID != "" || link.Topology != "") {

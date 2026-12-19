@@ -343,6 +343,7 @@ export interface LinkProperty { id: string; name: string; dataType: 'string' | '
 export type LinkValues = Record<string, string | boolean>
 export interface Link {
   composition?: boolean
+  requiredOwner?: boolean
   temporal?: boolean
   ordered?: boolean
   properties?: LinkProperty[]
@@ -371,6 +372,7 @@ export interface LinkStorageBinding {
 // including for the reverse direction returned by Metadata.
 export interface SchemaLink {
   composition?: boolean
+  requiredOwner?: boolean
   temporal?: boolean
   ordered?: boolean
   contextSchemaId?: string

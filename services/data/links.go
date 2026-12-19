@@ -676,6 +676,11 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			filterEdgeValues(out.Values, readDecision.ReadFields)
 			updated = out
 		} else {
+			if current.Definition.Link.Composition {
+				if err := preventOrphan(r.Context(), tx, p.TenantID, current.Definition.Link.TargetSchemaID); err != nil {
+					return err
+				}
+			}
 			if err := releaseComposition(r.Context(), tx, current.Definition, out); err != nil {
 				return err
 			}

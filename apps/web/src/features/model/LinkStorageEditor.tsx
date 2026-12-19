@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { ArrowRight, Database, LoaderCircle } from 'lucide-react'
 import type { ApiClient } from '../../lib/api'
 import type { DataSource, DefinitionRecord, Link, LinkStorageBinding, SourceColumn, SourceTableInfo } from '../../lib/types'
@@ -13,8 +13,10 @@ function newPropertyId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-export function validateLinkStorage(link: Link, schemas: DefinitionRecord[]): string | undefined {
+export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], requiredOwnerLocked = false): string | undefined {
   const binding = link.storageBinding
+  if (requiredOwnerLocked && !link.requiredOwner) return '已生效的强制归属不能通过编辑关闭，请重新勾选或重新读取当前定义。'
+  if (link.requiredOwner && link.composition !== true) return '强制归属只能用于组合归属关系。'
   if (link.composition && (binding?.mode !== 'managed' || !['1:1', '1:N'].includes(link.cardinality) || link.onDelete !== 'restrict'
     || link.temporal || link.ordered || link.topology || link.contextSchemaId)) return '组合归属需要一对一或一对多的平台关系，不能同时设置拓扑、顺序、上下文或有效时间。'
   if (link.temporal && (binding?.mode !== 'managed' || link.ordered || link.topology || link.contextSchemaId)) return '有效时间需要普通平台关系，不支持成员顺序、拓扑或业务上下文。'
@@ -46,12 +48,13 @@ export function validateLinkStorage(link: Link, schemas: DefinitionRecord[]): st
   }
 }
 
-export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, active, onChange, onSources }: {
+export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, requiredOwnerLocked = topologyLocked && !!link.requiredOwner, active, onChange, onSources }: {
   api: ApiClient
   link: Link
   schemas: DefinitionRecord[]
   locked: boolean
   topologyLocked?: boolean
+  requiredOwnerLocked?: boolean
   active: boolean
   onChange: (link: Link) => void
   onSources?: () => void
@@ -69,7 +72,8 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   const foreignStorage = binding?.foreignKeySide === 'target' ? targetStorage : sourceStorage
   const inspectedTable = binding?.mode === 'foreign_key' ? foreignStorage?.table : binding?.table
   const inspectedNamespace = binding?.mode === 'foreign_key' ? foreignStorage?.namespace : binding?.namespace
-  const validation = validateLinkStorage(link, schemas)
+  const ownerHint = useId()
+  const validation = validateLinkStorage(link, schemas, requiredOwnerLocked)
   const dataSource = sources.find((item) => item.id === binding?.dataSourceId)
   const crossSource = !!sourceStorage && !!targetStorage && sourceStorage.dataSourceId !== targetStorage.dataSourceId
 
@@ -106,7 +110,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
 
   function update(patch: Partial<LinkStorageBinding>) { if (binding) onChange({ ...link, storageBinding: { ...binding, ...patch } }) }
   function chooseMode(mode: string) {
-    if (mode !== 'managed' && link.composition) {
+    if (mode !== 'managed' && (link.composition || link.requiredOwner)) {
       setError('请先关闭组合归属，再切换存储方式。')
       return
     }
@@ -133,12 +137,26 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
     <div className="model-section-heading"><div><h3><Database size={17} />关系存储与查询</h3><p className="muted">指定关系事实保存在哪里，发布后可在数据探索中正向或反向查询。</p></div>{onSources && <button type="button" className="button subtle" onClick={onSources}>数据源配置<ArrowRight size={14} /></button>}</div>
     <div className="form-grid">
       <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed">平台关联表（可维护关系）</option><option value="junction">映射已有的关联表（只读）</option><option value="foreign_key">映射对象表中的外键（只读）</option></select></label>
-      {binding?.mode === 'managed' && <label className="model-checkbox">
-        <input type="checkbox" checked={!!link.composition} disabled={topologyLocked || !!link.topology || !!link.temporal || !!link.ordered
+      {binding?.mode === 'managed' && <label className="model-checkbox model-span-full">
+        <input type="checkbox" checked={!!link.composition} disabled={topologyLocked || !!link.requiredOwner || !!link.topology || !!link.temporal || !!link.ordered
           || (!link.composition && !['1:1', '1:N'].includes(link.cardinality))}
           onChange={event => { setError(''); onChange({ ...link, composition: event.target.checked || undefined }) }} />组合归属（来源为整体，目标为部件）
       </label>}
-      {link.composition && <p className="muted">每个部件只能归属一个整体，所有组合关系共同检查循环。解除关系会保留部件。发布后此选项锁定。</p>}
+      {link.composition && <p className="muted model-storage-explanation model-span-full">每个部件最多归属一个整体，所有组合关系共同检查循环。发布后组合归属锁定。</p>}
+      {(link.composition || link.requiredOwner) && <>
+        <label className="model-checkbox model-span-full">
+          <input type="checkbox" checked={!!link.requiredOwner} aria-describedby={ownerHint}
+            disabled={link.requiredOwner ? requiredOwnerLocked : !!validateLinkStorage({ ...link, requiredOwner: true }, schemas)}
+            onChange={event => { setError(''); onChange({ ...link, requiredOwner: event.target.checked || undefined }) }} />强制归属（部件必须有整体）
+        </label>
+        <p className="muted model-storage-explanation model-span-full" id={ownerHint}>
+          声明生效后，本租户该模型的每个部件必须恰有一个整体。指向该模型的任一托管组合关系均可满足。
+          {link.requiredOwner
+            ? '发布和恢复时，若已有部件缺少整体，或组合约束没有根，校验将失败。解除归属时须在同一事务内重新指定整体或删除部件。支持跨关系转移，不会级联删除。'
+            : '未勾选时，其他生效关系仍可能要求该模型的部件必须有整体。'}
+          {requiredOwnerLocked ? '已发布的声明不能通过编辑关闭。停用仅解除本关系的声明。' : '发布后不能通过编辑关闭。'}
+        </p>
+      </>}
       {binding?.mode === 'managed' && !topologyLocked && !['1:1', '1:N'].includes(link.cardinality) && <p className="muted">使用组合归属需先将关系基数设为一对一或一对多。</p>}
       {binding?.mode === 'managed' && <label className="model-checkbox">
         <input type="checkbox" checked={!!link.ordered} disabled={topologyLocked || !!link.topology || !!link.temporal || !!link.composition}

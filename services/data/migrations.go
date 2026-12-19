@@ -160,4 +160,8 @@ link_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 edge_id char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 PRIMARY KEY(tenant_id,part_schema,part_id),
 UNIQUE KEY composition_edge(tenant_id,link_id,edge_id)) ENGINE=InnoDB`},
+	{ID: "048_data_composition_part", SQL: `ALTER TABLE af_data_gates
+ ADD COLUMN composition_part char(36) CHARACTER SET ascii COLLATE ascii_bin
+ GENERATED ALWAYS AS (` + compositionPartSQL + `) VIRTUAL,
+ ADD INDEX composition_target (tenant_id,composition_part)`},
 }, SavedQueryMigrations...)

@@ -21,6 +21,9 @@
 .link-config-panel .model-section-heading { margin-top: 22px; margin-bottom: 13px; }
 .link-config-panel h3 { font-size: 13px; }
 .link-config-panel .model-link-storage > .model-section-heading { margin-top: 0; }
+.link-config-panel .model-link-storage > .form-grid > label:first-child { grid-column: 1 / -1; }
+.link-config-panel .model-link-storage label.model-checkbox { display: flex; align-items: center; gap: 7px; white-space: normal; line-height: 1.6; color: var(--ink); }
+.link-config-panel .model-link-storage .model-checkbox input { flex: none; width: auto; margin: 0; accent-color: var(--primary); }
 .link-config-panel .model-link-diagram { flex-wrap: wrap; gap: 8px; padding: 14px; }
 .link-config-panel .model-link-diagram small { overflow-wrap: anywhere; }
 .link-config-panel .notice { margin-top: 12px; padding: 12px; font-size: 11px; }

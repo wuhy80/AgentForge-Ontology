@@ -452,6 +452,13 @@ func compatibleUpdate(old, next contracts.Definition) error {
 	if a.Kind == contracts.KindEnum && compatibleEnumUpdate(a, b) {
 		return nil
 	}
+	// Only tighten an existing managed composition. Data checks live parts
+	// during preparation. Compare every other structural field as before.
+	if a.Kind == contracts.KindLink && a.Link != nil && b.Link != nil &&
+		a.Link.Composition && b.Link.Composition && !a.Link.RequiredOwner && b.Link.RequiredOwner &&
+		a.Link.StorageBinding != nil && a.Link.StorageBinding.Mode == "managed" {
+		a.Link.RequiredOwner = true
+	}
 	// Action targets are discoverable metadata. They may be updated through the
 	// same draft/publication flow, which rechecks every live dependency. Callable
 	// signatures, implementation modes and side effects remain locked.

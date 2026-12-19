@@ -177,6 +177,9 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 				result.LinkResults, txErr = applyTransactionLinks(ctx, tx, p, links, &saved)
 			}
 			if txErr == nil {
+				txErr = checkFinalOwners(ctx, tx, p.TenantID, &saved, links)
+			}
+			if txErr == nil {
 				txErr = checkTransactionContexts(ctx, tx, p, links)
 			}
 			if txErr == nil {
@@ -462,7 +465,7 @@ func (h *handler) applyWriteTransaction(ctx context.Context, tx *sql.Tx, p c.Pri
 		if seen[id] == nil {
 			seen[id] = map[string]bool{}
 		}
-		store := &platformMutationStore{h: h, tx: tx, p: p, current: item.current}
+		store := &platformMutationStore{h: h, tx: tx, p: p, current: item.current, deferOwnerCheck: true}
 		command, err := resolveTransactionReferences(item, completed)
 		if err != nil {
 			return c.WriteTransactionResult{}, err

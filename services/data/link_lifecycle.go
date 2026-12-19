@@ -38,6 +38,20 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 	check := func(tx *sql.Tx) error {
 		statement := "SELECT definition,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
 		if !command.Preview {
+			var candidate []byte
+			if e := tx.QueryRowContext(ctx, "SELECT definition FROM af_data_gates WHERE tenant_id=? AND definition_id=? AND digest=?", tenant, id, command.Digest).Scan(&candidate); e == nil {
+				var d c.Definition
+				if json.Unmarshal(candidate, &d) != nil || d.ID != id || d.TenantID != tenant {
+					return problem(409, "mapping_unavailable", "定义存储无法核对")
+				}
+				if e = lockOwnerTarget(ctx, tx, d); e != nil {
+					return e
+				}
+			} else if e == sql.ErrNoRows {
+				return problem(409, "mapping_unavailable", "定义存储未就绪或已改变")
+			} else {
+				return e
+			}
 			statement += " FOR UPDATE"
 		}
 		var raw, digest, status string
@@ -111,6 +125,11 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			}
 			if err := verify(); err != nil {
 				return problem(409, "mapping_unavailable", "物理结构无法确认")
+			}
+			if link && definition.Link.Composition && !deletionCheck {
+				if err := validateOwnerChange(ctx, tx, definition, !command.Restore, command.Preview); err != nil {
+					return err
+				}
 			}
 			if link && (command.Restore || definition.Link.Composition) {
 				if err := checkLinkTopology(ctx, tx, definition, nil, !command.Preview); err != nil {

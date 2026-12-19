@@ -733,7 +733,7 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 		return lookupErr
 	}
 	rows, err := h.db.QueryContext(r.Context(), `SELECT d.current_json FROM af_meta_definitions d
- WHERE d.tenant_id=? AND d.kind='link' AND d.current_json IS NOT NULL
+ WHERE d.tenant_id=? AND d.kind='link' AND d.status='active' AND d.current_json IS NOT NULL
  AND EXISTS (SELECT 1 FROM af_meta_dependencies dep WHERE dep.tenant_id=d.tenant_id AND dep.source_id=d.id AND dep.target_id=?)
  ORDER BY d.id LIMIT 1001`, p.TenantID, id)
 	if err != nil {
@@ -761,6 +761,10 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 	if len(defs) > 1000 {
 		return problem(422, "budget_exceeded", "关系目录超过当前预算")
 	}
+	return h.writeLinkDirectory(w, r, p, id, includeContexts, defs)
+}
+
+func (h *handler) writeLinkDirectory(w http.ResponseWriter, r *http.Request, p contracts.Principal, id string, includeContexts bool, defs []contracts.Definition) error {
 	data := []map[string]any{}
 	for _, d := range defs {
 		if err := h.authorize(r.Context(), p, "definition.read", d.ID, d.Kind); err != nil {
@@ -786,13 +790,11 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 				return err
 			}
 		}
-		start := len(data)
 		storageMode := "managed"
 		if l.StorageBinding != nil {
 			storageMode = l.StorageBinding.Mode
 		}
 		other := l.TargetSchemaID
-		hasProperties := len(l.Properties) > 0
 		if other == id {
 			other = l.SourceSchemaID
 		}
@@ -803,8 +805,22 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 			}
 			return err
 		}
+		add := func(direction, name, cardinality string) {
+			item := map[string]any{
+				"linkRef": map[string]string{"id": d.ID}, "direction": direction, "name": name,
+				"sourceSchemaId": id, "targetSchemaId": other, "cardinality": cardinality,
+				"storageMode": storageMode, "hasStorageBinding": l.StorageBinding != nil,
+				"hasProperties": len(l.Properties) > 0, "topology": l.Topology,
+				"ordered": l.Ordered, "temporal": l.Temporal,
+				"composition": l.Composition, "requiredOwner": l.RequiredOwner,
+			}
+			if l.ContextSchemaID != "" {
+				item["contextSchemaId"] = l.ContextSchemaID
+			}
+			data = append(data, item)
+		}
 		if l.SourceSchemaID == id {
-			data = append(data, map[string]any{"linkRef": map[string]string{"id": d.ID}, "direction": "out", "name": l.ForwardName, "sourceSchemaId": l.SourceSchemaID, "targetSchemaId": l.TargetSchemaID, "cardinality": l.Cardinality, "storageMode": storageMode, "hasStorageBinding": l.StorageBinding != nil, "hasProperties": hasProperties, "topology": l.Topology, "ordered": l.Ordered, "temporal": l.Temporal, "composition": l.Composition})
+			add("out", l.ForwardName, l.Cardinality)
 		}
 		if l.TargetSchemaID == id {
 			reverse := l.Cardinality
@@ -813,12 +829,7 @@ func (h *handler) links(w http.ResponseWriter, r *http.Request, p contracts.Prin
 			} else if reverse == "N:1" {
 				reverse = "1:N"
 			}
-			data = append(data, map[string]any{"linkRef": map[string]string{"id": d.ID}, "direction": "in", "name": l.ReverseName, "sourceSchemaId": l.TargetSchemaID, "targetSchemaId": l.SourceSchemaID, "cardinality": reverse, "storageMode": storageMode, "hasStorageBinding": l.StorageBinding != nil, "hasProperties": hasProperties, "topology": l.Topology, "ordered": l.Ordered, "temporal": l.Temporal, "composition": l.Composition})
-		}
-		if l.ContextSchemaID != "" {
-			for _, item := range data[start:] {
-				item["contextSchemaId"] = l.ContextSchemaID
-			}
+			add("in", l.ReverseName, reverse)
 		}
 	}
 	writeJSON(w, 200, map[string]any{"data": data})

@@ -140,6 +140,10 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 					if err := validateReferences(ctx, tx, d, nil); err != nil {
 						return err
 					}
+				} else if d.Link != nil && d.Link.Composition {
+					if err := checkCompositionRoots(ctx, tx, d, false); err != nil {
+						return err
+					}
 				} else if d.Kind == c.KindEnum || definitionOnlyLink(d) {
 					if err := checkDefinitionReferences(ctx, tx, p.TenantID, id); err != nil {
 						return err
@@ -301,7 +305,7 @@ func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 204 {
-		failure := lifecycleImpactFailure(response)
+		failure := lifecycleImpactFailure(response, command.Restore && d.Kind == c.KindLink && d.Link != nil)
 		if failure != nil {
 			return "", failure
 		}
@@ -377,7 +381,7 @@ func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id stri
 			return problem(409, failure.Code, "保存查询正在变更，请稍后重试")
 		}
 	}
-	if err := lifecycleImpactFailure(response); err != nil {
+	if err := lifecycleImpactFailure(response, false); err != nil {
 		return err
 	}
 	var impact struct {
@@ -400,12 +404,18 @@ func (h *handler) checkSavedQueryReferences(ctx context.Context, tenant, id stri
 	return nil
 }
 
-func lifecycleImpactFailure(response *http.Response) error {
+func lifecycleImpactFailure(response *http.Response, restoringLink bool) error {
 	if response.StatusCode != http.StatusUnprocessableEntity {
 		return nil
 	}
 	var failure c.Error
-	if json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&failure) == nil && failure.Code == "saved_query_impact_budget" {
+	if json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&failure) != nil {
+		return nil
+	}
+	if restoringLink && failure.Code == compositionOrphansCode {
+		return problem(422, compositionOrphansCode, compositionOrphansMessage)
+	}
+	if failure.Code == "saved_query_impact_budget" {
 		return problem(422, failure.Code, "租户保存查询超过影响检查预算，无法确认是否可停用")
 	}
 	return nil

@@ -142,7 +142,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 ## 托管关系拓扑
 
-组合关系使用 `composition: true` 和平台默认存储。Data 需先显式执行 046、047 两项迁移。跨模型、跨 Link 的独占、防环及转移要求见[托管组合归属](../../docs/模块/Link.md#托管组合归属)。
+组合关系使用 `composition: true` 和平台默认存储。Data 需先显式执行 046、047 两项迁移。跨模型、跨 Link 的独占、防环及转移要求见[托管组合归属](../../docs/模块/Link.md#托管组合归属)。启用 `requiredOwner` 前须升级全部写入实例并显式执行 048。存量检查、创建、解绑、同事务转移与恢复见[强制归属](../../docs/模块/Link.md#强制归属)。
 
 托管自关联 Link 可声明 `tree` 或 `dag`。普通和事务建边都在同一 Link 存储门内复核完整边集，最多 4096 条。事务换父复用现有删除及创建计划。详见 [Link](../../docs/模块/Link.md#首批托管拓扑约束)。
 

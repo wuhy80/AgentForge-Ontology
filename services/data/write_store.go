@@ -31,11 +31,12 @@ type mutationStore interface {
 }
 
 type platformMutationStore struct {
-	h           *handler
-	tx          *sql.Tx
-	p           c.Principal
-	current     c.CurrentDefinition
-	createClaim string
+	h               *handler
+	tx              *sql.Tx
+	p               c.Principal
+	current         c.CurrentDefinition
+	deferOwnerCheck bool // Only the mixed transaction checks after creating all edges.
+	createClaim     string
 }
 
 func (s *platformMutationStore) Tx() *sql.Tx { return s.tx }
@@ -109,6 +110,11 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 }
 
 func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) error {
+	if !s.deferOwnerCheck {
+		if err := preventOrphan(ctx, s.tx, s.p.TenantID, out.SchemaID); err != nil {
+			return err
+		}
+	}
 	cols := []string{"`tenant_id`", "`id`", "`etag`"}
 	marks := []string{"?", "?", "?"}
 	args := []any{s.p.TenantID, out.ID, out.ETag}

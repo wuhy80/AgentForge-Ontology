@@ -23,6 +23,95 @@ function fixture(initial: DefinitionRecord | undefined = current): { props: Mode
 }
 
 describe('关系详情可视化编辑', () => {
+  function composition(requiredOwner?: boolean): DefinitionRecord {
+    return { ...current, definition: { ...current.definition, link: { ...current.definition.link!, cardinality: '1:N',
+      composition: true, requiredOwner, storageBinding: { mode: 'managed' } } } }
+  }
+  const owner = () => screen.getByLabelText(/强制归属（部件/) as HTMLInputElement
+  const mapping = () => fireEvent.click(screen.getByRole('tab', { name: '数据映射' }))
+
+  it('已有组合可开启强制归属，草稿可反悔，发布后立即锁定', async () => {
+    const active = composition()
+    const { props, api } = fixture(active)
+    render(<LinkVisualEditor {...props} currentEntries={[...schemas, active]} />)
+    mapping()
+    expect(screen.getByLabelText(/组合归属（来源/).matches(':disabled')).toBe(true)
+    expect(owner().checked).toBe(false)
+    fireEvent.click(owner())
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await screen.findByText(/草稿已保存。预览并发布/)
+    expect(api.saveDraft.mock.calls[0][1].link).toEqual(composition(true).definition.link)
+    fireEvent.click(owner())
+    expect(owner().checked).toBe(false)
+    fireEvent.click(owner())
+    fireEvent.click(screen.getByRole('button', { name: '发布定义' }))
+    await screen.findByText('发布成功，当前定义已生效。')
+    expect(owner().checked && owner().disabled).toBe(true)
+  })
+
+  it('已有声明的草稿重开后改名保留强制归属，目录不可见时也不清除', async () => {
+    const active = composition(true)
+    const { props, api } = fixture({ ...active, status: 'draft', hasCurrent: true })
+    const view = render(<LinkVisualEditor {...props} currentEntries={[...schemas, active]} />)
+    mapping()
+    expect(owner().checked && owner().disabled).toBe(true)
+    view.rerender(<LinkVisualEditor {...props} currentEntries={[schemas[0]]} />)
+    fireEvent.click(screen.getByRole('tab', { name: '业务定义' }))
+    fireEvent.change(screen.getByLabelText('业务名称'), { target: { value: '改名' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await screen.findByText(/草稿已保存。预览并发布/)
+    expect(api.saveDraft.mock.calls[0][1].link).toEqual(active.definition.link)
+  })
+
+  it('已有草稿缺少生效声明时禁止静默发布和保存', async () => {
+    const { props, api } = fixture({ ...composition(), status: 'draft', hasCurrent: true })
+    render(<LinkVisualEditor {...props} currentEntries={[...schemas, composition(true)]} />)
+    fireEvent.click(screen.getByRole('button', { name: '发布定义' }))
+    expect(screen.getByText(/不能通过编辑关闭，请重新勾选/)).toBeTruthy()
+    expect(api.publish).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('tab', { name: '业务定义' }))
+    fireEvent.change(screen.getByLabelText('业务名称'), { target: { value: '改名' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    expect(api.saveDraft).not.toHaveBeenCalled()
+    fireEvent.click(owner())
+    expect(owner().checked && owner().disabled).toBe(true)
+  })
+
+  it.each([true, false])('服务回显丢失强制声明时保留本地内容并允许重读，新建 %s', async creating => {
+    const active = composition()
+    const { props, api } = fixture(active)
+    if (creating) delete props.initialRecord
+    const response = { ...active, status: 'draft' }
+    api.saveDraft.mockResolvedValueOnce(response)
+    api.createDefinition.mockResolvedValueOnce(response)
+    api.getDraft = vi.fn().mockResolvedValue(response)
+    render(<LinkVisualEditor {...props} currentEntries={creating ? schemas : [...schemas, active]}
+      initialLink={{ sourceSchemaId: 'notes', targetSchemaId: 'tags' }} />)
+    if (creating) {
+      await screen.findByRole('option', { name: '知识组织' })
+      fireEvent.change(screen.getByLabelText('分组'), { target: { value: 'group' } })
+      fireEvent.change(screen.getByLabelText('业务名称'), { target: { value: '笔记包含标签' } })
+      fireEvent.change(screen.getByLabelText('正向业务名称'), { target: { value: '包含标签' } })
+      fireEvent.change(screen.getByLabelText('反向业务名称'), { target: { value: '所属笔记' } })
+    }
+    mapping()
+    if (creating) {
+      fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: 'managed' } })
+      fireEvent.click(screen.getByLabelText(/组合归属（来源/))
+    }
+    fireEvent.click(owner())
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await screen.findByText(/服务器返回的草稿缺少有效的强制归属声明/)
+    expect(owner().checked).toBe(true)
+    expect(screen.getByRole('button', { name: '发布定义' }).matches(':disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '载入最新内容' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认载入' }))
+    await screen.findByText('已载入服务器最新内容。')
+    expect(api.getDraft).toHaveBeenCalledWith('link')
+    expect(owner().checked).toBe(false)
+    expect(api.publish).not.toHaveBeenCalled()
+  })
+
   it.each(['拖线', '来源模型', '目标模型'])('组合关系限制基数，%s更换端点后重置映射与归属', async method => {
     const { props } = fixture()
     delete props.initialRecord
@@ -34,6 +123,15 @@ describe('关系详情可视化编辑', () => {
     tab('数据映射')
     managed()
     fireEvent.click(screen.getByLabelText(/组合归属/))
+    expect(owner().checked).toBe(false)
+    fireEvent.click(owner())
+    expect(screen.getByLabelText(/组合归属（来源/).matches(':disabled')).toBe(true)
+    tab('业务定义')
+    fireEvent.click(screen.getByRole('button', { name: '测试拖线' }))
+    expect(screen.getByText(/请先在「数据映射」取消强制归属/)).toBeTruthy()
+    tab('数据映射')
+    expect(owner().checked).toBe(true)
+    fireEvent.click(owner())
     tab('业务定义')
     for (const name of ['多对一', '多对多']) expect(screen.getByRole('option', { name }).matches(':disabled')).toBe(true)
     if (method === '拖线') fireEvent.click(screen.getByRole('button', { name: '测试拖线' }))
