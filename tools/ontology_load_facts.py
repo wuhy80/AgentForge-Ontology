@@ -10,8 +10,10 @@ from urllib.parse import quote
 from uuid import UUID
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
+from tools.ontology_composition import Ownership
 from tools.ontology_export import RDF, catalog, namespace
 from tools.ontology_facts import literal, projection
+from tools.ontology_order import OrderedCreates
 from tools.ontology_properties import (StaticEdges, canonical_uuid, check_property_access,
                                        check_scalar, property_types)
 from tools.ontology_temporal import Intervals
@@ -40,11 +42,17 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
     intervals, creates = Intervals(), []
     static_edges = StaticEdges()
     graphs = TopologyGraphs()
+    ownership = Ownership()
+    ordered_creates = OrderedCreates()
     for (source_link, _), (link, parts) in sorted(statements.items()):
         source, target = parts.get("subject"), parts.get("object")
-        src, dst, cardinality, props, topology = edges[link]
+        src, dst, cardinality, props, topology, composition, ordered = edges[link]
         expected = {"type", "subject", "predicate", "object"}
-        if topology:
+        if ordered:
+            expected.update({"ordered", "orderedCardinality", "ordinal"})
+        elif composition:
+            expected.update(composition)
+        elif topology:
             expected.update({"topology", "topologyCardinality"})
         else:
             expected.update({"propertyCardinality", *props} if props else {"validFrom", "validTo"})
@@ -54,9 +62,20 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
             raise ImportFailure("关系声明不完整、谓词不符或端点未闭合")
         item = dict(linkId=link, clientKey=f"edge-{offset+len(creates)}", source={"clientKey": keys[source]},
                     target={"clientKey": keys[target]})
-        creates.append(item)
-        if props or topology:
+        if props or topology or composition or ordered:
             static_edges.add(link, cardinality, source, target)
+        if ordered:
+            if (parts["ordered"] != literal("true", "string")
+                    or parts["orderedCardinality"] != literal(cardinality, "string")):
+                raise ImportFailure("有序成员声明或基数与目标定义不符")
+            ordered_creates.add(item, parse_value(parts["ordinal"], "int64"))
+            continue
+        creates.append(item)
+        if composition:
+            if any(parts[key] != literal(value, "string") for key, value in composition.items()):
+                raise ImportFailure("组合归属的基数、强制归属或级联删除开关与目标定义不符")
+            ownership.add(source, target)
+            continue
         if topology:
             if (parts["topology"] != literal(topology, "string")
                     or parts["topologyCardinality"] != literal(cardinality, "string")):
@@ -85,6 +104,13 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
             item["validTo"] = end
     intervals.check()
     graphs.check()
+    # Any active declaration on the part model applies, even when that
+    # particular Link is not selected. Another ownership Link can satisfy it.
+    required = {record["definition"]["link"]["targetSchemaId"] for record in records.values()
+                if record["status"] == "active" and record["definition"]["kind"] == "link"
+                and record["definition"]["link"].get("requiredOwner")}
+    ownership.check(node for node, schema in schemas.items() if schema in required)
+    ordered_creates.append_to(creates, offset)
     return creates
 
 
@@ -125,7 +151,8 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
     edge = re.compile(r"<" + re.escape(base) + r"edge/([a-z0-9-]+)/([a-z0-9-]+)>")
     terms = {f"<{RDF}{name}>": name for name in ("type", "subject", "predicate", "object")}
     terms.update({f"<{base}vocab/{key}>": key for key in ("validFrom", "validTo", "topology", "topologyCardinality")})
-    terms[f"<{base}vocab/propertyCardinality>"] = "propertyCardinality"
+    terms.update({f"<{base}vocab/{key}>": key for spec in edges.values() for key in spec.composition})
+    terms.update({f"<{base}vocab/{key}>": key for key in ("ordered", "orderedCardinality", "ordinal", "propertyCardinality")})
     property_terms = {}
     for link, spec in edges.items():
         property_terms[link] = {
@@ -208,8 +235,8 @@ def check_link_access(client, records, links, body, *, writing):
     for link in links:
         definition = records[link]["definition"]["link"]
         props = property_types(definition)
-        if props or definition.get("topology"):
-            check_property_access(client, link, props, writing=required.get(link))
+        if props or definition.get("topology") or definition.get("composition") or definition.get("ordered"):
+            check_property_access(client, link, props, writing=required.get(link), ordered=definition.get("ordered", False))
 
 
 def review(client, tenant, user_id, category, base, selections, links, batch, raw, apply):
@@ -220,8 +247,8 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
     inputs = [client.base_url, tenant, user_id, category, base, selections, links,
               revisions, hashlib.sha256(raw).hexdigest(), body]
     declarations = {key: records[key]["definition"]["link"] for key in links
-                    if records[key]["definition"]["link"].get("properties")
-                    or records[key]["definition"]["link"].get("topology")}
+                    if any(records[key]["definition"]["link"].get(k)
+                           for k in ("properties", "topology", "composition", "ordered"))}
     if declarations:
         inputs.append(declarations)
     digest = sha(inputs)
@@ -239,7 +266,14 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
 def edge_counts(body, records):
     timed = [item for item in body["links"] if "validFrom" in item]
     report = {}
-    topologies = [records[item["linkId"]]["definition"]["link"].get("topology") for item in body["links"]]
+    definitions = [records[item["linkId"]]["definition"]["link"] for item in body["links"]]
+    topologies = [link.get("topology") for link in definitions]
+    ordered = sum(1 for link in definitions if link.get("ordered"))
+    if ordered:
+        report.update(orderedEdges=ordered)
+    compositions = sum(1 for link in definitions if link.get("composition"))
+    if compositions:
+        report.update(compositionEdges=compositions)
     if any(topologies):
         report.update(treeEdges=topologies.count("tree"), dagEdges=topologies.count("dag"))
     if timed:
@@ -310,7 +344,7 @@ def commit(client, body, report):
         raise ImportFailure("回执无法确认，请用原批次、原文件和原摘要核对")
     objects = receipt_rows(body["operations"], receipt.get("results"))
     edges = receipt_rows(body["links"], receipt.get("linkResults", []))
-    whole_graph = whole_graph or bool(report.get("treeEdges") or report.get("dagEdges"))
+    whole_graph = whole_graph or any(report.get(k) for k in ("treeEdges", "dagEdges", "compositionEdges", "orderedEdges"))
     if report.get("intervals") or whole_graph:
         verify_edges(body, objects, edges, whole_graph=whole_graph)
     return dict(report, committed=True, replayed=receipt.get("replayed", False))

@@ -10,7 +10,9 @@ from typing import NamedTuple
 from urllib.parse import quote, urlencode
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
+from tools.ontology_composition import Ownership, composition_terms
 from tools.ontology_export import RDF, TYPES, XSD, catalog, namespace
+from tools.ontology_order import OrderScope, ordered_cardinality
 from tools.ontology_properties import StaticEdges, canonical_uuid, check_readable, check_scalar, property_types
 from tools.ontology_temporal import Intervals, temporal_cardinality
 from tools.ontology_topology import TopologyGraphs, topology_cardinality
@@ -27,6 +29,8 @@ class EdgeSpec(NamedTuple):
     cardinality: str | None  # Direct triples carry no statement metadata.
     properties: dict
     topology: str
+    composition: dict[str, str]
+    ordered: bool
 
 
 def projection(records, selections, links):
@@ -53,13 +57,15 @@ def projection(records, selections, links):
     for identity in links:
         link = active.get(identity, {}).get("link")
         if (not link or identity in edges or link["sourceSchemaId"] not in fields or link["targetSchemaId"] not in fields
-                or not link.get("storageBinding") or link.get("contextSchemaId") or link.get("composition")
-                or link.get("ordered")):
-            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文、组合归属或顺序")
+                or not link.get("storageBinding") or link.get("contextSchemaId")):
+            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文")
         props = property_types(link)
-        cardinality = link["cardinality"] if props else topology_cardinality(link) or temporal_cardinality(link)
+        composition = composition_terms(link)
+        ordered = ordered_cardinality(link)
+        cardinality = (link["cardinality"] if props or composition or ordered
+                       else topology_cardinality(link) or temporal_cardinality(link))
         edges[identity] = EdgeSpec(link["sourceSchemaId"], link["targetSchemaId"], cardinality, props,
-                                   link.get("topology", ""))
+                                   link.get("topology", ""), composition, bool(ordered))
     return fields, edges
 
 
@@ -134,27 +140,36 @@ def export_facts(client, base, fields, edges):
     intervals = Intervals()
     static_edges = StaticEdges()
     graphs = TopologyGraphs()
+    ownership = Ownership()
     edge_ids = set()
 
     def managed_edges(link, spec, anchor):
-        source, target, cardinality, props, topology = spec
+        source, target, cardinality, props, topology, composition, ordered = spec
+        scope = OrderScope() if ordered else None
         if not canonical_uuid(anchor):
             raise ImportFailure("关系锚点缺少合法对象 ID")
 
         def fetch(cursor):
             params = dict(direction="out", instanceId=anchor, limit=100)
-            if not props and not topology:
+            if ordered:
+                params = dict(direction="asc", sourceId=anchor, limit=100)
+            elif not props and not topology and not composition:
                 params["allIntervals"] = "true"
             if cursor:
                 params["cursor"] = cursor
-            page = client.request("GET", "/api/data/links/" + quote(link, safe="") + "/instances?" + urlencode(params))
+            route = "/order?" if ordered else "/instances?"
+            page = client.request("GET", "/api/data/links/" + quote(link, safe="") + route + urlencode(params))
             if not isinstance(page, dict) or "asOf" in page:
                 raise ImportFailure("返回的关系列表不符合导出范围")
+            if scope:
+                scope.page(page)
             check_readable(page.get("readableFields"), props)
             return page
 
         allowed = {"id", "linkId", "etag", "sourceId", "targetId"}
-        if not topology:
+        if ordered:
+            allowed.update({"previousEdgeId", "nextEdgeId"})
+        elif not topology and not composition:
             allowed.update({"values"} if props else {"validFrom", "validTo"})
         for row in paginate(fetch):
             if not isinstance(row, dict):
@@ -172,8 +187,18 @@ def export_facts(client, base, fields, edges):
             add(subject, f"<{RDF}subject>", iri("instance", source, anchor))
             add(subject, f"<{RDF}predicate>", iri("link", link))
             add(subject, f"<{RDF}object>", iri("instance", target, endpoint))
-            if props or topology:
+            if props or topology or composition or ordered:
                 static_edges.add(link, cardinality, anchor, endpoint)
+            if scope:
+                add(subject, iri("vocab", "ordered"), literal("true", "string"))
+                add(subject, iri("vocab", "orderedCardinality"), literal(cardinality, "string"))
+                add(subject, iri("vocab", "ordinal"), literal(scope.append(row), "int64"))
+                continue
+            if composition:
+                ownership.add((source, anchor), (target, endpoint))
+                for name, value in composition.items():
+                    add(subject, iri("vocab", name), literal(value, "string"))
+                continue
             if topology:
                 graphs.add(link, anchor, endpoint)
                 add(subject, iri("vocab", "topology"), literal(topology, "string"))
@@ -193,6 +218,9 @@ def export_facts(client, base, fields, edges):
             intervals.add(link, cardinality, anchor, endpoint, start, end)
             add(subject, iri("vocab", "validFrom"), literal(start, "timestamp"))
             add(subject, iri("vocab", "validTo"), literal(end, "timestamp") if end else iri("vocab", "unbounded"))
+
+        if scope:
+            scope.finish()
 
     for schema, selected in fields.items():
         objects[schema] = {}
@@ -218,6 +246,8 @@ def export_facts(client, base, fields, edges):
                 add(iri("instance", source, anchor), iri("link", link), iri("instance", target, identity))
     intervals.check()
     graphs.check()
+    required = {s.target for s in edges.values() if s.composition.get("requiredOwner") == "true"}
+    ownership.check((schema, node) for schema in required for node in objects[schema])
     return b"".join(sorted(triples))
 
 

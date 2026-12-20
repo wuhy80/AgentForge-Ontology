@@ -8,6 +8,8 @@ import sys
 from urllib.parse import quote, urlencode, urlsplit
 
 from tools.knowledge_base.client import Client, ImportFailure
+from tools.ontology_composition import composition_depths, composition_terms
+from tools.ontology_order import ordered_cardinality
 from tools.ontology_properties import check_property_access, property_types
 from tools.ontology_temporal import temporal_cardinality
 from tools.ontology_topology import topology_cardinality
@@ -64,6 +66,7 @@ def catalog(client, tenant, category):
 
 def export_graph(records, base, client=None):
     triples = set()
+    compositions = []
     byte_count = 0
     af = base + "vocab/"
     definitions = {key: record["definition"] for key, record in records.items() if record["status"] == "active"}
@@ -147,10 +150,10 @@ def export_graph(records, base, client=None):
                 continue
             # Context links retain the display-only context annotation. They cannot be imported.
             topology_card = None if context else topology_cardinality(relation)
-            if (relation.get("onDelete", "restrict") != "restrict"
-                    or any(relation.get(k, False) is not False for k in
-                           ("ordered", "composition", "requiredOwner", "cascadeDeleteParts"))):
-                raise ImportFailure("定义图不支持有序成员、组合归属或非 restrict 删除策略")
+            composition = composition_terms(relation)
+            ordered_card = ordered_cardinality(relation)
+            if relation.get("onDelete", "restrict") != "restrict":
+                raise ImportFailure("定义图不支持非 restrict 删除策略")
             describe(subject, definition, OWL + "ObjectProperty")
             link(subject, RDFS + "domain", entity("schema", source))
             link(subject, RDFS + "range", entity("schema", target))
@@ -158,6 +161,15 @@ def export_graph(records, base, client=None):
                 link(subject, af + "context", entity("schema", context))
             literal(subject, af + "forwardLabel", relation["forwardName"])
             literal(subject, af + "reverseLabel", relation["reverseName"])
+            if ordered_card is not None:
+                for term, value in (("ordered", "true"), ("orderedCardinality", ordered_card)):
+                    link(af + term, RDF + "type", OWL + "AnnotationProperty")
+                    literal(subject, af + term, value)
+            if composition:
+                compositions.append(relation)
+                for term, value in composition.items():
+                    link(af + term, RDF + "type", OWL + "AnnotationProperty")
+                    literal(subject, af + term, value)
             if topology_card is not None:
                 for term in ("topology", "topologyCardinality"):
                     link(af + term, RDF + "type", OWL + "AnnotationProperty")
@@ -182,6 +194,7 @@ def export_graph(records, base, client=None):
                 for key, value in (("temporal", "true"), ("temporalCardinality", cardinality)):
                     link(af + key, RDF + "type", OWL + "AnnotationProperty")
                     literal(subject, af + key, value)
+    composition_depths(compositions)
     return ("\n".join(sorted(triples)) + "\n").encode("utf-8")
 
 

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 import unicodedata
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from uuid import UUID, uuid5
 
 from rdflib import URIRef
@@ -16,10 +16,13 @@ from rdflib.namespace import OWL, RDF, RDFS, XSD
 
 from tools.knowledge_base.client import Client, ImportFailure
 from tools.ontology_check import check_graph, read_graph
+from tools.ontology_composition import composition_cardinality
+from tools.ontology_order import ordered_cardinality
 
 
 TYPES = {XSD.string: "string", XSD.long: "int64", XSD.decimal: "decimal",
          XSD.boolean: "boolean", XSD.dateTime: "timestamp"}
+COMPOSITION_SWITCHES = {"requiredOwner": "强制归属", "cascadeDeleteParts": "级联删除部件"}
 
 
 def name(value):
@@ -93,7 +96,15 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
     managed = {base + "link/" + quote(key, safe="") for key in managed_links}
     if len(managed) != len(managed_links):
         raise ImportFailure("托管关系不能重复选择")
-    for node in sorted(graph.subjects(RDF.type, OWL.ObjectProperty)):
+
+    def link_order(node):
+        # Each publish must already have a path from a root, even inside a cycle.
+        depth = 0
+        if (node, vocab("composition"), None) in graph:
+            depth = report["compositionDepths"][str(graph.value(node, RDFS.domain))]
+        return depth, str(node)
+
+    for node in sorted(graph.subjects(RDF.type, OWL.ObjectProperty), key=link_order):
         if graph.value(node, vocab("context")) is not None:
             raise ImportFailure("带上下文的关系仅供展示，无法反向导入")
         link = {"sourceSchemaId": str(graph.value(node, RDFS.domain)),
@@ -101,6 +112,13 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
                 "forwardName": label(node, vocab("forwardLabel")),
                 "reverseName": label(node, vocab("reverseLabel")),
                 "cardinality": "N:M", "onDelete": "restrict"}
+        if graph.value(node, vocab("ordered")) is not None:
+            link.update(ordered=True, cardinality=str(graph.value(node, vocab("orderedCardinality"))))
+        if graph.value(node, vocab("composition")) is not None:
+            link.update(composition=True, cardinality=str(graph.value(node, vocab("compositionCardinality"))))
+            for key in COMPOSITION_SWITCHES:
+                if str(graph.value(node, vocab(key))) == "true":
+                    link[key] = True
         topology = graph.value(node, vocab("topology"))
         if topology is not None:
             link.update(topology=str(topology), cardinality=str(graph.value(node, vocab("topologyCardinality"))))
@@ -115,8 +133,8 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
         if str(node) in managed:
             managed.remove(str(node))
             link["storageBinding"] = {"mode": "managed"}
-        elif topology is not None or link.get("temporal") or props:
-            raise ImportFailure("拓扑、时间或属性关系须用 --managed-link 显式选择托管存储")
+        elif link.get("ordered") or link.get("composition") or topology is not None or link.get("temporal") or props:
+            raise ImportFailure("有序成员、组合归属、拓扑、时间或属性关系须用 --managed-link 显式选择托管存储")
         add(node, "link", link)
     if managed:
         raise ImportFailure("指定的托管关系不在定义图中")
@@ -129,6 +147,23 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
 def digest(plan):
     encoded = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def source_link_id(iri, base):
+    return unquote(iri.removeprefix(base + "link/"))
+
+
+def preview(plan):
+    result = {"sha256": digest(plan), "plan": plan}
+    warnings = []
+    for item in plan["definitions"]:
+        enabled = [f"{title}（{key}）" for key, title in COMPOSITION_SWITCHES.items() if item.get("link", {}).get(key)]
+        if enabled:
+            warnings.append({"linkId": source_link_id(item["iri"], plan["namespace"]),
+                             "message": "此组合关系将启用" + "、".join(enabled)})
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 def field_ids(item, group):
@@ -182,8 +217,17 @@ def verify_bindings(definition, payload, *, effective=False):
             if (prop.get("inheritedFrom") != planned.get("inheritedFrom")
                     or any(prop.get(key) != value for key, value in planned.items())):
                 raise ImportFailure("字段声明与计划不符")
-    if "link" in payload and definition["link"] != payload["link"]:
-        raise ImportFailure("关系端点或存储与计划不符")
+    if "link" in payload:
+        if not isinstance(definition.get("link"), dict):
+            raise ImportFailure("缺少有效的关系声明")
+        actual = definition["link"].copy()
+        composition_cardinality(actual)
+        ordered_cardinality(actual)
+        for key in ("composition", *COMPOSITION_SWITCHES):
+            if actual.get(key) is False:
+                del actual[key]
+        if actual != payload["link"]:
+            raise ImportFailure("关系端点、存储或约束与计划不符")
 
 
 def publish(client, plan, receipt):
@@ -255,7 +299,7 @@ def main():
         plan = plan_import(read_graph(args.file), client.base_url, args.tenant, args.username,
                            args.category_name, args.group_name, args.managed_link)
         if args.apply is None:
-            print(json.dumps({"sha256": digest(plan), "plan": plan}, ensure_ascii=False, indent=2))
+            print(json.dumps(preview(plan), ensure_ascii=False, indent=2))
             return 0
         if args.apply != digest(plan):
             raise ImportFailure("计划摘要与确认值不同，请重新核对预览")

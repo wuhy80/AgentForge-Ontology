@@ -7,7 +7,7 @@ from rdflib.exceptions import ParserError
 
 from tools.knowledge_base.client import ImportFailure
 from tools.ontology_check import read_graph
-from tools.ontology_import import digest, field_ids, plan_import, receipt_header, resolve
+from tools.ontology_import import digest, field_ids, plan_import, receipt_header, resolve, source_link_id
 
 
 def unique_object(pairs):
@@ -31,7 +31,7 @@ def read_mapping(graph_path, receipt_path, url, tenant, category, base):
                 or folder != {"stage": "groups", "id": group} or category == group
                 or str(UUID(category)) != category or str(UUID(group)) != group):
             raise ImportFailure("定义回执不完整、摘要错误或目标分类不符")
-        managed = [unquote(iri.removeprefix(base + "link/")) for iri in start["managed"]]
+        managed = [source_link_id(iri, base) for iri in start["managed"]]
         plan = plan_import(read_graph(graph_path), url, tenant, start["username"],
                            start["category"], start["group"], managed)
         if (plan["namespace"] != base or receipt_header(plan) != start

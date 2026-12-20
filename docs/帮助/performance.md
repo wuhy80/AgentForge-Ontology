@@ -30,7 +30,7 @@ related: query,automation,troubleshooting
 | 后台写入 | 4 | 每秒 3 项 | 5 分钟 | 每秒 4 项三批分别限流 185、229、199 次 |
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
 
@@ -691,6 +691,20 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 | 10,000 · 3 → 0 | 750 | 250 | 18 | 782 |
 
 停机返回 502、其他进程可读、原端口重启后原会话继续使用均通过。上述验证只涉及本地测试客户端和隔离环境。
+
+## 组合归属与有序成员交换验证耗时 {#membership-transfer}
+
+2026-12-20，本地隔离环境下，每行是一次完整功能测试的耗时，包含准备数据、调用服务和核对结果。前四组分别使用两个独立后端和四个新库。各组断言和请求数量不同，不能按表中秒数比较单条写入速度。
+
+| 范围 | 实测耗时（秒） | 验证内容 |
+| --- | ---: | --- |
+| 组合归属 | 36.26 | 每次复制 6 个对象、4 条边。强制归属和级联开关保留，重复认领和成环被拒绝 |
+| 有序成员 | 36.69 | 每次复制 5 个对象、9 条边。按移动后的业务顺序恢复三组成员，核对前驱和后继 |
+| 树与 DAG 回归 | 48.66 | 4 个对象、15 条边，六种基数组合 |
+| 既有关系映射回归 | 24.12 | 普通、时间及属性关系的独立后端交换 |
+| 单后端回归 | 64.29 | 定义导入导出、实例图、映射及组合归属 |
+
+组合归属与有序成员均先完成跨后端导入，再在目标模型中复制。每一批都重新提交原请求，验证没有重复写入。组合归属测试仅核对级联删除配置，实际删除耗时见后文。
 
 ## 树与 DAG 交换验证耗时 {#topology-transfer}
 

@@ -9,7 +9,9 @@ from rdflib.exceptions import ParserError
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
 from tools.knowledge_base.client import ImportFailure
+from tools.ontology_composition import composition_cardinality, composition_depths
 from tools.ontology_export import TYPES, namespace
+from tools.ontology_order import ordered_cardinality
 from tools.ontology_properties import PROPERTY_TYPES, property_types
 from tools.ontology_temporal import CARDINALITIES
 from tools.ontology_topology import topology_cardinality
@@ -45,10 +47,16 @@ def check_graph(graph):
     code, forward, reverse, context = (annotation(name) for name in ("code", "forwardLabel", "reverseLabel", "context"))
     enum_type, option_type = annotation("Enum"), annotation("EnumValue")
     temporal, cardinality = annotation("temporal"), annotation("temporalCardinality")
+    ordered, ordered_card = annotation("ordered"), annotation("orderedCardinality")
     topology, topology_card = annotation("topology"), annotation("topologyCardinality")
+    composition, composition_card = annotation("composition"), annotation("compositionCardinality")
+    required_owner, cascade = annotation("requiredOwner"), annotation("cascadeDeleteParts")
     prop, count, prop_card, index = (annotation(k) for k in ("linkProperty", "propertyCount", "propertyCardinality", "propertyIndex"))
     topology_terms = {topology, topology_card}
-    link_terms = {forward, reverse, context, temporal, cardinality, prop, count, prop_card} | topology_terms
+    ordered_terms = {ordered, ordered_card}
+    composition_terms = {composition, composition_card, required_owner, cascade}
+    other_features = {context, temporal, cardinality, prop, count, prop_card}
+    link_terms = {forward, reverse} | other_features | topology_terms | composition_terms | ordered_terms
     annotations = {field_ref, enum_ref, option_ref, code, index} | link_terms
     types = {
         OWL.Ontology: ("", set()),
@@ -119,17 +127,41 @@ def check_graph(graph):
     used_edge_fields = set()
     edge_types = {XSD[TYPES[key]]: key for key in PROPERTY_TYPES}
     has_topology = False
-    for node in node_types[OWL.ObjectProperty]:
+    has_ordered = False
+    compositions = []
+    for node in sorted(node_types[OWL.ObjectProperty]):
         source, = references(node, RDFS.domain, classes, required=True)
         target, = references(node, RDFS.range, classes, required=True)
         references(node, context, classes)
         forward_name = literal(node, forward, required=True)
         reverse_name = literal(node, reverse, required=True)
         predicates = set(graph.predicates(node))
+        if predicates & ordered_terms:
+            has_ordered = True
+            if (not ordered_terms <= node_types[OWL.AnnotationProperty]
+                    or predicates & (other_features | topology_terms | composition_terms)
+                    or literal(node, ordered, True) != "true"):
+                raise ImportFailure("有序成员注解不完整、标记无效或与其他关系特性混用")
+            ordered_cardinality(dict(sourceSchemaId=str(source), targetSchemaId=str(target), ordered=True,
+                                     cardinality=literal(node, ordered_card, True), onDelete="restrict",
+                                     storageBinding={"mode": "managed"}))
+        if predicates & composition_terms:
+            if (not composition_terms <= node_types[OWL.AnnotationProperty]
+                    or predicates & (other_features | topology_terms)):
+                raise ImportFailure("组合归属注解声明不完整，或与其他关系特性混用")
+            owner, delete = literal(node, required_owner, True), literal(node, cascade, True)
+            if (literal(node, composition, True) != "true" or owner not in ("true", "false")
+                    or delete not in ("true", "false")):
+                raise ImportFailure("组合归属标记须为 true，强制归属和级联删除须显式为 true 或 false")
+            relation = dict(sourceSchemaId=str(source), targetSchemaId=str(target), composition=True,
+                            cardinality=literal(node, composition_card, True), requiredOwner=owner == "true",
+                            cascadeDeleteParts=delete == "true", onDelete="restrict", storageBinding={"mode": "managed"})
+            composition_cardinality(relation)
+            compositions.append(relation)
         if predicates & topology_terms:
             has_topology = True
             if (not topology_terms <= node_types[OWL.AnnotationProperty]
-                    or predicates & {context, temporal, cardinality, prop, count, prop_card}):
+                    or predicates & other_features):
                 raise ImportFailure("拓扑注解声明不完整，或与上下文、时间、关系属性混用")
             topology_cardinality(dict(sourceSchemaId=str(source), targetSchemaId=str(target),
                                       forwardName=forward_name, reverseName=reverse_name,
@@ -163,8 +195,13 @@ def check_graph(graph):
                     or not {temporal, cardinality} <= node_types[OWL.AnnotationProperty]
                     or (node, context, None) in graph):
                 raise ImportFailure("时间关系标记、基数或注解声明不合法，不能带上下文")
+    if not has_ordered and ordered_terms & node_types[OWL.AnnotationProperty]:
+        raise ImportFailure("有序成员注解缺少所属 Link")
     if not has_topology and topology_terms & node_types[OWL.AnnotationProperty]:
         raise ImportFailure("拓扑注解缺少所属 Link")
+    if not compositions and composition_terms & node_types[OWL.AnnotationProperty]:
+        raise ImportFailure("组合归属注解缺少所属 Link")
+    depths_by_owner = composition_depths(compositions)
     if edge_fields != used_edge_fields:
         raise ImportFailure("关系属性缺少所属 Link")
     seen_options = set()
@@ -201,8 +238,11 @@ def check_graph(graph):
             depths[ancestor] = depth
     report = [{"iri": str(node), "parent": str(parents[node]) if parents[node] else None,
                "ancestorCount": depths[node], "fieldCount": field_counts[node]} for node in sorted(classes)]
-    return {"namespace": base, "triples": len(graph), "schemas": report, "fields": len(fields),
-            "enums": len(enums), "links": len(node_types[OWL.ObjectProperty]), "linkProperties": len(edge_fields)}
+    result = {"namespace": base, "triples": len(graph), "schemas": report, "fields": len(fields),
+              "enums": len(enums), "links": len(node_types[OWL.ObjectProperty]), "linkProperties": len(edge_fields)}
+    if compositions:
+        result["compositionDepths"] = depths_by_owner
+    return result
 
 
 def main():

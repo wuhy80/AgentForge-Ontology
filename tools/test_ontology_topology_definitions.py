@@ -92,7 +92,8 @@ class TopologyDefinitionTests(unittest.TestCase):
                        dict(targetSchemaId="b"), dict(storageBinding=None), dict(storageBinding={"mode": "junction"}),
                        dict(onDelete="cascade"), dict(temporal=True), dict(properties=[{}]), dict(ordered=True),
                        dict(composition=True), dict(requiredOwner=True), dict(cascadeDeleteParts=True),
-                       dict(topology="", ordered=True), dict(topology="", composition=True)):
+                       dict(topology="", ordered=True, storageBinding=None),
+                       dict(topology="", composition=True, requiredOwner=True)):
             with self.subTest(change=change), patch.dict(self.link, change), self.assertRaises(ImportFailure):
                 export_graph(self.records, BASE)
 
