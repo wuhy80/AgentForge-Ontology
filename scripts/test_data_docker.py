@@ -28,7 +28,12 @@ class DataDrillTest(unittest.TestCase):
     def test_suite_selection_separates_capacity_and_models(self):
         required, flag, pattern = drill.selection("regression")
         self.assertEqual(flag, "-skip")
-        self.assertEqual(required, drill.SOURCES)
+        self.assertEqual(required, drill.SOURCES + drill.RECOVERY)
+        cases, mode, recovery = drill.selection("recovery")
+        self.assertEqual(mode, "-run")
+        self.assertEqual(cases, drill.RECOVERY)
+        for case in cases:
+            self.assertRegex(case.split("/")[0], recovery)
         for name in required:
             self.assertNotRegex(name.split("/")[0], pattern)
         for suite in ("capacity", "models"):

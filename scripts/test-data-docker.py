@@ -52,6 +52,9 @@ TestSourceVersionsHTTPConfigurationChecksAndLegacy/postgresql
 TestStorageMappingExternalCatalogRealDrivers/postgresql
 """.split()
 
+RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
+            for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
+
 CAPACITY = """
 TestMySQLQueryCapacityBaseline
 TestMySQLMixedWriteCapacityBaseline
@@ -210,7 +213,8 @@ MODELS = ["TestMySQLSemanticRealEmbeddingParaphrase", "TestMySQLKnowledgeRealMod
 
 def selection(suite):
     # The regression run excludes only the separately measured suites.
-    required = {"capacity": CAPACITY, "models": MODELS}.get(suite, SOURCES)
+    required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY,
+                "regression": SOURCES + RECOVERY}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -220,10 +224,12 @@ def selection(suite):
 def run(suite, model_root):
     required, flag, pattern = selection(suite)
     with ExitStack() as cleanup:
-        if suite == "models":
-            from data_test_models import local_models
+        if suite in ("models", "recovery"):
             require_local([MYSQL])
-            settings = local_models(cleanup, model_root)
+            settings = {}
+            if suite == "models":
+                from data_test_models import local_models
+                settings = local_models(cleanup, model_root)
             mysql = Database(cleanup, MYSQL)
             mysql.setup(["platform"])
             settings["MYSQL_TEST_DSN"] = mysql.dsn("platform")
@@ -240,7 +246,7 @@ def run(suite, model_root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("sources", "regression", "capacity", "models"))
+    parser.add_argument("suite", choices=("sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--model-root", type=Path, default=ROOT/".cache"/"semantic-models")
     try:
         args = parser.parse_args()

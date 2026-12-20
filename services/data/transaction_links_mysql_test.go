@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
 func newTransactionLinkSQLFixture(t *testing.T, cardinality string) (*transactionFixture, c.CurrentDefinition) {
@@ -119,6 +121,82 @@ func TestMySQLTransactionLinksCommitReplayAndRevocation(t *testing.T) {
 	other.Subject = "another-user"
 	if isolated, err := f.core.executeWriteTransaction(context.Background(), other, body, true); err != nil || isolated.Status != "not_found" || len(isolated.LinkResults) != 0 {
 		t.Fatal("Link receipts leaked across subjects")
+	}
+}
+
+func TestMySQLTransactionLinksAfterThrottling(t *testing.T) {
+	for _, scenario := range []string{"queue_timeout", "queue_full", "revoked_before_retry"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, link := newTransactionLinkSQLFixture(t, "1:N")
+			body := mixedLinkRequest(f, link)
+			before := transactionLinkCounts(t, f, link.Definition.ID)
+			r := httptest.NewRequest("POST", "/data/transactions", bytes.NewReader(mustMutationJSON(t, body)))
+			r = r.WithContext(platform.WithPrincipal(r.Context(), f.p))
+			w := httptest.NewRecorder()
+			// Reserve the process budget deterministically. Release it before
+			// checking persistence or making any subsequent HTTP call.
+			func() {
+				dataServiceLimiter.slots <- struct{}{}
+				defer func() { <-dataServiceLimiter.slots }()
+				if scenario != "queue_timeout" {
+					for range cap(dataServiceLimiter.pending) {
+						dataServiceLimiter.pending <- struct{}{}
+						defer func() { <-dataServiceLimiter.pending }()
+					}
+				}
+				f.handler.ServeHTTP(w, r)
+			}()
+			requireBudgetError(t, w, 429, "data_busy")
+			if w.Header().Get("Retry-After") != "1" || transactionLinkCounts(t, f, link.Definition.ID) != before {
+				t.Fatal("throttled request changed storage or lacked retry guidance")
+			}
+			revoked := scenario == "revoked_before_retry"
+			if revoked {
+				f.mu.Lock()
+				f.policy["link.create"] = c.Decision{Allow: false, State: "mutation-policy-1"}
+				f.mu.Unlock()
+			}
+			time.Sleep(time.Second) // Honor Retry-After before a client retry.
+			if revoked {
+				// Without current permission, missing status must not be disclosed.
+				f.transaction(body, true, 403)
+			} else if absent := f.transaction(body, true, 200); absent.Status != "not_found" || absent.Committed || absent.Replayed {
+				t.Fatal("throttled transaction unexpectedly has a receipt")
+			}
+			if transactionLinkCounts(t, f, link.Definition.ID) != before {
+				t.Fatal("status lookup after throttling modified storage")
+			}
+			result := f.transaction(body, false, 200)
+			want := before
+			want[3]++ // Both final outcomes persist exactly one receipt.
+			if revoked {
+				if result.Committed || result.Status != "failed" || result.Error == nil || result.Error.Code != "forbidden" ||
+					len(result.Results) != 0 || len(result.LinkResults) != 0 {
+					t.Fatal("retry ignored revoked Link permission")
+				}
+			} else {
+				want[0]++
+				want[1]++
+				want[2] += 3
+				want[4]++
+				if !result.Committed || len(result.Results) != 2 || len(result.LinkResults) != 1 ||
+					result.LinkResults[0].Instance.SourceID != result.Results[0].ID || result.LinkResults[0].Instance.TargetID != result.Results[1].ID {
+					t.Fatal("retry did not commit the full transaction")
+				}
+			}
+			if result.Replayed || transactionLinkCounts(t, f, link.Definition.ID) != want {
+				t.Fatal("first admitted request did not produce exactly one outcome")
+			}
+			for _, lookup := range []bool{true, false} {
+				replay := f.transaction(body, lookup, 200)
+				if !replay.Replayed || replay.Committed != result.Committed || replay.Status != result.Status ||
+					digest(replay.Results) != digest(result.Results) || digest(replay.LinkResults) != digest(result.LinkResults) ||
+					(revoked && (replay.Error == nil || replay.Error.Code != "forbidden")) ||
+					transactionLinkCounts(t, f, link.Definition.ID) != want {
+					t.Fatal("status or duplicate submission changed the original retry outcome")
+				}
+			}
+		})
 	}
 }
 

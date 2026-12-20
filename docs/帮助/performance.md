@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**单进程和离线模型**  查看[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)及[离线模型验证](performance#offline-models)。
+**单进程和离线模型**  查看[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -1507,6 +1507,20 @@ CPU 只计四个 Data 进程。读写量、扫描和行锁统计覆盖隔离 MyS
 | 2 | 24 / 0 | 8 / 0 | 16 | 8 | 24 | 8 | 5.71 |
 | 4 | 48 / 0 | 16 / 0 | 32 | 16 | 48 | 16 | 11.32 |
 | 8 | 56 / 40 | 20 / 12 | 40 | 20 | 60 | 20 | 42.29 |
+
+## 限流后用原请求重试 {#handler-retry}
+
+2026-12-20，另用隔离 MySQL 26.7.0 和模拟授权服务，控制进程内的执行与排队名额。三种情况首次均返回 HTTP 429，未创建对象、关系、事件或回执。测试客户端按 Retry-After 等待 1 秒，核对状态，再用原幂等键和完整请求重试。
+
+| 场景 | 复测用时（秒） | 重试前查状态 | 重试结果 | 业务变化 |
+| --- | ---: | --- | --- | --- |
+| 排队超时 | 5.22 | 未找到回执 | 提交成功 | 2 个对象、1 条关系、3 条事件 |
+| 队列已满 | 1.39 | 未找到回执 | 提交成功 | 2 个对象、1 条关系、3 条事件 |
+| 重试前撤销建关系权限 | 1.36 | HTTP 403 | 权限拒绝 | 0 个对象、0 条关系、0 条事件 |
+
+每种场景最终各有一条回执。再次查状态并重复提交，结果不变。第三种场景只保留失败回执。整包用时 8.132 秒，含建表、等待、核对与清理。首轮前两项分别用时 5.18、1.39 秒，第三项因误期望撤权后仍可查询而未通过。修正测试后全部通过。
+
+实际操作中，请保留原请求和幂等键。查不到回执时，仍可能有其他同键请求在执行。收到权限拒绝时，先核对当前权限。
 
 ## 语义检索与问答验证耗时 {#semantic-checks}
 
