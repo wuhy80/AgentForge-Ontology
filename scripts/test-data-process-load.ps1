@@ -5,7 +5,7 @@
     [string]$Interval = '500ms',
     [string]$Sample = '10s',
     [ValidateRange(1, 3)][int]$Rounds = 3,
-    [ValidateSet('small','skewed')][string]$Dataset = 'small',
+    [ValidateSet('small','skewed','query-matrix')][string]$Dataset = 'small',
     [ValidateSet(1,2,4)][int]$Replicas = 2,
     [ValidateSet('paired','rotating','blocks','least-active')][string]$Routing = 'paired',
     [switch]$CreateTimings,
@@ -53,7 +53,7 @@ try {
     $env:ONTOLOGY_TEST_DATA_PROCESS_COMMIT_WAITS = [string][int]$CommitWaits.IsPresent
     $binaryHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLowerInvariant()
     Write-Output "Data binary SHA256=$binaryHash; only explicit local test databases are accepted."
-    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessSchedule(Probe.*)?|DataProcessRouting|DataProcessLeastActive|DataProcessFileWaits|DataProcessCommitProbe|DataProcessCommitMetrics|DataProcessCreateTimingOptIn|DataProcessCreateTimingEvidence|DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
+    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessSchedule(Probe.*)?|DataProcessRouting|DataProcessLeastActive|DataProcessFileWaits|DataProcessQueryMatrix|DataProcessCommitProbe|DataProcessCommitMetrics|DataProcessCreateTimingOptIn|DataProcessCreateTimingEvidence|DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
     if ($LASTEXITCODE -ne 0) { throw 'Data 独立进程验收失败；保留输出，不能以部分窗口计为通过。' }
     & go -C (Join-Path $repositoryRoot 'tests/integration') vet ./...
     if ($LASTEXITCODE -ne 0) { throw '集成模块静态检查失败。' }

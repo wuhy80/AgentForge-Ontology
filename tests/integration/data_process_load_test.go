@@ -33,6 +33,7 @@ import (
 )
 
 type dataProcessLoadConfig struct {
+	queryMatrix                        bool
 	fileWaits                          bool
 	commitWaits                        bool
 	createTimings                      bool
@@ -83,6 +84,11 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	case "", "small":
 	case "skewed":
 		cfg.rows, cfg.hotFanout = 10000, 1024
+	case "query-matrix":
+		if cfg.routing != "paired" || cfg.fileWaits || cfg.createTimings || cfg.commitWaits {
+			return cfg, fmt.Errorf("query matrix requires paired dispatch without write diagnostics")
+		}
+		cfg.queryMatrix = true
 	default:
 		return cfg, fmt.Errorf("invalid data process dataset")
 	}
@@ -956,6 +962,10 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 	if err := checkDataProcessStores(mdsn, ddsn); err != nil {
 		t.Fatal(err)
 	}
+	var sources *processQuerySources
+	if cfg.queryMatrix {
+		sources = newProcessQuerySources(t, ddsn, os.Getenv("ONTOLOGY_TEST_CROSS_LINK_PG_DSN"))
+	}
 	setupBudget := 5 * time.Minute
 	if cfg.hotFanout != 0 {
 		setupBudget += 10 * time.Minute
@@ -998,8 +1008,10 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		return m, err
 	}
 	accounts := identity.NewStore(me.DB(), &platform.OPAAuthorizer{URL: opa}, publicSecurityOrigin)
-	t.Logf("data_process_routing strategy=%s", cfg.routing)
-	t.Logf("data_process_dataset replicas=%d rows_per_tenant=%d edges_per_tenant=%d ordinary_fanout=%d hot_fanout=%d", cfg.replicas, cfg.rows, dataProcessOrdinaryFanout+cfg.hotFanout, dataProcessOrdinaryFanout, cfg.hotFanout)
+	if !cfg.queryMatrix {
+		t.Logf("data_process_routing strategy=%s", cfg.routing)
+		t.Logf("data_process_dataset replicas=%d rows_per_tenant=%d edges_per_tenant=%d ordinary_fanout=%d hot_fanout=%d", cfg.replicas, cfg.rows, dataProcessOrdinaryFanout+cfg.hotFanout, dataProcessOrdinaryFanout, cfg.hotFanout)
+	}
 	fixtures := []*dataProcessFixture{{tenant: "data-process-hot-" + c.NewID()}, {tenant: "data-process-light-" + c.NewID()}}
 	const password = "IndependentDataFixture!2026"
 	for _, f := range fixtures {
@@ -1087,6 +1099,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		}
 		if cfg.createTimings {
 			cmd.Env = append(cmd.Env, "ONTOLOGY_DATA_CREATE_TIMINGS=1")
+		}
+		if sources != nil {
+			cmd.Env = append(cmd.Env, sources.env...)
 		}
 		cmd.Env = append(cmd.Env, "GOMAXPROCS=2", "ONTOLOGY_MYSQL_DSN="+ddsn, "ONTOLOGY_LISTEN="+addr, "ONTOLOGY_METADATA_URL="+internalMetadata.URL, "ONTOLOGY_SERVICE_TOKEN="+serviceToken, "ONTOLOGY_CURSOR_SECRET="+cursorSecret, "ONTOLOGY_TRUSTED_PROXY_CIDRS=127.0.0.1/32")
 		cmd.Stdout, cmd.Stderr = io.Discard, &audits[index]
@@ -1176,6 +1191,13 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			f.admin.request("POST", path+"/publish", nil, map[string]string{"If-Match": header.Get("ETag")}, 200, nil)
 			f.admin.request("GET", path, nil, nil, 200, &current)
 			return current
+		}
+		if cfg.queryMatrix {
+			cases := sources.cases(t, ctx, de.DB(), f, gateway.URL, publish)
+			cases = append(cases, calculationProcessCases(t, f.admin, gateway.URL, publish)...)
+			runProcessQueryMatrix(t, ctx, de.DB(), cfg, cases, f.admin, login(fixtures[1].tenant, "admin"), gateway.URL, pids)
+			verifyProcessQueryRecovery(t, f.admin, gateway.URL, stops, start, cases)
+			return
 		}
 		f.name, f.area, f.secret, f.amount = c.NewID(), c.NewID(), c.NewID(), c.NewID()
 		f.model = publish(c.Definition{Kind: c.KindSchema, Name: "进程负载资料", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: f.name, Name: "名称", DataType: "string", Required: true}, {ID: f.area, Name: "范围", DataType: "string", Required: true}, {ID: f.secret, Name: "私有值", DataType: "text", Nullable: true}, {ID: f.amount, Name: "数额", DataType: "decimal", Precision: 22, Scale: 2, Required: true}}}})
@@ -1654,22 +1676,12 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			verifyDataRoutingWait(t, ctx, de.DB(), fixtures[0], session.User.ID, cfg.replicas, busy, query(fixtures[0]), send)
 		}
 	}
-	// An actual stopped process must fail at the TLS gateway, not silently route
-	// to the live replica; this separate failure window is outside timed load.
-	faultReplica := cfg.replicas - 1
-	stops[faultReplica]()
-	var ignored c.QueryResult
-	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), alternateReplica, 502, nil)
-	if cfg.replicas > 1 {
-		fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), nil, 200, &ignored)
-		if len(ignored.Data) != 16 {
-			t.Fatal("remaining real process did not preserve service")
-		}
-	}
-	start(faultReplica)
-	fixtures[0].admin.request("POST", gateway.URL+"/data/query", query(fixtures[0]), alternateReplica, 200, &ignored)
-	if len(ignored.Data) != 16 {
-		t.Fatal("restarted real process did not recover current query")
-	}
-	t.Logf("data_process_fault replicas=%d stopped_status=502 same_port_restart=true original_session=true", cfg.replicas)
+	verifyProcessQueryRecovery(t, fixtures[0].admin, gateway.URL, stops, start, []processQueryCase{{
+		name: "ordinary", spec: query(fixtures[0]), check: func(page c.QueryResult) error {
+			if len(page.Data) != 16 {
+				return fmt.Errorf("expected 16 rows")
+			}
+			return nil
+		},
+	}})
 }
