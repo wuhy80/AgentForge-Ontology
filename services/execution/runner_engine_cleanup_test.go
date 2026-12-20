@@ -85,6 +85,57 @@ func TestLocalEngineCleanupProof(t *testing.T) {
 	}
 }
 
+func TestLocalEngineCleanupAfterUnconfirmedRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply      string
+		stalled, retryOK bool
+		removes, checks  int
+		pending          bool
+	}{
+		{"stalled CLI but removed", "[]", true, false, 1, 0, false},
+		{"still present retries removal", "[{}]", false, true, 2, 1, false},
+		{"uncertain probe and failed CLI", "null", false, false, 3, 3, true},
+		{"still present and failed CLI", "[{}]", false, false, 3, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := engineAbsentQuery.response(t, http.StatusOK, tc.reply)
+			engine.host, engine.allowCreate = "local", true
+			removes, checks := 0, 0
+			d := &DockerRunner{engine: engine, command: func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				if len(args) < 4 || args[0] != "--host" || args[1] != "local" || !strings.Contains(strings.Join(args, " "), engineTestName) {
+					t.Fatal("unexpected endpoint or container")
+				}
+				switch args[2] {
+				case "rm":
+					removes++
+					if removes == 1 {
+						deadline, ok := ctx.Deadline()
+						if !ok || time.Until(deadline) > 2*time.Second {
+							t.Fatal("first remove left no time for confirmation")
+						}
+						if tc.stalled {
+							return pythonHelper(ctx, "stall", "")
+						}
+					} else if tc.retryOK {
+						return helperCommand(ctx, 0, "")
+					}
+				case "ps":
+					checks++
+				default:
+					t.Fatal("unexpected command")
+				}
+				return helperCommand(ctx, 1, "")
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := d.cleanup(ctx, engineTestName, false)
+			if (err != nil) != tc.pending || d.cleanupPending() != tc.pending || removes != tc.removes || checks != tc.checks {
+				t.Fatalf("cleanup err=%v pending=%v removes=%d checks=%d", err, d.cleanupPending(), removes, checks)
+			}
+		})
+	}
+}
+
 func TestDockerLocalEngineContainerLifecycle(t *testing.T) {
 	if os.Getenv("EXECUTION_TEST_DOCKER") != "1" || os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST") == "" {
 		t.Skip("requires explicit local Docker Engine test environment")

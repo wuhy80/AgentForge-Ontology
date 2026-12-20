@@ -212,10 +212,25 @@ func (d *DockerRunner) cleanupPending() bool {
 
 func (d *DockerRunner) cleanupName(ctx context.Context, name string) error {
 	for attempt := 0; attempt < 3; attempt++ {
-		remove := d.exec(ctx, "rm", "--force", name)
+		// A stuck first CLI request must leave room to verify its outcome.
+		// A killed CLI can still have completed the removal on the daemon.
+		removeCtx := ctx
+		var stop context.CancelFunc
+		probeEngine := attempt == 0 && d.engine != nil && d.engine.allowCreate
+		if probeEngine {
+			removeCtx, stop = context.WithTimeout(ctx, 2*time.Second)
+		}
+		remove := d.exec(removeCtx, "rm", "--force", name)
 		remove.Stdout = io.Discard
 		remove.Stderr = io.Discard
-		if remove.Run() == nil {
+		err := remove.Run()
+		if stop != nil {
+			stop()
+		}
+		if err == nil {
+			return nil
+		}
+		if probeEngine && d.confirmAbsent(ctx, name) {
 			return nil
 		}
 		// A normally completed --rm container may already be absent. A daemon
@@ -241,6 +256,13 @@ func (d *DockerRunner) cleanupName(ctx context.Context, name string) error {
 	return errors.New("cannot confirm execution container cleanup")
 }
 
+func (d *DockerRunner) confirmAbsent(ctx context.Context, name string) bool {
+	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	absent, err := d.engine.absent(probe, name)
+	return err == nil && absent
+}
+
 func (d *DockerRunner) cleanup(jobCtx context.Context, name string, attached bool) error {
 	defer startJobStage(jobCtx, stageCleanup)()
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
@@ -248,13 +270,8 @@ func (d *DockerRunner) cleanup(jobCtx context.Context, name string, attached boo
 	// The CLI --rm path normally completes before attached start returns.
 	// Only an authoritative empty list confirms absence. On any ambiguity
 	// use the original bounded remove-and-confirm protocol.
-	if attached && d.engine != nil {
-		probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		absent, err := d.engine.absent(probe, name)
-		cancel()
-		if err == nil && absent {
-			return nil
-		}
+	if attached && d.engine != nil && d.confirmAbsent(ctx, name) {
+		return nil
 	}
 	if err := d.cleanupName(ctx, name); err != nil {
 		d.mu.Lock()
