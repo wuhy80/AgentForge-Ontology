@@ -453,21 +453,14 @@ func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntim
 	// No command string or shell is involved. All container security options
 	// are fixed by the service, never by a callable definition or HTTP input.
 	deadline := time.Now().Add(time.Duration(runtime.TimeoutSeconds)*time.Second + 90*time.Second).Unix()
-	args := runtimeContainerArgs(runtime.Language, imageID, name, deadline)
 	if d.CheckIsolation(ctx) != nil {
 		return nil, &RunError{"failed", "isolation_unavailable", "安全执行环境尚未就绪，请联系平台管理员"}
-	}
-	if d.Isolation != "trusted" {
-		args = append([]string{"create", "--runtime=runsc"}, args[1:]...)
 	}
 	// Complete creation separately before starting user code. Browser
 	// cancellation cannot race a successful create response and its cleanup.
 	createCtx, stopCreate := context.WithTimeout(context.Background(), 5*time.Second)
 	endCreate := startJobStage(ctx, stageCreate)
-	create := d.exec(createCtx, args...)
-	create.Stdout = io.Discard
-	create.Stderr = io.Discard
-	createErr := create.Run()
+	createErr := d.createRuntimeContainer(createCtx, runtime.Language, imageID, name, deadline)
 	endCreate()
 	stopCreate()
 	if createErr != nil {

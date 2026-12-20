@@ -47,21 +47,33 @@ func availableRuntimes(ctx context.Context, runner Runner) []string {
 	return available
 }
 
-func runtimeContainerArgs(language, imageID, name string, deadline int64) []string {
-	memory, pids, tmpfs := "128m", "64", "/tmp:rw,size=8m,noexec,nosuid,nodev"
+type runtimeProfile struct {
+	memoryMiB, pids int
+	tmpfs           string
+	command         []string
+}
+
+func profileFor(language string) runtimeProfile {
+	memory, pids, tmpfs := 128, 64, "rw,size=8m,noexec,nosuid,nodev"
 	command := []string{"python", "-I", "-S", "-u", "-c", pythonWrapper}
 	if language == "javascript" {
 		command = []string{"node", "--disable-proto=throw", "--max-old-space-size=80", "--no-deprecation", "--eval", javascriptWrapper}
 	}
 	if language == "go" {
-		memory, pids, tmpfs = "768m", "128", "/tmp:rw,size=384m,exec,nosuid,nodev"
+		memory, pids, tmpfs = 768, 128, "rw,size=384m,exec,nosuid,nodev"
 		command = []string{"/opt/ontology/go-runner"}
 	}
+	return runtimeProfile{memory, pids, tmpfs, command}
+}
+
+func runtimeContainerArgs(language, imageID, name string, deadline int64) []string {
+	p := profileFor(language)
+	memory := strconv.Itoa(p.memoryMiB) + "m"
 	args := []string{"create", "--interactive", "--rm", "--pull=never", "--name", name,
 		"--label", "ontology.execution.runtime=" + language, "--label", "ontology.execution.deadline=" + strconv.FormatInt(deadline, 10),
 		"--network", "none", "--read-only", "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--pids-limit", pids, "--memory", memory, "--memory-swap", memory, "--cpus", "1", "--tmpfs", tmpfs, "--log-driver", "none", imageID}
-	return append(args, command...)
+		"--pids-limit", strconv.Itoa(p.pids), "--memory", memory, "--memory-swap", memory, "--cpus", "1", "--tmpfs", "/tmp:" + p.tmpfs, "--log-driver", "none", imageID}
+	return append(args, p.command...)
 }
 
 func (d *DockerRunner) SourceTools(ctx context.Context, runtime *c.ScriptRuntime, imageID, operation string) (c.SourceToolResult, error) {

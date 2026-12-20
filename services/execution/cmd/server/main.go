@@ -37,7 +37,7 @@ func run() error {
 	isolation := os.Getenv("ONTOLOGY_EXECUTION_ISOLATION")
 	runner := &execution.DockerRunner{Isolation: isolation, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"), Image: os.Getenv("ONTOLOGY_PYTHON_IMAGE"), JavaScriptImage: os.Getenv("ONTOLOGY_JAVASCRIPT_IMAGE"), GoImage: os.Getenv("ONTOLOGY_GO_IMAGE")}
 	if !*migrate || *checkIsolation {
-		if err := runner.UseLocalEngine(os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST")); err != nil {
+		if err := runner.ConfigureLocalEngine(os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST"), os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_CREATE")); err != nil {
 			return err
 		}
 	}

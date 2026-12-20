@@ -493,7 +493,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		}
 	}
 	t.Logf("soak_workload=%s workers=%d slots_per_worker=1", config.workload, config.workers)
-	t.Logf("soak_local_engine=%t", os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST") != "")
+	t.Logf("soak_local_engine=%t soak_engine_create=%t", os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST") != "", os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_CREATE") == "1")
 	// Independently verify a newly accepted original session cannot be replaced
 	// by the admin's still-valid session when a Worker resumes the queued job.
 	probe := newSession()
