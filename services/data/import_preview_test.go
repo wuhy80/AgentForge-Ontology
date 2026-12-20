@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -153,6 +154,84 @@ func TestImportPreviewXLSXPreservesRawNumbersAndSelectsSheet(t *testing.T) {
 	}
 	_, err = previewXLSX(t.Context(), data, "不存在")
 	assertImportProblem(t, err, "import_sheet")
+}
+
+func TestImportPreviewXLSXRejectsAmbiguousSheetNames(t *testing.T) {
+	data := importWorkbookBytes(t, func(book *excelize.File) {
+		if _, err := book.NewSheet("Other"); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"Sheet1", "Other"} {
+			_ = book.SetCellStr(name, "A1", "名称")
+			_ = book.SetCellStr(name, "A2", name)
+		}
+	})
+	pkg, err := inspectImportWorkbook(t.Context(), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Excelize won't create ambiguous names, so change only the directory.
+	const directory = "xl/workbook.xml"
+	for _, duplicate := range []string{"Sheet1", "sHEET1", "ſheet1"} {
+		xml := bytes.Replace(pkg.files[directory], []byte(`name="Other"`), []byte(`name="`+duplicate+`"`), 1)
+		ambiguous := rewriteImportWorkbook(t, data, map[string][]byte{directory: xml})
+		for _, selected := range []string{"", "Sheet1", duplicate} {
+			_, err := previewXLSX(t.Context(), ambiguous, selected)
+			assertImportProblem(t, err, "import_xlsx_invalid")
+		}
+	}
+}
+
+func TestImportPreviewXLSXExplicitSheetAfterFirstSheetFailure(t *testing.T) {
+	const sheet = "数据 + A"
+	data := importWorkbookBytes(t, func(book *excelize.File) {
+		if _, err := book.NewSheet(sheet); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// Omit rows 2 and 3 from the XML entirely, including their row tags.
+	data = rewriteImportWorkbook(t, data, map[string][]byte{
+		"xl/worksheets/sheet2.xml": []byte(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+			<row r="1"><c r="A1" t="inlineStr"><is><t>编码</t></is></c><c r="B1" t="inlineStr"><is><t>金额</t></is></c></row>
+			<row r="4"><c r="B4"><v>9007199254740993.001</v></c></row>
+		</sheetData></worksheet>`),
+	})
+	broken := rewriteImportWorkbook(t, data, map[string][]byte{"xl/worksheets/sheet1.xml": []byte(`<worksheet><sheetData>`)})
+	for _, tc := range []struct {
+		name string
+		file []byte
+		code string
+	}{
+		{"empty", data, "import_empty"},
+		{"malformed", broken, "import_xlsx_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportHTTPFixture(t)
+			headers := map[string][]string{"If-Match": {strconv.Quote(f.current.ETag)}}
+			const query = "?format=xlsx"
+			for suffix, code := range map[string]string{"": tc.code, "&sheet=Sheet1": tc.code, "&sheet=" + url.QueryEscape("数据 + a"): "import_sheet"} {
+				response := f.request(tc.file, query+suffix, headers)
+				var failure c.Error
+				if response.Code != 422 || json.Unmarshal(response.Body.Bytes(), &failure) != nil || failure.Code != code {
+					t.Fatalf("sheet %q: want 422 %s, got %d %s", suffix, code, response.Code, response.Body)
+				}
+			}
+			response := f.request(tc.file, query+"&sheet="+url.QueryEscape(sheet), headers)
+			var got c.ImportPreview
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &got) != nil {
+				t.Fatalf("explicit selection: %d %s", response.Code, response.Body)
+			}
+			want := []c.ImportPreviewRow{
+				{RowNumber: 2, Cells: []string{"", ""}},
+				{RowNumber: 3, Cells: []string{"", ""}},
+				{RowNumber: 4, Cells: []string{"", "9007199254740993.001"}},
+			}
+			if got.SheetName != sheet || !reflect.DeepEqual(got.SheetNames, []string{"Sheet1", sheet}) ||
+				!reflect.DeepEqual(got.Headers, []string{"编码", "金额"}) || !reflect.DeepEqual(got.Rows, want) || len(got.Issues) != 0 {
+				t.Fatalf("selected sheet or sparse rows changed: %+v", got)
+			}
+		})
+	}
 }
 
 func TestImportPreviewXLSXNeverReturnsFormulaOrErrorCaches(t *testing.T) {

@@ -170,7 +170,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `POST /data/schemas/{schemaId}/import-preview?format=csv\|xlsx&sheet=...` | 原始字节预览，要求当前强 `If-Match`。返回工作表、表头、原行号及原始文本、当前可写可读字段和位置问题，不保存文件或业务数据。 |
+| `POST /data/schemas/{schemaId}/import-preview?format=csv\|xlsx&sheet=...` | 原始字节预览，要求当前强 `If-Match`。XLSX 默认读取首表，指定 sheet 时精确匹配原名。拒绝名称仅大小写折叠后相同的工作表。返回工作表、表头、原行号及原始文本、当前可写可读字段和位置问题，不保存文件或业务数据。 |
 | `POST /data/schemas/{schemaId}/import-match` | `{fieldId,values}`，每批 1～100 个精确类型值，返回对应 `index` 与 `matched/not_found/ambiguous`；只有唯一可见匹配携带 `id`。 |
 | `POST /data/csv-imports` | 以 UUID `Idempotency-Key` 和 `CSVImportRequest` 提交，返回 202。相同用户、键及正文重放返回原任务，改正文返回 409。 |
 | `GET /data/csv-imports?schemaId={id}` | 按模型列出本人任务状态，待处理任务在前，最多 50 条。 |

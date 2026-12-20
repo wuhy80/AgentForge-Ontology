@@ -346,6 +346,13 @@ func (p importWorkbookPackage) sheets() ([]string, map[string]string, error) {
 		if sheet.Name == "" || sheets[sheet.Name] != "" || paths[sheet.ID] == "" {
 			return nil, nil, problem(422, "import_xlsx_invalid", "仅支持具有唯一名称的普通工作表")
 		}
+		// Excelize resolves Rows by EqualFold. Preflight and reading must
+		// refer to the same worksheet even when an exact name was supplied.
+		for _, name := range names {
+			if strings.EqualFold(name, sheet.Name) {
+				return nil, nil, problem(422, "import_xlsx_invalid", "工作表名称存在歧义，请修正工作簿")
+			}
+		}
 		names, sheets[sheet.Name] = append(names, sheet.Name), paths[sheet.ID]
 	}
 	return names, sheets, nil
