@@ -56,6 +56,20 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
+## 本地四库备份与还原 {#backup-restore}
+
+在本地 Docker 中停止写入，把元数据、数据、执行和外部来源四个测试库导出，再导入新的空 MySQL 容器。每轮核对所有表的行数、内容和结构。归档大小以字节计，其余时间以秒计。
+
+| 演练 | 表数 | 归档字节 | 导出及压缩 | 导入及逐表核对 | 整场演练 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 12 月 13 日 · 任务与回执 | 67 | 24,260 | 0.228 | 4.066 | 39.68 |
+| 12 月 20 日 · 增加历史字段恢复 | 69 | 25,407 | 0.240 | 4.219 | 41.03 |
+| 12 月 20 日 · 再增加删除重建 | 69 | 25,818 | 0.259 | 4.251 | 41.56 |
+
+三轮均通过。最后一轮核对了三条记录的历史。备份前已成功恢复的请求按原键重试，另一条首次恢复金额，已删除的记录按原 ID 重建。重复请求后每条记录只有一条恢复审计。无权限的用户无法查看或恢复记录。
+
+整场演练包括创建容器、准备数据及接口复查。样本很小，三次测试内容不同，不能据此推算生产恢复时间。单条误改的处理方法见[选择恢复字段](history#restore)。
+
 ## 查询与对象写入 {#data}
 
 这组性能指标适合查看小数据量下的查询延迟和完整写入耗时。评估万行数据时，可查看[持续测试汇总](performance#sustained-summary)和[文件等待对照](performance#file-waits)。

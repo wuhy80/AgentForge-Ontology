@@ -361,6 +361,130 @@ func (b *backupServices) login(tenant, username, password string) *executionHTTP
 	return user
 }
 
+// Exercise an acknowledged restore, a pending field restore and a deleted
+// record. Keep the original revision, precondition and idempotency key.
+type backupHistoryCase struct {
+	path, record, revision, etag string
+	intent                       c.RecordHistoryRestoreRequest
+	frozen                       c.RecordHistoryPage
+}
+
+func (h backupHistoryCase) precondition() map[string]string {
+	if h.frozen.Deleted {
+		return map[string]string{"If-None-Match": "*"}
+	}
+	return map[string]string{"If-Match": strconv.Quote(h.etag)}
+}
+
+func (h backupHistoryCase) restore(t *testing.T, admin *executionHTTP, base string, replay bool) string {
+	t.Helper()
+	var result c.RecordHistoryRestoreResult
+	admin.request("POST", base+h.path+"/"+h.revision+"/restore", h.intent, h.precondition(), 200, &result)
+	if result.Replayed != replay || result.Recreated != h.frozen.Deleted || result.RestoredRevisionID != h.revision ||
+		result.Instance.ID != h.record || result.Instance.ETag == "" || string(result.Instance.Values[h.intent.FieldIDs[0]]) != `"9007199254740993.10"` {
+		t.Fatal("history restore changed identity, exact amount or replay status")
+	}
+	return result.Instance.ETag
+}
+
+func freezeBackupHistory(t *testing.T, admin *executionHTTP, base string, query c.QuerySpec, code, amount string) []backupHistoryCase {
+	t.Helper()
+	var rows c.QueryResult
+	admin.request("POST", base+"/data/query", query, nil, 200, &rows)
+	if len(rows.Data) != 2 {
+		t.Fatal("expected the two objects created by the first transaction")
+	}
+	var cases []backupHistoryCase
+	instances := "/data/schemas/" + query.From.SchemaID + "/instances"
+	for i, row := range rows.Data {
+		path := instances + "/" + row.ID
+		h := backupHistoryCase{path: path + "/history", record: row.ID,
+			intent: c.RecordHistoryRestoreRequest{FieldIDs: []string{amount}, IdempotencyKey: c.NewID()}}
+		var original c.RecordHistoryPage
+		admin.request("GET", base+h.path, nil, nil, 200, &original)
+		if len(original.Data) != 1 || original.Data[0].Operation != c.RecordHistoryCreate || original.CurrentETag == "" {
+			t.Fatal("transaction did not leave exactly one creation revision")
+		}
+		h.revision = original.Data[0].ID
+		var changed c.Instance
+		admin.request("PATCH", base+path, c.WriteRequest{Values: map[string]json.RawMessage{amount: raw("0.02")}},
+			map[string]string{"If-Match": strconv.Quote(original.CurrentETag)}, 200, &changed)
+		h.etag = changed.ETag
+		want := 2
+		if i == 0 {
+			h.restore(t, admin, base, false)
+			want++
+		}
+		admin.request("GET", base+h.path, nil, nil, 200, &h.frozen)
+		if len(h.frozen.Data) != want || h.frozen.HasMore || h.frozen.Data[want-2].Operation != c.RecordHistoryUpdate ||
+			(i == 0 && h.frozen.Data[0].Operation != c.RecordHistoryRestore) {
+			t.Fatal("unexpected revision sequence before backup")
+		}
+		cases = append(cases, h)
+	}
+	var extra c.Instance
+	admin.request("POST", base+instances, c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{
+		code: raw("history-only"), amount: raw("9007199254740993.10"),
+	}}, nil, 201, &extra)
+	path := instances + "/" + extra.ID
+	admin.request("DELETE", base+path, nil, map[string]string{"If-Match": strconv.Quote(extra.ETag)}, 204, nil)
+	deleted := backupHistoryCase{path: path + "/history", record: extra.ID,
+		intent: c.RecordHistoryRestoreRequest{FieldIDs: []string{amount, code}, IdempotencyKey: c.NewID()}}
+	admin.request("GET", base+deleted.path, nil, nil, 200, &deleted.frozen)
+	if !deleted.frozen.Deleted || len(deleted.frozen.Data) != 2 || deleted.frozen.Data[0].Operation != c.RecordHistoryDelete {
+		t.Fatal("deletion snapshot missing before backup")
+	}
+	deleted.revision = deleted.frozen.Data[0].ID
+	return append(cases, deleted)
+}
+
+func verifyBackupHistory(t *testing.T, admin, reader, foreign *executionHTTP, base string, cases []backupHistoryCase, actor string) {
+	t.Helper()
+	for _, h := range cases {
+		reader.request("GET", base+h.path, nil, nil, 403, nil)
+		foreign.request("GET", base+h.path, nil, nil, 404, nil)
+		reader.request("POST", base+h.path+"/"+h.revision+"/restore", h.intent, h.precondition(), 403, nil)
+		var page c.RecordHistoryPage
+		admin.request("GET", base+h.path, nil, nil, 200, &page)
+		if !reflect.DeepEqual(page, h.frozen) {
+			t.Fatal("restored revision IDs, actors, timestamps or current ETag changed")
+		}
+		original := page.Data[len(page.Data)-2:]
+		if !page.Deleted {
+			var update c.RecordHistoryDetail
+			admin.request("GET", base+h.path+"/"+original[0].ID, nil, nil, 200, &update)
+			if len(update.Changes) != 1 || update.Changes[0].FieldID != h.intent.FieldIDs[0] ||
+				string(update.Changes[0].Before) != `"9007199254740993.10"` || string(update.Changes[0].After) != `"0.02"` {
+				t.Fatal("restored historical difference lost precision")
+			}
+		}
+		alreadyRestored := page.Data[0].Operation == c.RecordHistoryRestore
+		etag := h.restore(t, admin, base, alreadyRestored)
+		if h.restore(t, admin, base, true) != etag {
+			t.Fatal("restored receipt did not retain the original ETag")
+		}
+		var final c.RecordHistoryPage
+		admin.request("GET", base+h.path, nil, nil, 200, &final)
+		if len(final.Data) != 3 || final.HasMore || final.Deleted || final.CurrentETag != etag ||
+			final.Data[0].Operation != c.RecordHistoryRestore || final.Data[0].RestoredFrom != h.revision ||
+			final.Data[0].ActorID != actor || !reflect.DeepEqual(final.Data[1:], original) ||
+			(alreadyRestored && !reflect.DeepEqual(final, page)) {
+			t.Fatal("history replay lost or duplicated a revision after import")
+		}
+		if page.Deleted {
+			// Return the auxiliary row to its original deleted state before
+			// checking the six business objects produced by the three Actions.
+			path := base + strings.TrimSuffix(h.path, "/history")
+			var rebuilt c.Instance
+			admin.request("GET", path, nil, nil, 200, &rebuilt)
+			if rebuilt.ID != h.record || rebuilt.ETag != etag || string(rebuilt.Values[h.intent.FieldIDs[1]]) != `"history-only"` {
+				t.Fatal("deleted record was not rebuilt from its pre-delete snapshot")
+			}
+			admin.request("DELETE", path, nil, map[string]string{"If-Match": strconv.Quote(etag)}, 204, nil)
+		}
+	}
+}
+
 func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	if os.Getenv("ONTOLOGY_TEST_DOCKER_BACKUP_RESTORE") != "1" {
 		t.Skip("set ONTOLOGY_TEST_DOCKER_BACKUP_RESTORE=1 for explicit isolated Docker backup/restore")
@@ -453,6 +577,8 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	if success.Status != "succeeded" || success.Transaction == nil || !success.Transaction.Committed {
 		t.Fatal("successful real transaction evidence missing")
 	}
+	query := c.QuerySpec{From: c.Source{SchemaID: model.Definition.ID}, Select: []string{code, amount, parent}, Page: c.Page{Limit: 25}}
+	history := freezeBackupHistory(t, admin, before.data.URL, query, code, amount)
 	before.loss.lose.Store(true)
 	admin.request("POST", before.execution.URL+"/execution/invocations", pendingRequest, map[string]string{"Idempotency-Key": pendingKey}, 202, &pending)
 	if pending.Status != "committing" || len(pending.Output) != 0 {
@@ -584,7 +710,7 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	foreign := after.login(foreignTenant, "admin", password)
 	revoked.client = after.client
 	revoked.request("GET", after.meta.URL+"/metadata/auth/session", nil, nil, 401, nil)
-	query := c.QuerySpec{From: c.Source{SchemaID: model.Definition.ID}, Select: []string{code, amount, parent}, Page: c.Page{Limit: 25}}
+	verifyBackupHistory(t, fresh, reader, foreign, after.data.URL, history, initialUser.User.ID)
 	reader.request("POST", after.data.URL+"/data/query", query, nil, 403, nil)
 	foreign.request("POST", after.data.URL+"/data/query", query, nil, 404, nil)
 	var verified c.Invocation
