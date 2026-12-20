@@ -429,7 +429,10 @@ func TestMySQLConcurrentCapacityBaseline(t *testing.T) {
 	for _, clients := range []int{2, 4, 8} {
 		var workers sync.WaitGroup
 		const perClient = 16
-		durations, codes := make([]time.Duration, clients*perClient), make([]int, clients*perClient)
+		before := transactionLinkCounts(t, f, link.Definition.ID)
+		durations := make([]time.Duration, clients*perClient)
+		responses := make([]*httptest.ResponseRecorder, len(durations))
+		writes := make([]c.WriteTransactionRequest, len(durations))
 		for client := range clients {
 			workers.Go(func() {
 				for i := range perClient {
@@ -443,6 +446,7 @@ func TestMySQLConcurrentCapacityBaseline(t *testing.T) {
 						label := fmt.Sprintf("%d-%d", clients, slot)
 						request.Operations[0] = transactionCreate(f.current.Definition.ID, "master", "M-"+label)
 						request.Operations[1] = transactionCreate(f.second.Definition.ID, "detail", "D-"+label)
+						writes[slot] = request
 						payload, _ = json.Marshal(request)
 					}
 					r := httptest.NewRequest("POST", path, bytes.NewReader(payload))
@@ -450,27 +454,59 @@ func TestMySQLConcurrentCapacityBaseline(t *testing.T) {
 					w := httptest.NewRecorder()
 					start := time.Now()
 					f.handler.ServeHTTP(w, r)
-					durations[slot], codes[slot] = time.Since(start), w.Code
+					durations[slot], responses[slot] = time.Since(start), w
 				}
 			})
 		}
 		workers.Wait()
-		success, throttled := make([]time.Duration, 0, len(codes)), 0
-		for slot, code := range codes {
-			switch code {
-			case 200:
+		// Check receipts outside the measured window, without retrying a mutation.
+		success := make([]time.Duration, 0, len(responses))
+		committed, writeBusy, queryBusy := 0, 0, 0
+		for slot, w := range responses {
+			request := writes[slot]
+			isWrite := request.IdempotencyKey != ""
+			switch w.Code {
+			case http.StatusOK:
+				if isWrite {
+					result := mutationDecode[c.WriteTransactionResult](t, w)
+					if !result.Committed || result.Replayed || len(result.Results) != 2 || len(result.LinkResults) != 1 ||
+						result.LinkResults[0].Instance.SourceID != result.Results[0].ID || result.LinkResults[0].Instance.TargetID != result.Results[1].ID {
+						t.Fatalf("concurrency=%d request=%d invalid transaction result", clients, slot)
+					}
+					receipt := f.transaction(request, true, 200)
+					if !receipt.Committed || !receipt.Replayed || digest(receipt.Results) != digest(result.Results) || digest(receipt.LinkResults) != digest(result.LinkResults) {
+						t.Fatalf("concurrency=%d request=%d receipt mismatch", clients, slot)
+					}
+					committed++
+				}
 				success = append(success, durations[slot])
-			case 429:
-				throttled++
+			case http.StatusTooManyRequests:
+				if w.Header().Get("Retry-After") != "1" || mutationDecode[c.Error](t, w).Code != "data_busy" {
+					t.Fatalf("concurrency=%d request=%d invalid throttle response", clients, slot)
+				}
+				if isWrite {
+					receipt := f.transaction(request, true, 200)
+					if receipt.Status != "not_found" || receipt.Committed || receipt.Replayed {
+						t.Fatalf("concurrency=%d request=%d throttled transaction has a receipt", clients, slot)
+					}
+					writeBusy++
+				} else {
+					queryBusy++
+				}
 			default:
-				t.Fatalf("concurrency=%d request=%d HTTP %d", clients, slot, code)
+				t.Fatalf("concurrency=%d request=%d HTTP %d", clients, slot, w.Code)
 			}
 		}
-		if len(success) == 0 {
-			t.Fatalf("concurrency=%d no successful requests", clients)
+		want := [5]int{before[0] + committed, before[1] + committed, before[2] + 3*committed, before[3] + committed, before[4] + committed}
+		if after := transactionLinkCounts(t, f, link.Definition.ID); after != want {
+			t.Fatalf("concurrency=%d rows, outbox, receipts and edges=%v want %v", clients, after, want)
+		}
+		if committed == 0 || len(success) == committed || committed+writeBusy != clients*(perClient/4) {
+			t.Fatalf("concurrency=%d incomplete mixed workload", clients)
 		}
 		slices.Sort(success)
-		t.Logf("concurrency=%d successful=%d throttled=%d p95=%s p99=%s", clients, len(success), throttled,
-			success[(len(success)*95+99)/100-1], success[(len(success)*99+99)/100-1])
+		percentile := func(p int) time.Duration { return success[(len(success)*p+99)/100-1] }
+		t.Logf("concurrency=%d successful=%d throttled=%d p95=%s p99=%s writes=%d writethrottled=%d queries=%d querythrottled=%d p50=%s",
+			clients, len(success), writeBusy+queryBusy, percentile(95), percentile(99), committed, writeBusy, len(success)-committed, queryBusy, percentile(50))
 	}
 }

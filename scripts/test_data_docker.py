@@ -1,0 +1,79 @@
+"""Unit checks for the isolated Data suites. No live Docker daemon required."""
+from contextlib import ExitStack, redirect_stdout
+from importlib.util import module_from_spec, spec_from_file_location
+from io import StringIO
+import os
+from pathlib import Path
+import re
+import unittest
+from unittest.mock import patch, call
+
+spec = spec_from_file_location("data_drill", Path(__file__).with_name("test-data-docker.py"))
+drill = module_from_spec(spec)
+spec.loader.exec_module(drill)
+
+
+class DataDrillTest(unittest.TestCase):
+    def test_nested_skip_or_missing_does_not_pass_with_parent(self):
+        parent = {"Action": "pass", "Test": "TestSource", "Elapsed": 0.2}
+        child = {"Action": "pass", "Test": "TestSource/postgresql", "Elapsed": 0.1}
+        with redirect_stdout(StringIO()):
+            for events in ([parent], [parent, dict(child, Action="skip")],
+                           [parent, child, {"Action": "skip", "Test": "TestSource/new"}],
+                           [parent, child, {"Action": "fail"}]):
+                with self.assertRaises(RuntimeError):
+                    drill.verify(events, [child["Test"]], False)
+            drill.verify([parent, child], [child["Test"]], False)
+
+    def test_suite_selection_separates_capacity_and_models(self):
+        required, flag, pattern = drill.selection("regression")
+        self.assertEqual(flag, "-skip")
+        self.assertEqual(required, drill.SOURCES)
+        for name in required:
+            self.assertNotRegex(name.split("/")[0], pattern)
+        for suite in ("capacity", "models"):
+            cases, flag, selected = drill.selection(suite)
+            self.assertEqual(flag, "-run")
+            for name in cases:
+                root = name.split("/")[0]
+                self.assertRegex(root, pattern)
+                self.assertRegex(root, selected)
+            self.assertIsNone(re.match(selected, root+"Other"))
+
+    def test_no_inherited_databases_models_or_flags(self):
+        with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
+                                     "ONTOLOGY_TEST_KNOWLEDGE_API_KEY": "old", "PGHOST": "old",
+                                     "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
+            env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})
+            self.assertEqual(env, {"MYSQL_TEST_DSN": "new", "GOWORK": "off", "GOMAXPROCS": "2"})
+
+    def test_docker_context_overrides_local_host(self):
+        with patch.dict(os.environ, {"DOCKER_HOST": "unix:///var/run/docker.sock", "DOCKER_CONTEXT": "other"}), \
+                patch.object(drill, "docker", return_value="ssh://remote") as docker:
+            with self.assertRaises(RuntimeError):
+                drill.require_local([drill.MYSQL])
+            docker.assert_called_once_with("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+
+    def test_non_loopback_binding_cleans_up_only_owned_container(self):
+        owned = "a"*64
+        with patch.object(drill, "docker", side_effect=[owned, "0.0.0.0:3306", ""]) as docker:
+            with self.assertRaises(RuntimeError), ExitStack() as cleanup:
+                drill.Database(cleanup, drill.MYSQL)
+            self.assertEqual(docker.call_args_list[-1], call("rm", "-f", "-v", owned))
+
+    def test_fixed_path_timeout_cannot_pass_as_full_measurement(self):
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "TestData/fixed_path"):
+            drill.verify([{"Action": "output", "Test": "TestData",
+                           "Output": "capacity_mysql_test.go:234: fixed path exceeded request budget after 5s"},
+                          {"Action": "pass", "Test": "TestData", "Elapsed": 5}], ["TestData"], True)
+
+    def test_metric_output_does_not_copy_raw_response(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            drill.verify([{"Action": "output", "Test": "TestData", "Output": "data_test.go:1: private input"},
+                          {"Action": "pass", "Test": "TestData", "Elapsed": 0.1}], ["TestData"], True)
+        self.assertNotIn("private input", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
