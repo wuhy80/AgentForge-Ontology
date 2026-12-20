@@ -169,6 +169,33 @@ type soakJob struct {
 	tenant  int
 	request c.InvocationRequest
 }
+
+// The gate compares equal-size windows. Compare sums before rounding:
+// 21/9 > 12/9 + 1 in float64, although the exact difference is one.
+func soakQueueGrowth(samples []soakSample) (head, tail float64, grew bool) {
+	n := len(samples) / 3
+	first, last := 0, 0
+	for i := 0; i < n; i++ {
+		first += samples[i].queued
+		last += samples[len(samples)-1-i].queued
+	}
+	return float64(first) / float64(n), float64(last) / float64(n), last-first > n
+}
+
+func TestExecutionSoakQueueGrowthBoundary(t *testing.T) {
+	samples := make([]soakSample, 29)
+	samples[0].queued = 12
+	samples[9].queued = 100
+	samples[19].queued = 100
+	for _, total := range []int{20, 21, 22} {
+		samples[28].queued = total
+		first, last, grew := soakQueueGrowth(samples)
+		if first != 12.0/9 || last != float64(total)/9 || grew != (total > 21) {
+			t.Fatalf("last total %d: first=%v last=%v grew=%t", total, first, last, grew)
+		}
+	}
+}
+
 type soakSample struct {
 	queued, jobRunning, committing, succeeded, failed int
 	oldest                                            time.Duration
@@ -449,7 +476,7 @@ func TestExecutionSoakWorkerCounts(t *testing.T) {
 	}
 }
 
-func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, path string, hotFn, lightFn c.Definition, start func(io.Writer) func(), newSession func() *executionHTTP, meta, data *httptest.Server) {
+func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, path string, hotFn, lightFn c.Definition, apiPID int, launch func(io.Writer) (int, func()), newSession func() *executionHTTP, meta, data *httptest.Server) {
 	t.Helper()
 	config, err := parseExecutionSoak(os.Getenv)
 	if err != nil {
@@ -477,7 +504,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 	throughAPI.request("POST", path, workloads[0].request(2, probeKey), map[string]string{"Idempotency-Key": probeKey}, 202, &queued)
 	probe.request("POST", meta.URL+"/metadata/auth/logout", nil, nil, 204, nil)
 	throughAPI.request("GET", path+"/"+queued.ID, nil, nil, 401, nil)
-	_, stopProbe := startSoakWorkers(config.workers, start)
+	_, stopProbe := startSoakWorkers(config.workers, func(log io.Writer) func() { _, stop := launch(log); return stop })
 	rejected := waitForJobHTTP(t, hot, path+"/"+queued.ID)
 	stopProbe()
 	if rejected.Status != "failed" || rejected.Error == nil || rejected.Error.Code != "authorization_or_definition_changed" || len(rejected.Output) != 0 || rejected.Transaction != nil {
@@ -486,12 +513,17 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 	t.Log("soak_session_probe=passed revoked original session rejected by independent workers")
 	var verifiedJobs []soakJob
 	for round := 1; round <= config.rounds; round++ {
-		logs, stopWorkers := startSoakWorkers(config.workers, start)
+		resources := soakResourceWindow{pids: []int{apiPID}}
+		logs, stopWorkers := startSoakWorkers(config.workers, func(log io.Writer) func() {
+			pid, stop := launch(log)
+			resources.pids = append(resources.pids, pid)
+			return stop
+		})
 		// Only read stderr after the processes and their log writers exit.
 		// Cleanup also covers a drained window rejected by a stability gate.
-		verifiedCount := -1
+		expectedFirstSuccess := -1
 		stopAndReport := sync.OnceFunc(func() {
-			finishSoakWorkers(t, stopWorkers, logs, config.workload, round, verifiedCount)
+			finishSoakWorkers(t, stopWorkers, logs, config.workload, round, expectedFirstSuccess)
 		})
 		t.Cleanup(func() {
 			stopAndReport()
@@ -581,6 +613,7 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			jobs = append(jobs, soakJob{id: response.ID, key: key, size: size, tenant: index, request: request})
 			return nil
 		}
+		warmupJobs := 0
 		phase := func(duration time.Duration, measure bool) ([]soakSample, time.Duration, time.Time) {
 			startAt := time.Now()
 			name := "warmup"
@@ -595,6 +628,9 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 						return fmt.Errorf("soak snapshot failed")
 					}
 					current := soakSnapshot{at: time.Since(startAt), tenants: data}
+					if err := resources.sample(t.Context(), db); err != nil {
+						return err
+					}
 					counters.Lock()
 					submitted, rejected := offered, limited
 					counters.Unlock()
@@ -614,6 +650,12 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			slow = nil
 			slowCount = 0
 			if err != nil {
+				if measure {
+					// A partial window has no drain or receipt evidence. Keep it
+					// distinct from a complete, drained resource measurement.
+					t.Logf("soak_partial_admissions round=%d offered=%v accepted=%d limited=%v", round, offered, len(jobs)-warmupJobs, limited)
+					resources.reportPartial(t, db, round)
+				}
 				t.Fatal(err)
 			}
 			if measure && run.sent != offered {
@@ -621,7 +663,8 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			}
 			return result, run.elapsed, run.ended
 		}
-		repeated := 0
+		repeated, overAge := 0, 0
+		var longestAge time.Duration
 		verifyJobs := func(jobs []soakJob) [2]soakTimings {
 			var timings [2]soakTimings
 			for index, job := range jobs {
@@ -640,8 +683,15 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 				if e1 != nil || e2 != nil || e3 != nil || claimed.Before(created) || finished.Before(claimed) {
 					t.Fatal("invalid soak timeline")
 				}
-				if finished.Sub(created) > config.maxAge {
-					t.Fatal("soak task exceeded its age budget between samples")
+				// Finish checking drained results before rejecting the window, so
+				// isolated age spikes between samples do not hide the distribution.
+				age := finished.Sub(created)
+				if age > config.maxAge {
+					overAge++
+					longestAge = max(longestAge, age)
+					if overAge <= 16 {
+						t.Logf("soak_over_age round=%d admitted_index=%d tenant=%d attempt=%d queue_ms=%d age_ms=%d", round, index, job.tenant, result.Attempt, claimed.Sub(created).Milliseconds(), age.Milliseconds())
+					}
 				}
 				if result.Attempt != 1 {
 					repeated++
@@ -655,70 +705,86 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		}
 		warmupStarted := time.Now()
 		phase(config.warmup, false)
-		warmupJobs := len(jobs)
+		warmupJobs = len(jobs)
 		waitForSoakDrain(t, db, tenants, warmupStarted, jobs, config.maxAge)
 		verifyJobs(jobs)
+		if overAge > 0 {
+			t.Fatalf("soak warmup exceeded its age budget between samples: count=%d max=%v budget=%v", overAge, longestAge, config.maxAge)
+		}
 		if repeated > 0 {
 			t.Fatalf("soak warmup required repeated attempts: %d", repeated)
 		}
 		t.Logf("soak round=%d warmup_s=%.1f warmup_completed=%d measured_s=%.1f interval_ms=%d sample_s=%.1f", round, config.warmup.Seconds(), warmupJobs, config.duration.Seconds(), config.interval.Milliseconds(), config.sample.Seconds())
+		if err := resources.begin(t.Context(), db); err != nil {
+			t.Fatal(err)
+		}
 		measuredStarted := time.Now()
 		samples, offerDuration, offeringEnded := phase(config.duration, true)
 		measuredJobs := jobs[warmupJobs:]
+		t.Logf("soak_admissions round=%d offered=%v accepted=%d limited=%v", round, offered, len(measuredJobs), limited)
 		waitForSoakDrain(t, db, tenants, measuredStarted, measuredJobs, config.maxAge)
 		drain := time.Since(offeringEnded)
+		resources.report(t, db, round)
 		timings := verifyJobs(measuredJobs)
 		// Preserve evidence after all admitted results have been checked, even
 		// if the rate, limits or backlog gate below rejects this window.
 		allClaimMS := slices.Concat(timings[0].claimToFinishMS, timings[1].claimToFinishMS)
-		verifiedCount = warmupJobs + len(allClaimMS)
+		expectedFirstSuccess = warmupJobs + len(allClaimMS) - repeated
 		t.Logf("soak_window round=%d offered=%v accepted=%d limited=%v verified=%d actual_offers_per_s=%.3f drain_s=%.2f %s", round, offered, len(measuredJobs), limited, len(allClaimMS), float64(offered[0]+offered[1])/offerDuration.Seconds(), drain.Seconds(), soakClaimMetrics(allClaimMS))
 		for index, tenant := range timings {
 			if len(tenant.queueMS) == 0 {
 				continue
 			}
+			t.Logf("soak_median round=%d tenant=%d post_ms=%d queue_ms=%d claim_to_finish_ms=%d e2e_ms=%d", round, index, soakPercentile(postMS[index], 50), soakPercentile(tenant.queueMS, 50), soakPercentile(tenant.claimToFinishMS, 50), soakPercentile(tenant.finishMS, 50))
 			t.Logf("soak_result round=%d tenant=%d offered=%d accepted=%d limited=%d post_P95_ms=%d post_P99_ms=%d queue_P95_ms=%d queue_P99_ms=%d e2e_P95_ms=%d e2e_P99_ms=%d %s",
 				round, index, offered[index], len(tenant.queueMS), limited[index], soakPercentile(postMS[index], 95), soakPercentile(postMS[index], 99),
 				soakPercentile(tenant.queueMS, 95), soakPercentile(tenant.queueMS, 99), soakPercentile(tenant.finishMS, 95), soakPercentile(tenant.finishMS, 99), soakClaimMetrics(tenant.claimToFinishMS))
 		}
-		if repeated > 0 {
-			// Collect the entire drained window, including persisted records,
-			// without ever accepting a repeat as a first-attempt success.
+		// Once all admitted tasks have drained, verify business rows even if
+		// the rate, age, retry or queue gate rejects this window. Idempotent
+		// replay on successful windows is still checked before reading rows.
+		checkRows := func() {
 			stopAndReport()
-			if config.workload == "managed-create" {
-				var records [2]int
-				for i, client := range clients {
-					reader := *client
-					reader.client = data.Client()
-					records[i] = verifySoakRows(&reader, data.URL, workloads[i].schema, i, slices.Concat(verifiedJobs, jobs))
-				}
-				t.Logf("soak_repeated_records round=%d cumulative_records=%v", round, records)
+			if config.workload != "managed-create" {
+				return
 			}
+			verifiedJobs = append(verifiedJobs, jobs...)
+			var records [2]int
+			for index, client := range clients {
+				reader := *client
+				reader.client = data.Client()
+				records[index] = verifySoakRows(&reader, data.URL, workloads[index].schema, index, verifiedJobs)
+			}
+			t.Logf("soak_managed_records round=%d cumulative_records=%v", round, records)
+		}
+		if overAge > 0 {
+			checkRows()
+			t.Fatalf("soak task exceeded its age budget between samples: count=%d max=%v budget=%v repeated=%d limited=%v", overAge, longestAge, config.maxAge, repeated, limited)
+		}
+		if repeated > 0 {
+			checkRows()
 			t.Fatalf("soak measured window required repeated attempts: %d", repeated)
 		}
 		if limited[0]+limited[1] > 0 {
-			stopAndReport()
+			checkRows()
 			t.Fatalf("soak rejected by job queue limits: limited=%v", limited)
 		}
 		if len(samples) < 3 || len(measuredJobs) < 5 {
+			checkRows()
 			t.Fatal("soak insufficient samples")
 		}
 		expectedOffers := float64(offerDuration) / float64(config.interval)
 		if float64(offered[0]+offered[1]) < expectedOffers*0.95 {
+			checkRows()
 			t.Fatal("soak did not reach the configured arrival rate; choose and report a lower target explicitly")
 		}
-		third := max(1, len(samples)/3)
-		var head, tail float64
-		for i := 0; i < third; i++ {
-			head += float64(samples[i].queued)
-			tail += float64(samples[len(samples)-third+i].queued)
-		}
-		head /= float64(third)
-		tail /= float64(third)
-		if tail > head+1 {
+		head, tail, grew := soakQueueGrowth(samples)
+		if grew {
+			checkRows()
 			t.Fatalf("soak queue grew: first_mean=%.2f last_mean=%.2f", head, tail)
 		}
 		if len(timings[0].queueMS) == 0 || len(timings[1].queueMS) == 0 {
+			checkRows()
 			t.Fatal("soak tenant received no measured work")
 		}
 		// Each tenant's original request can still be replayed only as the same
@@ -738,23 +804,13 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 			}
 			clients[1-index].request("GET", path+"/"+selected.id, nil, nil, 404, nil)
 		}
-		stopAndReport()
+		checkRows()
 		var replacements int
 		for i := range logs {
 			replacements += bytes.Count(logs[i].Bytes(), []byte("execution Python startup stalled before input; replacing cleaned container once"))
 		}
 		t.Logf("soak_python_startup round=%d replacements=%d", round, replacements)
 		_, claims := workerQueueSamples(t, logs, len(jobs))
-		if config.workload == "managed-create" {
-			verifiedJobs = append(verifiedJobs, jobs...)
-			var records [2]int
-			for index, client := range clients {
-				reader := *client
-				reader.client = data.Client()
-				records[index] = verifySoakRows(&reader, data.URL, workloads[index].schema, index, verifiedJobs)
-			}
-			t.Logf("soak_managed_records round=%d cumulative_records=%v", round, records)
-		}
 		snapshot, err := executionSoakSnapshot(t, db, tenants, measuredStarted)
 		if err != nil {
 			t.Fatal("soak final snapshot failed")

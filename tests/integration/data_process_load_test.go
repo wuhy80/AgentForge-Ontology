@@ -779,7 +779,7 @@ func readDataProcessGlobalStatus(ctx context.Context, db *sql.DB) (dataProcessDa
 		return result, err
 	}
 	defer rows.Close()
-	var haveRead, haveWritten bool
+	var haveRead, haveWritten, haveLockWaits, haveLockTime bool
 	for rows.Next() {
 		var name, value string
 		if err := rows.Scan(&name, &value); err != nil {
@@ -794,9 +794,9 @@ func readDataProcessGlobalStatus(ctx context.Context, db *sql.DB) (dataProcessDa
 		}
 		switch name {
 		case "Innodb_row_lock_waits":
-			result.lockWaits = n
+			result.lockWaits, haveLockWaits = n, true
 		case "Innodb_row_lock_time":
-			result.lockWaitMS = n
+			result.lockWaitMS, haveLockTime = n, true
 		case "Innodb_row_lock_current_waits":
 			result.waiting = n
 		case "Threads_connected":
@@ -811,6 +811,9 @@ func readDataProcessGlobalStatus(ctx context.Context, db *sql.DB) (dataProcessDa
 	}
 	if err := rows.Err(); err != nil {
 		return result, err
+	}
+	if !haveLockWaits || !haveLockTime || result.lockWaits < 0 || result.lockWaitMS < 0 {
+		return result, fmt.Errorf("missing or invalid InnoDB row lock counters")
 	}
 	if !haveRead || !haveWritten || result.bytesRead < 0 || result.bytesWritten < 0 {
 		return result, fmt.Errorf("missing or invalid InnoDB byte counters")

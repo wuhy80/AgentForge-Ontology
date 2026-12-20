@@ -35,7 +35,7 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		next.ServeHTTP(w, r)
 	}))
 	defer data.Close()
-	start := func(t *testing.T, mode, addr string, stderr io.Writer) func() {
+	launch := func(t *testing.T, mode, addr string, stderr io.Writer) (int, func()) {
 		t.Helper()
 		processCtx, stop := context.WithCancel(t.Context())
 		cmd := exec.CommandContext(processCtx, binary, "-mode="+mode)
@@ -51,7 +51,12 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		go func() { _ = cmd.Wait(); close(done) }()
 		shutdown := func() { stop(); <-done }
 		t.Cleanup(shutdown)
-		return shutdown
+		return cmd.Process.Pid, shutdown
+	}
+	start := func(t *testing.T, mode, addr string, stderr io.Writer) func() {
+		t.Helper()
+		_, stop := launch(t, mode, addr, stderr)
+		return stop
 	}
 	// Allocate a loopback port for the API. The worker must start even while
 	// this address is occupied, since worker mode has no HTTP listener.
@@ -64,9 +69,11 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		t.Fatal(err)
 	}
 	target := &url.URL{Scheme: "http", Host: addr}
+	var apiPID int
 	startAPI := func() func() {
 		t.Helper()
-		stop := start(t, "api", addr, nil)
+		pid, stop := launch(t, "api", addr, nil)
+		apiPID = pid
 		client := &http.Client{Timeout: time.Second}
 		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
 			resp, err := client.Get(target.String() + "/healthz")
@@ -133,7 +140,7 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		dataProbe := &soakDataProbe{}
 		probe.Store(dataProbe)
 		t.Cleanup(func() { probe.Store(nil); dataProbe.report(t) })
-		verifyExecutionSoak(t, db, &hot, &light, path, fn, lightFn, func(log io.Writer) func() { return start(t, "worker", addr, log) }, newSession, metaServer, dataServer)
+		verifyExecutionSoak(t, db, &hot, &light, path, fn, lightFn, apiPID, func(log io.Writer) (int, func()) { return launch(t, "worker", addr, log) }, newSession, metaServer, dataServer)
 	})
 	t.Run("MultiWorkerQueue", func(t *testing.T) {
 		if os.Getenv("ONTOLOGY_TEST_WORKER_CAPACITY") != "1" {

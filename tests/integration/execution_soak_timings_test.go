@@ -90,6 +90,16 @@ func collectSoakWorkerTimings(logs []bytes.Buffer, names []string) ([]soakStageS
 	return stages, invalid
 }
 
+// Failed attempts may stop before any particular stage. Keep only fixed
+// timing fields in emission order, never a free-form worker log message.
+var soakOtherTiming = func() *regexp.Regexp {
+	pattern := soakLogPrefix + `(execution job_timing resume=(?:true|false) attempt=[0-9]+ saved=(?:true|false) succeeded=(?:true|false) total_us=[0-9]+`
+	for _, name := range soakTimingStages("managed-create")[1:] {
+		pattern += "(?: " + name + "_us=[0-9]+ " + name + "_n=[1-9][0-9]*)?"
+	}
+	return regexp.MustCompile(pattern + `)\r?$`)
+}()
+
 // Keep retries even when hundreds of normal first claims follow. Only
 // fixed, anonymous fields may be copied from the workers' stderr.
 func soakRetryEvidence(log []byte) (int, []string) {
@@ -97,6 +107,9 @@ func soakRetryEvidence(log []byte) (int, []string) {
 	total := 0
 	for raw := range bytes.Lines(log) {
 		match := soakWorkerEvidence.FindSubmatch(bytes.TrimSuffix(raw, []byte("\n")))
+		if match == nil && !soakFirstSuccess.Match(raw) {
+			match = soakOtherTiming.FindSubmatch(bytes.TrimSuffix(raw, []byte("\n")))
+		}
 		if match == nil || bytes.HasPrefix(match[1], []byte("execution job claimed attempt=1 ")) {
 			continue
 		}
@@ -115,6 +128,18 @@ func TestExecutionSoakRetryEvidence(t *testing.T) {
 	n, lines := soakRetryEvidence([]byte(raw))
 	if n != 2 || len(lines) != 2 || lines[0] != retry || lines[1] != second {
 		t.Fatal("retries lost or invalid worker evidence")
+	}
+	const failed = "execution job_timing resume=false attempt=1 saved=true succeeded=false total_us=400 ready_us=230 ready_n=1 finish_us=10 finish_n=1"
+	success := strings.Replace(failed, "succeeded=false", "succeeded=true", 1)
+	recovered := strings.Replace(success, "attempt=1", "attempt=2", 1)
+	for _, bad := range []string{success, "private " + failed, failed + " secret=1", failed + " ready_us=1 ready_n=1", failed + " data_us=1 data_n=1"} {
+		if n, _ := soakRetryEvidence([]byte(bad)); n != 0 {
+			t.Fatal("unrecognized or first-success timing included")
+		}
+	}
+	n, lines = soakRetryEvidence([]byte("2026/12/20 00:00:01 " + failed + "\r\n" + recovered))
+	if n != 2 || lines[0] != failed || lines[1] != recovered {
+		t.Fatal("failed or recovered timing lost")
 	}
 	n, lines = soakRetryEvidence([]byte(strings.Repeat(second+"\n", 50)))
 	if n != 50 || len(lines) != 16 {
