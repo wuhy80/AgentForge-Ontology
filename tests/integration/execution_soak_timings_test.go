@@ -90,9 +90,50 @@ func collectSoakWorkerTimings(logs []bytes.Buffer, names []string) ([]soakStageS
 	return stages, invalid
 }
 
+// Keep retries even when hundreds of normal first claims follow. Only
+// fixed, anonymous fields may be copied from the workers' stderr.
+func soakRetryEvidence(log []byte) (int, []string) {
+	var result []string
+	total := 0
+	for raw := range bytes.Lines(log) {
+		match := soakWorkerEvidence.FindSubmatch(bytes.TrimSuffix(raw, []byte("\n")))
+		if match == nil || bytes.HasPrefix(match[1], []byte("execution job claimed attempt=1 ")) {
+			continue
+		}
+		total++
+		if len(result) < 16 {
+			result = append(result, string(match[1]))
+		}
+	}
+	return total, result
+}
+
+func TestExecutionSoakRetryEvidence(t *testing.T) {
+	const retry = "execution job attempt=1 status=queued code=runtime_unavailable age_ms=553"
+	const second = "execution job claimed attempt=2 queue_age_ms=5619"
+	raw := "2026/12/20 00:00:01 " + retry + "\r\n" + second + "\n" + strings.Repeat("execution job claimed attempt=1 queue_age_ms=2\n", 200) + retry + " extra\nprivate " + second + "\n"
+	n, lines := soakRetryEvidence([]byte(raw))
+	if n != 2 || len(lines) != 2 || lines[0] != retry || lines[1] != second {
+		t.Fatal("retries lost or invalid worker evidence")
+	}
+	n, lines = soakRetryEvidence([]byte(strings.Repeat(second+"\n", 50)))
+	if n != 50 || len(lines) != 16 {
+		t.Fatal("retry evidence limit")
+	}
+}
+
 func finishSoakWorkers(t *testing.T, stop func(), logs []bytes.Buffer, workload string, round, expected int) {
 	t.Helper()
 	stop()
+	for i := range logs {
+		count, evidence := soakRetryEvidence(logs[i].Bytes())
+		if count > 0 {
+			t.Logf("soak_attempt_events round=%d worker=%d total=%d omitted=%d", round, i, count, count-len(evidence))
+			for _, line := range evidence {
+				t.Logf("soak_attempt_event round=%d worker=%d %s", round, i, line)
+			}
+		}
+	}
 	if expected < 0 || os.Getenv("ONTOLOGY_EXECUTION_JOB_TIMINGS") != "1" {
 		return
 	}

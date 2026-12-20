@@ -9,7 +9,7 @@ param(
     [ValidateSet('compute','managed-create')][string]$Workload='compute'
 )
 $ErrorActionPreference='Stop'
-if ($SampleSeconds -gt $DurationSeconds/3) { throw 'Sampling interval must allow at least three observations per window.' }
+if (3*$SampleSeconds -ge $DurationSeconds) { throw 'Sampling interval must allow at least three observations per window.' }
 foreach($required in @('ONTOLOGY_TEST_METADATA_DSN','ONTOLOGY_TEST_DATA_DSN','ONTOLOGY_TEST_EXECUTION_DSN','ONTOLOGY_TEST_OPA_URL')) {
     if (-not [Environment]::GetEnvironmentVariable($required,'Process')) { throw "Explicit isolated test environment missing: $required" }
 }

@@ -156,9 +156,9 @@ type dataSampleRun struct {
 
 // Only one read may be in flight. Never accumulate a backlog of stale
 // samples or run a final snapshot concurrently with the sampler.
-func sampleDataProcessWindow(ctx context.Context, origin time.Time, duration, period time.Duration,
-	read func() (dataProcessDatabaseMetrics, error),
-	publish func(dataSampleSpan, dataProcessDatabaseMetrics)) dataSampleRun {
+func sampleDataProcessWindow[T any](ctx context.Context, origin time.Time, duration, period time.Duration,
+	read func() (T, error),
+	publish func(dataSampleSpan, T)) dataSampleRun {
 	var run dataSampleRun
 	for next := period; next < duration; {
 		select {
