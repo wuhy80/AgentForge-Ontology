@@ -27,6 +27,12 @@ func commitMetrics(before, after dataProcessCommits) (string, error) {
 	}
 	n := after.count.V - before.count.V
 	total := after.totalPS.V - before.totalPS.V
+	// A new maximum must fit inside the sum of all commits since the
+	// previous snapshot. Keep the count, but discard both timings if
+	// these counters disagree (observed on a local MySQL fixture).
+	if after.maxPS.V > before.maxPS.V && (n == 0 || after.maxPS.V > total) {
+		return fmt.Sprintf("commits=%d commit_timing=inconsistent", n), nil
+	}
 	if n > 0 && total == 0 {
 		return fmt.Sprintf("commits=%d commit_timing=unavailable", n), nil
 	}
@@ -66,6 +72,9 @@ func TestDataProcessCommitMetrics(t *testing.T) {
 		{snapshot(7, 16_000_000, 9_000_000), "commits=3 commit_timing=unavailable"},
 		{snapshot(5, 20_500_000, 9_000_000), "commits=1 commit_total_us=4 commit_new_peak_us=unknown"},
 		{snapshot(6, 38_500_000, 14_500_000), "commits=2 commit_total_us=22 commit_new_peak_us=14"},
+		{snapshot(196, 128_120_000_000, 18_446_744_037_979_000_000), "commits=192 commit_timing=inconsistent"},
+		{snapshot(4, 32_000_000, 12_000_000), "commits=0 commit_timing=inconsistent"},
+		{snapshot(5, 32_000_000, 16_000_000), "commits=1 commit_total_us=16 commit_new_peak_us=16"},
 		{snapshot(3, 16_000_000, 9_000_000), ""},
 		{snapshot(5, 15_000_000, 9_000_000), ""},
 		{snapshot(5, 17_000_000, 8_000_000), ""},

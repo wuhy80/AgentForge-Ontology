@@ -1557,6 +1557,14 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		}
 	}
 	reportCreates(true)
+	// Keep intentional queue rejection outside every measured load window.
+	if cfg.routing == "least-active" && cfg.replicas > 1 {
+		var session c.Session
+		fixtures[0].admin.request("GET", gateway.URL+"/metadata/auth/session", nil, nil, 200, &session)
+		for busy := range cfg.replicas {
+			verifyDataRoutingWait(t, ctx, de.DB(), fixtures[0], session.User.ID, cfg.replicas, busy, query(fixtures[0]), send)
+		}
+	}
 	// An actual stopped process must fail at the TLS gateway, not silently route
 	// to the live replica; this separate failure window is outside timed load.
 	faultReplica := cfg.replicas - 1
