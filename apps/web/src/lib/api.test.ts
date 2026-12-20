@@ -8,6 +8,20 @@ const page = (data: unknown[], hasMore = false, nextCursor = '') => json({ data,
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('ApiClient transport and complete directories', () => {
+  it('流程通知补发按历史 ID 发送无正文 POST，仅接受 204 确认', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(json({}))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new ApiClient(), signal = new AbortController().signal
+    api.setCSRFToken('test-csrf')
+    await expect(api.retryRecordNotification('s/a', 'i#b', 'run/c', signal)).resolves.toBeUndefined()
+    const [path, options] = fetcher.mock.calls[0]
+    expect(path).toBe('/api/data/schemas/s%2Fa/instances/i%23b/lifecycle/runs/run%2Fc/retry-notification')
+    expect(options).toMatchObject({ method: 'POST', headers: { 'X-CSRF-Token': 'test-csrf' }, credentials: 'same-origin' })
+    expect(options.signal).toBe(signal)
+    expect(options.body).toBeUndefined()
+    await expect(api.retryRecordNotification('s', 'i', 'run')).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
   it.each(['', '/batch'])('级联删除%s三步只用根对象强凭证和规定正文，查验不重新执行', async prefix => {
     const fetcher = vi.fn().mockImplementation(async () => json({}))
     vi.stubGlobal('fetch', fetcher)

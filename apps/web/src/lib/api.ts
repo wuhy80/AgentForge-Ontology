@@ -601,6 +601,9 @@ export class ApiClient {
   retryRecordCompute(schemaId: string, id: string, runId: string, signal?: AbortSignal): Promise<void> {
     return this.request(`${this.recordLifecyclePath(schemaId, id)}/runs/${encodeURIComponent(runId)}/retry-compute`, { method: 'POST', signal })
   }
+  retryRecordNotification(schemaId: string, id: string, runId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`${this.recordLifecyclePath(schemaId, id)}/runs/${encodeURIComponent(runId)}/retry-notification`, { method: 'POST', expectedStatus: 204, signal })
+  }
   private recordLifecyclePath(schemaId: string, id: string): string {
     return `/api/data/schemas/${encodeURIComponent(schemaId)}/instances/${encodeURIComponent(id)}/lifecycle`
   }

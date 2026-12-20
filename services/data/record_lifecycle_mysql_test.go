@@ -356,6 +356,70 @@ func TestMySQLRecordLifecycleOutboxFailureRollsBackTransition(t *testing.T) {
 	f.call("POST", path, body, "", 204)
 }
 
+func TestMySQLRecordLifecycleRetriesDuringApproval(t *testing.T) {
+	assignee, back := c.NewID(), c.NewID()
+	f := newMutationFixture(t, func(d *c.Definition) {
+		l := lifecycleDeclaration()
+		l.Stages[1].Approval = &c.LifecycleApproval{Assignee: assignee, ApproveTransitionID: lifecycleFinishMove, ReturnTransitionID: back}
+		l.Stages[1].ComputeFunctionID = c.NewID()
+		l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
+		d.Schema.Lifecycle = l
+	})
+	row := f.create("RETRY-UNDER-REVIEW")
+	path := "/instances/" + row.ID + "/lifecycle"
+	actor := f.p.Subject
+	trigger := "pending_notice_" + strings.ReplaceAll(c.NewID(), "-", "")
+	if _, err := f.engine.DB().Exec("CREATE TRIGGER " + trigger + " BEFORE INSERT ON af_data_record_notices FOR EACH ROW " +
+		"BEGIN IF NEW.entity_id='" + row.ID + "' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture notice failure'; END IF; END"); err != nil {
+		t.Fatal(err)
+	}
+	defer f.engine.DB().Exec("DROP TRIGGER IF EXISTS " + trigger)
+	f.call("POST", path+"/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
+	if _, err := f.engine.DB().Exec("DROP TRIGGER " + trigger); err != nil {
+		t.Fatal(err)
+	}
+	pending := func() (c.LifecycleRun, string) {
+		t.Helper()
+		v := f.lifecycle(row.ID, 200)
+		if v.StageID != lifecycleReviewStage || len(v.Available) != 0 || len(v.History) != 1 || len(v.Approvals) != 1 || v.History[0].Compute == nil {
+			t.Fatalf("expected one blocked stage with one run and approval: %+v", v)
+		}
+		return v.History[0], v.Approvals[0].ID
+	}
+	run, task := pending()
+	if !run.NotificationFailed || !run.NotificationRetryAllowed || !run.Compute.RetryAllowed {
+		t.Fatalf("editable pending record hid a retry: %+v", run)
+	}
+	retry := path + "/runs/" + run.ID + "/retry-notification"
+	f.p.Subject = assignee
+	if other, _ := pending(); other.NotificationRetryAllowed || other.Compute.RetryAllowed {
+		t.Fatal("assignee inherited the original actor's retries")
+	}
+	f.call("POST", retry, nil, "", 404)
+	f.p.Subject = actor
+	f.mu.Lock()
+	f.policy["instance.patch"] = c.Decision{Allow: true, State: "restricted", WriteFields: []string{"*"}, RowFilter: &c.Expression{Op: "eq", Field: testFieldCode, Value: raw("OTHER")}}
+	f.mu.Unlock()
+	if restricted, _ := pending(); restricted.NotificationRetryAllowed || restricted.Compute.RetryAllowed {
+		t.Fatal("patch row filter was not applied to retries")
+	}
+	f.call("POST", retry, nil, "", 404)
+	f.mu.Lock()
+	delete(f.policy, "instance.patch")
+	f.mu.Unlock()
+	f.call("POST", path+"/transitions", lifecycleTransitionBody(lifecycleFinishMove, ""), "", 409)
+	f.call("POST", retry, nil, "", 204)
+	f.call("POST", retry, nil, "", 204)
+	after, sameTask := pending()
+	if after.ID != run.ID || task != sameTask || after.NotificationFailed || after.NotificationRetryAllowed || !reflect.DeepEqual(after.Compute, run.Compute) {
+		t.Fatal("retry changed the original run, computation or approval")
+	}
+	var delivered int
+	if err := f.engine.DB().QueryRow("SELECT COUNT(*) FROM af_data_record_notices WHERE tenant_id=? AND id=? AND subject_id=?", f.p.TenantID, run.ID, assignee).Scan(&delivered); err != nil || delivered != 1 {
+		t.Fatalf("pending assignee received %d notices: %v", delivered, err)
+	}
+}
+
 func TestMySQLRecordLifecycleNoticeFailurePreservesTransition(t *testing.T) {
 	f := lifecycleFixture(t)
 	row := f.create("LIFECYCLE-NOTICE-FAILURE")
@@ -413,6 +477,69 @@ func TestMySQLRecordLifecycleNoticeFailurePreservesTransition(t *testing.T) {
 	if err := f.engine.DB().QueryRow("SELECT COUNT(*), MAX(subject_id) FROM af_data_record_notices WHERE tenant_id=? AND id=?", f.p.TenantID, runID).Scan(&count, &recipient); err != nil || count != 1 || recipient != newFollower {
 		t.Fatalf("expected one notification after retry: count=%d recipient=%q err=%v", count, recipient, err)
 	}
+}
+
+func TestMySQLRecordLifecycleNoticeBudgetAndChangedAuthorization(t *testing.T) {
+	f := lifecycleFixture(t)
+	row := f.create("NOTICE-BUDGET")
+	var args []any
+	recipient, extra := c.NewID(), c.NewID()
+	for i := range 201 {
+		subject := c.NewID()
+		if i == 0 {
+			subject = recipient
+		}
+		if i == 200 {
+			subject = extra
+		}
+		args = append(args, f.p.TenantID, row.SchemaID, row.ID, subject)
+	}
+	db := f.engine.DB()
+	if _, err := db.Exec("INSERT INTO af_data_record_follows (tenant_id,schema_id,entity_id,subject_id) VALUES "+strings.Repeat("(?,?,?,?),", 200)+"(?,?,?,?)", args...); err != nil {
+		t.Fatal(err)
+	}
+	base := "/instances/" + row.ID + "/lifecycle"
+	f.call("POST", base+"/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
+	var original string
+	check := func(code string, notices int) {
+		t.Helper()
+		view := f.lifecycle(row.ID, 200)
+		if view.StageID != lifecycleReviewStage || len(view.History) != 1 {
+			t.Fatal("notice retry repeated or lost transition")
+		}
+		run := view.History[0]
+		if original == "" {
+			original = run.ID
+		}
+		if run.ID != original || run.NotificationFailureCode != code || run.NotificationFailed != (code != "") || run.NotificationRetryAllowed != (code != "") {
+			t.Fatalf("unexpected notice outcome: %+v", run)
+		}
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM af_data_record_notices WHERE tenant_id=? AND id=?", f.p.TenantID, original).Scan(&count); err != nil || count != notices {
+			t.Fatalf("got %d notices, want %d: %v", count, notices, err)
+		}
+	}
+	check("lifecycle_notice_budget", 0)
+	if _, err := db.Exec("DELETE FROM af_data_record_follows WHERE "+lifecycleStageScope+" AND subject_id=?", f.p.TenantID, row.SchemaID, row.ID, extra); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.core.cfg
+	auth := cfg.Authorizer
+	var reads atomic.Int32
+	cfg.Authorizer = authorizerFunc(func(ctx context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+		d, err := auth.Authorize(ctx, p, req)
+		if p.Subject == recipient && req.Operation == "instance.read" && reads.Add(1) == 2 {
+			d.State = "changed"
+		}
+		return d, err
+	})
+	f.handler = NewHandler(cfg)
+	retry := base + "/runs/" + original + "/retry-notification"
+	f.call("POST", retry, nil, "", 409)
+	check("authorization_changed", 0)
+	f.call("POST", retry, nil, "", 204)
+	f.call("POST", retry, nil, "", 204)
+	check("", 200)
 }
 
 func TestMySQLRecordLifecycleRecipientAuthorizationFailureRollsBackNotices(t *testing.T) {

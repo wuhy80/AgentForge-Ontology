@@ -6,6 +6,68 @@ import { RecordLifecyclePanel } from './RecordLifecyclePanel'
 
 afterEach(cleanup)
 
+const submitted = { id: 'submit', name: '提交审批', from: 'draft', to: 'review', at: '2026-12-13T00:00:00Z' }
+const pendingReview = {
+  stages: [{ id: 'draft', name: '草稿' }, { id: 'review', name: '审批' }, { id: 'done', name: '完成' }], stageId: 'review',
+  transitions: [{ id: 'finish', name: '完成办理', from: 'review', to: 'done' }], available: [],
+  approvals: [{ id: 'task', canDecide: false }],
+}
+
+it('待审批且无可用流转时仍按历史条目补发通知，成功后重读流程', async () => {
+  const failed = { ...submitted, notificationFailed: true, notificationFailureCode: 'authorization_unavailable', notificationRetryAllowed: true }
+  const api = {
+    getRecordLifecycle: vi.fn().mockResolvedValueOnce({ ...pendingReview, history: [failed] })
+      .mockResolvedValue({ ...pendingReview, history: [submitted] }),
+    retryRecordNotification: vi.fn().mockResolvedValue(undefined),
+  }
+  render(<RecordLifecyclePanel api={api as unknown as ApiClient} schemaId="model" recordId="record" />)
+  await screen.findByText(/通知失败.*授权服务暂不可用/)
+  expect(screen.getByText('等待办理人处理')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '完成办理' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: '重试通知' }))
+  expect(api.retryRecordNotification).toHaveBeenCalledWith('model', 'record', 'submit', expect.any(AbortSignal))
+  await waitFor(() => expect(screen.queryByText(/通知失败/)).toBeNull())
+  expect(api.getRecordLifecycle).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('button', { name: '重试通知' })).toBeNull()
+  expect(screen.getByText('提交审批 · 草稿 → 审批')).toBeTruthy()
+  expect(screen.getByText('等待办理人处理')).toBeTruthy()
+})
+
+it('通知失败与当前重试权限须在同一条历史中同时成立，不借用计算或流转权限', async () => {
+  const history = [
+    { ...submitted, notificationFailed: true, notificationFailureCode: 'lifecycle_notice_budget', notificationRetryAllowed: false,
+      compute: { status: 'failed', retryAllowed: true } },
+    { ...submitted, id: 'other', notificationFailed: true, notificationFailureCode: 'unknown_internal_code' },
+    { ...submitted, id: 'delivered', notificationRetryAllowed: true },
+  ]
+  const api = { getRecordLifecycle: vi.fn().mockResolvedValue({ ...pendingReview, approvals: [], available: ['finish'], history }) }
+  render(<RecordLifecyclePanel api={api as unknown as ApiClient} schemaId="model" recordId="record" />)
+  await screen.findByText(/通知失败.*接收人数超出检查上限/)
+  expect(screen.getAllByText(/通知失败/)).toHaveLength(2)
+  expect(screen.getByText(/通知失败.*站内通知未送达/)).toBeTruthy()
+  expect(screen.queryByText(/unknown_internal_code/)).toBeNull()
+  expect(screen.getByRole('button', { name: '完成办理' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '重试计算' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '重试通知' })).toBeNull()
+})
+
+it('补发被拒时保留失败提示，刷新后按最新权限隐藏重试入口', async () => {
+  const failed = { ...submitted, notificationFailed: true, notificationFailureCode: 'authorization_changed' }
+  const api = {
+    getRecordLifecycle: vi.fn().mockResolvedValueOnce({ ...pendingReview, history: [{ ...failed, notificationRetryAllowed: true }] })
+      .mockResolvedValue({ ...pendingReview, history: [failed] }),
+    retryRecordNotification: vi.fn().mockRejectedValue(new Error('无权补发通知')),
+  }
+  render(<RecordLifecyclePanel api={api as unknown as ApiClient} schemaId="model" recordId="record" />)
+  await userEvent.click(await screen.findByRole('button', { name: '重试通知' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('无权补发通知')
+  expect(api.getRecordLifecycle).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(/通知失败.*投递期间权限发生变化/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '刷新流程' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重试通知' })).toBeNull())
+  expect(screen.getByText(/通知失败.*投递期间权限发生变化/)).toBeTruthy()
+})
+
 it('提交人可查看自动催办进度并按当前凭证停止', async () => {
   const api = {
     getRecordLifecycle: vi.fn().mockResolvedValue({ stages: [{ id: 'review', name: '审批' }], stageId: 'review', history: [] }),

@@ -62,10 +62,15 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 			view = c.RecordLifecycle{Stages: lifecycleDisplayStages(l.Stages), Transitions: l.Transitions, StageID: stageID,
 				UpdatedAt: updatedAt, Persisted: persisted, History: []c.LifecycleRun{}}
 			view.StageUnknown = stageKnown(l, stageID) == false
-			if available, err := h.lifecycleAvailability(ctx, tx, p, d, recordID, stageID); err != nil {
+			canEdit, err := h.canEditLifecycleRecord(ctx, tx, p, d, recordID)
+			if err != nil {
 				return err
-			} else {
-				view.Available = available
+			}
+			if canEdit {
+				view.Available, err = lifecycleAvailability(ctx, tx, p, d, recordID, stageID)
+				if err != nil {
+					return err
+				}
 			}
 			user, _ := platform.SessionUser(r)
 			if lifecycleApprovalFor(l, stageID) != nil {
@@ -74,7 +79,7 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
-			return readLifecycleHistory(ctx, tx, p, r.URL.Query().Get("includeLinkEvents") == "true", user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, schemaID, recordID, l, &view)
+			return readLifecycleHistory(ctx, tx, p, r.URL.Query().Get("includeLinkEvents") == "true", user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, canEdit, schemaID, recordID, l, &view)
 		}
 		move, ok := lifecycleTransition(l, input.TransitionID)
 		if !ok {
@@ -417,7 +422,7 @@ func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record 
 	return stageID, at.UTC().Format(time.RFC3339Nano), true, nil
 }
 
-func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includeLinkEvents, administrator bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
+func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includeLinkEvents, administrator, canEdit bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
 	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,r.automatic,
 		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
 		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
@@ -440,11 +445,11 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includ
 		if run.EventType == c.LifecycleTransitioned {
 			run.EventType = ""
 		}
-		run.NotificationRetryAllowed = run.NotificationFailed && actor == p.Subject && view.Available != nil
+		run.NotificationRetryAllowed = run.NotificationFailed && actor == p.Subject && canEdit
 		if compute.Status != "" {
 			compute.RetryAllowed = (compute.Status == "failed" || compute.Status == "timed_out" || compute.Status == "canceled" ||
 				compute.Status == "interrupted") && compute.FailureCode != invalidLifecycleEvent && time.Since(at) < 29*24*time.Hour &&
-				(actor == p.Subject || administrator && compute.FailureCode != "browser_session_required") && view.Available != nil
+				(actor == p.Subject || administrator && compute.FailureCode != "browser_session_required") && canEdit
 			if actor != p.Subject {
 				compute.InvocationID = ""
 			}
@@ -467,24 +472,27 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includ
 	return nil
 }
 
-// lifecycleAvailability lists the transitions this account may run on the
-// current stage. Row-restricted accounts only see what they could submit.
-func (h *handler) lifecycleAvailability(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stageID string) ([]string, error) {
-	if lifecycleRoutingFor(d.Schema.Lifecycle, stageID) != nil {
-		return nil, nil
-	}
-	if pending, err := stageApprovalPending(ctx, tx, p.TenantID, d.ID, record, d.Schema.Lifecycle, stageID); err != nil || pending {
-		return nil, err
-	}
+// Pending approval blocks new transitions, not retries of an existing run.
+func (h *handler) canEditLifecycleRecord(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record string) (bool, error) {
 	change, err := h.authorize(ctx, p, "instance.patch", d.ID)
 	if err != nil {
-		return nil, nil
+		return false, nil
 	}
 	if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, record, change.RowFilter, false); err != nil {
 		var failure *apiError
 		if errors.As(err, &failure) && (failure.status == 403 || failure.status == 404) {
-			return nil, nil
+			return false, nil
 		}
+		return false, err
+	}
+	return true, nil
+}
+
+func lifecycleAvailability(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stageID string) ([]string, error) {
+	if lifecycleRoutingFor(d.Schema.Lifecycle, stageID) != nil {
+		return nil, nil
+	}
+	if pending, err := stageApprovalPending(ctx, tx, p.TenantID, d.ID, record, d.Schema.Lifecycle, stageID); err != nil || pending {
 		return nil, err
 	}
 	available := []string{}

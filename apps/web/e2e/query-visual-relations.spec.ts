@@ -189,11 +189,27 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下办理阶�
   const state = await fixture(page, false, true)
   const base = '**/api/data/schemas/orders/instances/root'
   let returned = false
+  let notificationFailed = true
+  let retries = 0
   await page.route(base, (route) => route.fulfill({ json: { id: 'root', schemaId: 'orders', etag: 'instance', values: { amount: '10.00' } } }))
   await page.route(base + '/lifecycle?includeLinkEvents=true', (route) => route.fulfill({ json: {
     stageId: returned ? 'draft' : 'review', stages: [{ id: 'draft', name: '草稿' }, { id: 'review', name: '审核中' }],
-    history: [], approvals: returned ? [] : [{ id: 'task', canDecide: true }],
+    available: [], approvals: returned ? [] : [{ id: 'task', canDecide: true }],
+    history: [
+      { id: 'submit', name: '提交审核', from: 'draft', to: 'review', at: '2026-11-29T00:00:00Z',
+        ...(notificationFailed ? { notificationFailed: true, notificationFailureCode: 'delivery_failed', notificationRetryAllowed: true } : {}) },
+      { id: 'previous', name: '上次退回', from: 'review', to: 'draft', at: '2026-11-28T00:00:00Z',
+        notificationFailed: true, notificationFailureCode: 'authorization_changed' },
+    ],
   } }))
+  await page.route(base + '/lifecycle/runs/submit/retry-notification', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture')
+    expect(route.request().postData() ?? '').toBe('')
+    retries++
+    notificationFailed = false
+    return route.fulfill({ status: 204 })
+  })
   await page.route(base + '/approvals/task', (route) => {
     expect(route.request().method()).toBe('PUT')
     expect(route.request().postDataJSON()).toEqual({ decision: 'return', note: '补齐说明' })
@@ -208,14 +224,30 @@ for (const width of [1440, 390]) test(`实例详情在 ${width}px 下办理阶�
   const sendBack = dialog.getByRole('button', { name: '退回', exact: true })
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    notificationFailed = true
     await page.getByRole('button', { name: '查看', exact: true }).click()
     await expect(sendBack).toBeDisabled()
+    const retry = dialog.getByRole('button', { name: '重试通知', exact: true })
+    const failed = dialog.getByText(/通知失败.*站内通知未送达/)
+    await expect(failed).toBeVisible()
+    await expect(retry).toHaveCount(1)
+    await retry.scrollIntoViewIfNeeded()
+    await retry.focus()
+    await expect(retry).toBeFocused()
+    expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.keyboard.press('Enter')
+    await expect(failed).toHaveCount(0)
+    await expect(dialog.getByText(/通知失败.*投递期间权限发生变化/)).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    await expect(dialog.getByText('阶段审批待办')).toBeVisible()
+    await expect(dialog.getByText('审核中', { exact: true })).toBeVisible()
     const note = dialog.getByLabel('审批意见')
     await note.focus()
     await expect(note).toBeFocused()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
     if (theme === '精密白') await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
   }
+  expect(retries).toBe(2)
   await dialog.getByLabel('审批意见').fill('补齐说明')
   await sendBack.click()
   await expect(dialog.getByText('草稿', { exact: true })).toBeVisible()

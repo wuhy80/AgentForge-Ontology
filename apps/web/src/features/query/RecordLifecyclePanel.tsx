@@ -26,6 +26,15 @@ const failureLabel: Record<string, string> = {
   runtime_unavailable: '运行器暂不可用',
 }
 
+function notificationFailure(code?: string) {
+  switch (code) {
+    case 'authorization_unavailable': return '授权服务暂不可用'
+    case 'authorization_changed': return '投递期间权限发生变化'
+    case 'lifecycle_notice_budget': return '接收人数超出检查上限'
+    default: return '站内通知未送达'
+  }
+}
+
 export function RecordLifecyclePanel({ api, schemaId, recordId }: {
   api: ApiClient
   schemaId: string
@@ -186,6 +195,13 @@ export function RecordLifecyclePanel({ api, schemaId, recordId }: {
           : `${run.name ?? '阶段流转'} · ${stageName(run.from)} → ${stageName(run.to)}`}</p>
         <time className="muted" dateTime={run.at}>{new Date(run.at).toLocaleString()}</time>
         {run.note && <p>{run.note}</p>}
+        {run.notificationFailed === true && <div>
+          <p className="notice query-warning" role="status">通知失败（{notificationFailure(run.notificationFailureCode)}）。本次流转已生效。</p>
+          {run.notificationRetryAllowed === true && <button type="button" className="button subtle" disabled={busy} onClick={() => void act(async (signal) => {
+            await api.retryRecordNotification(schemaId, recordId, run.id, signal)
+            if (!signal.aborted) reload()
+          })}>重试通知</button>}
+        </div>}
         {run.compute && <div>
           <p role="status">阶段计算 {statusLabel[run.compute.status] ?? run.compute.status}
             {run.compute.failureCode && <>（{failureLabel[run.compute.failureCode] ?? run.compute.failureCode}）</>}</p>

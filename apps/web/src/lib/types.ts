@@ -173,6 +173,9 @@ export interface RecordLifecycle {
     to: string
     at: string
     note?: string
+    notificationFailed?: boolean
+    notificationFailureCode?: string
+    notificationRetryAllowed?: boolean
     compute?: { status: string; invocationId?: string; failureCode?: string; retryAllowed?: boolean }
   }[]
 }
