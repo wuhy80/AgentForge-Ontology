@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,6 +188,78 @@ func TestMySQLSlowLifecycleDeliveryYieldsToNextTenant(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("next tenant's delivery did not complete: %s", status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestMySQLLifecycleComputeWorkerCancelAndRestart(t *testing.T) {
+	f := newMutationFixture(t)
+	db := f.engine.DB()
+	id := c.NewID()
+	f.addLifecycleTestEvent(t, id, f.p.TenantID, string(mustMutationJSON(t, c.RecordTransitionEvent{RunID: id})))
+	if _, err := db.Exec(`INSERT INTO af_data_lifecycle_computations (id,fingerprint,expires_at,retry_at,status)
+		VALUES (?,'',UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,'2000-01-01','pending')`, id); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var delivery c.LifecycleComputeDelivery
+		if json.NewDecoder(r.Body).Decode(&delivery) != nil || delivery.Event.RunID != id {
+			t.Error("worker delivered a different event after restart")
+			return
+		}
+		if attempts.Add(1) == 1 {
+			started <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		writeJSON(w, 200, c.LifecycleComputeStatus{InvocationID: id, Status: "succeeded"})
+	}))
+	defer server.Close()
+	cfg := f.core.cfg
+	cfg.ExecutionURL, cfg.ServiceToken = server.URL, strings.Repeat("x", 32)
+	start := func() func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunLifecycleComputeWorker(ctx, cfg)
+		}()
+		return func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("worker did not stop with an in-flight request")
+			}
+		}
+	}
+	stop := start()
+	select {
+	case <-started:
+		stop()
+	case <-time.After(5 * time.Second):
+		stop()
+		t.Fatal("worker never reached Execution")
+	}
+	var pending bool
+	if err := db.QueryRow("SELECT status='pending' AND invocation_id='' AND retry_at<=UTC_TIMESTAMP(6) FROM af_data_lifecycle_computations WHERE id=?", id).Scan(&pending); err != nil || !pending {
+		t.Fatalf("cancellation changed unacknowledged delivery: %v", err)
+	}
+	stop = start()
+	defer stop()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		var complete bool
+		if err := db.QueryRow("SELECT status='succeeded' AND invocation_id=id FROM af_data_lifecycle_computations WHERE id=?", id).Scan(&complete); err != nil {
+			t.Fatal(err)
+		}
+		if complete && attempts.Load() == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("restarted worker did not acknowledge the original event exactly once")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

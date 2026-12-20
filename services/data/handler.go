@@ -59,13 +59,26 @@ func fieldProblem(id string, err error) error {
 	return &out
 }
 
-func NewHandler(cfg Config) http.Handler {
+func newDataHandler(cfg Config) *handler {
 	h := &handler{cfg: cfg, client: cfg.HTTPClient}
 	if h.client == nil {
 		h.client = &http.Client{Timeout: 10 * time.Second}
 	}
-	if cfg.WorkerContext != nil && cfg.ExecutionURL != "" && len(cfg.ServiceToken) >= 32 {
-		go h.deliverLifecycleComputations(cfg.WorkerContext)
+	return h
+}
+
+// RunLifecycleComputeWorker delivers stage computations until cancellation.
+// Leave WorkerContext unset on NewHandler when supervising this worker directly.
+func RunLifecycleComputeWorker(ctx context.Context, cfg Config) {
+	if cfg.ExecutionURL != "" && len(cfg.ServiceToken) >= 32 {
+		newDataHandler(cfg).deliverLifecycleComputations(ctx)
+	}
+}
+
+func NewHandler(cfg Config) http.Handler {
+	h := newDataHandler(cfg)
+	if cfg.WorkerContext != nil {
+		go RunLifecycleComputeWorker(cfg.WorkerContext, cfg)
 	}
 	mux := http.NewServeMux()
 	h.registerSources(mux)

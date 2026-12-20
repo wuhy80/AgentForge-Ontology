@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -69,7 +70,6 @@ func run() error {
 		defer cancel()
 		return data.InitializeMappedWrites(initializeCtx, config, *mappedTenant, *mappedSchema)
 	}
-	config.WorkerContext = ctx
 	config.ExecutionURL = os.Getenv("ONTOLOGY_EXECUTION_URL")
 	config.Semantic, err = data.SemanticConfigFromEnv(os.Getenv)
 	if err != nil {
@@ -93,32 +93,15 @@ func run() error {
 		return err
 	}
 	workerCtx, stopWorker := context.WithCancel(ctx)
-	workerDone := make(chan struct{})
-	importDone := make(chan struct{})
-	reminderDone := make(chan struct{})
-	snapshotDone := make(chan struct{})
-	go func() {
-		defer close(snapshotDone)
-		data.RunSavedSnapshotWorker(workerCtx, config)
-	}()
-	go func() {
-		defer close(workerDone)
-		data.RunLifecycleNoticeWorker(workerCtx, config)
-	}()
-	go func() {
-		defer close(importDone)
-		data.RunCSVImportWorker(workerCtx, config)
-	}()
-	go func() {
-		defer close(reminderDone)
-		data.RunApprovalReminderWorker(workerCtx, config)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { data.RunSavedSnapshotWorker(workerCtx, config) })
+	workers.Go(func() { data.RunLifecycleNoticeWorker(workerCtx, config) })
+	workers.Go(func() { data.RunLifecycleComputeWorker(workerCtx, config) })
+	workers.Go(func() { data.RunCSVImportWorker(workerCtx, config) })
+	workers.Go(func() { data.RunApprovalReminderWorker(workerCtx, config) })
 	defer func() {
 		stopWorker()
-		<-workerDone
-		<-importDone
-		<-snapshotDone
-		<-reminderDone
+		workers.Wait()
 	}()
 	return platform.Serve(ctx, addr, protected)
 }

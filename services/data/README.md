@@ -501,6 +501,8 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 
 ### 阶段计算
 
+Data 服务在配置 Execution 地址和内部服务凭据后启动阶段计算投递。停机时会取消在途请求，等待投递循环和其他后台任务退出再关闭数据库。Execution 已接单但 Data 尚未保存回执时，重启后继续使用原流转 ID 核对。嵌入式调用可以使用 `NewHandler` 的 `WorkerContext`，若需显式等待退出，则将其留空，独立运行 `RunLifecycleComputeWorker(ctx, cfg)` 并等待返回。
+
 托管记录详情的 `history` 显示流转、已配置计算的创建及更新，以及显式请求 `?includeLinkEvents=true` 时本人建立或移除托管关系的阶段计算，最多 50 条。关系事件类型和计算授权见[关系触发](../../docs/执行与调度.md#托管关系的建立与移除)。创建和更新使用可选 `eventType`，查看结果与重试计算沿用原任务入口。启用前须显式迁移 Data 至 `034_data_lifecycle_run_event`。字段和部署顺序见[托管记录的创建与更新触发](../../docs/执行与调度.md#托管记录的创建与更新触发)。
 
 当目标阶段绑定计算函数时，流转历史的可选 `compute` 返回 `status`、`failureCode` 和 `retryAllowed`。原操作者可得到已入队任务的 `invocationId`。实例读权限控制历史访问，结果由 Execution 独立授权。状态包括 `pending`、`queued`、`running`、`succeeded`、`failed`、`timed_out`、`canceled` 和 `interrupted`。
