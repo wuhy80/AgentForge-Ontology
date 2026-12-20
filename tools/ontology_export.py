@@ -10,6 +10,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from tools.knowledge_base.client import Client, ImportFailure
 from tools.ontology_properties import check_property_access, property_types
 from tools.ontology_temporal import temporal_cardinality
+from tools.ontology_topology import topology_cardinality
 
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -144,6 +145,12 @@ def export_graph(records, base, client=None):
             context = relation.get("contextSchemaId")
             if source not in schemas or target not in schemas or (context and context not in schemas):
                 continue
+            # Context links retain the display-only context annotation. They cannot be imported.
+            topology_card = None if context else topology_cardinality(relation)
+            if (relation.get("onDelete", "restrict") != "restrict"
+                    or any(relation.get(k, False) is not False for k in
+                           ("ordered", "composition", "requiredOwner", "cascadeDeleteParts"))):
+                raise ImportFailure("定义图不支持有序成员、组合归属或非 restrict 删除策略")
             describe(subject, definition, OWL + "ObjectProperty")
             link(subject, RDFS + "domain", entity("schema", source))
             link(subject, RDFS + "range", entity("schema", target))
@@ -151,6 +158,11 @@ def export_graph(records, base, client=None):
                 link(subject, af + "context", entity("schema", context))
             literal(subject, af + "forwardLabel", relation["forwardName"])
             literal(subject, af + "reverseLabel", relation["reverseName"])
+            if topology_card is not None:
+                for term in ("topology", "topologyCardinality"):
+                    link(af + term, RDF + "type", OWL + "AnnotationProperty")
+                literal(subject, af + "topology", relation["topology"])
+                literal(subject, af + "topologyCardinality", topology_card)
             properties = property_types(relation)
             if properties:
                 if client is not None:

@@ -12,9 +12,10 @@ from uuid import UUID
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_export import RDF, catalog, namespace
 from tools.ontology_facts import literal, projection
-from tools.ontology_properties import (PropertyEdges, canonical_uuid, check_property_access,
+from tools.ontology_properties import (StaticEdges, canonical_uuid, check_property_access,
                                        check_scalar, property_types)
 from tools.ontology_temporal import Intervals
+from tools.ontology_topology import TopologyGraphs
 
 
 LIMIT = 1024 * 1024
@@ -37,12 +38,16 @@ def parse_value(token, kind):
 
 def statement_plans(statements, base, edges, keys, schemas, offset, records):
     intervals, creates = Intervals(), []
-    property_edges = PropertyEdges()
+    static_edges = StaticEdges()
+    graphs = TopologyGraphs()
     for (source_link, _), (link, parts) in sorted(statements.items()):
         source, target = parts.get("subject"), parts.get("object")
-        src, dst, cardinality, props = edges[link]
+        src, dst, cardinality, props, topology = edges[link]
         expected = {"type", "subject", "predicate", "object"}
-        expected.update({"propertyCardinality", *props} if props else {"validFrom", "validTo"})
+        if topology:
+            expected.update({"topology", "topologyCardinality"})
+        else:
+            expected.update({"propertyCardinality", *props} if props else {"validFrom", "validTo"})
         if (parts.keys() != expected or parts.get("type") != f"<{RDF}Statement>"
                 or parts.get("predicate") != f"<{base}link/{source_link}>"
                 or schemas.get(source) != src or schemas.get(target) != dst):
@@ -50,10 +55,17 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
         item = dict(linkId=link, clientKey=f"edge-{offset+len(creates)}", source={"clientKey": keys[source]},
                     target={"clientKey": keys[target]})
         creates.append(item)
+        if props or topology:
+            static_edges.add(link, cardinality, source, target)
+        if topology:
+            if (parts["topology"] != literal(topology, "string")
+                    or parts["topologyCardinality"] != literal(cardinality, "string")):
+                raise ImportFailure("关系拓扑或基数与目标定义不符")
+            graphs.add(link, source, target)
+            continue
         if props:
             if parts["propertyCardinality"] != literal(cardinality, "string"):
                 raise ImportFailure("属性关系基数不符")
-            property_edges.add(link, cardinality, source, target)
             # Even an all-unset edge depends on the target property declarations.
             etag = records[link].get("etag")
             if not isinstance(etag, str) or not etag or etag.strip() != etag:
@@ -72,6 +84,7 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
         if end is not None:
             item["validTo"] = end
     intervals.check()
+    graphs.check()
     return creates
 
 
@@ -111,12 +124,12 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
     instance = re.compile(r"<" + re.escape(base) + r"instance/([a-z0-9-]+)/([a-z0-9-]+)>")
     edge = re.compile(r"<" + re.escape(base) + r"edge/([a-z0-9-]+)/([a-z0-9-]+)>")
     terms = {f"<{RDF}{name}>": name for name in ("type", "subject", "predicate", "object")}
-    terms.update({f"<{base}vocab/{key}>": key for key in ("validFrom", "validTo")})
+    terms.update({f"<{base}vocab/{key}>": key for key in ("validFrom", "validTo", "topology", "topologyCardinality")})
     terms[f"<{base}vocab/propertyCardinality>"] = "propertyCardinality"
     property_terms = {}
-    for link, (_, _, _, props) in edges.items():
+    for link, spec in edges.items():
         property_terms[link] = {
-            "<" + (iris[key] if iris else base + "linkProperty/" + link + "/" + key) + ">": key for key in props}
+            "<" + (iris[key] if iris else base + "linkProperty/" + link + "/" + key) + ">": key for key in spec.properties}
     declared, values, relations, statements = {}, {}, set(), {}
 
     def check_budget():
@@ -130,7 +143,7 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
         statement = edge.fullmatch(subject)
         if statement:
             link = link_ids.get(f"<{base}link/{statement[1]}>")
-            if not link or not edges[link][2] or not canonical_uuid(statement[2]):
+            if not link or not edges[link].cardinality or not canonical_uuid(statement[2]):
                 raise ImportFailure("关系标识、声明或选择不符")
             _, parts = statements.setdefault(statement.groups(), (link, {}))
             term = terms.get(predicate) or property_terms[link].get(predicate)
@@ -159,7 +172,9 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
             link = link_ids[predicate]
             target = instance.fullmatch(obj)
             relation = (link, subject, obj)
-            if not target or edges[link][:3] != (schema, sources.get(target[1]), None) or relation in relations:
+            spec = edges[link]
+            if (not target or spec.cardinality or spec.source != schema or spec.target != sources.get(target[1])
+                    or relation in relations):
                 raise ImportFailure("关系重复、方向不符或不在选择范围内")
             relations.add(relation)
         else:
@@ -191,8 +206,9 @@ def check_link_access(client, records, links, body, *, writing):
         for item in body["links"]:
             required.setdefault(item["linkId"], set()).update(item.get("values", {}))
     for link in links:
-        props = property_types(records[link]["definition"]["link"])
-        if props:
+        definition = records[link]["definition"]["link"]
+        props = property_types(definition)
+        if props or definition.get("topology"):
             check_property_access(client, link, props, writing=required.get(link))
 
 
@@ -204,13 +220,14 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
     inputs = [client.base_url, tenant, user_id, category, base, selections, links,
               revisions, hashlib.sha256(raw).hexdigest(), body]
     declarations = {key: records[key]["definition"]["link"] for key in links
-                    if records[key]["definition"]["link"].get("properties")}
+                    if records[key]["definition"]["link"].get("properties")
+                    or records[key]["definition"]["link"].get("topology")}
     if declarations:
         inputs.append(declarations)
     digest = sha(inputs)
     report = dict(plan=digest, objects=len(body["operations"]), links=len(body["links"]), batch=batch,
                   schemas=[item[0] for item in selections], linkIds=links)
-    report.update(edge_counts(body))
+    report.update(edge_counts(body, records))
     if apply is not None and apply != digest:
         raise ImportFailure("文件、目标、账号或定义与预览不符，请重新核对")
     check_link_access(client, records, links, body, writing=apply is not None)
@@ -219,9 +236,12 @@ def review(client, tenant, user_id, category, base, selections, links, batch, ra
     return commit(client, body, report)
 
 
-def edge_counts(body):
+def edge_counts(body, records):
     timed = [item for item in body["links"] if "validFrom" in item]
     report = {}
+    topologies = [records[item["linkId"]]["definition"]["link"].get("topology") for item in body["links"]]
+    if any(topologies):
+        report.update(treeEdges=topologies.count("tree"), dagEdges=topologies.count("dag"))
     if timed:
         report.update(intervals=len(timed), unbounded=sum("validTo" not in item for item in timed))
     props = [item for item in body["links"] if "linkEtag" in item]
@@ -290,6 +310,7 @@ def commit(client, body, report):
         raise ImportFailure("回执无法确认，请用原批次、原文件和原摘要核对")
     objects = receipt_rows(body["operations"], receipt.get("results"))
     edges = receipt_rows(body["links"], receipt.get("linkResults", []))
+    whole_graph = whole_graph or bool(report.get("treeEdges") or report.get("dagEdges"))
     if report.get("intervals") or whole_graph:
         verify_edges(body, objects, edges, whole_graph=whole_graph)
     return dict(report, committed=True, replayed=receipt.get("replayed", False))
@@ -327,7 +348,7 @@ def mapped_review(client, args, base, raw):
                   categoryId=args.category, namespace=base, batch=args.batch, mapping=mapping, receipt=receipt_digest,
                   schemas=[item[0] for item in selections], linkIds=links, etags=revisions,
                   objects=len(body["operations"]), links=len(body["links"]))
-    report.update(edge_counts(body))
+    report.update(edge_counts(body, records))
     report["plan"] = sha([report, args.select, args.link, hashlib.sha256(raw).hexdigest(), body])
     if args.apply is None:
         return report

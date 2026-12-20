@@ -29,7 +29,7 @@ related: query,automation,troubleshooting
 | 后台写入 | 4 | 每秒 3 项 | 5 分钟 | 每秒 4 项三批分别限流 185、229、199 次 |
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
 
@@ -587,6 +587,18 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 释放占位后，四个进程在两种数据规模下均完成创建、跨进程同键重放及原进程删除。重放返回相同对象 ID 和 ETag。演练中的预期 429 单独统计，正常负载出现 429 仍判失败。
 
 这里只验证了测试客户端能避开已被占用的进程。演练使用行锁制造等待，不能据此认定早前的提交波动已解决，也不能直接推算生产网关容量。
+
+## 树与 DAG 交换验证耗时 {#topology-transfer}
+
+2026-12-20，在本机隔离 MySQL 上，用两套独立后端验证树和有向无环图（DAG）的 RDF 定义及事实交换。树分别使用 1:1 和 1:N，DAG 使用 1:1、1:N、N:1 和 N:M。每次创建 4 个新对象、5 条树边和 10 条 DAG 边。
+
+| 执行范围 | 实测耗时（秒） | 核对结果 |
+| --- | ---: | --- |
+| 树与 DAG 交换全流程 | 55.51 | 跨后端映射和目标模型内复制各一次，两次重放均未增加对象或边 |
+| 既有双后端回归 | 24.489 | 普通、时间和属性关系的跨后端映射及隔离库检查通过 |
+| 单后端回归 | 68.778 | 定义导入导出、实例图、映射和组合归属通过 |
+
+每行是一次独立的功能测试。全流程包括启动服务、准备数据、导出、预览、提交、重放和回读，还验证了成环、多个父节点违反树约束和篡改声明时的拒绝结果。以上秒数不能用于估算单次导入延迟或每秒吞吐量。
 
 ## 组合级联删除的单次耗时 {#cascade-limit}
 

@@ -1,0 +1,184 @@
+import importlib.util
+import io
+import json
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from tools.knowledge_base.client import ImportFailure
+from tools.ontology_export import export_graph
+from tools.test_ontology_export import BASE, record
+
+
+@unittest.skipUnless(importlib.util.find_spec("rdflib"), "install tools/ontology-requirements.txt")
+class TopologyDefinitionTests(unittest.TestCase):
+    def setUp(self):
+        from rdflib import URIRef
+
+        self.link = dict(sourceSchemaId="a", targetSchemaId="a", forwardName="下级", reverseName="上级",
+                         topology="tree", cardinality="1:N", onDelete="restrict", storageBinding={"mode": "managed"})
+        self.records = {
+            "a": record("a", "schema", dict(properties=[dict(id="f", name="名称", dataType="string")])),
+            "l": record("l", "link", self.link),
+        }
+        self.node = URIRef(BASE + "link/l")
+        self.marker = URIRef(BASE + "vocab/topology")
+        self.card = URIRef(BASE + "vocab/topologyCardinality")
+
+    def graph(self):
+        from rdflib import Graph
+
+        return Graph().parse(data=export_graph(self.records, BASE), format="nt")
+
+    def plan(self, graph, managed=("l",)):
+        from tools.ontology_import import plan_import
+
+        return plan_import(graph, "https://target.test", "tenant", "user", "目标", "分组", managed)
+
+    def test_managed_roundtrip_all_cardinalities_and_directions(self):
+        from rdflib import Literal
+        from rdflib.namespace import OWL, RDF
+        from tools.ontology_import import digest, resolve
+
+        digests = set()
+        for topology, cards in (("tree", ("1:1", "1:N")), ("dag", ("1:1", "1:N", "N:1", "N:M"))):
+            for card in cards:
+                with self.subTest(topology=topology, card=card):
+                    self.link.update(topology=topology, cardinality=card)
+                    graph = self.graph()
+                    for term, value in ((self.marker, topology), (self.card, card)):
+                        self.assertIn((term, RDF.type, OWL.AnnotationProperty), graph)
+                        self.assertEqual(list(graph.objects(self.node, term)), [Literal(value)])
+                    with self.assertRaisesRegex(ImportFailure, "managed-link"):
+                        self.plan(graph, ())
+                    plan = self.plan(graph)
+                    digests.add(digest(plan))
+                    schema, link = plan["definitions"]
+                    resolved = resolve(link, {schema["iri"]: "new"}, "category", "group")
+                    self.assertEqual(resolved["link"], dict(self.link, sourceSchemaId="new", targetSchemaId="new"))
+        self.assertEqual(len(digests), 6)
+
+    def test_annotations_are_scoped_to_each_link(self):
+        from rdflib import URIRef
+        from tools.ontology_check import check_graph
+
+        plain = dict(self.link)
+        del plain["topology"]
+        prop = dict(id=str(uuid4()), name="权重", dataType="decimal")
+        self.records.update(
+            plain=record("plain", "link", plain),
+            time=record("time", "link", dict(plain, temporal=True, cardinality="N:1")),
+            props=record("props", "link", dict(plain, properties=[prop], cardinality="1:1")))
+        graph = self.graph()
+        plan = self.plan(graph, ("l", "time", "props"))
+        links = {item["name"]: item["link"] for item in plan["definitions"] if "link" in item}
+        self.assertEqual({key: link["cardinality"] for key, link in links.items()},
+                         {"l": "1:N", "plain": "N:M", "time": "N:1", "props": "1:1"})
+        self.assertNotIn("storageBinding", links["plain"])
+        self.assertTrue(links["time"]["temporal"])
+        self.assertEqual(links["props"]["properties"][0]["name"], prop["name"])
+        for key in ("time", "props"):
+            node = URIRef(BASE + "link/" + key)
+            for term in (self.marker, self.card):
+                graph.add((node, term, graph.value(self.node, term)))
+            with self.assertRaises(ImportFailure):
+                check_graph(graph)
+            for term in (self.marker, self.card):
+                graph.remove((node, term, None))
+
+    def test_unsupported_features_never_become_plain_links(self):
+        self.records["b"] = record("b", "schema", dict(properties=[]))
+        for change in (dict(topology="chain"), dict(cardinality="N:1"), dict(cardinality="N:M"),
+                       dict(targetSchemaId="b"), dict(storageBinding=None), dict(storageBinding={"mode": "junction"}),
+                       dict(onDelete="cascade"), dict(temporal=True), dict(properties=[{}]), dict(ordered=True),
+                       dict(composition=True), dict(requiredOwner=True), dict(cascadeDeleteParts=True),
+                       dict(topology="", ordered=True), dict(topology="", composition=True)):
+            with self.subTest(change=change), patch.dict(self.link, change), self.assertRaises(ImportFailure):
+                export_graph(self.records, BASE)
+
+    def test_context_is_still_visible_but_never_importable(self):
+        from rdflib import URIRef
+        from tools.ontology_check import check_graph
+
+        self.link["contextSchemaId"] = "a"
+        graph = self.graph()
+        self.assertEqual(check_graph(graph)["links"], 1)
+        self.assertIn((self.node, URIRef(BASE + "vocab/context"), URIRef(BASE + "schema/a")), graph)
+        self.assertNotIn((self.node, self.marker, None), graph)
+        with self.assertRaisesRegex(ImportFailure, "上下文"):
+            self.plan(graph)
+
+    def test_rejects_incomplete_ambiguous_or_mixed_annotations(self):
+        from rdflib import Literal, URIRef
+        from rdflib.namespace import OWL, RDF, RDFS, XSD
+        from tools.ontology_check import check_graph
+
+        self.records["b"] = record("b", "schema", dict(properties=[]))
+        graph = self.graph()
+        for term, other in ((self.marker, "dag"), (self.card, "1:1")):
+            original = graph.value(self.node, term)
+            for triple in ((term, RDF.type, OWL.AnnotationProperty), (self.node, term, original)):
+                graph.remove(triple)
+                with self.assertRaises(ImportFailure):
+                    check_graph(graph)
+                graph.add(triple)
+            graph.add((self.node, term, Literal(other)))
+            with self.assertRaises(ImportFailure):
+                check_graph(graph)
+            graph.remove((self.node, term, Literal(other)))
+            for invalid in (Literal(""), Literal("unknown"), Literal(str(original), lang="en"),
+                            Literal(str(original), datatype=XSD.string), URIRef(BASE + "schema/a")):
+                graph.set((self.node, term, invalid))
+                with self.assertRaises(ImportFailure):
+                    check_graph(graph)
+            graph.set((self.node, term, original))
+        for predicate, value in (("context", URIRef(BASE + "schema/a")), ("propertyCount", Literal("1")),
+                                 ("temporal", Literal("true")), ("temporalCardinality", Literal("1:N"))):
+            triple = (self.node, URIRef(BASE + "vocab/" + predicate), value)
+            graph.add(triple)
+            with self.assertRaises(ImportFailure):
+                check_graph(graph)
+            graph.remove(triple)
+        graph.set((self.node, self.card, Literal("N:1")))
+        with self.assertRaises(ImportFailure):
+            check_graph(graph)
+        graph.set((self.node, self.card, Literal("1:N")))
+        graph.set((self.node, RDFS.range, URIRef(BASE + "schema/b")))
+        with self.assertRaises(ImportFailure):
+            check_graph(graph)
+        graph.remove((self.node, self.marker, None))
+        graph.remove((self.node, self.card, None))
+        with self.assertRaises(ImportFailure):
+            check_graph(graph)
+
+    def test_receipt_reconstructs_mapped_link_and_binds_annotations(self):
+        from tools.ontology_import import digest, field_ids, receipt_header, verify_bindings
+        from tools.ontology_mapping import read_mapping, select_mapping
+
+        plan = self.plan(self.graph())
+        category, group = str(uuid4()), str(uuid4())
+        events = [receipt_header(plan), dict(stage="categories", id=category), dict(stage="groups", id=group)]
+        for item in plan["definitions"]:
+            iri, key = item["iri"], str(uuid4())
+            events.extend([dict(stage="creating", iri=iri), dict(stage="draft", iri=iri, id=key, etag="revision"),
+                           dict(stage="active", iri=iri, id=key, fields=field_ids(item, group))])
+        events.append(dict(stage="complete", sha256=digest(events)))
+        receipt = "".join(json.dumps(event) + "\n" for event in events).encode()
+
+        def mapping():
+            source, log = Mock(), Mock()
+            source.open.return_value = io.BytesIO(export_graph(self.records, BASE))
+            log.open.return_value = io.BytesIO(receipt)
+            return read_mapping(source, log, plan["url"], plan["tenant"], category, BASE)
+
+        records, ids, iris, _ = mapping()
+        selected, links = select_mapping(records, ids, iris, BASE, [["a", "f"]], ["l"])
+        target = selected[0][0]
+        definition = records[links[0]]["definition"]
+        self.assertEqual(definition["link"], dict(self.link, sourceSchemaId=target, targetSchemaId=target))
+        for change in (dict(topology="dag"), dict(cardinality="1:1"), dict(forwardName="上级", reverseName="下级")):
+            with self.subTest(change=change), patch.dict(self.link, change):
+                with self.assertRaises(ImportFailure):
+                    mapping()
+                with self.assertRaises(ImportFailure):
+                    verify_bindings({"link": dict(definition["link"], **change)}, definition, effective=True)

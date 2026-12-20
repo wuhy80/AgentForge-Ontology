@@ -94,28 +94,30 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
     if len(managed) != len(managed_links):
         raise ImportFailure("托管关系不能重复选择")
     for node in sorted(graph.subjects(RDF.type, OWL.ObjectProperty)):
-        if graph.value(node, vocab("context")):
-            raise ImportFailure("带上下文的关系缺少必要的拓扑信息，无法反向导入")
-        add(node, "link", {"sourceSchemaId": str(graph.value(node, RDFS.domain)),
-                           "targetSchemaId": str(graph.value(node, RDFS.range)),
-                           "forwardName": label(node, vocab("forwardLabel")),
-                           "reverseName": label(node, vocab("reverseLabel")),
-                           "cardinality": "N:M", "onDelete": "restrict"})
+        if graph.value(node, vocab("context")) is not None:
+            raise ImportFailure("带上下文的关系仅供展示，无法反向导入")
+        link = {"sourceSchemaId": str(graph.value(node, RDFS.domain)),
+                "targetSchemaId": str(graph.value(node, RDFS.range)),
+                "forwardName": label(node, vocab("forwardLabel")),
+                "reverseName": label(node, vocab("reverseLabel")),
+                "cardinality": "N:M", "onDelete": "restrict"}
+        topology = graph.value(node, vocab("topology"))
+        if topology is not None:
+            link.update(topology=str(topology), cardinality=str(graph.value(node, vocab("topologyCardinality"))))
         if graph.value(node, vocab("temporal")) is not None:
-            if str(node) not in managed:
-                raise ImportFailure("时间关系须用 --managed-link 显式选择托管存储")
-            definitions[-1]["link"].update(temporal=True, cardinality=str(graph.value(node, vocab("temporalCardinality"))))
+            link.update(temporal=True, cardinality=str(graph.value(node, vocab("temporalCardinality"))))
         props = list(graph.objects(node, vocab("linkProperty")))
         if props:
-            if str(node) not in managed:
-                raise ImportFailure("属性关系须用 --managed-link 显式选择托管存储")
             props.sort(key=lambda p: int(graph.value(p, vocab("propertyIndex"))))
-            definitions[-1]["link"].update(
+            link.update(
                 cardinality=str(graph.value(node, vocab("propertyCardinality"))),
                 properties=[dict(iri=str(p), name=label(p), dataType=TYPES[graph.value(p, RDFS.range)]) for p in props])
         if str(node) in managed:
             managed.remove(str(node))
-            definitions[-1]["link"]["storageBinding"] = {"mode": "managed"}
+            link["storageBinding"] = {"mode": "managed"}
+        elif topology is not None or link.get("temporal") or props:
+            raise ImportFailure("拓扑、时间或属性关系须用 --managed-link 显式选择托管存储")
+        add(node, "link", link)
     if managed:
         raise ImportFailure("指定的托管关系不在定义图中")
     if not definitions:

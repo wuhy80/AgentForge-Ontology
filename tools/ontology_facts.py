@@ -6,17 +6,27 @@ import os
 from pathlib import Path
 import re
 import sys
+from typing import NamedTuple
 from urllib.parse import quote, urlencode
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_export import RDF, TYPES, XSD, catalog, namespace
-from tools.ontology_properties import PropertyEdges, canonical_uuid, check_readable, check_scalar, property_types
+from tools.ontology_properties import StaticEdges, canonical_uuid, check_readable, check_scalar, property_types
 from tools.ontology_temporal import Intervals, temporal_cardinality
+from tools.ontology_topology import TopologyGraphs, topology_cardinality
 
 
 MAX_PAGES = 250
 MAX_ROWS = 5000
 MAX_BYTES = 8 * 1024 * 1024
+
+
+class EdgeSpec(NamedTuple):
+    source: str
+    target: str
+    cardinality: str | None  # Direct triples carry no statement metadata.
+    properties: dict
+    topology: str
 
 
 def projection(records, selections, links):
@@ -44,11 +54,12 @@ def projection(records, selections, links):
         link = active.get(identity, {}).get("link")
         if (not link or identity in edges or link["sourceSchemaId"] not in fields or link["targetSchemaId"] not in fields
                 or not link.get("storageBinding") or link.get("contextSchemaId") or link.get("composition")
-                or link.get("ordered") or link.get("topology")):
-            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文、组合归属、拓扑或顺序")
+                or link.get("ordered")):
+            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文、组合归属或顺序")
         props = property_types(link)
-        cardinality = link["cardinality"] if props else temporal_cardinality(link)
-        edges[identity] = (link["sourceSchemaId"], link["targetSchemaId"], cardinality, props)
+        cardinality = link["cardinality"] if props else topology_cardinality(link) or temporal_cardinality(link)
+        edges[identity] = EdgeSpec(link["sourceSchemaId"], link["targetSchemaId"], cardinality, props,
+                                   link.get("topology", ""))
     return fields, edges
 
 
@@ -121,16 +132,18 @@ def export_facts(client, base, fields, edges):
             yield identity, row["values"]
 
     intervals = Intervals()
-    property_edges = PropertyEdges()
+    static_edges = StaticEdges()
+    graphs = TopologyGraphs()
     edge_ids = set()
 
-    def managed_edges(link, source, target, cardinality, props, anchor):
+    def managed_edges(link, spec, anchor):
+        source, target, cardinality, props, topology = spec
         if not canonical_uuid(anchor):
             raise ImportFailure("关系锚点缺少合法对象 ID")
 
         def fetch(cursor):
             params = dict(direction="out", instanceId=anchor, limit=100)
-            if not props:
+            if not props and not topology:
                 params["allIntervals"] = "true"
             if cursor:
                 params["cursor"] = cursor
@@ -140,7 +153,9 @@ def export_facts(client, base, fields, edges):
             check_readable(page.get("readableFields"), props)
             return page
 
-        allowed = {"id", "linkId", "etag", "sourceId", "targetId"} | ({"values"} if props else {"validFrom", "validTo"})
+        allowed = {"id", "linkId", "etag", "sourceId", "targetId"}
+        if not topology:
+            allowed.update({"values"} if props else {"validFrom", "validTo"})
         for row in paginate(fetch):
             if not isinstance(row, dict):
                 raise ImportFailure("关系实例格式无效")
@@ -157,8 +172,14 @@ def export_facts(client, base, fields, edges):
             add(subject, f"<{RDF}subject>", iri("instance", source, anchor))
             add(subject, f"<{RDF}predicate>", iri("link", link))
             add(subject, f"<{RDF}object>", iri("instance", target, endpoint))
+            if props or topology:
+                static_edges.add(link, cardinality, anchor, endpoint)
+            if topology:
+                graphs.add(link, anchor, endpoint)
+                add(subject, iri("vocab", "topology"), literal(topology, "string"))
+                add(subject, iri("vocab", "topologyCardinality"), literal(cardinality, "string"))
+                continue
             if props:
-                property_edges.add(link, cardinality, anchor, endpoint)
                 values = row.get("values", {})
                 if not isinstance(values, dict) or not values.keys() <= props.keys():
                     raise ImportFailure("存在未声明的关系属性或值格式不符")
@@ -182,12 +203,13 @@ def export_facts(client, base, fields, edges):
                 if values[field] is not None:
                     add(subject, iri("field", owner, field), literal(values[field], kind))
             objects[schema][identity] = values
-    for link, (source, target, cardinality, props) in edges.items():
+    for link, spec in edges.items():
+        source, target, cardinality = spec.source, spec.target, spec.cardinality
         if cardinality and not objects[source]:
             raise ImportFailure("缺少可读来源对象，无法核对关系权限")
         for anchor in objects[source]:
             if cardinality:
-                managed_edges(link, source, target, cardinality, props, anchor)
+                managed_edges(link, spec, anchor)
                 continue
             via = {"linkId": link, "direction": "out", "instanceId": anchor}
             for identity, values in query(target, via):
@@ -195,6 +217,7 @@ def export_facts(client, base, fields, edges):
                     raise ImportFailure("关系目标缺失或值在查询期间发生变化")
                 add(iri("instance", source, anchor), iri("link", link), iri("instance", target, identity))
     intervals.check()
+    graphs.check()
     return b"".join(sorted(triples))
 
 

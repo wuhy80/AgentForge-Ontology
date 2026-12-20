@@ -12,6 +12,7 @@ from tools.knowledge_base.client import ImportFailure
 from tools.ontology_export import TYPES, namespace
 from tools.ontology_properties import PROPERTY_TYPES, property_types
 from tools.ontology_temporal import CARDINALITIES
+from tools.ontology_topology import topology_cardinality
 
 
 MAX_GRAPH_BYTES = 8 * 1024 * 1024
@@ -44,14 +45,16 @@ def check_graph(graph):
     code, forward, reverse, context = (annotation(name) for name in ("code", "forwardLabel", "reverseLabel", "context"))
     enum_type, option_type = annotation("Enum"), annotation("EnumValue")
     temporal, cardinality = annotation("temporal"), annotation("temporalCardinality")
+    topology, topology_card = annotation("topology"), annotation("topologyCardinality")
     prop, count, prop_card, index = (annotation(k) for k in ("linkProperty", "propertyCount", "propertyCardinality", "propertyIndex"))
-    annotations = {field_ref, enum_ref, option_ref, code, forward, reverse, context, temporal, cardinality}
-    annotations.update((prop, count, prop_card, index))
+    topology_terms = {topology, topology_card}
+    link_terms = {forward, reverse, context, temporal, cardinality, prop, count, prop_card} | topology_terms
+    annotations = {field_ref, enum_ref, option_ref, code, index} | link_terms
     types = {
         OWL.Ontology: ("", set()),
         OWL.Class: ("schema/", {RDFS.subClassOf, field_ref}),
         OWL.DatatypeProperty: ("field/", {RDFS.range, enum_ref, index}),
-        OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range, forward, reverse, context, temporal, cardinality, prop, count, prop_card}),
+        OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range} | link_terms),
         enum_type: ("enum/", {option_ref}),
         option_type: ("enum/", {code}),
         OWL.AnnotationProperty: ("vocab/", set()),
@@ -115,12 +118,26 @@ def check_graph(graph):
             raise ImportFailure("绑定枚举的属性须使用字符串范围")
     used_edge_fields = set()
     edge_types = {XSD[TYPES[key]]: key for key in PROPERTY_TYPES}
+    has_topology = False
     for node in node_types[OWL.ObjectProperty]:
-        references(node, RDFS.domain, classes, required=True)
-        references(node, RDFS.range, classes, required=True)
+        source, = references(node, RDFS.domain, classes, required=True)
+        target, = references(node, RDFS.range, classes, required=True)
         references(node, context, classes)
+        forward_name = literal(node, forward, required=True)
+        reverse_name = literal(node, reverse, required=True)
+        predicates = set(graph.predicates(node))
+        if predicates & topology_terms:
+            has_topology = True
+            if (not topology_terms <= node_types[OWL.AnnotationProperty]
+                    or predicates & {context, temporal, cardinality, prop, count, prop_card}):
+                raise ImportFailure("拓扑注解声明不完整，或与上下文、时间、关系属性混用")
+            topology_cardinality(dict(sourceSchemaId=str(source), targetSchemaId=str(target),
+                                      forwardName=forward_name, reverseName=reverse_name,
+                                      topology=literal(node, topology, True),
+                                      cardinality=literal(node, topology_card, True),
+                                      onDelete="restrict", storageBinding={"mode": "managed"}))
         owned = references(node, prop, edge_fields, multiple=True)
-        if owned or (node, count, None) in graph or (node, prop_card, None) in graph:
+        if predicates & {prop, count, prop_card}:
             if (not 1 <= len(owned) <= 16 or literal(node, count, True) != str(len(owned))
                     or not {prop, count, prop_card, index} <= node_types[OWL.AnnotationProperty]
                     or (node, temporal, None) in graph or (node, context, None) in graph):
@@ -140,14 +157,14 @@ def check_graph(graph):
                 raise ImportFailure("关系属性序号不连续")
             property_types(dict(properties=list(declared.values()), cardinality=literal(node, prop_card, True),
                                 onDelete="restrict", storageBinding={"mode": "managed"}))
-        if (node, temporal, None) in graph or (node, cardinality, None) in graph:
+        if predicates & {temporal, cardinality}:
             if (literal(node, temporal, required=True) != "true"
                     or literal(node, cardinality, required=True) not in CARDINALITIES
                     or not {temporal, cardinality} <= node_types[OWL.AnnotationProperty]
                     or (node, context, None) in graph):
                 raise ImportFailure("时间关系标记、基数或注解声明不合法，不能带上下文")
-        literal(node, forward, required=True)
-        literal(node, reverse, required=True)
+    if not has_topology and topology_terms & node_types[OWL.AnnotationProperty]:
+        raise ImportFailure("拓扑注解缺少所属 Link")
     if edge_fields != used_edge_fields:
         raise ImportFailure("关系属性缺少所属 Link")
     seen_options = set()
