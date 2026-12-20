@@ -38,7 +38,7 @@ SELECT CASE
  AND ((w.NESTING_EVENT_TYPE='STAGE' AND w.NESTING_EVENT_ID=g.EVENT_ID)
  OR (w.NESTING_EVENT_TYPE='STATEMENT' AND w.NESTING_EVENT_ID=s.EVENT_ID))
  WHERE s.EVENT_NAME='statement/sql/commit' AND s.END_EVENT_ID IS NULL
- AND s.CURRENT_SCHEMA=DATABASE() LIMIT 17`
+ AND s.CURRENT_SCHEMA=DATABASE()`
 
 type dataCommitObservation struct {
 	stage, wait, operation string
@@ -69,8 +69,12 @@ func checkDataCommitProbe(ctx context.Context, db *sql.DB) error {
 }
 
 func readDataCommitProbe(ctx context.Context, db *sql.DB) (dataCommitProbe, error) {
+	return queryCommitProbe(ctx, db, dataCommitProbeSQL)
+}
+
+func queryCommitProbe(ctx context.Context, db *sql.DB, query string, args ...any) (dataCommitProbe, error) {
 	var p dataCommitProbe
-	rows, err := db.QueryContext(ctx, dataCommitProbeSQL)
+	rows, err := db.QueryContext(ctx, query+" LIMIT 17", args...)
 	if err != nil {
 		return p, err
 	}
@@ -147,8 +151,8 @@ func reportDataCommitProbes(t *testing.T, round int, phase string, events []data
 			for _, v := range p.rows {
 				observations++
 				if observations <= 32 {
-					t.Logf("data_process_commit_active round=%d phase=%s replica=%d http=%s at_us=%d commit_age_us=%d stage=%s stage_us=%d wait=%s op=%s wait_us=%d",
-						round, phase, e.replica, e.label, p.at.Microseconds(), v.ageUS, v.stage, commitTimer(v.stageUS), v.wait, v.operation, commitTimer(v.waitUS))
+					t.Logf("data_process_commit_active round=%d phase=%s replica=%d http=%s at_us=%d commit_age_us=%d stage=%s stage_us=%d wait=%s op=%s wait_us=%d matched_only=%t",
+						round, phase, e.replica, e.label, p.at.Microseconds(), v.ageUS, v.stage, commitTimer(v.stageUS), v.wait, v.operation, commitTimer(v.waitUS), e.matchedOnly)
 				}
 			}
 		}

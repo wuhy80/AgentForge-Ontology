@@ -79,7 +79,7 @@ func TestDataProcessCommitProbeMySQL(t *testing.T) {
 	}
 
 	waits := dataProcessWaitSamples{origin: time.Now(), commitWaits: true}
-	stop := waits.watch(ctx, db, 0, "create", waits.origin)
+	stop := waits.watch(ctx, db, 0, "create", waits.origin, "")
 	done := make(chan struct{})
 	var elapsed time.Duration
 	go func() {
@@ -150,4 +150,5 @@ poll:
 	if hits == 0 || len(after.rows) != 0 {
 		t.Fatal("expected a slow handler observation followed by an idle probe")
 	}
+	verifyDataCommitMatch(t, ctx, db, writer, table)
 }

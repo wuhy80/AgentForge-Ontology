@@ -89,6 +89,7 @@ type dataProcessWaitSamples struct {
 type dataProcessWaitEvent struct {
 	commits          []dataCommitProbe
 	commitErr        bool
+	matchedOnly      bool
 	replica          int
 	label            string
 	at, age, elapsed time.Duration
@@ -98,7 +99,7 @@ type dataProcessWaitEvent struct {
 
 // No diagnostic request on the fast path. A delayed probe never holds the HTTP
 // client slot and joins only after all scenarios have drained.
-func (s *dataProcessWaitSamples) watch(ctx context.Context, db *sql.DB, replica int, label string, start time.Time) func() {
+func (s *dataProcessWaitSamples) watch(ctx context.Context, db *sql.DB, replica int, label string, start time.Time, probeKey string) func() {
 	s.pending.Add(1)
 	var done chan struct{}
 	if s.commitWaits && (label == "create" || label == "replay") {
@@ -112,7 +113,11 @@ func (s *dataProcessWaitSamples) watch(ctx context.Context, db *sql.DB, replica 
 		counts, err := sampleDataLockWaits(probeCtx, db)
 		event := dataProcessWaitEvent{replica: replica, label: label, at: began.Sub(s.origin), age: began.Sub(start), elapsed: time.Since(began), counts: counts, ok: err == nil}
 		if done != nil {
+			event.matchedOnly = probeKey != ""
 			event.commits, event.commitErr = observeDataCommits(probeCtx, done, s.origin, func(ctx context.Context) (dataCommitProbe, error) {
+				if event.matchedOnly {
+					return readMatchingCommit(ctx, db, label, probeKey)
+				}
 				return readDataCommitProbe(ctx, db)
 			})
 		}

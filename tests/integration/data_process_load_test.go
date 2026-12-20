@@ -36,6 +36,7 @@ type dataProcessLoadConfig struct {
 	queryMatrix                        bool
 	fileWaits                          bool
 	commitWaits                        bool
+	matchCommit                        bool
 	createTimings                      bool
 	warmup, duration, interval, sample time.Duration
 	rounds, replicas                   int
@@ -57,6 +58,16 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	case "", "0":
 	default:
 		return cfg, fmt.Errorf("invalid current commit diagnostics switch")
+	}
+	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_MATCH_COMMIT") {
+	case "1":
+		if !cfg.commitWaits {
+			return cfg, fmt.Errorf("request matching requires the current commit probe")
+		}
+		cfg.matchCommit = true
+	case "", "0":
+	default:
+		return cfg, fmt.Errorf("invalid commit matching switch")
 	}
 	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_FILE_WAITS") {
 	case "1":
@@ -1273,6 +1284,9 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		reportKinds = append(reportKinds, "relation-hot")
 		httpLabels = append(httpLabels, "relation-hot")
 	}
+	if cfg.matchCommit {
+		enableDataCommitMatching(t, ctx, de.DB())
+	}
 	send := func(stats *dataProcessLoadStats, browser *publicSecurityHTTP, replica int, label, method, path string, body any, extra map[string]string, want int, out any) error {
 		var payload io.Reader
 		if body != nil {
@@ -1286,8 +1300,16 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		for key, value := range extra {
 			req.Header.Set(key, value)
 		}
+		var probeKey string
+		if cfg.matchCommit && (label == "create" || label == "replay") {
+			input, ok := body.(c.WriteRequest)
+			if !ok || input.IdempotencyKey == "" {
+				return fmt.Errorf("missing synthetic request key for commit matching")
+			}
+			probeKey = input.IdempotencyKey
+		}
 		began := time.Now()
-		stopProbe := stats.waits.watch(ctx, de.DB(), replica, label, began)
+		stopProbe := stats.waits.watch(ctx, de.DB(), replica, label, began, probeKey)
 		defer stopProbe()
 		response, err := client.Do(req)
 		if err != nil {
