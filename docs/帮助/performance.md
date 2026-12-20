@@ -28,7 +28,7 @@ related: query,automation,troubleshooting
 | 后台写入 | 4 | 每秒 3 项 | 5 分钟 | 每秒 4 项三批分别限流 185、229、199 次 |
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[级联删除](performance#cascade-limit)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
 
@@ -490,6 +490,18 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 | 查验回执 | 50 | 49 | 1,965 |
 
 每个操作只测了一次，包含客户端请求和响应处理。该样本用于说明单笔 100 项上限附近的行为，无法推算 P95、P99 或持续吞吐。
+
+## 分批级联删除与恢复耗时 {#cascade-batch}
+
+2026-12-20，本机隔离 MySQL、真实 TLS 会话与 OPA。先独立复测单笔上限。另一棵树有 100 个对象、99 条关系，首批只删除后 50 个部件与其入边。核对首批回执并用原请求重放，未重复删除。重新打开保留的根，核对剩余范围后另行确认。
+
+| 操作 | 删除对象数 | 删除关系数 | 预览（毫秒） | 执行（毫秒） | 查验（毫秒） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 独立单笔复测 | 50 | 49 | 2,854 | 3,602 | 3,109 |
+| 分批首笔 | 50 | 50 | 5,825 | 5,771 | 4,443 |
+| 重新确认剩余范围 | 50 | 49 | 2,593 | 3,205 | 2,309 |
+
+首批同键重放用时 4,511 毫秒。每项均为一次客户端请求的耗时，未计入人工核对时间，不能用于推算持续吞吐或 P95、P99。两笔分别提交，后续操作失败不会撤销首批。
 
 ## 不同 Worker 数的短测 {#worker-counts}
 

@@ -4,12 +4,137 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+func TestCascadeBatchBoundaryAndConfirmation(t *testing.T) {
+	h := handler{cfg: Config{CursorSecret: strings.Repeat("s", 32)}}
+	p := c.Principal{TenantID: "a", Subject: "user"}
+	root := c.CascadeDeleteNode{SchemaID: c.NewID(), ID: c.NewID()}
+	plan := cascadePlan{Nodes: []c.CascadeDeleteNode{root}, Objects: []string{c.NewID()}, Scope: digest(root), Expires: time.Now().Add(time.Minute).Unix()}
+	for count := 2; count <= 101; count++ {
+		parent := plan.Nodes[count-2]
+		plan.Nodes = append(plan.Nodes, c.CascadeDeleteNode{SchemaID: root.SchemaID, ID: c.NewID(), ParentSchemaID: root.SchemaID,
+			ParentID: parent.ID, LinkID: c.NewID(), EdgeID: c.NewID(), Depth: count - 1})
+		plan.Objects = append(plan.Objects, c.NewID())
+		plan.Edges = append(plan.Edges, c.NewID())
+		if count != 50 && count != 51 && count != 100 && count != 101 {
+			continue
+		}
+		access := cascadeAccess{operations: make([]preparedTransactionOperation, count), links: make([]preparedTransactionLink, count-1)}
+		for _, batch := range []bool{false, true} {
+			plan.Batch = batch
+			valid := count <= 100 && batch == (count > 50)
+			token, err := h.signCascade(p, "session", plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = h.parseCascadeMode(p, "session", token, root, plan.Objects[0], !batch); err == nil {
+				t.Fatal("confirmation crossed execution modes")
+			}
+			if _, err = h.parseCascadeMode(p, "session", token, root, plan.Objects[0], batch); (err == nil) != valid {
+				t.Fatalf("unexpected confirmation validation for %d objects, batch=%t: %v", count, batch, err)
+			}
+			writes, err := access.cascadeWrites(batch)
+			if (err == nil) != valid {
+				t.Fatalf("unexpected write set for %d objects, batch=%t", count, batch)
+			}
+			if valid && batch && (len(writes.operations) != count-50 || len(writes.links) != count-50 ||
+				&writes.operations[0] != &access.operations[50] || &writes.links[0] != &access.links[49]) {
+				t.Fatal("batch must retain the complete prefix and remove each suffix node's incoming edge")
+			}
+		}
+	}
+}
+
+func TestMySQLCascadeBatchRecoveryAndRollback(t *testing.T) {
+	f := newCascadeFixture(t)
+	ctx := t.Context()
+	_, err := f.core.previewCascadeMode(ctx, f.p, f.session, f.root, f.etag, true)
+	expectOwnerError(t, err, "cascade_batch_unneeded")
+	body := c.WriteTransactionRequest{IdempotencyKey: c.NewID()}
+	for i := range 49 {
+		key := "part-" + strconv.Itoa(i)
+		body.Operations = append(body.Operations, transactionCreate(f.second.Definition.ID, key, key))
+		body.Links = append(body.Links, c.TransactionLinkCreate{LinkID: f.edge.LinkID, ClientKey: "edge-" + key,
+			Source: c.TransactionEndpoint{ID: f.root.ID}, Target: c.TransactionEndpoint{ClientKey: key}})
+	}
+	if out := f.transaction(body, false, 200); !out.Committed {
+		t.Fatalf("fixture: %v", out.Error)
+	}
+	before := f.counts(t)
+	_, err = f.core.previewCascade(ctx, f.p, f.session, f.root, f.etag)
+	expectOwnerError(t, err, "cascade_budget")
+	preview, err := f.core.previewCascadeMode(ctx, f.p, f.session, f.root, f.etag, true)
+	if err != nil || preview.ObjectCount != 51 || preview.BatchObjectCount != 1 || preview.BatchLinkCount != 1 {
+		t.Fatalf("unexpected batch preview: %v", err)
+	}
+	plan, err := f.core.parseCascadeMode(f.p, f.session, preview.Confirmation, f.root, f.etag, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := c.CascadeDeleteRequest{IdempotencyKey: c.NewID(), Confirmation: preview.Confirmation}
+	// Revocation at the final check rolls back the suffix and its receipt.
+	f.revoked = true
+	_, err = f.core.executeCascade(ctx, f.p, f.session, request, plan, false)
+	expectOwnerError(t, err, "unauthenticated")
+	f.revoked = false
+	status, err := f.core.executeCascade(ctx, f.p, f.session, request, plan, true)
+	if err != nil || status.Status != "not_found" || before != f.counts(t) {
+		t.Fatal("failed batch left a receipt, side effects or unowned parts")
+	}
+	// Race two submissions. Only the original key can replay this batch.
+	type outcome struct {
+		result c.CascadeDeleteResult
+		err    error
+	}
+	results := make(chan outcome, 2)
+	for range 2 {
+		go func() {
+			out, err := f.core.executeCascade(ctx, f.p, f.session, request, plan, false)
+			results <- outcome{out, err}
+		}()
+	}
+	replays := 0
+	for range 2 {
+		res := <-results
+		if res.err != nil || !res.result.Committed || res.result.ObjectCount != 1 || res.result.LinkCount != 1 || res.result.RemainingObjectCount != 50 {
+			t.Fatalf("batch failed: %v", res.err)
+		}
+		if res.result.Replayed {
+			replays++
+		}
+	}
+	after := f.counts(t)
+	if replays != 1 || after != [7]int{1, 49, before[2] + 2, before[3] + 1, 49, 49, before[6] + 1} {
+		t.Fatalf("expected exactly one batch, before=%v after=%v replays=%d", before, after, replays)
+	}
+	// Recover entirely from the retained tree and a fresh normal preview.
+	finalRequest, remaining := f.preview(t)
+	if len(remaining.Nodes) != 50 || digest(remaining.Nodes) != digest(plan.Nodes[:50]) {
+		t.Fatal("retained tree is not the confirmed prefix")
+	}
+	f.revoked = true
+	_, err = f.core.executeCascade(ctx, f.p, f.session, finalRequest, remaining, false)
+	expectOwnerError(t, err, "unauthenticated")
+	f.revoked = false
+	if f.counts(t) != after {
+		t.Fatal("interrupted final transaction affected the committed batch")
+	}
+	final, err := f.core.executeCascade(ctx, f.p, f.session, finalRequest, remaining, false)
+	if err != nil || !final.Committed || final.ObjectCount != 50 || final.LinkCount != 49 || final.RemainingObjectCount != 0 {
+		t.Fatalf("final transaction failed: %v", err)
+	}
+	status, err = f.core.executeCascade(ctx, f.p, f.session, request, plan, true)
+	if err != nil || !status.Replayed || !status.Committed || status.RemainingObjectCount != 50 {
+		t.Fatalf("earlier receipt was lost: %v", err)
+	}
+}
 
 func TestCascadeConfirmationIsBoundToCurrentIntent(t *testing.T) {
 	h := handler{cfg: Config{CursorSecret: strings.Repeat("k", 32)}}

@@ -1,15 +1,23 @@
 .cascade-delete { display: grid; gap: 16px; font-size: 13px; line-height: 1.7; }
 .cascade-delete > * { min-width: 0; margin: 0; }
 .cascade-delete code { font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
-.cascade-plan { padding: 0; list-style: none; max-height: min(40dvh, 380px); overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-subtle); }
+.cascade-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; }
+.cascade-summary .button { grid-column: 2; grid-row: 1 / 3; }
+.cascade-plan { padding: 0; list-style: none; max-height: min(40dvh, 380px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-subtle); }
 .cascade-plan li { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 14px; gap: 4px 16px; }
 .cascade-plan li + li { border-top: 1px solid var(--line); }
 .cascade-plan strong { grid-column: 1 / -1; color: var(--ink); }
+.cascade-plan .cascade-removal { background: var(--danger-soft); }
+.cascade-plan .cascade-removal:focus-visible { outline-offset: -2px; }
+.cascade-plan .cascade-removal strong, .cascade-summary strong { color: var(--danger); }
 .cascade-plan span { color: var(--muted); font-size: 12px; }
 .cascade-ack { display: flex; align-items: flex-start; gap: 9px; color: var(--ink); }
 .cascade-ack input { margin: 4px 0 0; width: auto; flex: none; accent-color: var(--primary); }
 .cascade-delete .dialog-actions { flex-wrap: wrap; }
 @media (max-width: 600px) {
+  .cascade-summary { grid-template-columns: minmax(0, 1fr); }
+  .cascade-summary .button { grid-column: auto; grid-row: auto; justify-self: start; }
+  .cascade-summary + .cascade-plan { max-height: 29dvh; }
   .cascade-plan li { grid-template-columns: minmax(0, 1fr); }
   .query-dialog-footer:has(.query-related-toolbar) { flex-wrap: wrap; }
   .query-dialog-footer:has(.query-related-toolbar) .query-actions { margin-left: auto; }

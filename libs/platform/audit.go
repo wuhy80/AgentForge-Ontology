@@ -37,7 +37,7 @@ func AuditIdentity(r *http.Request, user contracts.User) {
 }
 
 var auditRequestID = regexp.MustCompile(`^[0-9a-f]{32}$`)
-var auditCascadeDelete = regexp.MustCompile(`^/data/schemas/[^/]+/instances/[^/]+/cascade-delete(/preview|/status)?$`)
+var auditCascadeDelete = regexp.MustCompile(`^/data/schemas/[^/]+/instances/[^/]+/cascade-delete((?:/batch)?(?:/preview|/status)?)$`)
 
 func auditOperation(method, path string) string {
 	switch path {
@@ -66,6 +66,12 @@ func auditOperation(method, path string) string {
 					return "instance.cascade_delete_preview"
 				case "/status":
 					return "instance.cascade_delete_status"
+				case "/batch/preview":
+					return "instance.cascade_delete_batch_preview"
+				case "/batch":
+					return "instance.cascade_delete_batch"
+				case "/batch/status":
+					return "instance.cascade_delete_batch_status"
 				default:
 					return "instance.cascade_delete"
 				}

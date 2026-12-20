@@ -194,13 +194,18 @@ export function InstanceDialog({ api, schema, instanceId, createIntents, onClose
     setConfirmDelete(false);
   }
 
-  if (recovery) return <CascadeDeleteDialog api={api} root={recovery} pending={recovery} onClose={onClose}
-    onForbidden={onForbidden} onCommitted={onChanged} />;
+  if (recovery) return <CascadeDeleteDialog api={api} root={recovery} pending={recovery} onClose={() => onClose()}
+    onForbidden={onForbidden} onCommitted={message => onChanged(message)} />;
   if (cascade && opened.api === api && record && record.schemaId === schemaId && (!instanceId || record.id === instanceId)) {
     return <CascadeDeleteDialog key={JSON.stringify([schemaId, record.id, record.etag])} api={api}
       root={record} onForbidden={message => { setCascade(false); setRecord(undefined); setError(message); onForbidden?.(message); }}
-      onClose={() => { setCascade(false); if (unresolved) { onChanged('级联删除结果尚未确认'); onClose(); } }}
-      onCommitted={message => {
+      onClose={committed => {
+        setCascade(false);
+        if (unresolved) onChanged(unresolved.batch ? '分批删除结果尚未确认' : '级联删除结果尚未确认');
+        if (committed || unresolved) onClose();
+      }}
+      onCommitted={(message, batch) => {
+        if (batch) { onChanged(message); return; }
         setCascade(false); setDeleted(true); setLastId(record.id); setRecord(undefined); setEditing(false);
         setDrafts({}); setError(''); setSuccess(message); onChanged(message);
       }} />;

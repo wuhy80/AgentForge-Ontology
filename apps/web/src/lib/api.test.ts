@@ -8,30 +8,33 @@ const page = (data: unknown[], hasMore = false, nextCursor = '') => json({ data,
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('ApiClient transport and complete directories', () => {
-  it('级联删除三步只用根对象强凭证和规定正文，查验不重新执行', async () => {
+  it.each(['', '/batch'])('级联删除%s三步只用根对象强凭证和规定正文，查验不重新执行', async prefix => {
     const fetcher = vi.fn().mockImplementation(async () => json({}))
     vi.stubGlobal('fetch', fetcher)
     const api = new ApiClient()
     api.setCSRFToken('test-csrf')
     const request = { idempotencyKey: 'test-key', confirmation: 'test-confirmation' }
     const extra = { ...request, values: { title: 'private' } }
-    await api.previewCascadeDelete('s/a', 'i#b', '"original"')
-    await api.cascadeDelete('s/a', 'i#b', 'original', extra)
-    await api.cascadeDeleteStatus('s/a', 'i#b', 'original', extra)
+    const preview = prefix ? 'previewCascadeDeleteBatch' : 'previewCascadeDelete'
+    const execute = prefix ? 'cascadeDeleteBatch' : 'cascadeDelete'
+    const status = prefix ? 'cascadeDeleteBatchStatus' : 'cascadeDeleteStatus'
+    await api[preview]('s/a', 'i#b', '"original"')
+    await api[execute]('s/a', 'i#b', 'original', extra)
+    await api[status]('s/a', 'i#b', 'original', extra)
     for (const [i, suffix] of ['/preview', '', '/status'].entries()) {
       const [path, options] = fetcher.mock.calls[i]
-      expect(path).toBe('/api/data/schemas/s%2Fa/instances/i%23b/cascade-delete' + suffix)
-      expect(options).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      expect(path).toBe('/api/data/schemas/s%2Fa/instances/i%23b/cascade-delete' + prefix + suffix)
+      expect(options).toMatchObject({ method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
         headers: { 'If-Match': '"original"', 'X-CSRF-Token': 'test-csrf' } })
       expect(options.headers['Idempotency-Key']).toBeUndefined()
       expect(JSON.parse(options.body)).toEqual(i === 0 ? {} : request)
     }
-    await expect(api.previewCascadeDelete('s', 'i', '')).rejects.toMatchObject({ code: 'invalid_etag' })
-    await expect(api.cascadeDelete('s', 'i', 'W/"old"', request)).rejects.toMatchObject({ code: 'invalid_etag' })
-    await expect(api.cascadeDeleteStatus('s', 'i', 'W/"old"', request)).rejects.toMatchObject({ code: 'invalid_etag' })
+    await expect(api[preview]('s', 'i', '')).rejects.toMatchObject({ code: 'invalid_etag' })
+    await expect(api[execute]('s', 'i', 'W/"old"', request)).rejects.toMatchObject({ code: 'invalid_etag' })
+    await expect(api[status]('s', 'i', 'W/"old"', request)).rejects.toMatchObject({ code: 'invalid_etag' })
     expect(fetcher).toHaveBeenCalledTimes(3)
     fetcher.mockResolvedValueOnce(new Response(null, { status: 204 }))
-    await expect(api.cascadeDelete('s', 'i', 'original', request)).rejects.toMatchObject({ code: 'invalid_response' })
+    await expect(api[execute]('s', 'i', 'original', request)).rejects.toMatchObject({ code: 'invalid_response' })
   })
   it('继承模型只提交本地字段与索引，保留基类及抽象设置', async () => {
     const fetcher = vi.fn().mockResolvedValue(json({}))

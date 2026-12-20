@@ -12,6 +12,7 @@ import (
 )
 
 type cascadePlan struct {
+	Batch   bool `json:",omitempty"`
 	Nodes   []c.CascadeDeleteNode
 	Objects []string
 	Edges   []string
@@ -234,14 +235,14 @@ func (h *handler) cascadeGates(ctx context.Context, tx *sql.Tx, p c.Principal, a
 // All involved Schema gates are held. Recompute the complete scope and check
 // real FK references before deleting anything. Preview makes no trial writes.
 func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAccess, plan cascadePlan, etag string) (cascadePlan, error) {
-	nodes, err := cascadeTree(ctx, tx, p.TenantID, plan.Nodes[0])
+	nodes, err := cascadeTree(ctx, tx, p.TenantID, plan.Nodes[0], plan.Batch)
 	if err != nil {
 		return plan, err
 	}
 	if digest(nodes) != digest(plan.Nodes) {
 		return plan, cascadeChanged()
 	}
-	observed := cascadePlan{Nodes: nodes, Expires: plan.Expires, Scope: plan.Scope}
+	observed := cascadePlan{Nodes: nodes, Expires: plan.Expires, Scope: plan.Scope, Batch: plan.Batch}
 	budget := jsonBudget{remaining: c.MaxDataResponseBytes - 1}
 	for i, op := range a.operations {
 		n := nodes[i]
@@ -284,15 +285,22 @@ func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAcc
 }
 
 func (h *handler) previewCascade(ctx context.Context, p c.Principal, session string, root c.CascadeDeleteNode, etag string) (c.CascadeDeletePreview, error) {
+	return h.previewCascadeMode(ctx, p, session, root, etag, false)
+}
+
+func (h *handler) previewCascadeMode(ctx context.Context, p c.Principal, session string, root c.CascadeDeleteNode, etag string, batch bool) (c.CascadeDeletePreview, error) {
 	var result c.CascadeDeletePreview
 	if err := h.cascadeRoot(ctx, p, root, etag); err != nil {
 		return result, err
 	}
-	nodes, err := cascadeTree(ctx, h.cfg.Engine.DB(), p.TenantID, root)
+	nodes, err := cascadeTree(ctx, h.cfg.Engine.DB(), p.TenantID, root, batch)
 	if err != nil {
 		return result, err
 	}
-	plan := cascadePlan{Nodes: nodes}
+	if batch && len(nodes) <= c.MaxCascadeAtomicObjects {
+		return result, problem(409, "cascade_batch_unneeded", "当前范围已可单笔删除，请重新预览完整范围")
+	}
+	plan := cascadePlan{Nodes: nodes, Batch: batch}
 	a, scope, err := h.cascadeAccess(ctx, p, plan)
 	if err != nil {
 		return result, err
@@ -321,5 +329,13 @@ func (h *handler) previewCascade(ctx context.Context, p c.Principal, session str
 	if err != nil {
 		return result, err
 	}
-	return c.CascadeDeletePreview{ObjectCount: len(nodes), LinkCount: len(nodes) - 1, MaxDepth: nodes[len(nodes)-1].Depth, Objects: nodes, Confirmation: confirmation, ExpiresAt: expires.Format(time.RFC3339)}, nil
+	if len(confirmation) > maxCascadeConfirmation {
+		return result, cascadeBudget()
+	}
+	result = c.CascadeDeletePreview{ObjectCount: len(nodes), LinkCount: len(nodes) - 1, MaxDepth: nodes[len(nodes)-1].Depth, Objects: nodes, Confirmation: confirmation, ExpiresAt: expires.Format(time.RFC3339)}
+	if batch {
+		result.BatchObjectCount = len(nodes) - c.MaxCascadeAtomicObjects
+		result.BatchLinkCount = result.BatchObjectCount
+	}
+	return result, nil
 }

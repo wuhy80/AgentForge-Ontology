@@ -650,6 +650,15 @@ export class ApiClient {
   cascadeDeleteStatus(schemaId: string, id: string, etag: string, { idempotencyKey, confirmation }: CascadeDeleteRequest): Promise<CascadeDeleteResult> {
     return this.request(this.cascadePath(schemaId, id) + '/status', { method: 'POST', body: { idempotencyKey, confirmation }, etag: etag ?? '', expectedStatus: 200 })
   }
+  previewCascadeDeleteBatch(schemaId: string, id: string, etag: string, signal?: AbortSignal): Promise<CascadeDeletePreview> {
+    return this.request(this.cascadePath(schemaId, id) + '/batch/preview', { method: 'POST', body: {}, etag: etag ?? '', expectedStatus: 200, signal })
+  }
+  cascadeDeleteBatch(schemaId: string, id: string, etag: string, { idempotencyKey, confirmation }: CascadeDeleteRequest): Promise<CascadeDeleteResult> {
+    return this.request(this.cascadePath(schemaId, id) + '/batch', { method: 'POST', body: { idempotencyKey, confirmation }, etag: etag ?? '', expectedStatus: 200 })
+  }
+  cascadeDeleteBatchStatus(schemaId: string, id: string, etag: string, { idempotencyKey, confirmation }: CascadeDeleteRequest): Promise<CascadeDeleteResult> {
+    return this.request(this.cascadePath(schemaId, id) + '/batch/status', { method: 'POST', body: { idempotencyKey, confirmation }, etag: etag ?? '', expectedStatus: 200 })
+  }
   metadataCapabilities(signal?: AbortSignal): Promise<MetadataCapabilities> { return this.request('/api/metadata/capabilities', { signal }) }
   dataCapabilities(signal?: AbortSignal): Promise<DataCapabilities> { return this.request('/api/data/capabilities', { signal }) }
 }

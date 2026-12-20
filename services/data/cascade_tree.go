@@ -25,7 +25,11 @@ type cascadeRef struct{ schema, id string }
 
 // Discover through the authoritative tenant registry, never a user's filtered
 // navigation pages. Re-read after locking ALL affected Schema and Link gates.
-func cascadeTree(ctx context.Context, db compositionReader, tenant string, root c.CascadeDeleteNode) ([]c.CascadeDeleteNode, error) {
+func cascadeTree(ctx context.Context, db compositionReader, tenant string, root c.CascadeDeleteNode, batch bool) ([]c.CascadeDeleteNode, error) {
+	limit := c.MaxCascadeAtomicObjects
+	if batch {
+		limit = c.MaxCascadeBatchTreeObjects
+	}
 	rows, err := db.QueryContext(ctx, `SELECT whole_schema,whole_id,part_schema,part_id,link_id,edge_id
  FROM af_data_composition_owners WHERE tenant_id=? ORDER BY part_schema,part_id LIMIT ?`, tenant, maxTopologyEdges+1)
 	if err != nil {
@@ -56,7 +60,7 @@ func cascadeTree(ctx context.Context, db compositionReader, tenant string, root 
 	for i := 0; i < len(nodes); i++ {
 		current := nodes[i]
 		for _, child := range children[cascadeRef{current.SchemaID, current.ID}] {
-			if 2*len(nodes)+1 > c.MaxBulkWriteItems {
+			if len(nodes) >= limit {
 				return nil, cascadeBudget()
 			}
 			child.Depth = current.Depth + 1

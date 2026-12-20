@@ -1,5 +1,13 @@
 package contracts
 
+// The final atomic transaction must fit all retained objects and their
+// incoming edges. The optional first transaction deletes an equal number
+// of objects and edges. It must always leave a connected tree with its root.
+const (
+	MaxCascadeAtomicObjects    = (MaxBulkWriteItems + 1) / 2
+	MaxCascadeBatchTreeObjects = MaxCascadeAtomicObjects + MaxBulkWriteItems/2
+)
+
 // CascadeDeleteNode identifies an object and its incoming composition edge.
 // The root has depth zero and no parent or incoming edge.
 type CascadeDeleteNode struct {
@@ -21,6 +29,10 @@ type CascadeDeletePreview struct {
 	Objects      []CascadeDeleteNode `json:"objects"`
 	Confirmation string              `json:"confirmation"`
 	ExpiresAt    string              `json:"expiresAt"`
+	// Present only for explicit batch previews. The suffix of Objects and
+	// its incoming edges form this batch. No other deletion is authorized.
+	BatchObjectCount int `json:"batchObjectCount,omitempty"`
+	BatchLinkCount   int `json:"batchLinkCount,omitempty"`
 }
 
 // CascadeDeleteRequest is shared by execution and status lookup. Lookup
@@ -38,5 +50,7 @@ type CascadeDeleteResult struct {
 	Replayed    bool   `json:"replayed"`
 	ObjectCount int    `json:"objectCount,omitempty"`
 	LinkCount   int    `json:"linkCount,omitempty"`
-	Error       *Error `json:"error,omitempty"`
+	// Historical count at commit, not a promise about the current tree.
+	RemainingObjectCount int    `json:"remainingObjectCount,omitempty"`
+	Error                *Error `json:"error,omitempty"`
 }

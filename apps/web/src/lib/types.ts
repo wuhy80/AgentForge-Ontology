@@ -554,12 +554,13 @@ export interface CascadeDeleteNode {
 }
 export interface CascadeDeletePreview {
   objectCount: number; linkCount: number; maxDepth: number; objects: CascadeDeleteNode[]
+  batchObjectCount?: number; batchLinkCount?: number
   confirmation: string; expiresAt: string
 }
 export interface CascadeDeleteRequest { idempotencyKey: string; confirmation: string }
 export interface CascadeDeleteResult {
   status: 'committed' | 'failed' | 'not_found'; committed: boolean; replayed: boolean
-  objectCount?: number; linkCount?: number; error?: { code: string; message: string }
+  objectCount?: number; linkCount?: number; remainingObjectCount?: number; error?: { code: string; message: string }
 }
 export interface RowQueryNode { id: string; schemaId: string; alias: string }
 export interface RowQueryJoin { type?: 'left'; from: string; to: string; linkId: string; direction: 'out' | 'in' }

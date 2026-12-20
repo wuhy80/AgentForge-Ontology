@@ -13,9 +13,12 @@ import (
 func TestCascadeDeleteAuditAndAccess(t *testing.T) {
 	const base = "/data/schemas/PRIVATE_MODEL/instances/PRIVATE_ROOT/cascade-delete"
 	for suffix, label := range map[string]string{
-		"/preview": "instance.cascade_delete_preview",
-		"":         "instance.cascade_delete",
-		"/status":  "instance.cascade_delete_status",
+		"/preview":       "instance.cascade_delete_preview",
+		"":               "instance.cascade_delete",
+		"/status":        "instance.cascade_delete_status",
+		"/batch/preview": "instance.cascade_delete_batch_preview",
+		"/batch":         "instance.cascade_delete_batch",
+		"/batch/status":  "instance.cascade_delete_batch_status",
 	} {
 		path := base + suffix
 		if _, ok := AccessRoute(http.MethodPost, path); ok {
@@ -26,18 +29,27 @@ func TestCascadeDeleteAuditAndAccess(t *testing.T) {
 			_, _ = w.Write([]byte(`{"confirmation":"PRIVATE_RESPONSE"}`))
 		}), func(e AuditEvent) { events = append(events, e) })
 		body := `{"idempotencyKey":"PRIVATE_KEY","confirmation":"PRIVATE_CONFIRMATION"}`
-		if suffix == "/preview" {
+		if strings.HasSuffix(suffix, "/preview") {
 			body = "{}"
 		}
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		r.Header.Set("If-Match", `"PRIVATE_ETAG"`)
+		r.Header.Set("Cookie", "ontology_session=PRIVATE_SESSION")
+		r.Header.Set("X-CSRF-Token", "PRIVATE_CSRF")
 		h.ServeHTTP(httptest.NewRecorder(), r)
 		raw, err := json.Marshal(events)
 		if err != nil || len(events) != 1 || events[0].Operation != label || events[0].Status != 200 || strings.Contains(string(raw), "PRIVATE_") {
 			t.Fatalf("missing or unsafe audit event for %s", label)
 		}
-		if auditOperation(http.MethodGet, path) == label || auditOperation(http.MethodPost, path+"/extra") == label {
-			t.Fatal("audit classified a different route as cascade")
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			if _, ok := AccessRoute(method, path); ok || strings.HasPrefix(auditOperation(method, path), "instance.cascade_delete") {
+				t.Fatalf("%s incorrectly exposed or classified as %s", method, label)
+			}
+		}
+		for _, other := range []string{path + "/", path + "/extra", "/ontoapp-ontology" + path} {
+			if strings.HasPrefix(auditOperation(http.MethodPost, other), "instance.cascade_delete") {
+				t.Fatal("audit classified a different route as cascade")
+			}
 		}
 	}
 	if auditOperation(http.MethodDelete, "/data/schemas/model/instances/record") != "instance.delete" {

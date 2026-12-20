@@ -4,6 +4,7 @@ Requires Docker, nginx:stable-alpine, Go 1.26.10 and OpenSSL. No production endp
 credential, trusted certificate store or database is used.
 """
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -41,7 +42,10 @@ def main():
         (temp / 'main.go').write_text(r'''package main
 
 import (
+    "crypto/sha256"
+    "encoding/hex"
     "encoding/json"
+    "io"
     "log"
     "net"
     "net/http"
@@ -49,6 +53,11 @@ import (
 
 func main() {
     handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        digest := sha256.New()
+        if _, err := io.Copy(digest, r.Body); err != nil {
+            w.WriteHeader(http.StatusBadRequest)
+            return
+        }
         w.Header().Set("Content-Type", "application/json")
         w.Header().Set("ETag", "\"new-etag\"")
         w.Header().Set("X-Review-Match", r.Header.Get("If-Match"))
@@ -56,6 +65,7 @@ func main() {
         w.WriteHeader(http.StatusOK)
         json.NewEncoder(w).Encode(map[string]string{
             "path": r.URL.RequestURI(), "method": r.Method, "host": r.Host,
+            "bodyHash": hex.EncodeToString(digest.Sum(nil)), "contentType": r.Header.Get("Content-Type"),
             "client": r.Header.Get("X-Real-IP"), "tenant": r.Header.Get("X-Tenant-ID"),
             "user": r.Header.Get("X-User-ID"), "roles": r.Header.Get("X-Roles"),
             "authorization": r.Header.Get("Authorization"), "cookie": r.Header.Get("Cookie"),
@@ -131,13 +141,19 @@ func main() {
                        'X-Real-IP': '198.51.100.5', 'Cookie': 'ontology_session='+synthetic,
                        'X-CSRF-Token': synthetic, 'Origin': 'https://47.100.85.94:30011',
                        'If-Match': '"'+synthetic+'"', 'Idempotency-Key': synthetic}
-            cascade = '/data/schemas/model/instances/record/cascade-delete'
-            for suffix in ('/preview', '', '/status'):
+            cascade = '/data/schemas/PRIVATE_MODEL/instances/PRIVATE_ROOT/cascade-delete'
+            cascade_headers = {**headers, 'Content-Type': 'application/json'}
+            for suffix in ('/preview', '', '/status', '/batch/preview', '/batch', '/batch/status'):
                 path = cascade + suffix
-                payload = {} if suffix == '/preview' else {'idempotencyKey': synthetic, 'confirmation': synthetic}
-                status, response_headers, value = request('POST', '/api'+path,
-                    {**headers, 'Content-Type': 'application/json'}, json.dumps(payload))
+                payload = {} if suffix.endswith('/preview') else {
+                    'idempotencyKey': 'PRIVATE_KEY', 'confirmation': 'PRIVATE_CONFIRMATION'}
+                body = json.dumps(payload).encode()
+                forwarded = dict(cascade_headers)
+                if suffix == '/batch':
+                    forwarded['Sec-Fetch-Site'] = 'same-origin'
+                status, response_headers, value = request('POST', '/api'+path, forwarded, body)
                 assert status == 200 and value['method'] == 'POST' and value['path'] == path, (path, status)
+                assert value['bodyHash'] == hashlib.sha256(body).hexdigest() and value['contentType'] == 'application/json', path
                 assert response_headers.get('x-review-match') == headers['If-Match'], path
                 assert response_headers.get('cache-control') == 'no-store', path
                 assert value['cookie'] == headers['Cookie'] and value['csrf'] == synthetic and value['origin'] == headers['Origin'], path
@@ -147,11 +163,24 @@ func main() {
                     ('POST', '/api/ontoapp-ontology'+path),
                     ('POST', '/api'+path+'/extra'),
                     ('POST', '/api'+path+'/'),
-                    *((verb, '/api'+path) for verb in ('GET', 'PUT', 'PATCH', 'DELETE')),
+                    *((verb, '/api'+path) for verb in ('GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'DELETE')),
                 ]:
-                    status, _, _ = request(method, denied)
+                    status, _, _ = request(method, denied, forwarded)
                     assert status == 404, (method, denied, status)
                     checks += 1
+                if suffix.startswith('/batch'):
+                    for override in [
+                        {'Origin': None}, {'Origin': 'null'}, {'Origin': 'https://other.test'},
+                        {'Origin': 'http://47.100.85.94:30011'}, {'Origin': 'https://47.100.85.94'},
+                        {'Sec-Fetch-Site': 'cross-site'}, {'Sec-Fetch-Site': 'same-site'},
+                        {'Authorization': 'Bearer mcp_'+('a'*64)},
+                    ]:
+                        denied_headers = {k: v for k, v in {**forwarded, **override}.items() if v is not None}
+                        status, response_headers, value = request('POST', '/api'+path, denied_headers, body)
+                        assert status == 404 and value['code'] == 'not_found', (path, status)
+                        assert response_headers.get('cache-control') == 'no-store', path
+                        assert 'PRIVATE_' not in json.dumps(value) and synthetic not in json.dumps(value), path
+                        checks += 1
             for method, path, expected_path in [
                 ('GET', '/api/metadata/definitions/test?review_marker='+synthetic, '/metadata/definitions/test?review_marker='+synthetic),
                 ('GET', '/api/metadata/definitions/test/dependencies?view=draft', '/metadata/definitions/test/dependencies?view=draft'),
@@ -437,7 +466,8 @@ func main() {
             assert login_statuses[:6] == [200] * 6 and 429 in login_statuses[6:], login_statuses
             checks += 1
             logs = run('docker','exec',name,'cat','/var/log/nginx/ontology-access.log')
-            assert synthetic not in logs and 'review_marker' not in logs and '/api/' not in logs
+            assert all(marker not in logs for marker in (
+                synthetic, 'PRIVATE_', 'review_marker', '/api/', 'cascade-delete', 'confirmation', 'idempotencyKey'))
             assert logs.strip(), 'privacy access log missing'
             checks += 1
             print(json.dumps({'checks':checks,'nginx':'passed','privacyLog':'passed','productionContacted':False}))

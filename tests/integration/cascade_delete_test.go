@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,12 @@ import (
 // Keep the confirmation in memory. Never include a response, request body,
 // business value or decoder error in diagnostics.
 func cascadePreview(t *testing.T, user *publicSecurityHTTP, path string, match map[string]string, expected []c.CascadeDeleteNode) c.CascadeDeleteRequest {
+	t.Helper()
+	request, _ := readCascadePreview(t, user, path, match, expected)
+	return request
+}
+
+func readCascadePreview(t *testing.T, user *publicSecurityHTTP, path string, match map[string]string, expected []c.CascadeDeleteNode) (c.CascadeDeleteRequest, []c.CascadeDeleteNode) {
 	t.Helper()
 	start := time.Now()
 	var wire json.RawMessage
@@ -31,9 +38,20 @@ func cascadePreview(t *testing.T, user *publicSecurityHTTP, path string, match m
 	if err != nil || expires.Before(start.Add(5*time.Minute-2*time.Second)) || expires.After(time.Now().Add(5*time.Minute+2*time.Second)) {
 		t.Fatal("cascade confirmation did not have a five-minute lifetime")
 	}
-	var fields struct{ Objects []map[string]json.RawMessage }
+	var fields struct {
+		Objects                          []map[string]json.RawMessage
+		BatchObjectCount, BatchLinkCount json.RawMessage
+	}
 	if json.Unmarshal(wire, &fields) != nil || len(fields.Objects[0]) != 3 {
 		t.Fatal("cascade root must omit incoming relation and parent fields")
+	}
+	if strings.HasSuffix(path, "/batch") {
+		count := len(expected) - 50
+		if count < 1 || count > 50 || preview.BatchObjectCount != count || preview.BatchLinkCount != count {
+			t.Fatal("batch preview did not limit deletion to the suffix after the first 50 objects")
+		}
+	} else if fields.BatchObjectCount != nil || fields.BatchLinkCount != nil {
+		t.Fatal("atomic preview exposed batch fields")
 	}
 	// Sibling order is unspecified. Every parent must precede its children.
 	remaining := make(map[c.CascadeDeleteNode]bool)
@@ -51,12 +69,12 @@ func cascadePreview(t *testing.T, user *publicSecurityHTTP, path string, match m
 	if len(remaining) != 0 || preview.MaxDepth != depth {
 		t.Fatal("incomplete cascade preview")
 	}
-	return c.CascadeDeleteRequest{IdempotencyKey: c.NewID(), Confirmation: preview.Confirmation}
+	return c.CascadeDeleteRequest{IdempotencyKey: c.NewID(), Confirmation: preview.Confirmation}, preview.Objects
 }
 
 // A rejected execution may be a durable failed result or an HTTP preflight
 // rejection. Neither may disclose a partial plan, confirmation or counts.
-func cascadeRejected(t *testing.T, user *publicSecurityHTTP, path string, body any, match map[string]string, statuses []int, hidden ...string) {
+func cascadeRejected(t *testing.T, user *publicSecurityHTTP, path string, body any, match map[string]string, statuses []int, hidden ...string) string {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -72,7 +90,7 @@ func cascadeRejected(t *testing.T, user *publicSecurityHTTP, path string, body a
 		!bytes.Contains([]byte(resp.Header.Get("Cache-Control")), []byte("no-store")) {
 		t.Fatalf("unexpected cascade rejection response (HTTP %d)", resp.StatusCode)
 	}
-	for _, field := range []string{"objects", "confirmation", "values", "parentId", "edgeId", "maxDepth"} {
+	for _, field := range []string{"objects", "confirmation", "values", "parentId", "edgeId", "maxDepth", "batchObjectCount", "batchLinkCount", "remainingObjectCount"} {
 		if bytes.Contains(wire, []byte(strconv.Quote(field))) {
 			t.Fatal("cascade rejection disclosed plan fields")
 		}
@@ -87,6 +105,48 @@ func cascadeRejected(t *testing.T, user *publicSecurityHTTP, path string, body a
 		resp.StatusCode == 200 && (result.Status != "failed" || result.Error == nil || result.Error.Code == "") {
 		t.Fatal("cascade rejection included a success result or partial counts")
 	}
+	if resp.StatusCode == 200 {
+		return result.Error.Code
+	}
+	var failure c.Error
+	if json.Unmarshal(wire, &failure) != nil || failure.Code == "" {
+		t.Fatal("missing cascade rejection code")
+	}
+	return failure.Code
+}
+
+type cascadeTreeFixture struct {
+	path  string
+	match map[string]string
+	nodes []c.CascadeDeleteNode
+}
+
+// Create each part with its incoming edge, including for required-owner Links.
+// Keep setup transactions small under real OPA.
+func createCascadeParts(t *testing.T, admin *publicSecurityHTTP, data string, parent c.CascadeDeleteNode, schema, field, link string, count int) []c.CascadeDeleteNode {
+	t.Helper()
+	parts := make([]c.CascadeDeleteNode, 0, count)
+	for offset := 0; offset < count; offset += 10 {
+		budget := c.WriteTransactionRequest{IdempotencyKey: c.NewID()}
+		for i := offset; i < min(offset+10, count); i++ {
+			key := "part-" + strconv.Itoa(i)
+			budget.Operations = append(budget.Operations, c.TransactionOperation{ClientKey: key, Operation: "create", SchemaID: schema,
+				Values: map[string]json.RawMessage{field: raw(key)}})
+			budget.Links = append(budget.Links, c.TransactionLinkCreate{ClientKey: "edge-" + key, LinkID: link,
+				Source: c.TransactionEndpoint{ID: parent.ID}, Target: c.TransactionEndpoint{ClientKey: key}})
+		}
+		var built c.WriteTransactionResult
+		admin.request("POST", data+"/data/transactions", budget, nil, 200, &built)
+		if !built.Committed || len(built.Results) != len(budget.Operations) || len(built.LinkResults) != len(budget.Links) {
+			t.Fatal("unable to prepare cascade budget fixture")
+		}
+		for _, result := range built.LinkResults {
+			edge := result.Instance
+			parts = append(parts, c.CascadeDeleteNode{SchemaID: schema, ID: edge.TargetID, ParentSchemaID: parent.SchemaID,
+				ParentID: parent.ID, Depth: parent.Depth + 1, LinkID: link, EdgeID: edge.ID})
+		}
+	}
+	return parts
 }
 
 func verifyCascadeDelete(t *testing.T, admin, foreign *publicSecurityHTTP, meta, data, tenant, password string,
@@ -218,7 +278,17 @@ func verifyCascadeDelete(t *testing.T, admin, foreign *publicSecurityHTTP, meta,
 	detach(extra)
 	cascadeRejected(t, admin, path, wider, headers, []int{409, 412, 200})
 	checkTree(false)
-	verifyCascadePermissions(t, admin, meta, tenant, password, login, path, headers, want, leafName)
+	// A separate tree straddles the cut within one sibling group. Which
+	// required-owner leaf survives depends on the order returned by preview.
+	batchRoot := create("batch-root")
+	batch := cascadeTreeFixture{
+		path:  objects(nodes) + "/" + batchRoot.ID + "/cascade-delete",
+		match: match(batchRoot.ETag),
+		nodes: []c.CascadeDeleteNode{{SchemaID: nodes, ID: batchRoot.ID}},
+	}
+	batch.nodes = append(batch.nodes, createCascadeParts(t, admin, data, batch.nodes[0], nodes, nodeName, trunk, 48)...)
+	batch.nodes = append(batch.nodes, createCascadeParts(t, admin, data, batch.nodes[1], leaves, leafName, detail, 2)...)
+	verifyCascadePermissions(t, admin, meta, tenant, password, login, path, headers, want, leafName, batch)
 	checkTree(false)
 
 	request := preview()
@@ -258,34 +328,18 @@ func verifyCascadeDelete(t *testing.T, admin, foreign *publicSecurityHTTP, meta,
 			t.Fatal("cascade changed an unrelated instance")
 		}
 	}
-	// 51 objects + 50 edges. Keep setup transactions small under real OPA.
+	// 51 objects + 50 edges.
 	limitNodes := []c.CascadeDeleteNode{{SchemaID: nodes, ID: outside.ID}}
-	for offset := 0; offset < 49; offset += 10 {
-		budget := c.WriteTransactionRequest{IdempotencyKey: c.NewID()}
-		for i := offset; i < min(offset+10, 49); i++ {
-			key := "part-" + strconv.Itoa(i)
-			budget.Operations = append(budget.Operations, c.TransactionOperation{ClientKey: key, Operation: "create", SchemaID: nodes,
-				Values: map[string]json.RawMessage{nodeName: raw(key)}})
-			budget.Links = append(budget.Links, c.TransactionLinkCreate{ClientKey: "edge-" + key, LinkID: trunk,
-				Source: c.TransactionEndpoint{ID: outside.ID}, Target: c.TransactionEndpoint{ClientKey: key}})
-		}
-		var built c.WriteTransactionResult
-		admin.request("POST", data+"/data/transactions", budget, nil, 200, &built)
-		if !built.Committed || len(built.Results) != len(budget.Operations) || len(built.LinkResults) != len(budget.Links) {
-			t.Fatal("unable to prepare cascade budget fixture")
-		}
-		for _, result := range built.LinkResults {
-			edge := result.Instance
-			limitNodes = append(limitNodes, c.CascadeDeleteNode{SchemaID: nodes, ID: edge.TargetID, ParentSchemaID: nodes, ParentID: outside.ID, Depth: 1, LinkID: trunk, EdgeID: edge.ID})
-		}
-	}
+	limitNodes = append(limitNodes, createCascadeParts(t, admin, data, limitNodes[0], nodes, nodeName, trunk, 49)...)
 	excess := attach(trunk, outside.ID, spare.ID)
-	admin.request("POST", objects(nodes)+"/"+outside.ID+"/cascade-delete/preview", empty, match(outside.ETag), 422, nil)
+	limitPath := objects(nodes) + "/" + outside.ID + "/cascade-delete"
+	if cascadeRejected(t, admin, limitPath+"/preview", empty, match(outside.ETag), []int{422}) != "cascade_budget" {
+		t.Fatal("atomic preview did not reject 51 objects at the original budget")
+	}
 	admin.request("GET", objects(nodes)+"/"+outside.ID, nil, nil, 200, nil)
 	// Remove only the extra edge. The largest whole tree below 100 operations
 	// must be previewed, deleted and recovered in one request per step.
 	detach(excess)
-	limitPath := objects(nodes) + "/" + outside.ID + "/cascade-delete"
 	started := time.Now()
 	limitRequest := cascadePreview(t, admin, limitPath, match(outside.ETag), limitNodes)
 	previewDuration := time.Since(started)
@@ -302,6 +356,135 @@ func verifyCascadeDelete(t *testing.T, admin, foreign *publicSecurityHTTP, meta,
 	admin.request("GET", objects(nodes)+"/"+outside.ID, nil, nil, 404, nil)
 	admin.request("GET", objects(nodes)+"/"+spare.ID, nil, nil, 200, nil)
 	t.Logf("cascade_limit objects=50 links=49 preview_ms=%d execute_ms=%d status_ms=%d", previewDuration.Milliseconds(), durations[0].Milliseconds(), durations[1].Milliseconds())
+
+	batchPath := batch.path + "/batch"
+	small := cascadePreview(t, admin, batchPath, batch.match, batch.nodes)
+	batch.nodes = append(batch.nodes, createCascadeParts(t, admin, data, batch.nodes[1], leaves, leafName, detail, 49)...)
+	if cascadeRejected(t, admin, batchPath, small, batch.match, []int{409}, small.Confirmation) != "cascade_changed" {
+		t.Fatal("batch confirmation survived expansion from 51 to 100 objects")
+	}
+	excess = attach(trunk, batchRoot.ID, spare.ID)
+	if cascadeRejected(t, admin, batchPath+"/preview", empty, batch.match, []int{422}, spare.ID, excess.ID) != "cascade_budget" {
+		t.Fatal("batch preview did not reject 101 objects")
+	}
+	detach(excess)
+	otherSession := login(tenant, "admin")
+	otherSession.t = t
+	verifyCascadeBatch(t, admin, otherSession, foreign, data, batch)
+	var untouched c.Instance
+	admin.request("GET", objects(nodes)+"/"+spare.ID, nil, nil, 200, &untouched)
+	if untouched.ID != spare.ID || untouched.ETag != spare.ETag {
+		t.Fatal("batch cascade changed a detached object")
+	}
+}
+
+func verifyCascadeBatch(t *testing.T, admin, otherSession, foreign *publicSecurityHTTP, data string, tree cascadeTreeFixture) {
+	t.Helper()
+	atomic, batch := tree.path, tree.path+"/batch"
+	empty := struct{}{}
+	if len(tree.nodes) != 100 || cascadeRejected(t, admin, atomic+"/preview", empty, tree.match, []int{422}) != "cascade_budget" {
+		t.Fatal("100 objects must require explicit batch mode")
+	}
+	withoutCSRF := *admin
+	withoutCSRF.csrf = ""
+	crossOrigin := map[string]string{"Origin": "https://attacker.test", "If-Match": tree.match["If-Match"]}
+	foreign.request("POST", batch+"/preview", empty, tree.match, 404, nil)
+	admin.request("POST", batch+"/preview", empty, nil, 428, nil)
+	admin.request("POST", batch+"/preview", empty, crossOrigin, 403, nil)
+	withoutCSRF.request("POST", batch+"/preview", empty, tree.match, 403, nil)
+
+	start := time.Now()
+	first, ordered := readCascadePreview(t, admin, batch, tree.match, tree.nodes)
+	previewMS := time.Since(start).Milliseconds()
+	for _, suffix := range []string{"", "/status"} {
+		admin.request("POST", batch+suffix, first, nil, 428, nil)
+		admin.request("POST", batch+suffix, first, crossOrigin, 403, nil)
+		withoutCSRF.request("POST", batch+suffix, first, tree.match, 403, nil)
+		for _, user := range []*publicSecurityHTTP{otherSession, foreign} {
+			cascadeRejected(t, user, batch+suffix, first, tree.match, []int{403, 404, 422}, first.Confirmation, ordered[99].ID)
+		}
+		if cascadeRejected(t, admin, atomic+suffix, first, tree.match, []int{422}, first.Confirmation) != "invalid_cascade_confirmation" {
+			t.Fatal("atomic endpoint accepted a batch confirmation")
+		}
+	}
+	var before c.CascadeDeleteResult
+	admin.request("POST", batch+"/status", first, tree.match, 200, &before)
+	if before.Status != "not_found" || before.Committed || before.Error != nil || before.ObjectCount != 0 ||
+		before.LinkCount != 0 || before.RemainingObjectCount != 0 {
+		t.Fatal("batch lookup or rejected requests created a receipt")
+	}
+	// Each duration covers exactly one HTTP request. Reuse the original body
+	// and strong root tag even when a subsequent operation has removed the root.
+	checkFirst := func(suffix string, replay bool) int64 {
+		t.Helper()
+		var result c.CascadeDeleteResult
+		start := time.Now()
+		admin.request("POST", batch+suffix, first, tree.match, 200, &result)
+		elapsed := time.Since(start).Milliseconds()
+		if result.Status != "committed" || !result.Committed || result.Error != nil ||
+			result.ObjectCount != 50 || result.LinkCount != 50 || result.RemainingObjectCount != 50 ||
+			suffix == "" && result.Replayed != replay {
+			t.Fatal("incorrect batch receipt, replay flag or historical counts")
+		}
+		return elapsed
+	}
+	executeMS := checkFirst("", false)
+	statusMS := checkFirst("/status", true)
+	replayMS := checkFirst("", true)
+	t.Logf("cascade_batch preview_ms=%d execute_ms=%d status_ms=%d replay_ms=%d", previewMS, executeMS, statusMS, replayMS)
+	cascadeRejected(t, otherSession, batch+"/status", first, tree.match, []int{403, 422}, first.Confirmation)
+
+	// Resume from a fresh read, with no implicit continuation. The exact 49
+	// retained edges, including the one surviving leaf, must match the prefix.
+	instancePath := func(node c.CascadeDeleteNode) string {
+		return data + "/data/schemas/" + node.SchemaID + "/instances/" + node.ID
+	}
+	var root c.Instance
+	admin.request("GET", instancePath(ordered[0]), nil, nil, 200, &root)
+	if root.ID != ordered[0].ID || root.ETag == "" {
+		t.Fatal("batch did not retain a readable root")
+	}
+	current := map[string]string{"If-Match": strconv.Quote(root.ETag)}
+	if cascadeRejected(t, admin, batch+"/preview", empty, current, []int{409}) != "cascade_batch_unneeded" {
+		t.Fatal("batch preview accepted the remaining 50 objects")
+	}
+	start = time.Now()
+	last := cascadePreview(t, admin, atomic, current, ordered[:50])
+	remainingPreviewMS := time.Since(start).Milliseconds()
+	for _, suffix := range []string{"", "/status"} {
+		if cascadeRejected(t, admin, batch+suffix, last, current, []int{422}, last.Confirmation) != "invalid_cascade_confirmation" {
+			t.Fatal("batch endpoint accepted an atomic confirmation")
+		}
+	}
+	// A rejected final attempt must neither undo the first commit nor delete
+	// any retained object. Check the actual records as well as the receipt.
+	cascadeRejected(t, admin, atomic, last, map[string]string{"If-Match": strconv.Quote(c.NewID())}, []int{412}, last.Confirmation)
+	checkFirst("/status", true)
+	for _, node := range ordered[50:] {
+		admin.request("GET", instancePath(node), nil, nil, 404, nil)
+	}
+	leaf := ordered[49]
+	var page struct{ Data []c.LinkInstance }
+	admin.request("GET", data+"/data/links/"+leaf.LinkID+"/instances?direction=out&instanceId="+leaf.ParentID+"&limit=100", nil, nil, 200, &page)
+	if len(page.Data) != 1 || page.Data[0].ID != leaf.EdgeID || page.Data[0].TargetID != leaf.ID {
+		t.Fatal("batch did not remove exactly the incoming edges of the suffix")
+	}
+	var remainingMS [2]int64
+	for i, suffix := range []string{"", "/status"} {
+		var result c.CascadeDeleteResult
+		start = time.Now()
+		admin.request("POST", atomic+suffix, last, current, 200, &result)
+		remainingMS[i] = time.Since(start).Milliseconds()
+		if result.Status != "committed" || !result.Committed || result.Error != nil || result.ObjectCount != 50 ||
+			result.LinkCount != 49 || result.RemainingObjectCount != 0 || i == 0 && result.Replayed {
+			t.Fatal("fresh atomic confirmation did not commit exactly the retained tree")
+		}
+	}
+	t.Logf("cascade_remaining_atomic preview_ms=%d execute_ms=%d status_ms=%d", remainingPreviewMS, remainingMS[0], remainingMS[1])
+	for _, node := range ordered[:50] {
+		admin.request("GET", instancePath(node), nil, nil, 404, nil)
+	}
+	checkFirst("/status", true)
 }
 
 func verifyCascadeDirectory(t *testing.T, admin *publicSecurityHTTP, meta, nodes, leaves string,
@@ -367,7 +550,7 @@ func verifyCascadeDirectory(t *testing.T, admin *publicSecurityHTTP, meta, nodes
 }
 
 func verifyCascadePermissions(t *testing.T, admin *publicSecurityHTTP, meta, tenant, password string,
-	login func(string, string) *publicSecurityHTTP, path string, match map[string]string, want []c.CascadeDeleteNode, leafField string) {
+	login func(string, string) *publicSecurityHTTP, path string, match map[string]string, want []c.CascadeDeleteNode, leafField string, batch cascadeTreeFixture) {
 	t.Helper()
 	var role c.Role
 	admin.request("POST", meta+"/metadata/admin/roles", c.RoleInput{Name: "级联删除验收"}, nil, 201, &role)
@@ -414,12 +597,22 @@ func verifyCascadePermissions(t *testing.T, admin *publicSecurityHTTP, meta, ten
 	user := login(tenant, "cascade-editor")
 	user.t = t
 	approved := cascadePreview(t, user, path, match, want)
+	batchPath := batch.path + "/batch"
+	batchApproved := cascadePreview(t, user, batchPath, batch.match, batch.nodes)
+	batchHidden := []string{batchApproved.Confirmation}
+	for _, node := range batch.nodes[49:] {
+		batchHidden = append(batchHidden, node.ID, node.EdgeID)
+	}
 	hidden := []string{leaf.ID, leaf.EdgeID, "private-leaf", approved.Confirmation}
 	for _, op := range []string{"link.delete", "link.query", "instance.read", "instance.query", "instance.delete"} {
 		apply(op)
 		cascadeRejected(t, user, path+"/preview", struct{}{}, match, []int{403, 404, 409}, hidden...)
 		if op == "link.delete" {
 			cascadeRejected(t, user, path, approved, match, []int{403, 404, 409, 200}, hidden...)
+			cascadeRejected(t, user, batchPath, batchApproved, batch.match, []int{403, 404, 409, 200}, batchHidden...)
+		}
+		if op == "link.delete" || op == "instance.delete" {
+			cascadeRejected(t, user, batchPath+"/preview", struct{}{}, batch.match, []int{403, 404, 409}, batchHidden...)
 		}
 	}
 }
