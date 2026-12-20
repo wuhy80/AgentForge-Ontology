@@ -581,6 +581,7 @@ func (h *handler) ontologySQLContext(r *http.Request, p c.Principal, categoryID,
 
 func queryContextModel(d c.Definition, decision c.Decision, category string) c.QueryContextModel {
 	model := c.QueryContextModel{SchemaID: d.ID, CategoryID: d.CategoryID, Category: category, Name: d.Name, Fields: []c.QueryContextField{}}
+	semanticStorage := semanticStorageEligible(d.Schema)
 	for _, property := range d.Schema.Properties {
 		if !fieldAllowed(decision.ReadFields, property.ID) ||
 			property.Calculation != nil && !readableCalculation(property, decision.ReadFields) {
@@ -591,7 +592,25 @@ func queryContextModel(d c.Definition, decision c.Decision, category string) c.Q
 			_, err := calculationQueryColumn(d.Schema, property)
 			filterable = err == nil
 		}
-		model.Fields = append(model.Fields, c.QueryContextField{Searchable: isSearchable(d, property.ID), ID: property.ID, Calculated: property.Calculation != nil, Deprecated: property.Deprecated, Name: property.Name, DataType: property.DataType, FileKind: property.FileKind, Nullable: property.Nullable, Precision: property.Precision, Scale: property.Scale, Filterable: filterable && property.FileKind == "", Sortable: filterable && property.DataType != "text" && property.DataType != "longtext", EnumID: property.EnumID, EnumValues: property.EnumValues, EnumETag: property.EnumETag})
+		searchable := isSearchable(d, property.ID)
+		model.Fields = append(model.Fields, c.QueryContextField{
+			Searchable:         searchable,
+			SemanticSearchable: searchable && semanticStorage && semanticFieldEligible(property),
+			ID:                 property.ID,
+			Calculated:         property.Calculation != nil,
+			Deprecated:         property.Deprecated,
+			Name:               property.Name,
+			DataType:           property.DataType,
+			FileKind:           property.FileKind,
+			Nullable:           property.Nullable,
+			Precision:          property.Precision,
+			Scale:              property.Scale,
+			Filterable:         filterable && property.FileKind == "",
+			Sortable:           filterable && property.DataType != "text" && property.DataType != "longtext",
+			EnumID:             property.EnumID,
+			EnumValues:         property.EnumValues,
+			EnumETag:           property.EnumETag,
+		})
 	}
 	return model
 }

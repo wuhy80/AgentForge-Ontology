@@ -590,6 +590,7 @@ export interface OntologySQLFormat { requestId: string; textHash: string; text: 
 export interface OntologySQLResult extends QueryResult { query: QuerySpec; requestId: string; textHash: string }
 export interface QueryContextField extends Property {
   searchable?: boolean
+  semanticSearchable?: boolean
   calculated?: boolean
   filterable: boolean
   sortable: boolean

@@ -100,6 +100,17 @@ func verifySemanticSearch(t *testing.T, admin, foreign *publicSecurityHTTP, meta
 	admin.request("POST", meta+"/metadata/admin/policy/publish", nil, map[string]string{"If-Match": policyHeaders.Get("ETag")}, 200, nil)
 	reader := login(tenant, "semantic-reader")
 	reader.t = t
+	directoryPath := base + "/data/query/context?limit=1&schemaId=" + model.Definition.ID
+	var directory c.QueryContext
+	reader.request("GET", directoryPath, nil, nil, 200, &directory)
+	if len(directory.Models) != 1 || directory.Models[0].SchemaID != model.Definition.ID || len(directory.Models[0].Fields) != 2 {
+		t.Fatal("semantic directory did not reflect the restricted reader's field grants")
+	}
+	for _, field := range directory.Models[0].Fields {
+		if field.ID != title && field.ID != text || field.Searchable != (field.ID == text) || field.SemanticSearchable != (field.ID == text) {
+			t.Fatal("unexpected full-text or semantic field eligibility")
+		}
+	}
 	input := c.SemanticSearchRequest{Text: "车辆维护", SchemaIDs: []string{model.Definition.ID}, Limit: 10, Mode: "hybrid"}
 	var result c.SemanticSearchResult
 	reader.request("POST", base+"/data/semantic-search", input, nil, 200, &result)
@@ -138,5 +149,10 @@ func verifySemanticSearch(t *testing.T, admin, foreign *publicSecurityHTTP, meta
 	reader.request("POST", base+"/data/knowledge/ask", input, nil, 403, nil)
 	reader = login(tenant, "semantic-reader")
 	reader.t = t
+	var revoked c.QueryContext
+	reader.request("GET", directoryPath, nil, nil, 200, &revoked)
+	if len(revoked.Models) != 0 {
+		t.Fatal("revoked semantic model still listed")
+	}
 	reader.request("POST", base+"/data/semantic-search", input, nil, 403, nil)
 }

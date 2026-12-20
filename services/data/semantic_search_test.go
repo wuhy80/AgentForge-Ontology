@@ -6,16 +6,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
 type semanticModelFixture struct {
-	url    string
-	inputs []string
-	failed bool
-	before func()
+	url       string
+	inputs    []string
+	failed    bool
+	before    func()
+	embedding func(int, []float64) []float64
 }
 
 func newSemanticModelFixture(t *testing.T) *semanticModelFixture {
@@ -45,6 +47,9 @@ func newSemanticModelFixture(t *testing.T) *semanticModelFixture {
 				}
 				if strings.Contains(text, "香蕉") || strings.Contains(text, "水果") {
 					vector = []float64{0, 1, 0}
+				}
+				if f.embedding != nil {
+					vector = f.embedding(len(input.Input), vector)
 				}
 				rows = append(rows, map[string]any{"index": i, "embedding": vector})
 			}
@@ -187,6 +192,81 @@ func TestMySQLSemanticCurrentIndexAuthorizationAndKnowledge(t *testing.T) {
 	_ = search()
 	if err := f.engine.DB().QueryRow("SELECT COUNT(*) FROM af_data_semantic_vectors WHERE tenant_id=? AND entity_id=?", f.tenant, fruit.ID).Scan(&persisted); err != nil || persisted != 0 {
 		t.Fatal("complete unfiltered search did not prune deleted record cache", err)
+	}
+}
+
+func TestMySQLSemanticDimensionAcrossBatchesAndCache(t *testing.T) {
+	f := newSavedQueriesFixture(t)
+	model := newSemanticModelFixture(t)
+	var drift atomic.Bool
+	drift.Store(true)
+	model.embedding = func(batch int, v []float64) []float64 {
+		if batch == 32 && drift.Load() {
+			return v[:2]
+		}
+		return v
+	}
+	embedding := ModelEndpoint{BaseURL: model.url, Model: "fixture"}
+	f.config.Semantic = &SemanticConfig{Embedding: embedding, Answer: ModelEndpoint{BaseURL: model.url, Model: "fixture-chat"}}
+	f.app = NewHandler(f.config)
+	d, _, body, _ := semanticSchema(t, f)
+	// One full batch and one tail chunk, with deterministic ordering.
+	text := strings.Repeat("汽车", (semanticChunkSize+31*(semanticChunkSize-semanticOverlap))/2) + "尾"
+	if len(splitSemanticText(text)) != 33 {
+		t.Fatal("expected exactly 33 chunks")
+	}
+	insert := "INSERT INTO " + quote(tableName(d.ID)) + " (id,etag,tenant_id," + quote(columnName(body)) + ") VALUES (?,?,?,?)"
+	if _, err := f.engine.DB().Exec(insert, c.NewID(), c.NewID(), f.tenant, text); err != nil {
+		t.Fatal(err)
+	}
+	rebuild := "/data/schemas/" + d.ID + "/semantic-index/rebuild"
+	etag := f.current[d.ID].ETag
+	conflict := func(path, match string, payload any) {
+		t.Helper()
+		w := f.own("POST", path, match, payload, 409)
+		if !strings.Contains(w.Body.String(), "embedding_model_changed") {
+			t.Fatalf("unexpected failure: %s", w.Body)
+		}
+	}
+	checkCache := func(count, dimension int) {
+		t.Helper()
+		var total, compatible int
+		err := f.engine.DB().QueryRow("SELECT COUNT(*), SUM(JSON_LENGTH(vector_json)=?) FROM af_data_semantic_vectors WHERE tenant_id=? AND provider_key=?", dimension, f.tenant, semanticProviderKey(f.config.Semantic.Embedding)).Scan(&total, &compatible)
+		if err != nil || total != count || compatible != count {
+			t.Fatalf("cache total=%d compatible=%d want=%d: %v", total, compatible, count, err)
+		}
+	}
+	conflict(rebuild, etag, struct{}{})
+	checkCache(32, 2)
+	// Reuse the first 32 chunks, but never persist the incompatible tail.
+	conflict(rebuild, etag, struct{}{})
+	input := c.SemanticSearchRequest{Text: "车子保养", SchemaIDs: []string{d.ID}, Limit: 1, Mode: "semantic"}
+	conflict("/data/semantic-search", "", input)
+	input.Mode = "hybrid"
+	conflict("/data/semantic-search", "", input)
+	conflict("/data/knowledge/ask", "", input)
+	checkCache(32, 2)
+	if len(model.inputs) != 33+4 {
+		t.Fatalf("expected only one retry per tail, got %d embedded texts", len(model.inputs))
+	}
+	// A new revision isolates the previous cache and rebuilds all chunks.
+	drift.Store(false)
+	f.config.Semantic.Embedding.Revision = "stable"
+	f.app = NewHandler(f.config)
+	index := mutationDecode[c.SemanticIndexResult](t, f.own("POST", rebuild, etag, struct{}{}, 200))
+	if index.IndexedChunks != 33 {
+		t.Fatalf("incomplete rebuild: %+v", index)
+	}
+	checkCache(33, 3)
+	f.own("POST", "/data/knowledge/ask", "", input, 200)
+	// Simulate legacy mixed cached vectors. A cache-only rebuild must also fail.
+	if _, err := f.engine.DB().Exec("UPDATE af_data_semantic_vectors SET vector_json='[1,0]' WHERE tenant_id=? AND provider_key=? AND chunk_index=32", f.tenant, semanticProviderKey(f.config.Semantic.Embedding)); err != nil {
+		t.Fatal(err)
+	}
+	before := len(model.inputs)
+	conflict(rebuild, etag, struct{}{})
+	if len(model.inputs) != before {
+		t.Fatal("cache-only rebuild called the model")
 	}
 }
 

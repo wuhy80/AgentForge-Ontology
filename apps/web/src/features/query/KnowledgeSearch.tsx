@@ -6,6 +6,10 @@ import type { KnowledgeAnswer, SemanticHit, SemanticResult } from '../../lib/sem
 import { InstanceDialog } from './InstanceDialog'
 import { errorMessage } from './query'
 
+function semanticModels(models: QueryContextModel[]) {
+  return models.filter(model => model.fields.some(field => field.searchable === true && field.semanticSearchable === true))
+}
+
 function validHits(hits: SemanticHit[], selected: string[]) {
   if (!Array.isArray(hits) || hits.length > 25 || hits.some(hit => !hit.id || !selected.includes(hit.schemaId) || !hit.recordId || !hit.recordEtag || !hit.fieldId || typeof hit.text !== 'string' || !Number.isFinite(hit.score))) throw new Error('检索来源响应无效，请重新运行。')
 }
@@ -28,12 +32,12 @@ export function KnowledgeSearch({ api, categoryId, onKeyword }: { api: ApiClient
   function clear(close = true) { request.current?.abort(); request.current = undefined; setBusy(false); setResult(undefined); setAnswer(undefined); if (close) setOpened(undefined) }
   useEffect(() => {
     const sequence = ++generation.current, controller = new AbortController()
-    clear(); setModels([]); setSelected([]); setText(''); setAvailable(false); setAnswerAvailable(false); setError(''); setBusy(true)
+    clear(); setModels([]); setCursor(undefined); setSelected([]); setText(''); setAvailable(false); setAnswerAvailable(false); setError(''); setBusy(true)
     Promise.all([api.dataCapabilities(controller.signal), api.queryContext({ categoryId, limit: 50 }, controller.signal)]).then(([capabilities, page]) => {
       if (controller.signal.aborted || sequence !== generation.current) return
       setAvailable(capabilities.semanticSearch === true)
       setAnswerAvailable(capabilities.knowledgeAnswers === true)
-      const eligible = page.models.filter(model => model.fields.some(field => field.searchable))
+      const eligible = semanticModels(page.models)
       setModels(eligible); setCursor(page.nextCursor)
       if (!page.nextCursor && eligible.length <= 8) setSelected(eligible.map(model => model.schemaId))
     }).catch(cause => { if (!controller.signal.aborted && sequence === generation.current) setError(errorMessage(cause)) })
@@ -42,7 +46,13 @@ export function KnowledgeSearch({ api, categoryId, onKeyword }: { api: ApiClient
   }, [api, categoryId])
   async function more() {
     clear(); setError(''); const controller = new AbortController(); request.current = controller; setBusy(true)
-    try { const page = await api.queryContext({ categoryId, cursor, limit: 50 }, controller.signal); if (!controller.signal.aborted) { setModels(previous => [...previous, ...page.models.filter(model => model.fields.some(field => field.searchable))]); setCursor(page.nextCursor) } }
+    try {
+      const page = await api.queryContext({ categoryId, cursor, limit: 50 }, controller.signal)
+      if (controller.signal.aborted) return
+      const eligible = semanticModels(page.models)
+      setModels(previous => [...previous, ...eligible])
+      setCursor(page.nextCursor)
+    }
     catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)) }
     finally { if (request.current === controller) { request.current = undefined; setBusy(false) } }
   }
@@ -82,7 +92,15 @@ export function KnowledgeSearch({ api, categoryId, onKeyword }: { api: ApiClient
   return <section className="card fulltext-search" aria-label="语义检索与知识问答"><h2>语义检索与知识问答</h2><p className="muted">按当前授权内容搜索语义或组合关键词排序。提问会把问题与检索到的业务片段发送给配置的模型服务；回答附当前来源，不执行业务操作。</p>
     {!busy && !available && <p className="notice" role="status">语义模型尚未配置，仍可切回关键词检索。</p>}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
-    <fieldset className="query-related-fields" disabled={busy}><legend>检索模型（最多8个）</legend>{models.map(model => <label key={model.schemaId}><input type="checkbox" checked={selected.includes(model.schemaId)} disabled={!selected.includes(model.schemaId) && selected.length >= 8} onChange={event => { clear(); setSelected(previous => event.target.checked ? [...previous, model.schemaId] : previous.filter(id => id !== model.schemaId)) }} />{model.name}</label>)}{!models.length && <p className="muted">当前目录没有配置全文字段的可检索模型。</p>}</fieldset>
+    <fieldset className="query-related-fields" disabled={busy}>
+      <legend>检索模型（最多8个）</legend>
+      {models.map(model => <label key={model.schemaId}><input type="checkbox" checked={selected.includes(model.schemaId)}
+        disabled={!selected.includes(model.schemaId) && selected.length >= 8}
+        onChange={event => { clear(); setSelected(previous => event.target.checked ? [...previous, model.schemaId] : previous.filter(id => id !== model.schemaId)) }} />{model.name}</label>)}
+      {!busy && !error && !models.length && <p className="muted" role="status">{cursor
+        ? '尚未找到支持语义检索的模型，请加载更多模型。'
+        : '当前目录没有支持语义检索的模型。要搜索外部映射模型的全文字段，请切回关键词检索。'}</p>}
+    </fieldset>
     {cursor && <button type="button" className="button" disabled={busy} onClick={() => void more()}><RefreshCw size={14} />加载更多模型</button>}
     <form onSubmit={event => { event.preventDefault(); void run('search') }}><div className="query-related-add"><label className="field">检索模式<select value={mode} onChange={event => { clear(); setMode(event.target.value as 'semantic' | 'hybrid') }}><option value="hybrid">混合检索</option><option value="semantic">语义检索</option></select></label><label className="field">问题或检索内容<input value={text} maxLength={512} onChange={event => { clear(); setText(event.target.value) }} placeholder="例如：怎样维护我的轿车？" /></label></div><div className="model-inline-actions"><button className="button primary" disabled={busy || !available || !selected.length || [...text.trim()].length < 2}><Search size={15} />检索原文</button><button type="button" className="button" disabled={busy || !available || !answerAvailable || !selected.length || [...text.trim()].length < 2} onClick={() => void run('ask')}><Sparkles size={15} />根据资料回答</button><button type="button" className="button subtle" onClick={onKeyword}>切回关键词检索</button>{busy && <button type="button" className="button" onClick={() => clear()}>取消请求</button>}</div></form>
     {busy && <p className="muted" role="status"><LoaderCircle className="spin" size={15} />正在读取当前授权资料并检索…</p>}

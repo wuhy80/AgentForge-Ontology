@@ -267,7 +267,7 @@ Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保
 
 ### 语义检索与知识问答
 
-显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。默认平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
+显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。默认平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。查询目录在可读且符合条件的字段上返回可选 `semanticSearchable: true`，与关键词能力 `searchable` 区分。重建和检索共同检查当前授权域内的缓存与跨批向量维度。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
 
 ### 继承族协调
 

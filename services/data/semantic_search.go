@@ -81,7 +81,7 @@ func (h *handler) semanticScopes(ctx context.Context, p c.Principal, input c.Sem
 			return nil, err
 		}
 		schema := current.Definition.Schema
-		if schema == nil || schema.StorageBinding != nil || schema.Mode != "schema_2_db" || schema.StorageLayout != "single" {
+		if !semanticStorageEligible(schema) {
 			return nil, problem(422, "semantic_storage_unsupported", "语义检索仅支持默认托管单表，请使用已支持的普通全文检索")
 		}
 		if input.CategoryID != "" && current.Definition.CategoryID != input.CategoryID {
@@ -96,7 +96,7 @@ func (h *handler) semanticScopes(ctx context.Context, p c.Principal, input c.Sem
 		}
 		var fields []c.Property
 		for _, field := range searchFields(current.Definition, decision) {
-			if !field.Deprecated && field.Calculation == nil && field.FileKind == "" {
+			if semanticFieldEligible(field) {
 				fields = append(fields, field)
 			}
 		}
@@ -195,8 +195,21 @@ func semanticProviderKey(endpoint ModelEndpoint) string {
 	return digest([]any{"semantic-400-80-v1", provider, strings.TrimRight(endpoint.BaseURL, "/"), endpoint.Model, endpoint.Revision})
 }
 
+func embeddingModelChanged() error {
+	return problem(409, "embedding_model_changed", "模型向量维度已改变，请由管理员更新模型名称或revision后重试")
+}
+
 func (h *handler) semanticVectors(ctx context.Context, tx *sql.Tx, tenant string, chunks []semanticChunk, refresh bool) error {
 	provider := semanticProviderKey(h.cfg.Semantic.Embedding)
+	// Check the entire current scope, including rebuilds that skip ranking.
+	dimension := 0
+	checkDimension := func(vector []float64) error {
+		if dimension != 0 && len(vector) != dimension {
+			return embeddingModelChanged()
+		}
+		dimension = len(vector)
+		return nil
+	}
 	missing := []int{}
 	for i := range chunks {
 		item := &chunks[i]
@@ -210,6 +223,9 @@ func (h *handler) semanticVectors(ctx context.Context, tx *sql.Tx, tenant string
 				var failure error
 				item.vector, failure = normalizeEmbedding(item.vector)
 				if failure == nil {
+					if err := checkDimension(item.vector); err != nil {
+						return err
+					}
 					continue
 				}
 			}
@@ -227,6 +243,10 @@ func (h *handler) semanticVectors(ctx context.Context, tx *sql.Tx, tenant string
 		}
 		vectors, err := h.embedTexts(ctx, texts)
 		if err != nil {
+			return err
+		}
+		// embedTexts already checked every dimension within this nonempty batch.
+		if err := checkDimension(vectors[0]); err != nil {
 			return err
 		}
 		for i, index := range missing[start:end] {
@@ -290,7 +310,7 @@ func rankSemantic(chunks []semanticChunk, vector []float64, text, mode string, l
 	scores, lexical := make([]float64, len(chunks)), make([]float64, len(chunks))
 	for i, chunk := range chunks {
 		if len(chunk.vector) != len(vector) {
-			return out, problem(409, "embedding_model_changed", "模型向量维度已改变，请由管理员更新模型名称或revision后重试")
+			return out, embeddingModelChanged()
 		}
 		for j, value := range vector {
 			scores[i] += value * chunk.vector[j]
