@@ -40,6 +40,27 @@ func TestCreateTimingsStages(t *testing.T) {
 	})
 }
 
+func TestCreateTimingsSubmicrosecondCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		m := &createTimings{started: now, admitted: now, entered: now}
+		for _, pair := range [][2]createStage{{createEvent, createEventSQL}, {createCommitTail, createCommitCall}} {
+			outer, inner := m.stage(pair[0]), m.stage(pair[1])
+			time.Sleep(900 * time.Nanosecond)
+			inner()
+			outer()
+			if m.stages[pair[1]] != 900*time.Nanosecond || m.stages[pair[0]] != m.stages[pair[1]] {
+				t.Fatal("nested timing lost before reporting")
+			}
+		}
+		var out bytes.Buffer
+		m.report(log.New(&out, "", 0), 200, time.Now())
+		if !strings.HasSuffix(out.String(), " event_sql_us=0 commit_call_us=0\n") {
+			t.Fatal("integer microsecond output must not round up short calls")
+		}
+	})
+}
+
 func TestCreateTimingsScope(t *testing.T) {
 	const path = "/data/schemas/private-schema/instances"
 	var out bytes.Buffer
@@ -151,10 +172,12 @@ func TestMySQLCreateTimingsReplayAndConflict(t *testing.T) {
 			t.Fatalf("missing or invalid %s", name)
 			return 0
 		}
+		// A real round trip can start and end on the same clock tick. Verify
+		// containment and absent calls without imposing a latency floor.
 		event, commit := elapsed("event_sql_us"), elapsed("commit_call_us")
 		if event > elapsed("event_us") || commit > elapsed("commit_tail_us") ||
-			(i == 0) != (event > 0) || (i != 2) != (commit > 0) {
-			t.Fatalf("unexpected outbox or commit timing for request %d", i)
+			i > 0 && event != 0 || i == 2 && commit != 0 {
+			t.Fatalf("unexpected request %d timings (us): event=%d sql=%d tail=%d commit=%d", i, elapsed("event_us"), event, elapsed("commit_tail_us"), commit)
 		}
 		if i > 0 && !strings.Contains(lines[i], " insert_us=0 history_us=0 mentions_us=0 event_us=0 receipt_save_us=0 ") {
 			t.Fatal("unexpected write stages on replay or conflict")
