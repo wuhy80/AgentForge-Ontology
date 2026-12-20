@@ -18,12 +18,38 @@ func (s dataProcessCommits) available() bool {
 	return s.count.Valid && s.totalPS.Valid && s.maxPS.Valid
 }
 
-func commitMetrics(before, after dataProcessCommits) (string, error) {
-	if !before.available() || !after.available() {
-		return "commit_timing=unavailable", nil
+// Keep the last valid reading of each counter for regression checks only.
+// Deltas always require two adjacent, complete snapshots.
+type dataCommitSeries struct {
+	last     dataProcessCommits
+	complete bool
+}
+
+func (s *dataCommitSeries) sample(after dataProcessCommits) (string, error) {
+	before, adjacent := s.last, s.complete
+	s.complete = after.available()
+	decreased := false
+	update := func(last *sql.Null[uint64], next sql.Null[uint64]) {
+		if next.Valid {
+			decreased = decreased || last.Valid && next.V < last.V
+			*last = next
+		}
 	}
-	if after.count.V < before.count.V || after.totalPS.V < before.totalPS.V || after.maxPS.V < before.maxPS.V {
-		return "", fmt.Errorf("MySQL COMMIT counters decreased")
+	update(&s.last.count, after.count)
+	update(&s.last.totalPS, after.totalPS)
+	update(&s.last.maxPS, after.maxPS)
+	if decreased {
+		value := func(v sql.Null[uint64]) string {
+			if !v.Valid {
+				return "unavailable"
+			}
+			return fmt.Sprint(v.V)
+		}
+		return "", fmt.Errorf("MySQL COMMIT counters decreased: count=%s->%s total_ps=%s->%s max_ps=%s->%s",
+			value(before.count), value(after.count), value(before.totalPS), value(after.totalPS), value(before.maxPS), value(after.maxPS))
+	}
+	if !adjacent || !s.complete {
+		return "commit_timing=unavailable", nil
 	}
 	n := after.count.V - before.count.V
 	total := after.totalPS.V - before.totalPS.V
@@ -46,11 +72,12 @@ func commitMetrics(before, after dataProcessCommits) (string, error) {
 	return fmt.Sprintf("commits=%d commit_total_us=%d commit_new_peak_us=%s", n, total/psPerMicrosecond, peak), nil
 }
 
-func reportDataProcessCommits(t *testing.T, round int, phase string, from, to time.Duration, before, after dataProcessCommits) {
+func (s *dataCommitSeries) report(t *testing.T, round int, phase string, from, to time.Duration, after dataProcessCommits) {
 	t.Helper()
-	fields, err := commitMetrics(before, after)
+	fields, err := s.sample(after)
 	if err != nil {
-		t.Error(err)
+		t.Errorf("data_process_commit_invalid round=%d phase=%s from_ms=%d to_ms=%d %v",
+			round, phase, from.Milliseconds(), to.Milliseconds(), err)
 		return
 	}
 	t.Logf("data_process_commit_sample round=%d phase=%s from_ms=%d to_ms=%d whole_isolated_server=true %s",
@@ -63,6 +90,11 @@ func TestDataProcessCommitMetrics(t *testing.T) {
 		return dataProcessCommits{counter(n), counter(total), counter(peak)}
 	}
 	base := snapshot(4, 16_000_000, 9_000_000)
+	series := dataCommitSeries{last: base, complete: true}
+	if fields, err := series.sample(snapshot(3, 11_000_000, 8_000_000)); err == nil || fields != "" ||
+		err.Error() != "MySQL COMMIT counters decreased: count=4->3 total_ps=16000000->11000000 max_ps=9000000->8000000" {
+		t.Fatal("missing before/after evidence for decreased COMMIT counters")
+	}
 	for _, tc := range []struct {
 		after dataProcessCommits
 		want  string
@@ -79,9 +111,25 @@ func TestDataProcessCommitMetrics(t *testing.T) {
 		{snapshot(5, 15_000_000, 9_000_000), ""},
 		{snapshot(5, 17_000_000, 8_000_000), ""},
 	} {
-		got, err := commitMetrics(base, tc.after)
+		series := dataCommitSeries{last: base, complete: true}
+		got, err := series.sample(tc.after)
 		if (err != nil) != (tc.want == "") || got != tc.want {
 			t.Fatalf("got %q err=%v, want %q", got, err, tc.want)
 		}
+	}
+	series = dataCommitSeries{last: base, complete: true}
+	partial := snapshot(6, 0, 9_000_000)
+	partial.totalPS.Valid = false
+	for _, v := range []dataProcessCommits{partial, {}, snapshot(7, 17_000_000, 9_000_000)} {
+		if got, err := series.sample(v); err != nil || got != "commit_timing=unavailable" {
+			t.Fatalf("delta crossed a gap: %s %v", got, err)
+		}
+	}
+	if got, err := series.sample(snapshot(8, 18_000_000, 9_000_000)); err != nil || got != "commits=1 commit_total_us=1 commit_new_peak_us=unknown" {
+		t.Fatalf("adjacent measurements did not resume: %s %v", got, err)
+	}
+	series.sample(dataProcessCommits{})
+	if _, err := series.sample(partial); err == nil || err.Error() != "MySQL COMMIT counters decreased: count=8->6 total_ps=18000000->unavailable max_ps=9000000->9000000" {
+		t.Fatalf("missing regression across a gap: %v", err)
 	}
 }

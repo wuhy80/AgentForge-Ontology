@@ -9,7 +9,8 @@
     [ValidateSet(1,2,4)][int]$Replicas = 2,
     [ValidateSet('paired','rotating','blocks','least-active')][string]$Routing = 'paired',
     [switch]$CreateTimings,
-    [switch]$FileWaits
+    [switch]$FileWaits,
+    [switch]$CommitWaits
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +24,7 @@ if (-not $Binary) { $Binary = Join-Path $repositoryRoot '.cache/data-process-ser
 $Binary = [System.IO.Path]::GetFullPath($Binary)
 $binaryDirectory = Split-Path -Parent $Binary
 $taskNames = @('GOMAXPROCS','GOWORK','ONTOLOGY_TEST_DATA_BINARY','ONTOLOGY_TEST_DATA_PROCESS_LOAD','ONTOLOGY_TEST_DATA_PROCESS_WARMUP','ONTOLOGY_TEST_DATA_PROCESS_DURATION','ONTOLOGY_TEST_DATA_PROCESS_INTERVAL','ONTOLOGY_TEST_DATA_PROCESS_SAMPLE','ONTOLOGY_TEST_DATA_PROCESS_ROUNDS','ONTOLOGY_TEST_DATA_PROCESS_DATASET','ONTOLOGY_TEST_DATA_PROCESS_REPLICAS','ONTOLOGY_TEST_DATA_PROCESS_ROUTING','ONTOLOGY_TEST_DATA_PROCESS_CREATE_TIMINGS','ONTOLOGY_TEST_DATA_PROCESS_FILE_WAITS')
+$taskNames += 'ONTOLOGY_TEST_DATA_PROCESS_COMMIT_WAITS'
 $taskPrior = @{}
 foreach ($taskName in $taskNames) { $taskPrior[$taskName] = [Environment]::GetEnvironmentVariable($taskName, 'Process') }
 $taskCapacityLock = New-Object System.Threading.Mutex($false, 'AgentForgeOntologyCapacityTest')
@@ -48,9 +50,10 @@ try {
     $env:ONTOLOGY_TEST_DATA_PROCESS_ROUTING = $Routing.ToLowerInvariant()
     $env:ONTOLOGY_TEST_DATA_PROCESS_CREATE_TIMINGS = [string][int]$CreateTimings.IsPresent
     $env:ONTOLOGY_TEST_DATA_PROCESS_FILE_WAITS = [string][int]$FileWaits.IsPresent
+    $env:ONTOLOGY_TEST_DATA_PROCESS_COMMIT_WAITS = [string][int]$CommitWaits.IsPresent
     $binaryHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLowerInvariant()
     Write-Output "Data binary SHA256=$binaryHash; only explicit local test databases are accepted."
-    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessSchedule(Probe.*)?|DataProcessRouting|DataProcessLeastActive|DataProcessFileWaits|DataProcessCommitMetrics|DataProcessCreateTimingOptIn|DataProcessCreateTimingEvidence|DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
+    & go -C (Join-Path $repositoryRoot 'tests/integration') test -count=1 -timeout=4h -run '^Test(DataProcessSchedule(Probe.*)?|DataProcessRouting|DataProcessLeastActive|DataProcessFileWaits|DataProcessCommitProbe|DataProcessCommitMetrics|DataProcessCreateTimingOptIn|DataProcessCreateTimingEvidence|DataProcessLoadConfiguration|DataProcessAuditEvidence|DataProcessResourceEvidence|DataProcessSeedPageEvidence|IndependentDataProcessesMixedLoad)$' -v .
     if ($LASTEXITCODE -ne 0) { throw 'Data 独立进程验收失败；保留输出，不能以部分窗口计为通过。' }
     & go -C (Join-Path $repositoryRoot 'tests/integration') vet ./...
     if ($LASTEXITCODE -ne 0) { throw '集成模块静态检查失败。' }

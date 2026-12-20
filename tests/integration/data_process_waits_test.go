@@ -80,12 +80,15 @@ func verifyDataProcessWaitEvidence(t *testing.T, ctx context.Context, db *sql.DB
 }
 
 type dataProcessWaitSamples struct {
-	origin  time.Time
-	pending sync.WaitGroup
-	mu      sync.Mutex
-	events  []dataProcessWaitEvent
+	commitWaits bool
+	origin      time.Time
+	pending     sync.WaitGroup
+	mu          sync.Mutex
+	events      []dataProcessWaitEvent
 }
 type dataProcessWaitEvent struct {
+	commits          []dataCommitProbe
+	commitErr        bool
 	replica          int
 	label            string
 	at, age, elapsed time.Duration
@@ -97,6 +100,10 @@ type dataProcessWaitEvent struct {
 // client slot and joins only after all scenarios have drained.
 func (s *dataProcessWaitSamples) watch(ctx context.Context, db *sql.DB, replica int, label string, start time.Time) func() {
 	s.pending.Add(1)
+	var done chan struct{}
+	if s.commitWaits && (label == "create" || label == "replay") {
+		done = make(chan struct{})
+	}
 	timer := time.AfterFunc(c.MaxDataQueueWaitMS*time.Millisecond, func() {
 		defer s.pending.Done()
 		probeCtx, cancel := context.WithTimeout(ctx, time.Second)
@@ -104,11 +111,19 @@ func (s *dataProcessWaitSamples) watch(ctx context.Context, db *sql.DB, replica 
 		began := time.Now()
 		counts, err := sampleDataLockWaits(probeCtx, db)
 		event := dataProcessWaitEvent{replica: replica, label: label, at: began.Sub(s.origin), age: began.Sub(start), elapsed: time.Since(began), counts: counts, ok: err == nil}
+		if done != nil {
+			event.commits, event.commitErr = observeDataCommits(probeCtx, done, s.origin, func(ctx context.Context) (dataCommitProbe, error) {
+				return readDataCommitProbe(ctx, db)
+			})
+		}
 		s.mu.Lock()
 		s.events = append(s.events, event)
 		s.mu.Unlock()
 	})
 	return func() {
+		if done != nil {
+			close(done)
+		}
 		if timer.Stop() {
 			s.pending.Done()
 		}
@@ -117,6 +132,9 @@ func (s *dataProcessWaitSamples) watch(ctx context.Context, db *sql.DB, replica 
 
 func (s *dataProcessWaitSamples) report(t *testing.T, round int, phase string) {
 	s.pending.Wait()
+	if s.commitWaits {
+		reportDataCommitProbes(t, round, phase, s.events)
+	}
 	for _, e := range s.events {
 		if !e.ok {
 			t.Errorf("data_process_slow round=%d phase=%s replica=%d http=%s waits=unavailable", round, phase, e.replica, e.label)

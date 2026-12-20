@@ -34,6 +34,7 @@ import (
 
 type dataProcessLoadConfig struct {
 	fileWaits                          bool
+	commitWaits                        bool
 	createTimings                      bool
 	warmup, duration, interval, sample time.Duration
 	rounds, replicas                   int
@@ -49,6 +50,13 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	// The lock-wait probe and its validation remain mandatory. Only opt-in
 	// diagnostic runs ask the child to add server-side timing evidence.
 	cfg.createTimings = getenv("ONTOLOGY_TEST_DATA_PROCESS_CREATE_TIMINGS") == "1"
+	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_COMMIT_WAITS") {
+	case "1":
+		cfg.commitWaits = true
+	case "", "0":
+	default:
+		return cfg, fmt.Errorf("invalid current commit diagnostics switch")
+	}
 	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_FILE_WAITS") {
 	case "1":
 		cfg.fileWaits = true
@@ -963,6 +971,12 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		return engine
 	}
 	me, de := open(mdsn), open(ddsn)
+	if cfg.commitWaits {
+		if err := checkDataCommitProbe(ctx, de.DB()); err != nil {
+			t.Fatal("current commit diagnostics require enabled statement, stage and file instruments on the isolated server")
+		}
+		t.Log("data_process_commit_probe enabled=true interval_ms=100 max_samples=8")
+	}
 	if storage.Migrate(ctx, me.DB(), "metadata", append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)) != nil || storage.Migrate(ctx, de.DB(), "data", data.Migrations) != nil {
 		t.Fatal("explicit independent fixture migration")
 	}
@@ -1429,7 +1443,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				t.Fatal("isolated server-wide database metrics unavailable")
 			}
 			commitIO := dataProcessCommitWindow{start: before.commitIO, previous: before.commitIO}
-			previousCommits := before.commits
+			commits := dataCommitSeries{last: before.commits, complete: before.commits.available()}
 			previousFiles := before.files
 			if cfg.fileWaits && round == 1 && phase.name == "warmup" {
 				reportDataFiles(t, 0, "setup", "fixture", 0, time.Since(seedAt), seedFiles, before.files)
@@ -1437,8 +1451,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			var previousAt time.Duration
 			sampleDatabase := func(at time.Duration, current dataProcessDatabaseMetrics, window string) {
 				if cfg.createTimings {
-					reportDataProcessCommits(t, round, phase.name, previousAt, at, previousCommits, current.commits)
-					previousCommits = current.commits
+					commits.report(t, round, phase.name, previousAt, at, current.commits)
 				}
 				if cfg.fileWaits {
 					reportDataFiles(t, round, phase.name, window, previousAt, at, previousFiles, current.files)
@@ -1449,6 +1462,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			cpuBefore := dataProcessCPUSnapshot(t, pids)
 			start := time.Now()
 			current.waits.origin = start
+			current.waits.commitWaits = cfg.commitWaits
 			if cfg.createTimings {
 				for i := range audits {
 					audits[i].startCreateWindow(start, round, phase.name)
