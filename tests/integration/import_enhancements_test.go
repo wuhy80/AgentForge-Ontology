@@ -52,6 +52,10 @@ type importTestMatches struct {
 // Small OOXML fixture preserves numeric source text without using a workbook
 // implementation to generate the same values the parser is expected to read.
 func importTestWorkbook(t *testing.T, formula bool) []byte {
+	return importTestWorkbookWithSheet(t, formula, "")
+}
+
+func importTestWorkbookWithSheet(t *testing.T, formula bool, sheet string) []byte {
 	t.Helper()
 	var buffer bytes.Buffer
 	writer := zip.NewWriter(&buffer)
@@ -63,7 +67,11 @@ func importTestWorkbook(t *testing.T, formula bool) []byte {
 		"xl/worksheets/sheet1.xml":   `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>标题</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>首页样例</t></is></c></row></sheetData></worksheet>`,
 		"xl/worksheets/sheet2.xml":   `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>标题</t></is></c><c r="B1" t="inlineStr"><is><t>金额</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>精确值</t></is></c><c r="B2"><v>9007199254740993.001</v></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>公式单元格</t></is></c><c r="B4"><f>SUM(B2,B3)</f><v>9007199254740993.001</v></c></row></sheetData></worksheet>`,
 	}
-	if !formula {
+	if sheet != "" {
+		// The browser fixture starts on a cover sheet with no data rows.
+		files["xl/worksheets/sheet1.xml"] = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`
+		files["xl/worksheets/sheet2.xml"] = sheet
+	} else if !formula {
 		name := "xl/worksheets/sheet2.xml"
 		files[name] = strings.Replace(files[name],
 			`<row r="4"><c r="A4" t="inlineStr"><is><t>公式单元格</t></is></c><c r="B4"><f>SUM(B2,B3)</f><v>9007199254740993.001</v></c></row>`,
@@ -240,7 +248,16 @@ func verifyXLSXCLI(t *testing.T, ctx context.Context, cfg data.Config, accounts 
 
 func startPythonCLIGateway(t *testing.T, accounts *identity.Store, meta, records *httptest.Server) *httptest.Server {
 	t.Helper()
+	return startFixtureGateway(t, accounts, meta, records, nil)
+}
+
+func startFixtureGateway(t *testing.T, accounts *identity.Store, meta, records *httptest.Server, web http.Handler) *httptest.Server {
+	t.Helper()
 	gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if web != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
+			web.ServeHTTP(w, r)
+			return
+		}
 		r.URL.Path = strings.TrimPrefix(r.URL.Path, "/api")
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/metadata/"):

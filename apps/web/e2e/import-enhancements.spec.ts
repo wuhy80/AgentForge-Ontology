@@ -10,6 +10,7 @@ for (const temporal of [false, true]) for (const width of [1440, 390]) for (cons
   const previews: string[] = [], submissions: Record<string, unknown>[] = []
   const submissionKeys: string[] = []
   let matches = 0
+  const repairs: unknown[] = []
   const customerLink = { linkRef: { id: 'customers' }, name: '所属客户', direction: 'out', targetSchemaId: 'tags', sourceSchemaId: 'notes', cardinality: 'N:M', storageMode: 'managed', hasStorageBinding: true, hasProperties: false, temporal }
   await page.route('**/api/metadata/schemas/notes/links', route => route.fulfill({ json: { data: [
     customerLink,
@@ -25,14 +26,25 @@ for (const temporal of [false, true]) for (const width of [1440, 390]) for (cons
     if (path === '/api/data/saved-queries') return reply({ data: [], hasMore: false })
     if (path === '/api/data/csv-imports') {
       if (req.method() === 'POST') { submissions.push(req.postDataJSON()); submissionKeys.push(req.headers()['idempotency-key']); expect(req.headers()['x-csrf-token']).toBe('fixture-csrf'); expect(req.headers()['idempotency-key']).toBeTruthy(); return submissions.length === 1 ? route.abort('failed') : reply({ id: 'job', status: 'queued' }) }
-      return reply([])
+      return reply(submissions.length === 2 && !repairs.length ? [{
+        id: 'job', schemaId: 'notes', status: 'failed', completedChunks: 0, totalChunks: 1,
+        error: { code: 'constraint_conflict', message: '唯一性冲突' },
+      }] : [])
+    }
+    if (path === '/api/data/csv-imports/job/failed-chunk') {
+      if (req.method() === 'PUT') { repairs.push(req.postDataJSON()); return reply({ id: 'job', status: 'queued' }) }
+      return reply({ schemaId: 'notes', schemaEtag: 'notes-current', revision: 2, clientKeys: ['original'],
+        links: [{ linkId: 'customers', clientKey: 'original-link', source: { clientKey: 'original' }, target: { id: 'customer-id' } }] })
     }
     if (path.endsWith('/import-preview')) {
       previews.push(url.search)
       expect(req.headers()['if-match']).toBe('"notes-current"')
       expect(req.headers()['x-csrf-token']).toBe('fixture-csrf')
       expect(req.postDataBuffer()?.length).toBeGreaterThan(0)
-      return reply({ schemaId: 'notes', schemaEtag: 'notes-current', sheetNames: ['订单', '归档'], sheetName: url.searchParams.get('sheet') || '订单', headers: ['外部标题', '金额', '客户', ...(temporal ? ['合同开始', '合同结束'] : [])], fields,
+      if (!url.searchParams.has('sheet') || url.searchParams.get('sheet') === '首页') {
+        return route.fulfill({ status: 422, json: { error: { code: 'import_empty', message: '所选工作表需要第一行表头和至少一行数据' } } })
+      }
+      return reply({ schemaId: 'notes', schemaEtag: 'notes-current', sheetNames: ['首页', '订单', '归档'], sheetName: url.searchParams.get('sheet') || '订单', headers: ['外部标题', '金额', '客户', ...(temporal ? ['合同开始', '合同结束'] : [])], fields,
         rows: [{ rowNumber: 2, cells: ['账单A', '9007199254740993.001', '重复客户', ...(temporal ? ['', '2026-12-17T00:00:00.000002Z'] : [])] }], issues: [] })
     }
     if (path.endsWith('/tags/import-match')) { matches++; return reply({ schemaId: 'tags', fieldId: 'code', matches: [{ index: 0, ...(req.postDataJSON().values[0] === 'C-001' ? { status: 'matched', id: 'customer-id' } : { status: 'ambiguous' }) }] }) }
@@ -44,7 +56,19 @@ for (const temporal of [false, true]) for (const width of [1440, 390]) for (cons
   await page.getByRole('button', { name: 'CSV 导入任务', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '文件导入任务', exact: true })
   await dialog.getByLabel('CSV 或 Excel 文件', { exact: true }).setInputFiles({ name: '账单.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('synthetic workbook fixture') })
-  await dialog.getByRole('combobox', { name: '工作表', exact: true }).selectOption('归档')
+  const name = dialog.getByLabel('指定工作表名称')
+  await name.fill('订单')
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: '预览指定工作表' })).toBeFocused()
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  await page.keyboard.press('Enter')
+  const sheet = dialog.getByRole('combobox', { name: '工作表', exact: true })
+  await expect(sheet).toHaveValue('订单')
+  await sheet.selectOption('首页')
+  await expect(dialog.getByText(/所选工作表需要第一行表头/)).toBeVisible()
+  await expect(dialog.getByRole('table', { name: '文件1 原始数据' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '开始导入', exact: true })).toBeDisabled()
+  await sheet.selectOption('归档')
   await expect(dialog.getByRole('table', { name: '文件1 原始数据' })).toContainText('原始行')
   await dialog.getByLabel('文件1 第1列用途').selectOption('title')
   await dialog.getByLabel('文件1 第3列用途').selectOption('link:customers:out')
@@ -93,7 +117,30 @@ for (const temporal of [false, true]) for (const width of [1440, 390]) for (cons
   expect(submissions[1]).toEqual(submissions[0]); expect(submissionKeys[1]).toBe(submissionKeys[0]); expect(matches).toBe(2)
   expect(submissions[0]).toMatchObject({ chunks: [[{ values: { title: '账单A', amount: '9007199254740993.001' } }]], links: [[{ linkId: 'customers', source: { clientKey: '文件1-row-2' }, target: { id: 'customer-id' } }]] })
   if (temporal) expect(submissions[0]).toMatchObject({ links: [[{ validFrom: '2026-12-17T00:00:00.000001Z', validTo: '2026-12-17T00:00:00.000002Z' }]] })
-  expect(previews).toHaveLength(2)
+  await expect(dialog.getByRole('table', { name: '文件1 关联核对' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '开始导入', exact: true })).toBeDisabled()
+  expect(previews.map(search => new URLSearchParams(search).get('sheet'))).toEqual([null, '订单', '首页', '归档'])
+  if (!temporal) {
+    await dialog.getByRole('button', { name: '修正失败块', exact: true }).click()
+    await expect(dialog.getByText(/本块含 1 条待创建关联/)).toBeVisible()
+    await dialog.getByLabel('CSV 或 Excel 文件', { exact: true }).setInputFiles({ name: '修正.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('synthetic repair') })
+    await name.fill('归档')
+    await dialog.getByRole('button', { name: '预览指定工作表' }).click()
+    await dialog.getByLabel('文件1 第1列用途').selectOption('title')
+    await dialog.getByLabel('文件1 第3列用途').selectOption('link:customers:out')
+    await dialog.getByLabel('文件1 第3列匹配字段').selectOption('code')
+    await dialog.getByLabel('文件1 第2行第3列').clear()
+    await dialog.getByRole('button', { name: '核对字段与关联' }).click()
+    await expect(dialog.getByText(/提交修正将清除本块的 1 条待建关联/)).toBeVisible()
+    const repair = dialog.getByRole('button', { name: '提交修正并继续' })
+    await repair.focus()
+    await expect(repair).toBeFocused()
+    expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => repairs.length).toBe(1)
+    expect(repairs[0]).toMatchObject({ revision: 2, chunk: [{ clientKey: 'original' }], links: [] })
+    await expect(dialog.getByRole('button', { name: '开始导入', exact: true })).toBeDisabled()
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   expect(fixture.unexpected).toEqual([]); expect(fixture.errors).toEqual([])
 })

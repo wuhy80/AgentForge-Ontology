@@ -9,7 +9,7 @@ export type ImportColumn = {
   validity?: { linkColumn: number; bound: 'validFrom' | 'validTo' }
   blank?: 'omit' | 'null' | 'empty'
 }
-export type PreparedImport = { rows: CSVImportRow[]; links: ImportLinkCreate[][]; sourceRows: number[] }
+export type PreparedImport = { rows: CSVImportRow[]; links: ImportLinkCreate[][]; sourceRows: number[]; hasLinkMapping?: boolean }
 export function initialImportColumns(preview: ImportPreview): ImportColumn[] {
   return preview.headers.map(header => ({ fieldId: preview.fields.find(field => field.id === header || field.name === header)?.id }))
 }
@@ -54,7 +54,10 @@ export function prepareImportValues(preview: ImportPreview, columns: ImportColum
     if (column.link?.temporal && timeColumns.get(index)?.validFrom === undefined) issues.push({ rowNumber: 1, column: index + 1, code: 'missing_time_column', message: '请将一列映射为此关联的生效时间' })
   })
   if (clientKeys && preview.rows.length !== clientKeys.length) issues.push({ rowNumber: 1, column: 1, code: 'repair_count', message: `修正文件须保留本块全部 ${clientKeys.length} 行及其顺序` })
-  const prepared: PreparedImport = { rows: [], links: [], sourceRows: preview.rows.map(row => row.rowNumber) }
+  const prepared: PreparedImport = {
+    rows: [], links: [], sourceRows: preview.rows.map(row => row.rowNumber),
+    hasLinkMapping: columns.some(column => !!column.link),
+  }
   const validities: Record<number, LinkValidity>[] = []
   preview.rows.forEach((row, rowIndex) => {
     const values: Record<string, JsonValue> = {}

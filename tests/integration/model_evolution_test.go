@@ -372,6 +372,14 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	t.Run("CSVImport", func(t *testing.T) {
 		verifyModelEvolutionCSVImport(t, ctx, dataConfig, login(tenant, "admin"), login(tenant, "admin"), metaServer.URL, dataServer.URL, publish)
 	})
+	t.Run("ImportBrowser", func(t *testing.T) {
+		if os.Getenv("ONTOLOGY_TEST_IMPORT_BROWSER") != "1" {
+			t.Skip("set ONTOLOGY_TEST_IMPORT_BROWSER=1 with a built workbench and Edge")
+		}
+		client := *admin
+		client.t = t
+		verifyImportBrowser(t, ctx, dataConfig, &client, accounts, metaServer, dataServer, tenant, password, publish)
+	})
 	t.Run("ImportEnhancements", func(t *testing.T) {
 		client, foreignClient := *admin, *outsider
 		client.t, foreignClient.t = t, t

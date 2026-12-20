@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileSpreadsheet, LoaderCircle } from 'lucide-react'
-import type { ApiClient } from '../../lib/api'
+import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, ImportPreview, ImportPreviewIssue, Property, SchemaLink } from '../../lib/types'
 import { errorMessage } from './query'
 import { importCellValue, initialImportColumns, prepareImportValues, type ImportColumn, type PreparedImport } from './import-preview'
@@ -10,6 +10,9 @@ export function ImportFilePanel({ api, schema, prefix, clientKeys, canLink, canT
 }) {
   const [file, setFile] = useState<File>()
   const [preview, setPreview] = useState<ImportPreview>()
+  const [sheetNames, setSheetNames] = useState<string[]>([])
+  const [sheetName, setSheetName] = useState('')
+  const [manualSheet, setManualSheet] = useState(false)
   const [columns, setColumns] = useState<ImportColumn[]>([])
   const [links, setLinks] = useState<SchemaLink[]>([])
   const [targetFields, setTargetFields] = useState<Record<string, Property[]>>({})
@@ -23,6 +26,7 @@ export function ImportFilePanel({ api, schema, prefix, clientKeys, canLink, canT
   const callback = useRef(onPrepared); callback.current = onPrepared
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => {
+    setSheetNames([]); setSheetName(''); setManualSheet(false)
     setFile(undefined); setPreview(undefined); setColumns([]); setIssues([]); setReady(false); setReview(undefined); setLinks([]); setTargetFields({}); setBusy(false); setError(''); callback.current(undefined)
     request.current?.abort()
     if (!canLink || schema.definition.schema?.storageBinding) return
@@ -35,13 +39,25 @@ export function ImportFilePanel({ api, schema, prefix, clientKeys, canLink, canT
   function invalidate() { setReady(false); setReview(undefined); callback.current(undefined); setIssues(preview?.issues ?? []); setError('') }
   async function load(selected: File, sheet?: string) {
     invalidate(); request.current?.abort(); const controller = new AbortController(); request.current = controller
-    setFile(selected); setBusy(true); setPreview(undefined); setIssues([])
+    if (sheet === undefined) { setSheetNames([]); setManualSheet(false) }
+    setSheetName(sheet ?? '')
+    setFile(selected); setBusy(true); setPreview(undefined); setColumns([]); setIssues([]); setTargetFields({})
     try {
       if (!/\.(csv|xlsx)$/i.test(selected.name)) throw new Error('请选择 UTF-8 CSV 或 .xlsx 文件')
       if (selected.size > 8 * 1024 * 1024) throw new Error('文件不能超过 8 MiB')
       const next = await api.previewImportFile(schema.definition.id, schema.etag, selected, sheet, controller.signal)
-      if (!controller.signal.aborted) { setPreview(next); setColumns(initialImportColumns(next)); setIssues(next.issues); setPage(0) }
-    } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)) }
+      if (controller.signal.aborted) return
+      if (sheet !== undefined && next.sheetName !== sheet) throw new Error('返回的工作表名称不一致，请重新选择')
+      setSheetNames(next.sheetNames); setSheetName(next.sheetName); setManualSheet(false)
+      setPreview(next); setColumns(initialImportColumns(next)); setIssues(next.issues); setPage(0)
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      setError(errorMessage(cause))
+      if (/\.xlsx$/i.test(selected.name) && cause instanceof ApiError && cause.status === 422 &&
+          ['import_empty', 'import_sheet', 'import_xlsx_invalid', 'import_row_budget', 'import_column_budget', 'import_issue_budget'].includes(cause.code)) {
+        setManualSheet(true)
+      }
+    }
     finally { if (!controller.signal.aborted) setBusy(false) }
   }
   async function selectColumn(index: number, value: string) {
@@ -64,12 +80,14 @@ export function ImportFilePanel({ api, schema, prefix, clientKeys, canLink, canT
       if (!selected) return
       const link = { id: selected.linkRef.id, direction: selected.direction, targetSchemaId: selected.targetSchemaId, temporal: selected.temporal }
       replaceColumn({ link })
+      const signal = request.current?.signal
       try {
         if (!targetFields[link.targetSchemaId]) {
-          const next = await api.queryContext({ schemaId: link.targetSchemaId, limit: 1 })
-          setTargetFields(old => ({ ...old, [link.targetSchemaId]: (next.models[0]?.fields ?? []).filter(field => !field.calculation && !field.deprecated && !field.fileKind && field.dataType !== 'longtext') }))
+          const next = await api.queryContext({ schemaId: link.targetSchemaId, limit: 1 }, signal)
+          if (signal?.aborted) return
+          setTargetFields(old => ({ ...old, [link.targetSchemaId]: (next.models[0]?.fields ?? []).filter(field => !field.calculated && !field.calculation && !field.deprecated && !field.fileKind && field.dataType !== 'longtext') }))
         }
-      } catch (cause) { setError(errorMessage(cause)) }
+      } catch (cause) { if (!signal?.aborted) setError(errorMessage(cause)) }
     } else replaceColumn(value === 'ignore' ? { ignored: true } : { fieldId: value || undefined })
   }
   async function prepare() {
@@ -116,8 +134,14 @@ export function ImportFilePanel({ api, schema, prefix, clientKeys, canLink, canT
     <label className="field">CSV 或 Excel 文件<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={blocked} onChange={event => { const selected = event.target.files?.[0]; if (selected) void load(selected) }} /></label>
     {error && <p role="alert" className="notice notice-error">{error}</p>}
     {busy && <p role="status"><LoaderCircle className="query-spin" size={15} />正在核对文件…</p>}
+    {file && sheetNames.length > 1 && <label className="field">工作表<select value={sheetName} disabled={blocked} onChange={event => void load(file, event.target.value)}>
+      {sheetNames.map(name => <option key={name}>{name}</option>)}
+    </select></label>}
+    {file && !sheetNames.length && manualSheet && <>
+      <label className="field">指定工作表名称<input value={sheetName} disabled={blocked} onChange={event => setSheetName(event.target.value)} /></label>
+      <div className="query-actions"><button type="button" className="button" disabled={blocked || !sheetName} onClick={() => void load(file, sheetName)}>预览指定工作表</button></div>
+    </>}
     {preview && <>
-      {preview.sheetNames.length > 1 && <label className="field">工作表<select value={preview.sheetName} disabled={blocked} onChange={event => { if (file) void load(file, event.target.value) }}>{preview.sheetNames.map(name => <option key={name}>{name}</option>)}</select></label>}
       <p className="muted"><FileSpreadsheet size={15} />{preview.sheetName || file?.name} · {preview.rows.length} 行。逐列确认用途；空单元格默认不提交。</p>
       <p className="muted">Excel 日期保留原始序列号，时间字段请改为带时区的时间文本；公式单元格请先另存为值。</p>
       {!!temporalColumns.length && <p className="muted">为每列时态关联映射生效时间。失效时间可留空，表示持续有效。</p>}

@@ -25,6 +25,7 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   const [skipKeys, setSkipKeys] = useState<string[] | null>(null)
   const [history, setHistory] = useState<{ id: string; rows: CSVImportSkippedRow[]; chunk: number }>()
   const [file, setFile] = useState<File>()
+  const [fileRevision, setFileRevision] = useState(0)
   const [prepared, setPrepared] = useState<PreparedImport>()
   const [enhanced, setEnhanced] = useState(false)
   const [canLink, setCanLink] = useState(false)
@@ -94,6 +95,7 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
 
   function editRepair(info?: CSVImportRepair & { id: string }) {
     setRepair(info)
+    setFileRevision(value => value + 1)
     setFile(undefined)
     setPrepared(undefined)
     setExtra([])
@@ -116,7 +118,8 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
       chunks = built.chunks; linkChunks = built.links
       if (repair) {
         if (chunks.length !== 1 || chunks[0].length !== repair.clientKeys.length) throw new Error('修正文件必须保留失败块的全部行及顺序，并在同一块预算内')
-        if (!linkChunks[0].length && repair.links?.length) linkChunks[0] = repair.links
+        // Omit links to preserve the stored plan. An explicitly mapped empty array clears it.
+        if (!files[0].hasLinkMapping && !linkChunks[0].length) linkChunks = undefined
       }
     } else for (const input of [{ schemaId, file }, ...extra]) {
       const model = input.schemaId === schemaId ? schema : targets.find((item) => item.definition.id === input.schemaId)
@@ -140,7 +143,6 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
       const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
       const key = intents.get(signature) ?? crypto.randomUUID()
       if (intents.size >= 16 && !intents.has(signature)) throw new Error('请先核对已有未确认的导入请求')
-      intents.set(signature, key)
       await sendImport({ schemaId, schemaEtag: schema.etag, chunks, links: linkChunks, key, signature, multi: extra.length > 0 })
     }
     editRepair()
@@ -148,14 +150,24 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
   }
 
   async function sendImport(input: NonNullable<typeof pendingImport.current>) {
+    const replay = intents.has(input.signature)
+    intents.set(input.signature, input.key)
     pendingImport.current = input
     try {
       await api.createCSVImport(input.schemaId, input.schemaEtag, input.chunks, input.key, input.multi, input.links)
       intents.delete(input.signature); pendingImport.current = undefined; setUncertainImport(false)
     } catch (reason) {
-      const unknown = !(reason instanceof ApiError) || reason.status === 0 || reason.status === 408 || reason.status >= 500
-      setUncertainImport(unknown)
-      if (!unknown) pendingImport.current = undefined
+      const rejected = reason instanceof ApiError && reason.status >= 400 && reason.status < 500 &&
+        reason.status !== 408 && reason.status !== 499
+      setUncertainImport(!rejected)
+      if (rejected) {
+        pendingImport.current = undefined
+        // A rejected retry may never have reached the original receipt lookup.
+        // Data performs these checks only after ruling out an existing job.
+        const noExistingJob = (reason.status === 429 && reason.code === 'csv_import_limit') ||
+          (reason.status === 409 && reason.code === 'invalid_import_schema')
+        if (!replay || noExistingJob) intents.delete(input.signature)
+      }
       throw reason
     }
   }
@@ -256,8 +268,8 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
         <p className="muted">{enhanced ? '支持 UTF-8 CSV 与 Excel .xlsx，先预览并核对字段和关联，再创建持久任务。' : '使用 UTF-8 CSV，表头填属性名称或 ID。空单元格不提交。'}</p>
         {repair && <p>上传失败块中剩余的 {repair.clientKeys.length} 行，保留原有顺序。</p>}
         {!!repair?.links?.length && <p className="notice">本块含 {repair.links.length} 条待创建关联。未重新配置关联列时保留原关联；重新匹配将替换本块的关联计划。</p>}
-        {enhanced ? <ImportFilePanel key={repair ? `${repair.id}-${repair.revision}` : 'new'} api={api} schema={schema} prefix="文件1" clientKeys={repair?.clientKeys} canLink={canLink} canTemporalLink={canTemporalLink} disabled={busy || uncertainImport} onPrepared={setPrepared} />
-          : <label className="field">CSV 文件<input key={repair ? `${repair.id}-${repair.revision}` : 'new'} type="file" accept=".csv,text/csv" disabled={busy || uncertainImport} onChange={(event) => setFile(event.target.files?.[0])} /></label>}
+        {enhanced ? <ImportFilePanel key={fileRevision} api={api} schema={schema} prefix="文件1" clientKeys={repair?.clientKeys} canLink={canLink} canTemporalLink={canTemporalLink} disabled={busy || uncertainImport} onPrepared={setPrepared} />
+          : <label className="field">CSV 文件<input key={fileRevision} type="file" accept=".csv,text/csv" disabled={busy || uncertainImport} onChange={(event) => setFile(event.target.files?.[0])} /></label>}
         {!repair && extra.map((entry, index) => <fieldset key={entry.key} className="query-aggregate-groups" disabled={busy || uncertainImport}>
           <legend>文件 {index + 2}</legend>
           <label className="field">目标模型<select value={entry.schemaId} onChange={(event) => setExtra(extra.map((item) => item.key === entry.key ? { ...item, schemaId: event.target.value, prepared: undefined } : item))}>
@@ -272,6 +284,8 @@ export function CSVImportDialog({ api, schema, schemas, allowCreate, intents, on
           setExtra([...extra, { key: nextFile.current++, schemaId: other.definition.id }])
         }}>{enhanced ? '添加其他模型的文件' : '添加其他模型的 CSV'}</button>}
       </>}
+      {!!repair?.links?.length && skipKeys === null && prepared?.hasLinkMapping && !prepared.links.some(items => items.length) &&
+        <p role="alert" className="notice">已映射的关联列全部为空。提交修正将清除本块的 {repair.links.length} 条待建关联。</p>}
       <div className="query-dialog-footer">
         {repair && <button type="button" className="button subtle" disabled={busy} onClick={() => editRepair()}>返回新建</button>}
         {skipKeys !== null
