@@ -18,6 +18,7 @@ from tools.knowledge_base.client import Client, ImportFailure
 from tools.ontology_check import check_graph, read_graph
 from tools.ontology_composition import composition_cardinality
 from tools.ontology_order import ordered_cardinality
+from tools.ontology_temporal import temporal_cardinality
 from tools.ontology_topology import topology_cardinality
 
 
@@ -110,7 +111,7 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
                 "targetSchemaId": str(graph.value(node, RDFS.range)),
                 "forwardName": label(node, vocab("forwardLabel")),
                 "reverseName": label(node, vocab("reverseLabel")),
-                "cardinality": "N:M", "onDelete": "restrict"}
+                "onDelete": "restrict"}
         if graph.value(node, vocab("ordered")) is not None:
             link.update(ordered=True, cardinality=str(graph.value(node, vocab("orderedCardinality"))))
         if graph.value(node, vocab("composition")) is not None:
@@ -131,9 +132,11 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
         props = list(graph.objects(node, vocab("linkProperty")))
         if props:
             props.sort(key=lambda p: int(graph.value(p, vocab("propertyIndex"))))
-            link.update(
-                cardinality=str(graph.value(node, vocab("propertyCardinality"))),
-                properties=[dict(iri=str(p), name=label(p), dataType=TYPES[graph.value(p, RDFS.range)]) for p in props])
+            # check_graph already requires both cardinalities to agree.
+            link.setdefault("cardinality", str(graph.value(node, vocab("propertyCardinality"))))
+            link["properties"] = [dict(iri=str(p), name=label(p), dataType=TYPES[graph.value(p, RDFS.range)])
+                                  for p in props]
+        link.setdefault("cardinality", "N:M")
         if str(node) in managed:
             managed.remove(str(node))
             link["storageBinding"] = {"mode": "managed"}
@@ -229,6 +232,7 @@ def verify_bindings(definition, payload, *, effective=False):
         actual = definition["link"].copy()
         composition_cardinality(actual)
         ordered_cardinality(actual)
+        temporal_cardinality(actual)
         topology_cardinality(actual)
         for key in ("composition", *COMPOSITION_SWITCHES):
             if actual.get(key) is False:

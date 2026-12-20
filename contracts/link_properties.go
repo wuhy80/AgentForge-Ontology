@@ -53,13 +53,14 @@ func ValidateLinkGrant(operation, resource string, scoped bool, read, write []st
 }
 
 type LinkWriteCapabilities struct {
-	Temporal       bool     `json:"temporal"`
-	LinkID         string   `json:"linkId"`
-	CanQuery       bool     `json:"canQuery"`
-	CanCreate      bool     `json:"canCreate"`
-	CanDelete      bool     `json:"canDelete"`
-	Ordered        bool     `json:"ordered"`
-	ReadableFields []string `json:"readableFields"`
-	WritableFields []string `json:"writableFields"`
-	EditableFields []string `json:"editableFields"`
+	ContextSchemaID string   `json:"contextSchemaId,omitempty"`
+	Temporal        bool     `json:"temporal"`
+	LinkID          string   `json:"linkId"`
+	CanQuery        bool     `json:"canQuery"`
+	CanCreate       bool     `json:"canCreate"`
+	CanDelete       bool     `json:"canDelete"`
+	Ordered         bool     `json:"ordered"`
+	ReadableFields  []string `json:"readableFields"`
+	WritableFields  []string `json:"writableFields"`
+	EditableFields  []string `json:"editableFields"`
 }

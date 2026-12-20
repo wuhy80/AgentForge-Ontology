@@ -30,7 +30,7 @@ related: query,automation,troubleshooting
 | 后台写入 | 4 | 每秒 3 项 | 5 分钟 | 每秒 4 项三批分别限流 185、229、199 次 |
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
 
@@ -919,6 +919,28 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 | 1 | 2 | 750 | 957 | 253 | 16 |
 | 2 | 3 | 750 | 783 | 254 | 19 |
 | 3 | 0 | 750 | 784 | 254 | 20 |
+
+## 复杂关系属性交换验证耗时 {#complex-property-transfer}
+
+2026-12-20，本机隔离测试把 5 个对象和 19 条带属性的边导入另一套后端，再在目标模型内复制。7 个关系各声明 5 个属性，共写入 72 个值。其中一条边的属性全部未赋值，复制后仍保留该状态。
+
+| 验证项目 | 耗时（秒） | 核对内容 |
+| --- | ---: | --- |
+| 七种带属性的关系 | 77.54 | 有序、组合、时间各 2 条边，树 6 条、DAG 7 条，树和 DAG 中有 9 条带上下文 |
+| 按实例上下文组织的树与 DAG | 47.20 | 上下文映射与范围内防环 |
+| 无上下文的树与 DAG | 50.89 | 六种基数组合 |
+| 组合归属 | 36.69 | 强制归属、级联开关与冲突拒绝 |
+| 有序成员 | 37.50 | 前驱、后继和业务顺序 |
+| 普通、时间与属性关系 | 39.18 | 跨后端映射与重放 |
+| 单后端回归 | 64.57 | 真实会话、定义和实例图 |
+| Data 事务与关系回归 | 32.949 | 隔离 MySQL 套件共 35 项，包含以下分项 |
+| 写入能力与参数检查 | 0.01 | 上下文模型和字段权限 |
+| 七种事务写入 | 3.52 | 有序 0.52、组合 0.50、时间 0.47、树 0.47、DAG 0.46、上下文树 0.61、上下文 DAG 0.49 |
+| 权限与定义变更 | 0.63 | 撤权与过期 ETag 被拒绝 |
+| 执行服务回归 | 106.160 | 运行器与执行服务测试 |
+| Python 语义工具 | 10.245、8.742 | 两次各 108 项，含离线推理 |
+
+前六组分别使用本机两套独立后端和四个空库。首组验证跨后端导入、目标内复制与两次重放，检查属性归属、时间区间、顺序和源图不变。耗时包含数据准备与结果核对，分项已包含在对应套件内。这些单次功能测试不能用来推算接口延迟或吞吐量。
 
 ## 按上下文交换树与 DAG 的验证耗时 {#context-transfer}
 

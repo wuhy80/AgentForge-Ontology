@@ -1,11 +1,14 @@
-"""Scalar property profile for ordinary managed Link instances."""
+"""Scalar property profile for managed Link instances."""
 import re
 import unicodedata
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from tools.knowledge_base.client import ImportFailure
-from tools.ontology_temporal import CARDINALITIES
+from tools.ontology_composition import composition_cardinality
+from tools.ontology_order import ordered_cardinality
+from tools.ontology_temporal import CARDINALITIES, temporal_cardinality
+from tools.ontology_topology import context_schema_id, topology_cardinality
 
 
 PROPERTY_TYPES = ("string", "boolean", "int64", "decimal")
@@ -23,10 +26,13 @@ def property_types(link):
     if props == []:
         return {}
     if (not isinstance(props, list) or len(props) > 16 or link.get("storageBinding") != {"mode": "managed"}
-            or link.get("cardinality") not in CARDINALITIES or link.get("onDelete") != "restrict"
-            or any(link.get(key, False) is not False for key in ("temporal", "composition", "ordered"))
-            or any(link.get(key, "") != "" for key in ("topology", "contextSchemaId"))):
-        raise ImportFailure("关系属性仅支持普通托管关系，最多 16 项，不支持与其他关系特性组合")
+            or link.get("cardinality") not in CARDINALITIES or link.get("onDelete") != "restrict"):
+        raise ImportFailure("关系属性仅支持明确基数、限制删除的托管关系，最多 16 项")
+    # Attribute-bearing links must satisfy the same feature rules as bare links.
+    composition_cardinality(link)
+    ordered_cardinality(link)
+    temporal_cardinality(link)
+    topology_cardinality(link)
     result, names = {}, set()
     for prop in props:
         if not isinstance(prop, dict) or set(prop) != {"id", "name", "dataType"}:
@@ -65,10 +71,15 @@ def check_readable(fields, properties):
         raise ImportFailure("关系属性不可完整读取或声明已变化")
 
 
-def check_property_access(client, link_id, properties, *, writing=None, ordered=False):
-    caps = client.request("GET", "/api/data/links/" + quote(link_id, safe="") + "/write-capabilities")
+def check_property_access(client, link_id, properties, *, writing=None, ordered=False, temporal=False, context=None):
+    path = "/api/data/links/" + quote(link_id, safe="") + "/write-capabilities"
+    if context is not None:
+        context_schema_id({"contextSchemaId": context})
+        path += "?" + urlencode({"contextSchemaId": context})
+    caps = client.request("GET", path)
     if (not isinstance(caps, dict) or caps.get("linkId") != link_id or caps.get("canQuery") is not True
-            or caps.get("ordered") is not ordered or caps.get("temporal") is not False):
+            or caps.get("ordered") is not ordered or caps.get("temporal") is not temporal
+            or context_schema_id(caps) != context):
         raise ImportFailure("无法核对关系及其属性读取权限")
     check_readable(caps.get("readableFields"), properties)
     if writing is not None:

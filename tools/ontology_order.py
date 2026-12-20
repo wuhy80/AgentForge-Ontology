@@ -16,8 +16,7 @@ def ordered_cardinality(link):
             or link.get("storageBinding") != {"mode": "managed"} or link.get("onDelete") != "restrict"
             or any(link.get(k, False) is not False for k in
                    ("temporal", "composition", "requiredOwner", "cascadeDeleteParts"))
-            or any(link.get(k, "") != "" for k in ("topology", "contextSchemaId"))
-            or link.get("properties", []) != []):
+            or any(link.get(k, "") != "" for k in ("topology", "contextSchemaId"))):
         raise ImportFailure("有序成员交换仅支持无其他关系特性、限制删除的普通托管关系")
     return link["cardinality"]
 

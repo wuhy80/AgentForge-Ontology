@@ -14,7 +14,7 @@ from tools.ontology_composition import composition_cardinality, composition_dept
 from tools.ontology_export import TYPES, namespace
 from tools.ontology_order import ordered_cardinality
 from tools.ontology_properties import PROPERTY_TYPES, property_types
-from tools.ontology_temporal import CARDINALITIES
+from tools.ontology_temporal import temporal_cardinality
 from tools.ontology_topology import topology_cardinality
 
 
@@ -56,8 +56,10 @@ def check_graph(graph):
     topology_terms = {topology, topology_card}
     ordered_terms = {ordered, ordered_card}
     composition_terms = {composition, composition_card, required_owner, cascade}
-    other_features = {context, temporal, cardinality, prop, count, prop_card}
-    link_terms = {forward, reverse} | other_features | topology_terms | composition_terms | ordered_terms
+    temporal_terms = {temporal, cardinality}
+    property_terms = {prop, count, prop_card}
+    features = (topology_terms, composition_terms, ordered_terms, temporal_terms)
+    link_terms = {forward, reverse, context}.union(property_terms, *features)
     annotations = {field_ref, enum_ref, option_ref, code, index} | link_terms
     types = {
         OWL.Ontology: ("", set()),
@@ -129,6 +131,7 @@ def check_graph(graph):
     edge_types = {XSD[TYPES[key]]: key for key in PROPERTY_TYPES}
     has_topology = False
     has_ordered = False
+    has_temporal = False
     compositions = []
     for node in sorted(node_types[OWL.ObjectProperty]):
         source, = references(node, RDFS.domain, classes, required=True)
@@ -139,51 +142,59 @@ def check_graph(graph):
         forward_name = literal(node, forward, required=True)
         reverse_name = literal(node, reverse, required=True)
         predicates = set(graph.predicates(node))
+        active_features = [terms for terms in features if predicates & terms]
+        if len(active_features) > 1:
+            raise ImportFailure("拓扑、组合归属、有序成员和时间关系不能混用")
+        # Legacy context-only annotations are still displayable.
+        if contexts and topology_terms not in active_features and (active_features or predicates & property_terms):
+            raise ImportFailure("上下文只能与树或 DAG 拓扑一起使用")
+        relation = dict(sourceSchemaId=str(source), targetSchemaId=str(target),
+                        forwardName=forward_name, reverseName=reverse_name,
+                        onDelete="restrict", storageBinding={"mode": "managed"})
+        feature_card = None
         if predicates & ordered_terms:
             has_ordered = True
-            if (not ordered_terms <= node_types[OWL.AnnotationProperty]
-                    or predicates & (other_features | topology_terms | composition_terms)
-                    or literal(node, ordered, True) != "true"):
-                raise ImportFailure("有序成员注解不完整、标记无效或与其他关系特性混用")
-            ordered_cardinality(dict(sourceSchemaId=str(source), targetSchemaId=str(target), ordered=True,
-                                     cardinality=literal(node, ordered_card, True), onDelete="restrict",
-                                     storageBinding={"mode": "managed"}))
+            if not ordered_terms <= node_types[OWL.AnnotationProperty] or literal(node, ordered, True) != "true":
+                raise ImportFailure("有序成员注解不完整或标记无效")
+            relation.update(ordered=True, cardinality=literal(node, ordered_card, True))
+            feature_card = ordered_cardinality(relation)
         if predicates & composition_terms:
-            if (not composition_terms <= node_types[OWL.AnnotationProperty]
-                    or predicates & (other_features | topology_terms)):
-                raise ImportFailure("组合归属注解声明不完整，或与其他关系特性混用")
+            if not composition_terms <= node_types[OWL.AnnotationProperty]:
+                raise ImportFailure("组合归属注解声明不完整")
             owner, delete = literal(node, required_owner, True), literal(node, cascade, True)
             if (literal(node, composition, True) != "true" or owner not in ("true", "false")
                     or delete not in ("true", "false")):
                 raise ImportFailure("组合归属标记须为 true，强制归属和级联删除须显式为 true 或 false")
-            relation = dict(sourceSchemaId=str(source), targetSchemaId=str(target), composition=True,
-                            cardinality=literal(node, composition_card, True), requiredOwner=owner == "true",
-                            cascadeDeleteParts=delete == "true", onDelete="restrict", storageBinding={"mode": "managed"})
-            composition_cardinality(relation)
+            relation.update(composition=True, cardinality=literal(node, composition_card, True),
+                            requiredOwner=owner == "true", cascadeDeleteParts=delete == "true")
+            feature_card = composition_cardinality(relation)
             compositions.append(relation)
         if predicates & topology_terms:
             has_topology = True
-            if (not topology_terms <= node_types[OWL.AnnotationProperty]
-                    or predicates & (other_features - {context})):
-                raise ImportFailure("拓扑注解声明不完整，或与时间、关系属性混用")
-            relation = dict(sourceSchemaId=str(source), targetSchemaId=str(target),
-                            forwardName=forward_name, reverseName=reverse_name,
-                            topology=literal(node, topology, True),
-                            cardinality=literal(node, topology_card, True),
-                            onDelete="restrict", storageBinding={"mode": "managed"})
+            if not topology_terms <= node_types[OWL.AnnotationProperty]:
+                raise ImportFailure("拓扑注解声明不完整")
+            relation.update(topology=literal(node, topology, True), cardinality=literal(node, topology_card, True))
             if contexts:
                 suffix = str(contexts[0]).removeprefix(base + "schema/")
                 context_id = unquote(suffix)
                 if quote(context_id, safe="") != suffix:
                     raise ImportFailure("上下文模型 IRI 的编码不符合导出格式")
                 relation["contextSchemaId"] = context_id
-            topology_cardinality(relation)
+            feature_card = topology_cardinality(relation)
+        if predicates & temporal_terms:
+            has_temporal = True
+            if not temporal_terms <= node_types[OWL.AnnotationProperty] or literal(node, temporal, True) != "true":
+                raise ImportFailure("时间关系标记、基数或注解声明不合法")
+            relation.update(temporal=True, cardinality=literal(node, cardinality, True))
+            feature_card = temporal_cardinality(relation)
         owned = references(node, prop, edge_fields, multiple=True)
-        if predicates & {prop, count, prop_card}:
+        if predicates & property_terms:
             if (not 1 <= len(owned) <= 16 or literal(node, count, True) != str(len(owned))
-                    or not {prop, count, prop_card, index} <= node_types[OWL.AnnotationProperty]
-                    or (node, temporal, None) in graph or (node, context, None) in graph):
-                raise ImportFailure("关系属性数量、注解或组合不合法")
+                    or not (property_terms | {index}) <= node_types[OWL.AnnotationProperty]):
+                raise ImportFailure("关系属性数量或注解不合法")
+            property_card = literal(node, prop_card, True)
+            if feature_card is not None and property_card != feature_card:
+                raise ImportFailure("关系属性基数与关系特性基数不一致")
             prefix = base + "linkProperty/" + str(node).removeprefix(base + "link/") + "/"
             declared = {}
             for field in owned:
@@ -197,14 +208,11 @@ def check_graph(graph):
                 used_edge_fields.add(field)
             if set(declared) != set(map(str, range(len(owned)))):
                 raise ImportFailure("关系属性序号不连续")
-            property_types(dict(properties=list(declared.values()), cardinality=literal(node, prop_card, True),
-                                onDelete="restrict", storageBinding={"mode": "managed"}))
-        if predicates & {temporal, cardinality}:
-            if (literal(node, temporal, required=True) != "true"
-                    or literal(node, cardinality, required=True) not in CARDINALITIES
-                    or not {temporal, cardinality} <= node_types[OWL.AnnotationProperty]
-                    or (node, context, None) in graph):
-                raise ImportFailure("时间关系标记、基数或注解声明不合法，不能带上下文")
+            property_types(dict(relation, properties=list(declared.values()), cardinality=property_card))
+    if not has_temporal and temporal_terms & node_types[OWL.AnnotationProperty]:
+        raise ImportFailure("时间关系注解缺少所属 Link")
+    if not used_edge_fields and (property_terms | {index}) & node_types[OWL.AnnotationProperty]:
+        raise ImportFailure("关系属性注解缺少所属 Link")
     if not has_ordered and ordered_terms & node_types[OWL.AnnotationProperty]:
         raise ImportFailure("有序成员注解缺少所属 Link")
     if not has_topology and topology_terms & node_types[OWL.AnnotationProperty]:

@@ -32,6 +32,7 @@ class EdgeSpec(NamedTuple):
     composition: dict[str, str]
     ordered: bool
     context: str | None
+    temporal: bool
 
 
 def projection(records, selections, links):
@@ -66,10 +67,11 @@ def projection(records, selections, links):
         props = property_types(link)
         composition = composition_terms(link)
         ordered = ordered_cardinality(link)
-        cardinality = (link["cardinality"] if props or composition or ordered
-                       else topology_cardinality(link) or temporal_cardinality(link))
+        temporal = temporal_cardinality(link)
+        topology = topology_cardinality(link)
+        cardinality = link["cardinality"] if props or composition or ordered or topology or temporal else None
         edges[identity] = EdgeSpec(link["sourceSchemaId"], link["targetSchemaId"], cardinality, props,
-                                   link.get("topology", ""), composition, bool(ordered), context)
+                                   link.get("topology", ""), composition, bool(ordered), context, bool(temporal))
     return fields, edges
 
 
@@ -148,7 +150,7 @@ def export_facts(client, base, fields, edges):
     edge_ids = set()
 
     def managed_edges(link, spec, anchor, context_id):
-        source, target, cardinality, props, topology, composition, ordered, context = spec
+        source, target, cardinality, props, topology, composition, ordered, context, temporal = spec
         group = (link, context_id)
         scope = OrderScope() if ordered else None
         if not canonical_uuid(anchor):
@@ -160,7 +162,7 @@ def export_facts(client, base, fields, edges):
                 params["contextId"] = context_id
             elif ordered:
                 params = dict(direction="asc", sourceId=anchor, limit=100)
-            elif not props and not topology and not composition:
+            elif temporal:
                 params["allIntervals"] = "true"
             if cursor:
                 params["cursor"] = cursor
@@ -178,8 +180,10 @@ def export_facts(client, base, fields, edges):
             allowed.add("contextId")
         elif ordered:
             allowed.update({"previousEdgeId", "nextEdgeId"})
-        elif not topology and not composition:
-            allowed.update({"values"} if props else {"validFrom", "validTo"})
+        elif temporal:
+            allowed.update({"validFrom", "validTo"})
+        if props:
+            allowed.add("values")
         for row in paginate(fetch):
             if not isinstance(row, dict):
                 raise ImportFailure("关系实例格式无效")
@@ -196,7 +200,16 @@ def export_facts(client, base, fields, edges):
             add(subject, f"<{RDF}subject>", iri("instance", source, anchor))
             add(subject, f"<{RDF}predicate>", iri("link", link))
             add(subject, f"<{RDF}object>", iri("instance", target, endpoint))
-            if props or topology or composition or ordered:
+            if props:
+                values = row.get("values", {})
+                if not isinstance(values, dict) or not values.keys() <= props.keys():
+                    raise ImportFailure("存在未声明的关系属性或值格式不符")
+                add(subject, iri("vocab", "propertyCardinality"), literal(cardinality, "string"))
+                for key, kind in props.items():
+                    token = (literal(check_scalar(values[key], kind), kind) if key in values
+                             else iri("vocab", "unset", kind))
+                    add(subject, iri("linkProperty", link, key), token)
+            if not temporal:
                 static_edges.add(group, cardinality, anchor, endpoint)
             if scope:
                 add(subject, iri("vocab", "ordered"), literal("true", "string"))
@@ -215,15 +228,7 @@ def export_facts(client, base, fields, edges):
                 add(subject, iri("vocab", "topology"), literal(topology, "string"))
                 add(subject, iri("vocab", "topologyCardinality"), literal(cardinality, "string"))
                 continue
-            if props:
-                values = row.get("values", {})
-                if not isinstance(values, dict) or not values.keys() <= props.keys():
-                    raise ImportFailure("存在未声明的关系属性或值格式不符")
-                add(subject, iri("vocab", "propertyCardinality"), literal(cardinality, "string"))
-                for key, kind in props.items():
-                    token = (literal(check_scalar(values[key], kind), kind) if key in values
-                             else iri("vocab", "unset", kind))
-                    add(subject, iri("linkProperty", link, key), token)
+            if not temporal:
                 continue
             start, end = row.get("validFrom"), row.get("validTo")
             intervals.add(link, cardinality, anchor, endpoint, start, end)

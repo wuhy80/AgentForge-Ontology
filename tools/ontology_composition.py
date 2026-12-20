@@ -15,7 +15,7 @@ def composition_cardinality(link):
         return None
     if (link.get("cardinality") not in ("1:1", "1:N") or not link.get("sourceSchemaId")
             or not link.get("targetSchemaId") or link.get("onDelete") != "restrict"
-            or link.get("storageBinding") != {"mode": "managed"} or link.get("properties", []) != []
+            or link.get("storageBinding") != {"mode": "managed"}
             or any(link.get(k, False) is not False for k in ("ordered", "temporal"))
             or any(link.get(k, "") != "" for k in ("topology", "contextSchemaId"))):
         raise ImportFailure("组合归属交换仅支持无其他特性、限制删除的 1:1 或 1:N 托管关系")

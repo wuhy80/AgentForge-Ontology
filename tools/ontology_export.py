@@ -163,6 +163,7 @@ def export_graph(records, base, client=None):
             topology_card = topology_cardinality(relation)
             composition = composition_terms(relation)
             ordered_card = ordered_cardinality(relation)
+            temporal_card = temporal_cardinality(relation)
             if relation.get("onDelete", "restrict") != "restrict":
                 raise ImportFailure("定义图不支持非 restrict 删除策略")
             describe(subject, definition, OWL + "ObjectProperty")
@@ -189,7 +190,8 @@ def export_graph(records, base, client=None):
             properties = property_types(relation)
             if properties:
                 if client is not None:
-                    check_property_access(client, key, properties)
+                    check_property_access(client, key, properties, ordered=ordered_card is not None,
+                                          temporal=temporal_card is not None, context=context)
                 for term in ("linkProperty", "propertyCount", "propertyCardinality", "propertyIndex"):
                     link(af + term, RDF + "type", OWL + "AnnotationProperty")
                 literal(subject, af + "propertyCount", str(len(properties)))
@@ -200,11 +202,10 @@ def export_graph(records, base, client=None):
                     describe(node, prop, OWL + "DatatypeProperty")
                     link(node, RDFS + "range", XSD + TYPES[prop["dataType"]])
                     literal(node, af + "propertyIndex", str(index))
-            cardinality = temporal_cardinality(relation)
-            if cardinality:
-                for key, value in (("temporal", "true"), ("temporalCardinality", cardinality)):
-                    link(af + key, RDF + "type", OWL + "AnnotationProperty")
-                    literal(subject, af + key, value)
+            if temporal_card is not None:
+                for term, value in (("temporal", "true"), ("temporalCardinality", temporal_card)):
+                    link(af + term, RDF + "type", OWL + "AnnotationProperty")
+                    literal(subject, af + term, value)
     composition_depths(compositions)
     return ("\n".join(sorted(triples)) + "\n").encode("utf-8")
 

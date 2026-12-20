@@ -138,6 +138,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 2026-12-20，公开事务能力 `transactionLinkContextRefs=true` 支持在创建有上下文的树或 DAG 边时用 `contextRef.clientKey` 引用同批对象。边回执含解析后的 `contextId`。授权、重放和限制见[对象与关系事务](../../docs/数据读写.md#6-对象和-link-一起保存)。无需额外迁移。
 
+2026-12-20，`transactionComplexLinkProperties=true` 扩展[对象与关系事务](../../docs/数据读写.md#6-对象和-link-一起保存)的属性写入至有序、组合、时间及树和 DAG。上下文模型的字段能力查询参数与复核见[属性授权](../../docs/权限/权限设计.md#托管关系属性授权)。无新增表迁移。
+
 2026-12-19，公开事务能力 `transactionLinkProperties=true` 表示普通托管关系创建项支持 `linkEtag` 与 `values`。属性写入、回执、授权及与文件导入和运行器计划的边界见[对象与关系事务](../../docs/数据读写.md#6-对象和-link-一起保存)。无新增表迁移。
 
 同日增加可选`links:[{linkId,clientKey,source,target}]`创建 managed Link，两端各选`{id}`或对应Schema的create/upsert结果`{clientKey}`；另有`linkDeletes:[{linkId,clientKey,id,ifMatch}]`按边 UUID 和带引号强 ETag 删除关系。全部 Schema gate 在前、去重 Link gate 在后且各组稳定排序，然后按“删旧边 → 对象操作 → 建新边”执行，支持指定旧边的 1:1 替换和关系/明细对象联合删除。对象与关系增删合计1～100项，clientKey全局唯一，共用15秒/8MiB；允许operations为空。创建/删除分别校验link.create/link.delete、两端instance.read及行权限，端点/唯一/基数约束失败整体回滚对象、边及outbox。成功的linkResults与linkDeleteResults分别按对应输入顺序返回；删除回执另检查授权摘要及原边仍不存在，可安全核对同笔已删除的端点。复用迁移009，无新增路由；能力为`transactionLinkOperations=["create","delete"]`、`transactionLinkStorage="managed"`。非 managed 与序列／组合关系写入仍拒绝。Action／Function 可通过明确声明的托管关系能力复用同一事务，内部回执仅交付提交状态。完整协议、快照与恢复边界见[对象与关系事务](../../docs/数据读写.md#6-对象和-link-一起保存)。

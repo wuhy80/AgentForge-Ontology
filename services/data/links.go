@@ -67,12 +67,17 @@ func (h *handler) currentScopedLink(ctx context.Context, p c.Principal, id, cont
 	return h.currentLinkWithScope(ctx, p, id, contextID, nil)
 }
 
-func (h *handler) currentLinkWithScope(ctx context.Context, p c.Principal, id, contextID string, ref *c.TransactionResultReference) (c.CurrentDefinition, error) {
+func (h *handler) currentLinkDefinition(ctx context.Context, p c.Principal, id string) (c.CurrentDefinition, error) {
 	current, err := h.current(ctx, p.TenantID, id)
-	if err != nil {
-		return current, err
+	if err == nil {
+		err = validateLinkDefinition(current.Definition)
 	}
-	if err = validateLinkDefinition(current.Definition); err != nil {
+	return current, err
+}
+
+func (h *handler) currentLinkWithScope(ctx context.Context, p c.Principal, id, contextID string, ref *c.TransactionResultReference) (c.CurrentDefinition, error) {
+	current, err := h.currentLinkDefinition(ctx, p, id)
+	if err != nil {
 		return current, err
 	}
 	scoped := current.Definition.Link.ContextSchemaID != ""

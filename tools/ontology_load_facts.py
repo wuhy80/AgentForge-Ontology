@@ -46,7 +46,7 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
     ordered_creates = OrderedCreates()
     for (source_link, _), (link, parts) in sorted(statements.items()):
         source, target = parts.get("subject"), parts.get("object")
-        src, dst, cardinality, props, topology, composition, ordered, context = edges[link]
+        src, dst, cardinality, props, topology, composition, ordered, context, temporal = edges[link]
         expected = {"type", "subject", "predicate", "object"}
         if ordered:
             expected.update({"ordered", "orderedCardinality", "ordinal"})
@@ -56,8 +56,10 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
             expected.update({"topology", "topologyCardinality"})
             if context:
                 expected.add("context")
-        else:
-            expected.update({"propertyCardinality", *props} if props else {"validFrom", "validTo"})
+        elif temporal:
+            expected.update({"validFrom", "validTo"})
+        if props:
+            expected.update({"propertyCardinality", *props})
         if (parts.keys() != expected or parts.get("type") != f"<{RDF}Statement>"
                 or parts.get("predicate") != f"<{base}link/{source_link}>"
                 or schemas.get(source) != src or schemas.get(target) != dst):
@@ -70,7 +72,20 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
                 raise ImportFailure("上下文对象未闭合或模型与关系定义不符")
             item["contextRef"] = {"clientKey": keys[scope]}
         group = (link, scope)
-        if props or topology or composition or ordered:
+        if props:
+            if parts["propertyCardinality"] != literal(cardinality, "string"):
+                raise ImportFailure("属性关系基数不符")
+            # Even an all-unset edge depends on the target property declarations.
+            etag = records[link].get("etag")
+            if not isinstance(etag, str) or not etag or etag.strip() != etag:
+                raise ImportFailure("目标关系缺少有效的定义 ETag")
+            item["linkEtag"] = etag
+            values = {
+                key: check_scalar(parse_value(parts[key], kind), kind)
+                for key, kind in props.items() if parts[key] != f"<{base}vocab/unset/{kind}>"}
+            if values:
+                item["values"] = values
+        if not temporal:
             static_edges.add(group, cardinality, source, target)
         if ordered:
             if (parts["ordered"] != literal("true", "string")
@@ -90,19 +105,7 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
                 raise ImportFailure("关系拓扑或基数与目标定义不符")
             graphs.add(group, source, target)
             continue
-        if props:
-            if parts["propertyCardinality"] != literal(cardinality, "string"):
-                raise ImportFailure("属性关系基数不符")
-            # Even an all-unset edge depends on the target property declarations.
-            etag = records[link].get("etag")
-            if not isinstance(etag, str) or not etag or etag.strip() != etag:
-                raise ImportFailure("目标关系缺少有效的定义 ETag")
-            item["linkEtag"] = etag
-            values = {
-                key: check_scalar(parse_value(parts[key], kind), kind)
-                for key, kind in props.items() if parts[key] != f"<{base}vocab/unset/{kind}>"}
-            if values:
-                item["values"] = values
+        if not temporal:
             continue
         start = parse_value(parts["validFrom"], "timestamp")
         end = None if parts["validTo"] == f"<{base}vocab/unbounded>" else parse_value(parts["validTo"], "timestamp")
@@ -243,12 +246,12 @@ def check_link_access(client, records, links, body, *, writing):
     for link in links:
         definition = records[link]["definition"]["link"]
         props = property_types(definition)
-        # The standalone capability endpoint requires an unscoped Link.
-        # The transaction authorizes the referenced row once it exists.
-        if definition.get("contextSchemaId"):
-            continue
+        context = definition.get("contextSchemaId")
+        if context and not props:
+            continue  # Keep existing unannotated graph compatibility.
         if props or definition.get("topology") or definition.get("composition") or definition.get("ordered"):
-            check_property_access(client, link, props, writing=required.get(link), ordered=definition.get("ordered", False))
+            check_property_access(client, link, props, writing=required.get(link), context=context,
+                                  ordered=definition.get("ordered", False), temporal=definition.get("temporal", False))
 
 
 def review(client, tenant, user_id, category, base, selections, links, batch, raw, apply):
@@ -295,6 +298,10 @@ def edge_counts(body, records):
         report.update(intervals=len(timed), unbounded=sum("validTo" not in item for item in timed))
     props = [item for item in body["links"] if "linkEtag" in item]
     if props:
+        complex_count = sum(1 for item in props if any(records[item["linkId"]]["definition"]["link"].get(key)
+                                                         for key in ("temporal", "topology", "ordered", "composition")))
+        if complex_count:
+            report["complexPropertyEdges"] = complex_count
         report.update(propertyEdges=len(props), propertyValues=sum(len(item.get("values", {})) for item in props),
                       canApply=True)
     return report
@@ -349,6 +356,8 @@ def commit(client, body, report):
     # Older Data services may ignore unknown Link fields. Check every attempt,
     # including replays and all-unset edges (linkEtag without values).
     required = set()
+    if report.get("complexPropertyEdges"):
+        required.add("transactionComplexLinkProperties")
     for item in body["links"]:
         if "linkEtag" in item or "values" in item:
             required.add("transactionLinkProperties")

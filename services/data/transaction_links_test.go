@@ -460,9 +460,15 @@ func TestTransactionLinkPropertyConstraints(t *testing.T) {
 	}
 	link.Values = map[string]json.RawMessage{c.NewID(): raw("1")}
 	expect("unknown_field")
+	link.Values = map[string]json.RawMessage{field.ID: raw("0.125")}
 	f.link.Definition.Link.Ordered = true
-	expect("unsupported_transaction_link_properties")
+	if _, _, err := f.prepare(body); err != nil {
+		t.Fatal(err)
+	}
 	f.link.Definition.Link.Ordered = false
+	f.link.Definition.Link.Properties = nil
+	expect("unsupported_transaction_link_properties")
+	f.link.Definition.Link.Properties = []c.LinkProperty{field}
 	link.Values = map[string]json.RawMessage{field.ID: raw("not-a-number")}
 	if _, _, err := f.prepare(body); err == nil {
 		t.Fatal("invalid decimal accepted")

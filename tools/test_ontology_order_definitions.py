@@ -110,7 +110,7 @@ class OrderDefinitionTests(unittest.TestCase):
         prop = dict(id=str(uuid4()), name="权重", dataType="decimal")
         for key, options in (("tree", dict(topology="tree")),
                              ("whole", dict(composition=True, cascadeDeleteParts=True)),
-                             ("time", dict(temporal=True)), ("props", dict(properties=[prop]))):
+                             ("time", dict(temporal=True)), ("props", dict(properties=[prop], cardinality="1:1"))):
             self.records[key] = record(key, "link", dict(plain, **options))
         graph = self.graph()
         plan = self.plan(graph, ("l", "tree", "whole", "time", "props"))

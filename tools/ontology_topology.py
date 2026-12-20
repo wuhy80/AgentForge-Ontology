@@ -28,7 +28,6 @@ def topology_cardinality(link):
             or topology == "tree" and cardinality not in ("1:1", "1:N")
             or not link.get("sourceSchemaId") or link["sourceSchemaId"] != link.get("targetSchemaId")
             or link.get("storageBinding") != {"mode": "managed"} or link.get("onDelete") != "restrict"
-            or link.get("properties", []) != []
             or any(link.get(k, False) is not False for k in
                    ("temporal", "ordered", "composition", "requiredOwner", "cascadeDeleteParts"))):
         raise ImportFailure("仅支持两端同模型、限制删除的托管树或 DAG，可带上下文，请核对基数、存储和其他特性")

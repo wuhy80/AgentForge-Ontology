@@ -16,8 +16,8 @@ def temporal_cardinality(link):
         return None
     if (link["temporal"] is not True or link.get("storageBinding") != {"mode": "managed"}
             or link.get("cardinality") not in CARDINALITIES
-            or any(link.get(k) for k in ("composition", "topology", "ordered", "properties", "contextSchemaId"))):
-        raise ImportFailure("时间关系只支持明确基数的普通托管 Link，不能组合属性、上下文、顺序、拓扑或组合归属")
+            or any(link.get(k) for k in ("composition", "topology", "ordered", "contextSchemaId"))):
+        raise ImportFailure("时间关系只支持明确基数的托管 Link，不能组合上下文、顺序、拓扑或组合归属")
     return link["cardinality"]
 
 

@@ -116,8 +116,8 @@ func (h *handler) prepareTransactionLinks(ctx context.Context, p c.Principal, bo
 			}
 			if request.LinkETag != "" {
 				rel := current.Definition.Link
-				if len(rel.Properties) == 0 || rel.Composition || rel.Ordered || rel.Temporal || rel.ContextSchemaID != "" || rel.Topology != "" || rel.OnDelete != "restrict" {
-					return nil, nil, problem(422, "unsupported_transaction_link_properties", "事务属性写入仅支持已声明属性的普通托管关系")
+				if len(rel.Properties) == 0 {
+					return nil, nil, problem(422, "unsupported_transaction_link_properties", "事务属性写入需要已声明属性的托管关系")
 				}
 				if err := validateCreateEdgeValues(current.Definition.Link, decision, request.Values); err != nil {
 					return nil, nil, &transactionFieldError{cause: err, clientKey: request.ClientKey}

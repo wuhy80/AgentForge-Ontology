@@ -252,8 +252,8 @@ class PropertyTests(unittest.TestCase):
         for change in (dict(properties=self.props*5), dict(properties=self.props*2),
                        dict(properties=[self.props[0], dict(self.props[1], name="成本")]),
                        dict(properties=[dict(self.props[0], dataType="timestamp")]),
-                       dict(temporal=True), dict(topology="dag"), dict(ordered=True),
-                       dict(composition=True), dict(contextSchemaId="a"), dict(storageBinding={"mode": "junction"})):
+                       dict(temporal=True, ordered=True), dict(topology="dag"), dict(ordered=True, composition=True),
+                       dict(composition=True, temporal=True), dict(contextSchemaId="a"), dict(storageBinding={"mode": "junction"})):
             with patch.dict(self.link, change):
                 with self.assertRaises(ImportFailure):
                     self.export()
