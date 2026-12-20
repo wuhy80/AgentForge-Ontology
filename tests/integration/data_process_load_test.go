@@ -1401,41 +1401,63 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 					audits[i].startCreateWindow(start, round, phase.name)
 				}
 			}
-			next := start
-			sample := start.Add(cfg.sample)
-			index := 0
+			schedule := dataArrivalSchedule{duration: phase.duration, interval: cfg.interval}
 			missed := 0
+			sampleCtx, stopSamples := context.WithCancel(ctx)
+			sampleDone := make(chan dataSampleRun, 1)
+			go func() {
+				// Stop scheduling new samples on drain. An already started read
+				// uses the outer context so we can join it and check its result.
+				sampleDone <- sampleDataProcessWindow(sampleCtx, start, phase.duration, cfg.sample, func() (dataProcessDatabaseMetrics, error) {
+					metrics, err := readDataProcessMetrics(ctx, de.DB())
+					if err != nil {
+						current.mu.Lock()
+						if current.firstError == "" {
+							current.firstError = "isolated database sample unavailable"
+						}
+						current.mu.Unlock()
+					}
+					return metrics, err
+				}, func(span dataSampleSpan, metrics dataProcessDatabaseMetrics) {
+					current.mu.Lock()
+					arrivals, finished, calls, failures, limited, skipped := current.arrivals, current.finished, current.httpCalls, current.failed, current.limited, missed
+					active := current.active.Load()
+					current.mu.Unlock()
+					t.Logf("data_process_sample round=%d phase=%s elapsed_s=%.1f arrivals=%d completed=%d http=%d errors=%d limited=%d active=%d missed=%d db_connections=%d db_running=%d db_current_waits=%d read_us=%d", round, phase.name, span.end.Seconds(), arrivals, finished, calls, failures, limited, active, skipped, metrics.threads, metrics.running, metrics.waiting, (span.end - span.start).Microseconds())
+					commitIO.report(t, round, phase.name, "sample", span.end, metrics.commitIO)
+					sampleCommits(span.end, metrics)
+				})
+			}()
 			var requests sync.WaitGroup
 			slots := make(chan struct{}, 4)
-			for time.Since(start) < phase.duration {
+			var aborted string
+		sendLoop:
+			for {
 				select {
 				case <-ctx.Done():
-					t.Fatal("data process load deadline")
-				case <-time.After(time.Until(next)):
+					aborted = "data process load deadline"
+					break sendLoop
+				case <-time.After(time.Until(start.Add(schedule.next()))):
 				}
-				if time.Since(start) >= phase.duration {
-					break
+				now := time.Since(start)
+				index, offset, due := schedule.due(now)
+				if !due {
+					if now >= phase.duration {
+						break
+					}
+					continue
 				}
-				lag := time.Since(next)
-				// Never catch up a delayed scheduler by sending a hidden burst.
-				// Missed arrivals stay explicit and affect the actual-rate gate.
-				if lag >= cfg.interval {
-					skip := int(lag / cfg.interval)
-					missed += skip
-					index += skip
-					next = next.Add(time.Duration(skip) * cfg.interval)
-					lag = time.Since(next)
-				}
-				current.mu.Lock()
-				current.arrivals++
-				current.lag = append(current.lag, lag)
-				current.mu.Unlock()
 				select {
 				case slots <- struct{}{}:
 				default:
-					requests.Wait()
-					t.Fatal("fixed arrival exceeded four bounded client scenarios")
+					aborted = "fixed arrival exceeded four bounded client scenarios"
+					break sendLoop
 				}
+				current.mu.Lock()
+				current.arrivals++
+				missed = len(schedule.skipped)
+				current.lag = append(current.lag, now-offset)
+				current.mu.Unlock()
 				requests.Add(1)
 				go func(number int, scheduled time.Time) {
 					defer requests.Done()
@@ -1450,22 +1472,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 							current.firstError = failure.Error()
 						}
 					}
-				}(index, next)
-				index++
-				next = next.Add(cfg.interval)
-				if time.Now().After(sample) {
-					metrics, err := readDataProcessMetrics(ctx, de.DB())
-					if err != nil {
-						t.Fatal("isolated database sample unavailable")
-					}
-					current.mu.Lock()
-					t.Logf("data_process_sample round=%d phase=%s elapsed_s=%.1f arrivals=%d completed=%d http=%d errors=%d limited=%d active=%d missed=%d db_connections=%d db_running=%d db_current_waits=%d", round, phase.name, time.Since(start).Seconds(), current.arrivals, current.finished, current.httpCalls, current.failed, current.limited, current.active.Load(), missed, metrics.threads, metrics.running, metrics.waiting)
-					current.mu.Unlock()
-					at := time.Since(start)
-					commitIO.report(t, round, phase.name, "sample", at, metrics.commitIO)
-					sampleCommits(at, metrics)
-					sample = sample.Add(cfg.sample)
-				}
+				}(index, start.Add(offset))
 				current.mu.Lock()
 				failed := current.firstError
 				current.mu.Unlock()
@@ -1473,12 +1480,22 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 					break
 				}
 			}
+			stopSamples()
 			draining := time.Now()
 			requests.Wait()
 			drain := time.Since(draining)
 			elapsed := time.Since(start)
 			cpuAfter := dataProcessCPUSnapshot(t, pids)
+			samples := <-sampleDone
 			current.waits.report(t, round, phase.name)
+			if aborted != "" {
+				t.Fatal(aborted)
+			}
+			if samples.err != nil {
+				t.Fatal("isolated database sample unavailable")
+			}
+			missed = len(schedule.skipped)
+			schedule.report(t, round, phase.name, samples, current.arrivals, cfg.sample, current.firstError == "")
 			if current.router != nil {
 				current.router.report(t, round, phase.name, current.httpCalls)
 			}
@@ -1516,7 +1533,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				after = dataProcessDatabaseMetrics{}
 			}
 			commitIO.report(t, round, phase.name, window, elapsed, after.commitIO)
-			sampleCommits(elapsed, after)
+			sampleCommits(max(previousAt, elapsed), after)
 			if cfg.createTimings && current.firstError == "" && timingCount != expectedTimings {
 				t.Fatalf("managed create timing count=%d want=%d", timingCount, expectedTimings)
 			}
