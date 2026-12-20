@@ -221,7 +221,12 @@ func backupProof(t *testing.T, ctx context.Context, db *sql.DB) map[string]backu
 
 type backupRunner struct {
 	*execution.DockerRunner
-	dataCalls atomic.Int32
+	dataCalls, pureCalls atomic.Int32
+}
+
+func (r *backupRunner) Run(ctx context.Context, runtime *c.ScriptRuntime, input map[string]json.RawMessage, image string) (map[string]json.RawMessage, error) {
+	r.pureCalls.Add(1)
+	return r.DockerRunner.Run(ctx, runtime, input, image)
 }
 
 func (r *backupRunner) RunWithData(ctx context.Context, runtime *c.ScriptRuntime, input map[string]json.RawMessage, image string) (c.ScriptExecutionResult, error) {
@@ -230,12 +235,12 @@ func (r *backupRunner) RunWithData(ctx context.Context, runtime *c.ScriptRuntime
 }
 
 type backupLossClient struct {
-	execution.DataTransactionClient
+	*execution.RemoteDataTransactions
 	lose atomic.Bool
 }
 
 func (b *backupLossClient) Execute(ctx context.Context, request c.ExecutionTransactionRequest) (c.WriteTransactionResult, error) {
-	result, err := b.DataTransactionClient.Execute(ctx, request)
+	result, err := b.RemoteDataTransactions.Execute(ctx, request)
 	if err == nil && result.Committed && !request.Lookup && b.lose.CompareAndSwap(true, false) {
 		return c.WriteTransactionResult{}, errors.New("backup drill lost acknowledgement after real Data commit")
 	}
@@ -305,7 +310,7 @@ func startBackupServices(t *testing.T, ctx context.Context, secrets backupSecret
 	if _, err := b.runner.Ready(ctx); err != nil {
 		t.Fatal("backup trusted Python runner unavailable")
 	}
-	b.loss = &backupLossClient{DataTransactionClient: &execution.RemoteDataTransactions{URL: b.data.URL, ServiceToken: secrets.ServiceKey, Client: b.client}}
+	b.loss = &backupLossClient{RemoteDataTransactions: &execution.RemoteDataTransactions{URL: b.data.URL, ServiceToken: secrets.ServiceKey, Client: b.client}}
 	b.executionConfig = execution.Config{ExternalWorkers: true, Store: &execution.SQLStore{DB: b.engines[2].DB()}, Authorizer: b.accounts, SessionChecker: b.accounts, Metadata: &execution.RemoteMetadata{URL: b.meta.URL, ServiceToken: secrets.ServiceKey, Client: b.client}, Runner: b.runner, DataTransactions: b.loss, ServiceToken: secrets.ServiceKey, MaxConcurrent: 1}
 	executionMux.Handle("/", platform.ProtectSessionRoutes(secrets.ServiceKey, false, b.accounts, execution.NewHandler(b.executionConfig)))
 	return b
@@ -554,7 +559,6 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	}
 	admin := before.login(tenant, "admin", password)
 	revoked := before.login(tenant, "admin", password)
-	revoked.request("POST", before.meta.URL+"/metadata/auth/logout", nil, nil, 204, nil)
 	admin.request("POST", before.meta.URL+"/metadata/admin/users", c.UserInput{Username: "reader", DisplayName: "还原受限用户", Password: password, Enabled: true}, nil, 201, nil)
 	var category, group c.Organization
 	admin.request("POST", before.meta.URL+"/metadata/categories", c.Organization{Name: "还原演练"}, nil, 201, &category)
@@ -562,6 +566,9 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	publish := func(definition c.Definition) c.CurrentDefinition {
 		return publishExecutionDefinition(admin, before.meta.URL, category.ID, group.ID, definition)
 	}
+	approval := freezeBackupApproval(t, before, admin, tenant, password, publish)
+	computes := freezeBackupComputations(t, ctx, before, admin, revoked, tenant, publish)
+	revoked.request("POST", before.meta.URL+"/metadata/auth/logout", nil, nil, 204, nil)
 	model := publish(c.Definition{Kind: c.KindSchema, Name: "备份金额对象", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{Name: "代码", DataType: "string", Required: true}, {Name: "金额", DataType: "decimal", Precision: 25, Scale: 2, Required: true}, {Name: "所属", DataType: "uuid", Nullable: true}}}})
 	code, amount, parent := model.Definition.Schema.Properties[0].ID, model.Definition.Schema.Properties[1].ID, model.Definition.Schema.Properties[2].ID
 	link := publish(c.Definition{Kind: c.KindLink, Name: "备份对象明细", Link: &c.Link{SourceSchemaID: model.Definition.ID, TargetSchemaID: model.Definition.ID, ForwardName: "明细", ReverseName: "所属对象", Cardinality: "1:N", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "managed"}}})
@@ -710,6 +717,9 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	foreign := after.login(foreignTenant, "admin", password)
 	revoked.client = after.client
 	revoked.request("GET", after.meta.URL+"/metadata/auth/session", nil, nil, 401, nil)
+	approval.verify(t, after, fresh, reader, foreign, tenant, password)
+	t.Log("backup_approval_passed transitions=4 rounds=2 returned=1 approved=1 reminder_notifications=1")
+	computes.verifyRestored(t, ctx, after, fresh, reader, foreign, tenant)
 	verifyBackupHistory(t, fresh, reader, foreign, after.data.URL, history, initialUser.User.ID)
 	reader.request("POST", after.data.URL+"/data/query", query, nil, 403, nil)
 	foreign.request("POST", after.data.URL+"/data/query", query, nil, 404, nil)
@@ -749,23 +759,7 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 	if verified.Status != "queued" || verified.Attempt != 0 {
 		t.Fatal("restored queued task was not retained unchanged")
 	}
-	workerContext, stopWorker := context.WithCancel(ctx)
-	workerDone := make(chan error, 1)
-	go func() { workerDone <- execution.RunWorker(workerContext, after.executionConfig) }()
-	var stopOnce sync.Once
-	finishWorker := func() {
-		stopOnce.Do(func() {
-			stopWorker()
-			select {
-			case err := <-workerDone:
-				if err != nil {
-					t.Error("restored worker did not shut down cleanly")
-				}
-			case <-time.After(30 * time.Second):
-				t.Error("restored worker did not stop within its shutdown budget")
-			}
-		})
-	}
+	finishWorker := startBackupWorkers(t, ctx, after.dataConfig, &after.executionConfig)
 	defer finishWorker()
 	for deadline := time.Now().Add(45 * time.Second); ; {
 		fresh.requestStatus("GET", after.execution.URL+"/execution/invocations/"+queued.ID, nil, nil, &verified, 200, 202)
@@ -773,11 +767,11 @@ func TestDockerBackupRestoreSessionsPlansAndReceipts(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) || verified.Status == "failed" {
-			stopWorker()
 			t.Fatal("restored queued task failed to complete")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	computes.verifyDelivered(t, ctx, after, fresh, tenant)
 	finishWorker()
 	if verified.ID != queued.ID || verified.Attempt != 1 || after.runner.dataCalls.Load() != 1 {
 		t.Fatal("restored queued task did not execute precisely once")
