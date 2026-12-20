@@ -14,6 +14,7 @@ import (
 type jobStore interface {
 	admitJob(context.Context, Record) (bool, error)
 	leaseJob(context.Context) (Record, error)
+	leaseCommittingJob(context.Context) (Record, error)
 	hasReadyJob(context.Context) (bool, error)
 	jobActive(context.Context, Record) (bool, error)
 	finishJob(context.Context, Record) (bool, error)
@@ -93,6 +94,14 @@ func awaitingFirstClaim(record Record) bool {
 }
 
 func (s *SQLStore) leaseJob(ctx context.Context) (Record, error) {
+	return s.leaseReadyJob(ctx, false)
+}
+
+func (s *SQLStore) leaseCommittingJob(ctx context.Context) (Record, error) {
+	return s.leaseReadyJob(ctx, true)
+}
+
+func (s *SQLStore) leaseReadyJob(ctx context.Context, committingOnly bool) (Record, error) {
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Record{}, err
@@ -112,7 +121,7 @@ func (s *SQLStore) leaseJob(ctx context.Context) (Record, error) {
 		}
 		return record, tx.Commit()
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if committingOnly || !errors.Is(err, sql.ErrNoRows) {
 		return Record{}, err
 	}
 	record, err = scanRecord(tx.QueryRowContext(ctx, claim, "job_running"))

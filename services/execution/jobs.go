@@ -249,6 +249,20 @@ func jobPollInterval() time.Duration {
 	return 750*time.Millisecond + rand.N(500*time.Millisecond)
 }
 
+// A worker awaiting local container cleanup may still confirm an existing
+// write. Leave queued and expired compute leases for healthy workers.
+type jobCleanupRunner interface {
+	cleanupPending() bool
+	recoverContainers(context.Context) error
+}
+
+func (h *handler) leaseWorkerJob(ctx context.Context) (Record, error) {
+	if runner, ok := h.cfg.Runner.(jobCleanupRunner); ok && runner.cleanupPending() {
+		return h.jobs.leaseCommittingJob(ctx)
+	}
+	return h.jobs.leaseJob(ctx)
+}
+
 func (h *handler) workJobs(ctx context.Context) {
 	timer := time.NewTimer(jobPollInterval())
 	defer timer.Stop()
@@ -273,7 +287,7 @@ func (h *handler) workJobs(ctx context.Context) {
 			return
 		}
 		claimCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-		record, err := h.jobs.leaseJob(claimCtx)
+		record, err := h.leaseWorkerJob(claimCtx)
 		stop()
 		if err == nil {
 			created, _ := time.Parse(time.RFC3339Nano, record.Invocation.CreatedAt)
@@ -283,6 +297,15 @@ func (h *handler) workJobs(ctx context.Context) {
 			log.Printf("execution job lease failed: %T", err)
 		}
 		<-h.slots
+		// Retry local cleanup without holding a lease, a database transaction
+		// or a synchronous slot. A failed cleanup leaves the gate closed.
+		if errors.Is(err, sql.ErrNoRows) {
+			if runner, ok := h.cfg.Runner.(jobCleanupRunner); ok && runner.cleanupPending() {
+				recoveryCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+				_ = runner.recoverContainers(recoveryCtx)
+				stop()
+			}
+		}
 		// Probe for a backlog after returning the slot. A lost lease race
 		// or storage error must still back off, even when work was visible.
 		if err == nil {

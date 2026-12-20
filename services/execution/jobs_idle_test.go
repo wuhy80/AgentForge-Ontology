@@ -92,6 +92,57 @@ func TestWorkerRechecksBacklogButBacksOffAfterLostRace(t *testing.T) {
 	})
 }
 
+type cleanupQueue struct {
+	*backlogQueue
+	confirmations int
+}
+
+func (q *cleanupQueue) leaseCommittingJob(context.Context) (Record, error) {
+	q.confirmations++
+	return Record{}, sql.ErrNoRows
+}
+
+type blockedJobRunner struct {
+	Runner
+	slots      chan struct{}
+	recoveries int
+	slotHeld   bool
+}
+
+func (r *blockedJobRunner) cleanupPending() bool { return r.recoveries < 2 }
+func (r *blockedJobRunner) recoverContainers(ctx context.Context) error {
+	if len(r.slots) != 0 {
+		r.slotHeld = true
+	}
+	r.recoveries++
+	if r.cleanupPending() {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestWorkerDefersComputeUntilCleanupConfirmed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := &cleanupQueue{backlogQueue: &backlogQueue{probes: make(chan time.Time)}}
+		runner := &blockedJobRunner{slots: make(chan struct{}, 1)}
+		h := handler{cfg: Config{Runner: runner}, jobs: queue, slots: runner.slots}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); h.workJobs(ctx) }()
+		first, second, third := <-queue.probes, <-queue.probes, <-queue.probes
+		// The first normal lease closes an expired job. The immediate
+		// fourth probe waits for cancellation so counts are deterministic.
+		synctest.Wait()
+		cancel()
+		<-done
+		if runner.slotHeld || runner.recoveries != 2 || queue.confirmations != 2 || queue.leases != 1 ||
+			second.Sub(first) < 750*time.Millisecond || third.Sub(second) < 750*time.Millisecond {
+			t.Fatalf("pending cleanup: slots=%t recoveries=%d confirmations=%d leases=%d", runner.slotHeld, runner.recoveries, queue.confirmations, queue.leases)
+		}
+	})
+}
+
 type idleQueue struct {
 	jobStore
 	probing chan struct{}

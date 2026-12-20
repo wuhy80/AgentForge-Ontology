@@ -179,6 +179,12 @@ func (d *DockerRunner) recoverContainers(ctx context.Context) error {
 	return nil
 }
 
+func (d *DockerRunner) cleanupPending() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.pending) > 0
+}
+
 func (d *DockerRunner) cleanupName(ctx context.Context, name string) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		remove := d.exec(ctx, "rm", "--force", name)
@@ -396,10 +402,7 @@ func (d *DockerRunner) run(ctx context.Context, runtime *c.ScriptRuntime, input 
 }
 
 func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntime, payload []byte, imageID string, first bool) (map[string]json.RawMessage, error) {
-	d.mu.Lock()
-	pending := len(d.pending) > 0
-	d.mu.Unlock()
-	if pending {
+	if d.cleanupPending() {
 		return nil, &RunError{"failed", "cleanup_unconfirmed", "此前计算容器仍待回收，暂时停止接收新计算"}
 	}
 	if ctx.Err() != nil {

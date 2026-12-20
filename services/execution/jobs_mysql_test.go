@@ -136,6 +136,60 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		return w
 	}
 	const collection = "/execution/invocations"
+	t.Run("CleanupPendingOnlyLeasesExistingCommit", func(t *testing.T) {
+		write, _, runner := dataFixture()
+		action := c.Definition{ID: c.NewID(), TenantID: tenant, Kind: c.KindAction, Action: write.fn.Function}
+		at := time.Now().UTC()
+		job := Record{TenantID: tenant, SubjectID: "user", RequestKey: c.NewID(), Root: action, Implementation: action,
+			DeadlineAt: at, Job: &jobAdmission{ExpiresAt: at.Add(time.Minute)},
+			Invocation: c.Invocation{ID: c.NewID(), Status: "queued", CreatedAt: at.Format(jobTimeLayout)}}
+		if inserted, err := store.admitJob(ctx, job); err != nil || !inserted {
+			t.Fatalf("admit write job: inserted=%v err=%v", inserted, err)
+		}
+		defer func() {
+			if _, err := store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+				t.Error(err)
+			}
+		}()
+		blocked := &handler{jobs: store, cfg: Config{Runner: &DockerRunner{pending: map[string]bool{"local": true}}}}
+		assertUnclaimed := func(status string) {
+			t.Helper()
+			if _, err := blocked.leaseWorkerJob(ctx); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("cleanup pending took %s lease: %v", status, err)
+			}
+		}
+		expire := func() {
+			t.Helper()
+			if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertUnclaimed("queued")
+		for attempt := 1; attempt <= 2; attempt++ {
+			claimed, err := store.leaseJob(ctx)
+			if err != nil || claimed.Invocation.ID != job.Invocation.ID || claimed.Invocation.Attempt != attempt {
+				t.Fatalf("healthy lease %d: %v", attempt, err)
+			}
+			if attempt == 1 {
+				expire()
+				assertUnclaimed("job_running")
+				continue
+			}
+			if err := prepareJobPlan(&claimed, runner.result); err != nil {
+				t.Fatal(err)
+			}
+			if saved, err := store.prepareWriteJob(ctx, claimed); err != nil || !saved {
+				t.Fatalf("save plan: %v %v", saved, err)
+			}
+		}
+		assertUnclaimed("active committing")
+		expire()
+		commit, err := blocked.leaseWorkerJob(ctx)
+		if err != nil || commit.Invocation.ID != job.Invocation.ID || commit.Invocation.Status != "committing" || commit.Invocation.Attempt != 2 || commit.Transaction == nil {
+			t.Fatalf("existing commit not resumable: %v", err)
+		}
+		assertUnclaimed("renewed committing")
+	})
 	t.Run("WritePlanRequiresActiveLease", func(t *testing.T) {
 		write, _, runner := dataFixture()
 		action := c.Definition{ID: c.NewID(), TenantID: tenant, Kind: c.KindAction, Action: write.fn.Function}
