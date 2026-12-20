@@ -34,8 +34,15 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	isolation := os.Getenv("ONTOLOGY_EXECUTION_ISOLATION")
+	runner := &execution.DockerRunner{Isolation: isolation, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"), Image: os.Getenv("ONTOLOGY_PYTHON_IMAGE"), JavaScriptImage: os.Getenv("ONTOLOGY_JAVASCRIPT_IMAGE"), GoImage: os.Getenv("ONTOLOGY_GO_IMAGE")}
+	if !*migrate || *checkIsolation {
+		if err := runner.UseLocalEngine(os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST")); err != nil {
+			return err
+		}
+	}
 	if *checkIsolation {
-		return (&execution.DockerRunner{Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"), Isolation: os.Getenv("ONTOLOGY_EXECUTION_ISOLATION")}).CheckIsolation(ctx)
+		return runner.CheckIsolation(ctx)
 	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -52,7 +59,6 @@ func run() error {
 		return fmt.Errorf("须配置Metadata地址及至少32字节的内部服务凭据")
 	}
 	checker := &platform.RemoteSessionChecker{URL: metadataURL, ServiceToken: service}
-	isolation := os.Getenv("ONTOLOGY_EXECUTION_ISOLATION")
 	if err := execution.ValidateIsolationMode(isolation); err != nil {
 		return err
 	}
@@ -67,7 +73,7 @@ func run() error {
 	if err := store.CheckJobs(start); err != nil {
 		return fmt.Errorf("Execution持久任务存储不可用，请检查显式迁移: %w", err)
 	}
-	cfg := execution.Config{WorkerContext: ctx, ExternalWorkers: *mode == "api", ServiceToken: service, Store: store, Authorizer: &platform.RemoteAuthorizer{URL: metadataURL, ServiceToken: service}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metadataURL, ServiceToken: service}, Runner: &execution.DockerRunner{Isolation: isolation, Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY"), Image: os.Getenv("ONTOLOGY_PYTHON_IMAGE"), JavaScriptImage: os.Getenv("ONTOLOGY_JAVASCRIPT_IMAGE"), GoImage: os.Getenv("ONTOLOGY_GO_IMAGE")}, MaxConcurrent: maxConcurrent, DataTransactions: &execution.RemoteDataTransactions{URL: os.Getenv("ONTOLOGY_DATA_URL"), ServiceToken: service}}
+	cfg := execution.Config{WorkerContext: ctx, ExternalWorkers: *mode == "api", ServiceToken: service, Store: store, Authorizer: &platform.RemoteAuthorizer{URL: metadataURL, ServiceToken: service}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metadataURL, ServiceToken: service}, Runner: runner, MaxConcurrent: maxConcurrent, DataTransactions: &execution.RemoteDataTransactions{URL: os.Getenv("ONTOLOGY_DATA_URL"), ServiceToken: service}}
 	if *mode == "worker" {
 		log.Print("Execution worker started")
 		return execution.RunWorker(ctx, cfg)

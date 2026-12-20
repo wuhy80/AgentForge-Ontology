@@ -96,6 +96,14 @@ Go镜像的可信启动器在容器内校验`package main`、标准库导入与�
 
 这套受限容器已提供本批隔离机制；容器仍共享宿主内核，不代表经过生产认证的恶意代码沙盒。进程或 daemon 不可用期间无法承诺立即清理，恢复检查必须成功才重新开放计算。
 
+### 可选的本机 Docker 状态查询
+
+默认沿用 Docker CLI。设置 `ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST` 后，服务通过该本机端点直接读取 Docker Engine API v1.44。所有 CLI 操作也显式指定同一端点。只在服务启动时配置，不允许定义、浏览器或任务指定。该选项要求受信任的本地 Docker 守护进程并支持对应 API 版本。Windows 接受 `npipe:////./pipe/dockerDesktopLinuxEngine` 和 `npipe:////./pipe/docker_engine`，其他平台接受绝对、规范的 Unix 套接字地址，例如专用 rootless 引擎的 `unix:///run/user/1001/docker.sock`（按实际服务账户核对）。不接受 TCP、SSH 或远程管道。仅在 Windows Docker Desktop 的 Linux 引擎上进行了实测。
+
+- 只发起 GET，关闭代理和重定向，单次状态响应正文上限 2 MiB。每次就绪检查均重新核对 Linux 镜像 ID、执行容器标签和过期时间，不缓存就绪结果。容器列表上限 256。无法确认回收或镜像时，拒绝进入计算。
+- 容器创建、附加启动、标准输入、强制清理和隔离检查继续通过 CLI。附加启动正常结束后，先在原 5 秒清理预算内用至多 500 毫秒确认自动删除是否完成。仅当精确名称的全部容器查询成功且返回空数组才可直接确认。存在容器、响应错误或状态不明时，继续在剩余预算内执行原有强制删除与复查。创建或启动失败、超时和取消直接进入原清理流程。
+- 直接查询仅供运行器进程使用。计算容器不挂载 Docker 套接字，不能访问该连接或获得服务端配置。未配置时无需 Docker Engine API 版本适配。
+
 ## 构建与启动
 
 ```powershell
@@ -119,6 +127,7 @@ go run ./cmd/server
 | `ONTOLOGY_JAVASCRIPT_IMAGE` | 已准备的Node22镜像，默认`node:22-alpine` |
 | `ONTOLOGY_GO_IMAGE` | 含可信启动器的Go镜像，默认`agentforge-go:1.26.10` |
 | `ONTOLOGY_DOCKER_BINARY` | 可选的可信 Docker CLI 路径 |
+| `ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST` | 可选，启用[本机 Docker 状态查询](#可选的本机-docker-状态查询)，同时固定 CLI 端点 |
 | `ONTOLOGY_EXECUTION_ISOLATION` | 默认sandbox；仅受控开发显式设trusted，具体边界见Function |
 | `ONTOLOGY_EXECUTION_MAX_CONCURRENT` | 每进程计算及源码工具并发上限，默认4，仅接受1～4 |
 | `ONTOLOGY_EXECUTION_JOB_TIMINGS` | 默认关闭。Worker 或 combined 进程启动时设为 `1` 开启后台任务分阶段计时 |

@@ -23,6 +23,9 @@ func dockerTestRunner(t *testing.T) (*DockerRunner, string) {
 		t.Skip("set EXECUTION_TEST_DOCKER=1 to run real isolated Python containers")
 	}
 	runner := &DockerRunner{Isolation: "trusted", Image: os.Getenv("ONTOLOGY_PYTHON_IMAGE"), Binary: os.Getenv("ONTOLOGY_DOCKER_BINARY")}
+	if err := runner.UseLocalEngine(os.Getenv("ONTOLOGY_EXECUTION_LOCAL_DOCKER_HOST")); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	imageID, err := runner.Ready(ctx)

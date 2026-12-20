@@ -44,6 +44,7 @@ func (e *DiagnosticRunError) Unwrap() error { return e.RunError }
 // environment variables or pulls a user-selected image. The configured image
 // is resolved to its actual local image ID before each admitted invocation.
 type DockerRunner struct {
+	engine                                  *localDockerEngine
 	Binary, Image, JavaScriptImage, GoImage string
 	Isolation                               string
 	mu                                      sync.Mutex
@@ -53,6 +54,9 @@ type DockerRunner struct {
 
 func (d *DockerRunner) exec(ctx context.Context, args ...string) *exec.Cmd {
 	var cmd *exec.Cmd
+	if d.engine != nil {
+		args = append([]string{"--host", d.engine.host}, args...)
+	}
 	if d.command != nil {
 		cmd = d.command(ctx, d.binary(), args...)
 	} else {
@@ -120,6 +124,9 @@ func (d *DockerRunner) ReadyRuntime(ctx context.Context, language string) (strin
 
 func (d *DockerRunner) inspectRuntimeImage(ctx context.Context, image string) (string, error) {
 	defer startJobStage(ctx, stageImage)()
+	if d.engine != nil {
+		return d.engine.imageID(ctx, image)
+	}
 	cmd := d.exec(ctx, "image", "inspect", "--format", "{{.Id}} {{.Os}}", image)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -138,29 +145,18 @@ func (d *DockerRunner) inspectRuntimeImage(ctx context.Context, image string) (s
 // process restarts. Live containers belonging to other replicas are untouched.
 func (d *DockerRunner) recoverContainers(ctx context.Context) error {
 	defer startJobStage(ctx, stageRecovery)()
-	cmd := d.exec(ctx, "ps", "--all", "--filter", "label=ontology.execution.runtime", "--format", `{{.Names}} {{.Label "ontology.execution.deadline"}}`)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
-	if cmd.Run() != nil {
+	containers, err := d.runtimeContainers(ctx)
+	if err != nil {
 		return errors.New("cannot confirm execution container cleanup")
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) > 256 {
-		return errors.New("execution container recovery budget exceeded")
 	}
 	d.mu.Lock()
 	if d.pending == nil {
 		d.pending = map[string]bool{}
 	}
-	for _, line := range lines {
-		parts := strings.Fields(line)
-		if len(parts) != 2 || !(strings.HasPrefix(parts[0], "ontology-python-") || strings.HasPrefix(parts[0], "ontology-javascript-") || strings.HasPrefix(parts[0], "ontology-go-")) {
-			continue
-		}
-		deadline, err := strconv.ParseInt(parts[1], 10, 64)
-		if err == nil && deadline < time.Now().Unix() {
-			d.pending[parts[0]] = true
+	now := time.Now().Unix()
+	for name, deadline := range containers {
+		if deadline < now {
+			d.pending[name] = true
 		}
 	}
 	names := make([]string, 0, len(d.pending))
@@ -177,6 +173,35 @@ func (d *DockerRunner) recoverContainers(ctx context.Context) error {
 		d.mu.Unlock()
 	}
 	return nil
+}
+
+func (d *DockerRunner) runtimeContainers(ctx context.Context) (map[string]int64, error) {
+	if d.engine != nil {
+		return d.engine.runtimeContainers(ctx)
+	}
+	cmd := d.exec(ctx, "ps", "--all", "--filter", "label=ontology.execution.runtime", "--format", `{{.Names}} {{.Label "ontology.execution.deadline"}}`)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = io.Discard
+	if cmd.Run() != nil {
+		return nil, errors.New("cannot confirm execution container cleanup")
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) > 256 {
+		return nil, errors.New("execution container recovery budget exceeded")
+	}
+	containers := make(map[string]int64)
+	for _, line := range lines {
+		parts := strings.Fields(line)
+		if len(parts) != 2 || !(strings.HasPrefix(parts[0], "ontology-python-") || strings.HasPrefix(parts[0], "ontology-javascript-") || strings.HasPrefix(parts[0], "ontology-go-")) {
+			continue
+		}
+		deadline, err := strconv.ParseInt(parts[1], 10, 64)
+		if err == nil {
+			containers[parts[0]] = deadline
+		}
+	}
+	return containers, nil
 }
 
 func (d *DockerRunner) cleanupPending() bool {
@@ -216,10 +241,21 @@ func (d *DockerRunner) cleanupName(ctx context.Context, name string) error {
 	return errors.New("cannot confirm execution container cleanup")
 }
 
-func (d *DockerRunner) cleanup(jobCtx context.Context, name string) error {
+func (d *DockerRunner) cleanup(jobCtx context.Context, name string, attached bool) error {
 	defer startJobStage(jobCtx, stageCleanup)()
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
+	// The CLI --rm path normally completes before attached start returns.
+	// Only an authoritative empty list confirms absence. On any ambiguity
+	// use the original bounded remove-and-confirm protocol.
+	if attached && d.engine != nil {
+		probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		absent, err := d.engine.absent(probe, name)
+		cancel()
+		if err == nil && absent {
+			return nil
+		}
+	}
 	if err := d.cleanupName(ctx, name); err != nil {
 		d.mu.Lock()
 		if d.pending == nil {
@@ -435,7 +471,7 @@ func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntim
 	endCreate()
 	stopCreate()
 	if createErr != nil {
-		if d.cleanup(ctx, name) != nil {
+		if d.cleanup(ctx, name, false) != nil {
 			return nil, &RunError{"failed", "cleanup_unconfirmed", "计算容器清理尚未确认，运行器已停止接收新计算"}
 		}
 		return nil, &RunError{"failed", "runtime_unavailable", "无法创建计算容器"}
@@ -463,7 +499,7 @@ func (d *DockerRunner) runContainer(ctx context.Context, runtime *c.ScriptRuntim
 	endStart()
 	// Killing the Docker client alone does not kill a container. Always remove
 	// our unique container with an independent bounded cleanup context.
-	if d.cleanup(ctx, name) != nil {
+	if d.cleanup(ctx, name, err == nil) != nil {
 		return nil, &RunError{"failed", "cleanup_unconfirmed", "计算容器清理尚未确认，运行器已停止接收新计算"}
 	}
 	if stdout.overflow || stderr.overflow {
