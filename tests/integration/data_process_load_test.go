@@ -33,6 +33,7 @@ import (
 )
 
 type dataProcessLoadConfig struct {
+	fileWaits                          bool
 	createTimings                      bool
 	warmup, duration, interval, sample time.Duration
 	rounds, replicas                   int
@@ -48,6 +49,13 @@ func readDataProcessLoadConfig(getenv func(string) string) (dataProcessLoadConfi
 	// The lock-wait probe and its validation remain mandatory. Only opt-in
 	// diagnostic runs ask the child to add server-side timing evidence.
 	cfg.createTimings = getenv("ONTOLOGY_TEST_DATA_PROCESS_CREATE_TIMINGS") == "1"
+	switch getenv("ONTOLOGY_TEST_DATA_PROCESS_FILE_WAITS") {
+	case "1":
+		cfg.fileWaits = true
+	case "", "0":
+	default:
+		return cfg, fmt.Errorf("invalid file wait diagnostics switch")
+	}
 	if raw := getenv("ONTOLOGY_TEST_DATA_PROCESS_REPLICAS"); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || (value != 1 && value != 2 && value != 4) {
@@ -751,6 +759,7 @@ func dataProcessQuantile(values []time.Duration, percent int) int64 {
 var readDataProcessCPU func(int) (time.Duration, error)
 
 type dataProcessDatabaseMetrics struct {
+	files                                             dataFileSnapshot
 	lockWaits, lockWaitMS, examined, preparedExamined int64
 	threads, running, waiting                         int64
 	bytesRead, bytesWritten                           int64
@@ -955,6 +964,22 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 		t.Fatal("explicit independent fixture migration")
 	}
 	verifyDataProcessPreparedMetrics(t, ctx, de.DB())
+	var seedFiles dataFileSnapshot
+	var seedAt time.Time
+	if cfg.fileWaits {
+		seedFiles, err = readDataFileSnapshot(ctx, de.DB())
+		if err != nil {
+			t.Fatal("read file wait counters before fixture setup")
+		}
+		seedAt = time.Now()
+	}
+	snapshot := func(ctx context.Context, db *sql.DB) (dataProcessDatabaseMetrics, error) {
+		m, err := readDataProcessMetrics(ctx, db)
+		if err == nil && cfg.fileWaits {
+			m.files, err = readDataFileSnapshot(ctx, db)
+		}
+		return m, err
+	}
 	accounts := identity.NewStore(me.DB(), &platform.OPAAuthorizer{URL: opa}, publicSecurityOrigin)
 	t.Logf("data_process_routing strategy=%s", cfg.routing)
 	t.Logf("data_process_dataset replicas=%d rows_per_tenant=%d edges_per_tenant=%d ordinary_fanout=%d hot_fanout=%d", cfg.replicas, cfg.rows, dataProcessOrdinaryFanout+cfg.hotFanout, dataProcessOrdinaryFanout, cfg.hotFanout)
@@ -1396,18 +1421,27 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			if cfg.routing == "least-active" {
 				current.router = newDataLoadRouter(cfg.replicas)
 			}
-			before, err := readDataProcessMetrics(ctx, de.DB())
+			before, err := snapshot(ctx, de.DB())
 			if err != nil {
 				t.Fatal("isolated server-wide database metrics unavailable")
 			}
 			commitIO := dataProcessCommitWindow{start: before.commitIO, previous: before.commitIO}
 			previousCommits := before.commits
+			previousFiles := before.files
+			if cfg.fileWaits && round == 1 && phase.name == "warmup" {
+				reportDataFiles(t, 0, "setup", "fixture", 0, time.Since(seedAt), seedFiles, before.files)
+			}
 			var previousAt time.Duration
-			sampleCommits := func(at time.Duration, current dataProcessDatabaseMetrics) {
+			sampleDatabase := func(at time.Duration, current dataProcessDatabaseMetrics, window string) {
 				if cfg.createTimings {
 					reportDataProcessCommits(t, round, phase.name, previousAt, at, previousCommits, current.commits)
-					previousCommits, previousAt = current.commits, at
+					previousCommits = current.commits
 				}
+				if cfg.fileWaits {
+					reportDataFiles(t, round, phase.name, window, previousAt, at, previousFiles, current.files)
+					previousFiles = current.files
+				}
+				previousAt = at
 			}
 			cpuBefore := dataProcessCPUSnapshot(t, pids)
 			start := time.Now()
@@ -1426,7 +1460,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				// Stop scheduling new samples on drain. An already started read
 				// uses the outer context so we can join it and check its result.
 				sampleDone <- sampleDataProcessWindow(sampleCtx, start, phase.duration, cfg.sample, func() (dataProcessDatabaseMetrics, error) {
-					metrics, err := readDataProcessMetrics(ctx, de.DB())
+					metrics, err := snapshot(ctx, de.DB())
 					if err != nil {
 						current.mu.Lock()
 						if current.firstError == "" {
@@ -1442,7 +1476,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 					current.mu.Unlock()
 					t.Logf("data_process_sample round=%d phase=%s elapsed_s=%.1f arrivals=%d completed=%d http=%d errors=%d limited=%d active=%d missed=%d db_connections=%d db_running=%d db_current_waits=%d read_us=%d", round, phase.name, span.end.Seconds(), arrivals, finished, calls, failures, limited, active, skipped, metrics.threads, metrics.running, metrics.waiting, (span.end - span.start).Microseconds())
 					commitIO.report(t, round, phase.name, "sample", span.end, metrics.commitIO)
-					sampleCommits(span.end, metrics)
+					sampleDatabase(span.end, metrics, "sample")
 				})
 			}()
 			var requests sync.WaitGroup
@@ -1538,8 +1572,8 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			// Reuse the final database snapshot for the original resource checks.
 			// Without timing diagnostics warmup only needs SHOW GLOBAL STATUS. Keep the extra read outside
 			// the timed window and do not add an acceptance gate for diagnostics.
-			readFinal := readDataProcessMetrics
-			if phase.name == "warmup" && current.firstError == "" && !cfg.createTimings {
+			readFinal := snapshot
+			if phase.name == "warmup" && current.firstError == "" && !cfg.createTimings && !cfg.fileWaits {
 				readFinal = readDataProcessGlobalStatus
 			}
 			after, finalErr := readFinal(ctx, de.DB())
@@ -1551,7 +1585,10 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 				after = dataProcessDatabaseMetrics{}
 			}
 			commitIO.report(t, round, phase.name, window, elapsed, after.commitIO)
-			sampleCommits(max(previousAt, elapsed), after)
+			sampleDatabase(max(previousAt, elapsed), after, window)
+			if cfg.fileWaits && finalErr != nil {
+				t.Error("file wait diagnostics missing final database snapshot")
+			}
 			if cfg.createTimings && current.firstError == "" && timingCount != expectedTimings {
 				t.Fatalf("managed create timing count=%d want=%d", timingCount, expectedTimings)
 			}

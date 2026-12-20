@@ -79,6 +79,8 @@ describe('帮助中心', () => {
     for (const query of ['性能指标', 'P99', '每秒场景数', '后台任务与事务写入']) {
       expect(helpSearch(query).some(hit => hit.article.id === 'performance')).toBe(true)
     }
+    expect(helpSearch('性能指标').map(hit => hit.section.id)).toEqual(expect.arrayContaining(['data', 'sustained-summary']))
+    expect(helpSearch('MySQL 文件等待采集对照')[0]?.section.id).toBe('file-waits')
     expect(helpSearch('万行热点短测')[0]?.section.id).toBe('data-skewed')
     expect(helpSearch('万行热点长测')[0]?.section.id).toBe('data-steady')
     expect(helpSearch('万行热点复测')[0]?.section.id).toBe('data-skewed-repeat')

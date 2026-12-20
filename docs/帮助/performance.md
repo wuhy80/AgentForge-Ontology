@@ -16,7 +16,7 @@ related: query,automation,troubleshooting
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
 
-截至 2026-12-20，以下列出本机实测通过的档位。各组没有测到精确的容量上限。
+截至 2026-12-20，以下性能指标按进程数和正式测量时长列出本机实测通过的档位。各组没有测到精确的容量上限。
 
 | 场景 | 进程数 | 通过的提交频率 | 正式测量时长 | 限流及更高频率的结果 |
 | --- | ---: | --- | --- | --- |
@@ -32,9 +32,11 @@ related: query,automation,troubleshooting
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 | 后台写入 · 按计划提交 | 8 | 目标每秒 4 项 | 3 轮各 10 分钟 | 正式完成 7,188 项，漏发 12 项，含预热内部限流 11 次 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
+
+这组性能指标适合查看小数据量下的查询延迟和完整写入耗时。评估万行数据时，可查看[持续测试汇总](performance#sustained-summary)和[文件等待对照](performance#file-waits)。
 
 2026-12-14，两个 Data 进程，每租户 128 条对象、16 条边。以每秒 1 个场景完成三轮各 10 分钟的混合测量，共 1,800 个场景、4,320 次 HTTP 请求，零失败、零限流、零漏发。
 
@@ -693,6 +695,100 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 | 10,000 · 3 → 0 | 750 | 250 | 18 | 782 |
 
 停机返回 502、其他进程可读、原端口重启后原会话继续使用均通过。上述验证只涉及本地测试客户端和隔离环境。
+
+## MySQL 文件等待采集对照 {#file-waits}
+
+2026-12-20，本机隔离 MySQL，四个 Data 进程按在途请求数分配，每秒 4 个场景。小样本每租户 128 个对象和 16 条边，预热 10 秒、正式 15 秒，每 3 秒采样。万行组每租户 10,000 个对象和 1,040 条边，先关闭再开启文件统计，各用全新的隔离库。各预热 10 秒、正式 60 秒，每 10 秒采样。三组均开启创建计时，均无漏发、失败或限流。
+
+表中耗时单位为毫秒。定时采样不含起止快照。慢创建与重放按总耗时至少 250 毫秒统计。最长提交调用来自服务端计时。整库提交统计涵盖隔离 MySQL 所有连接的显式提交。
+
+| 组别与阶段 | 场景数 | HTTP | 定时采样 | 最长采样 | 创建与重放计时数 | 慢创建与重放 | 最长提交调用 | 整库提交次数 | 整库提交累计耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 小样本开启 · 预热 | 40 | 96 | 3 | 2.160 | 16 | 0 | 16.359 | 384 | 189.772 |
+| 小样本开启 · 正式 | 60 | 144 | 4 | 2.470 | 24 | 0 | 16.180 | 576 | 292.506 |
+| 万行关闭 · 预热 | 40 | 116 | 0 | — | 16 | 0 | 164.815 | 544 | 362.611 |
+| 万行关闭 · 正式 | 240 | 696 | 5 | 1.828 | 96 | 0 | 119.172 | 3264 | 2,095.407 |
+| 万行开启 · 预热 | 40 | 116 | 0 | — | 16 | 0 | 35.868 | 544 | 285.356 |
+| 万行开启 · 正式 | 240 | 696 | 5 | 2.338 | 96 | 0 | 103.862 | 3264 | 1,760.642 |
+
+万行开启组共读取 10 次文件统计，累计用时 7.579 毫秒。正式测量约第 10～20 秒，重做日志写入和二进制日志其他操作的整库峰值分别刷新至 5.240 和 76.889 毫秒。两组均未复现前次长测中 975.168 毫秒的提交调用，原慢请求的原因仍未确定。
+
+## 三类文件的写入与其他等待 {#file-waits-types}
+
+等待时间为各阶段累计毫秒数。准备阶段包含造数和权限验证。其他等待包含打开、关闭、同步等操作，无法单独提取刷盘耗时。各文件和操作可能并发，累计等待不能相加作为业务请求延迟。关闭采集的组没有文件统计。
+
+| 组别与阶段 | 文件 | 写次数 | 写入字节 | 写等待 | 其他次数 | 其他等待 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 小样本开启 · 准备 | 重做日志 | 1,109 | 3,637,248 | 8.328 | 558 | 1,513.554 |
+| 小样本开启 · 准备 | 二进制日志 | 374 | 1,184,338 | 6.287 | 353 | 1,473.878 |
+| 小样本开启 · 准备 | 数据文件 | 802 | 13,447,680 | 11.664 | 175 | 375.684 |
+| 小样本开启 · 预热 | 重做日志 | 106 | 227,328 | 0.982 | 61 | 151.648 |
+| 小样本开启 · 预热 | 二进制日志 | 24 | 69,490 | 0.380 | 24 | 100.812 |
+| 小样本开启 · 预热 | 数据文件 | 469 | 7,668,224 | 2.870 | 45 | 62.304 |
+| 小样本开启 · 正式 | 重做日志 | 152 | 377,344 | 1.380 | 89 | 257.589 |
+| 小样本开启 · 正式 | 二进制日志 | 36 | 104,248 | 0.585 | 36 | 148.536 |
+| 小样本开启 · 正式 | 数据文件 | 339 | 5,522,432 | 2.062 | 71 | 78.690 |
+| 万行开启 · 准备 | 重做日志 | 11,151 | 83,456,512 | 44.092 | 1,417 | 6,537.774 |
+| 万行开启 · 准备 | 二进制日志 | 6,156 | 52,369,238 | 18.567 | 289 | 1,167.822 |
+| 万行开启 · 准备 | 数据文件 | 34,018 | 675,431,936 | 330.402 | 2,351 | 4,587.011 |
+| 万行开启 · 预热 | 重做日志 | 109 | 263,168 | 1.047 | 65 | 283.825 |
+| 万行开启 · 预热 | 二进制日志 | 24 | 69,490 | 0.457 | 24 | 132.490 |
+| 万行开启 · 预热 | 数据文件 | 387 | 6,340,608 | 1.354 | 81 | 59.917 |
+| 万行开启 · 正式 | 重做日志 | 626 | 1,559,040 | 11.235 | 373 | 1,767.357 |
+| 万行开启 · 正式 | 二进制日志 | 144 | 416,914 | 2.584 | 144 | 806.343 |
+| 万行开启 · 正式 | 数据文件 | 1,669 | 27,344,896 | 5.719 | 390 | 350.127 |
+
+## 文件等待采集的资源开销 {#file-waits-overhead}
+
+完整用例包括造数、预热、测量和恢复。文件统计查询次数和耗时包括准备、预热、正式窗口及起止快照。其余资源数据只统计正式窗口。每组只运行一次，不能把组间差值全部归因于诊断查询。
+
+| 指标 | 小样本开启 | 万行关闭 | 万行开启 |
+| --- | ---: | ---: | ---: |
+| 完整用例（秒） | 47.74 | 285.46 | 285.39 |
+| 正式窗口含排空（秒） | 15.000 | 60.000 | 60.000 |
+| Data 平均占用核数 | 0.0281 | 0.0310 | 0.0466 |
+| InnoDB 写入字节 | 5,768,704 | 28,218,880 | 28,854,784 |
+| 整库扫描行 | 12,256 | 2,727,090 | 2,727,132 |
+| 其中预处理扫描行 | 11,016 | 2,725,608 | 2,725,608 |
+| 行锁等待次数 | 0 | 1 | 2 |
+| 行锁等待（毫秒） | 0 | 0 | 22 |
+| 文件统计查询次数 | 12 | 0 | 10 |
+| 文件统计查询总耗时（毫秒） | 7.247 | — | 7.579 |
+| 文件统计查询最长耗时（毫秒） | 1.069 | — | 2.300 |
+| 造数（秒） | 12.6 | 205.2 | 205.1 |
+
+## 文件等待对照的场景耗时 {#file-waits-scenarios}
+
+各单元格依次列出正式场景次数和 P95/P99 毫秒数。场景耗时从计划时点起算，包含所有后续请求。三组均复核停机时返回 502、同端口重启后原会话可用。
+
+| 场景 | 小样本开启 | 万行关闭 | 万行开启 |
+| --- | ---: | ---: | ---: |
+| 普通查询 | 12 · 46/46 | 48 · 52/65 | 48 · 53/61 |
+| 受限查询 | 12 · 77/77 | 48 · 61/84 | 48 · 68/82 |
+| 聚合 | 12 · 53/53 | 48 · 28/43 | 48 · 43/55 |
+| 普通关系 | 12 · 63/63 | 24 · 53/61 | 24 · 63/67 |
+| 热点关系 | — | 24 · 344/347 | 24 · 329/343 |
+| 创建至删除 | 12 · 229/229 | 48 · 243/272 | 48 · 241/292 |
+
+## 文件等待对照的请求耗时 {#file-waits-latency}
+
+仅列正式测量。各单元格依次为请求次数和 P95/P99 毫秒数。小样本没有热点关系请求。
+
+| 操作 | 小样本开启 | 万行关闭 | 万行开启 |
+| --- | ---: | ---: | ---: |
+| 创建 | 12 · 43/43 | 48 · 128/144 | 48 · 118/138 |
+| 原键重放 | 12 · 23/23 | 48 · 25/26 | 48 · 31/48 |
+| 更新 | 12 · 40/40 | 48 · 44/56 | 48 · 57/85 |
+| 旧版本更新拒绝 | 12 · 38/38 | 48 · 17/20 | 48 · 17/37 |
+| 删除 | 12 · 112/112 | 48 · 39/89 | 48 · 39/63 |
+| 删除后读取 | 12 · 16/16 | 48 · 17/19 | 48 · 16/18 |
+| 普通查询 | 12 · 25/25 | 48 · 26/44 | 48 · 30/37 |
+| 普通续页 | 12 · 21/21 | 48 · 25/44 | 48 · 27/37 |
+| 受限查询 | 12 · 57/57 | 48 · 39/59 | 48 · 42/59 |
+| 受限续页 | 12 · 42/42 | 48 · 26/33 | 48 · 26/38 |
+| 聚合 | 12 · 53/53 | 48 · 27/42 | 48 · 42/55 |
+| 普通关系 | 12 · 61/61 | 24 · 52/61 | 24 · 63/66 |
+| 热点关系 | — | 144 · 72/89 | 144 · 55/75 |
 
 ## 万行热点的调度与提交长测 {#probe-long}
 
