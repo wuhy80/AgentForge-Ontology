@@ -18,6 +18,7 @@ from tools.knowledge_base.client import Client, ImportFailure
 from tools.ontology_check import check_graph, read_graph
 from tools.ontology_composition import composition_cardinality
 from tools.ontology_order import ordered_cardinality
+from tools.ontology_topology import topology_cardinality
 
 
 TYPES = {XSD.string: "string", XSD.long: "int64", XSD.decimal: "decimal",
@@ -105,8 +106,6 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
         return depth, str(node)
 
     for node in sorted(graph.subjects(RDF.type, OWL.ObjectProperty), key=link_order):
-        if graph.value(node, vocab("context")) is not None:
-            raise ImportFailure("带上下文的关系仅供展示，无法反向导入")
         link = {"sourceSchemaId": str(graph.value(node, RDFS.domain)),
                 "targetSchemaId": str(graph.value(node, RDFS.range)),
                 "forwardName": label(node, vocab("forwardLabel")),
@@ -122,6 +121,11 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
         topology = graph.value(node, vocab("topology"))
         if topology is not None:
             link.update(topology=str(topology), cardinality=str(graph.value(node, vocab("topologyCardinality"))))
+        context = graph.value(node, vocab("context"))
+        if context is not None:
+            if topology is None:
+                raise ImportFailure("旧图中的上下文关系缺少拓扑和基数，仅供展示，请重新导出定义图")
+            link["contextSchemaId"] = str(context)
         if graph.value(node, vocab("temporal")) is not None:
             link.update(temporal=True, cardinality=str(graph.value(node, vocab("temporalCardinality"))))
         props = list(graph.objects(node, vocab("linkProperty")))
@@ -195,6 +199,8 @@ def resolve(item, ids, category, group, fields=None):
             prop["id"] = fields[prop.pop("iri")]
         for key in ("sourceSchemaId", "targetSchemaId"):
             payload["link"][key] = ids[payload["link"][key]]
+        if "contextSchemaId" in payload["link"]:
+            payload["link"]["contextSchemaId"] = ids[payload["link"]["contextSchemaId"]]
     return payload
 
 
@@ -223,6 +229,7 @@ def verify_bindings(definition, payload, *, effective=False):
         actual = definition["link"].copy()
         composition_cardinality(actual)
         ordered_cardinality(actual)
+        topology_cardinality(actual)
         for key in ("composition", *COMPOSITION_SWITCHES):
             if actual.get(key) is False:
                 del actual[key]

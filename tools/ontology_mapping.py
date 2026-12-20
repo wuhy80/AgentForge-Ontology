@@ -98,6 +98,12 @@ def select_mapping(records, ids, iris, base, selections, links):
                     raise ImportFailure("模型的有效字段 ID 存在歧义")
                 fields[source] = prop["id"]
             selected.append([target, *(fields[key] for key in keys)])
-        return selected, [ids[base + "link/" + quote(link, safe="")] for link in links]
+        mapped_links = [ids[base + "link/" + quote(link, safe="")] for link in links]
+        selected_models = {item[0] for item in selected}
+        for identity in mapped_links:
+            context = records[identity]["definition"]["link"].get("contextSchemaId")
+            if context is not None and context not in selected_models:
+                raise ImportFailure("所选拓扑关系须用 --select 同时选择上下文模型")
+        return selected, mapped_links
     except KeyError as error:
         raise ImportFailure("所选源模型、字段或关系缺少明确映射") from error

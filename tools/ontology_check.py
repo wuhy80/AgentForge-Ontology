@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from urllib.parse import quote, unquote
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.exceptions import ParserError
@@ -132,7 +133,9 @@ def check_graph(graph):
     for node in sorted(node_types[OWL.ObjectProperty]):
         source, = references(node, RDFS.domain, classes, required=True)
         target, = references(node, RDFS.range, classes, required=True)
-        references(node, context, classes)
+        contexts = references(node, context, classes)
+        if contexts and context not in node_types[OWL.AnnotationProperty]:
+            raise ImportFailure("上下文缺少注解属性声明")
         forward_name = literal(node, forward, required=True)
         reverse_name = literal(node, reverse, required=True)
         predicates = set(graph.predicates(node))
@@ -161,13 +164,20 @@ def check_graph(graph):
         if predicates & topology_terms:
             has_topology = True
             if (not topology_terms <= node_types[OWL.AnnotationProperty]
-                    or predicates & other_features):
-                raise ImportFailure("拓扑注解声明不完整，或与上下文、时间、关系属性混用")
-            topology_cardinality(dict(sourceSchemaId=str(source), targetSchemaId=str(target),
-                                      forwardName=forward_name, reverseName=reverse_name,
-                                      topology=literal(node, topology, True),
-                                      cardinality=literal(node, topology_card, True),
-                                      onDelete="restrict", storageBinding={"mode": "managed"}))
+                    or predicates & (other_features - {context})):
+                raise ImportFailure("拓扑注解声明不完整，或与时间、关系属性混用")
+            relation = dict(sourceSchemaId=str(source), targetSchemaId=str(target),
+                            forwardName=forward_name, reverseName=reverse_name,
+                            topology=literal(node, topology, True),
+                            cardinality=literal(node, topology_card, True),
+                            onDelete="restrict", storageBinding={"mode": "managed"})
+            if contexts:
+                suffix = str(contexts[0]).removeprefix(base + "schema/")
+                context_id = unquote(suffix)
+                if quote(context_id, safe="") != suffix:
+                    raise ImportFailure("上下文模型 IRI 的编码不符合导出格式")
+                relation["contextSchemaId"] = context_id
+            topology_cardinality(relation)
         owned = references(node, prop, edge_fields, multiple=True)
         if predicates & {prop, count, prop_card}:
             if (not 1 <= len(owned) <= 16 or literal(node, count, True) != str(len(owned))

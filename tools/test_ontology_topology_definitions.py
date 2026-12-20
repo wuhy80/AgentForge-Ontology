@@ -24,6 +24,7 @@ class TopologyDefinitionTests(unittest.TestCase):
         self.node = URIRef(BASE + "link/l")
         self.marker = URIRef(BASE + "vocab/topology")
         self.card = URIRef(BASE + "vocab/topologyCardinality")
+        self.context = URIRef(BASE + "vocab/context")
 
     def graph(self):
         from rdflib import Graph
@@ -97,17 +98,110 @@ class TopologyDefinitionTests(unittest.TestCase):
             with self.subTest(change=change), patch.dict(self.link, change), self.assertRaises(ImportFailure):
                 export_graph(self.records, BASE)
 
-    def test_context_is_still_visible_but_never_importable(self):
+    def test_context_preserves_topology_and_maps_to_the_new_schema(self):
+        from rdflib import Literal, URIRef
+        from tools.ontology_import import digest, resolve
+
+        self.records["b"] = record("b", "schema", dict(mode="schema_2_db", properties=[
+            dict(id="g", name="场景", dataType="string")]))
+        ids = {BASE + "schema/a": "new-a", BASE + "schema/b": "new-b"}
+        for topology, card in (("tree", "1:1"), ("tree", "1:N"), ("dag", "N:1"), ("dag", "N:M")):
+            self.link.update(topology=topology, cardinality=card)
+            digests = set()
+            for context in ("a", "b"):
+                with self.subTest(topology=topology, card=card, context=context):
+                    self.link["contextSchemaId"] = context
+                    graph = self.graph()
+                    iri = BASE + "schema/" + context
+                    self.assertEqual(list(graph.objects(self.node, self.context)), [URIRef(iri)])
+                    self.assertEqual(graph.value(self.node, self.marker), Literal(topology))
+                    self.assertEqual(graph.value(self.node, self.card), Literal(card))
+                    with self.assertRaisesRegex(ImportFailure, "managed-link"):
+                        self.plan(graph, ())
+                    plan = self.plan(graph)
+                    item = plan["definitions"][-1]
+                    self.assertEqual(item["link"]["contextSchemaId"], iri)
+                    resolved = resolve(item, ids, "category", "group")
+                    expected = dict(self.link, sourceSchemaId="new-a", targetSchemaId="new-a", contextSchemaId=ids[iri])
+                    self.assertEqual(resolved["link"], expected)
+                    digests.add(digest(plan))
+            del self.link["contextSchemaId"]
+            digests.add(digest(self.plan(self.graph())))
+            self.assertEqual(len(digests), 3)
+
+    def test_legacy_context_without_topology_is_display_only(self):
         from rdflib import URIRef
         from tools.ontology_check import check_graph
 
         self.link["contextSchemaId"] = "a"
         graph = self.graph()
+        for term in (self.marker, self.card):
+            graph.remove((self.node, term, None))
+            graph.remove((term, None, None))
         self.assertEqual(check_graph(graph)["links"], 1)
-        self.assertIn((self.node, URIRef(BASE + "vocab/context"), URIRef(BASE + "schema/a")), graph)
-        self.assertNotIn((self.node, self.marker, None), graph)
+        self.assertIn((self.node, self.context, URIRef(BASE + "schema/a")), graph)
         with self.assertRaisesRegex(ImportFailure, "上下文"):
             self.plan(graph)
+
+    def test_context_requires_a_visible_concrete_local_schema_and_valid_topology(self):
+        from tools.ontology_check import check_graph
+        from tools.ontology_topology import topology_cardinality
+
+        for context in (None, "", "  ", "a ", "a\x00", 0, False, [], {}):
+            with self.subTest(context=context), patch.dict(self.link, contextSchemaId=context):
+                with self.assertRaises(ImportFailure):
+                    topology_cardinality(self.link)
+                with self.assertRaises(ImportFailure):
+                    export_graph(self.records, BASE)
+        self.link["contextSchemaId"] = "b"
+        self.assertEqual(check_graph(self.graph())["links"], 0)
+        self.records["b"] = record("b", "enum", dict(values=[]))
+        with self.assertRaises(ImportFailure):
+            export_graph(self.records, BASE)
+        self.records["b"] = record("b", "schema", dict(properties=[]), status="disabled")
+        self.assertEqual(check_graph(self.graph())["links"], 0)
+        self.records["b"]["status"] = "active"
+        model = self.records["b"]["definition"]
+        for change in (dict(categoryId="other"), dict(tenantId="other")):
+            with patch.dict(model, change), self.assertRaises(ImportFailure):
+                export_graph(self.records, BASE)
+        for change in (dict(abstract=True), dict(mode="db_2_schema"), dict(storageBinding={})):
+            with patch.dict(model["schema"], change), self.assertRaises(ImportFailure):
+                export_graph(self.records, BASE)
+        for change in (dict(topology=""), dict(properties=[{}]), dict(onDelete="cascade"), dict(targetSchemaId="b"),
+                       dict(storageBinding=None), dict(ordered=True), dict(temporal=True), dict(composition=True)):
+            with self.subTest(change=change), patch.dict(self.link, change), self.assertRaises(ImportFailure):
+                export_graph(self.records, BASE)
+
+    def test_context_graph_rejects_ambiguous_or_invalid_references(self):
+        from rdflib import Literal, URIRef
+        from rdflib.namespace import OWL, RDF, RDFS
+        from tools.ontology_check import check_graph
+
+        self.link["contextSchemaId"] = "a"
+        self.records["b"] = record("b", "schema", dict(properties=[]))
+        graph = self.graph()
+        for term in (self.context, self.marker, self.card):
+            declaration = (term, RDF.type, OWL.AnnotationProperty)
+            graph.remove(declaration)
+            with self.assertRaises(ImportFailure):
+                check_graph(graph)
+            graph.add(declaration)
+        graph.add((self.node, self.context, URIRef(BASE + "schema/b")))
+        with self.assertRaises(ImportFailure):
+            check_graph(graph)
+        for invalid in (Literal(BASE + "schema/a"), self.node, URIRef(BASE + "schema/missing")):
+            graph.set((self.node, self.context, invalid))
+            with self.assertRaises(ImportFailure):
+                check_graph(graph)
+        for suffix in ("", "%20", "a%00", "a/b", "%ZZ"):
+            invalid = URIRef(BASE + "schema/" + suffix)
+            graph.add((invalid, RDF.type, OWL.Class))
+            graph.add((invalid, RDFS.label, Literal("无效模型")))
+            graph.set((self.node, self.context, invalid))
+            with self.subTest(suffix=suffix), self.assertRaises(ImportFailure):
+                check_graph(graph)
+            graph.remove((invalid, None, None))
 
     def test_rejects_incomplete_ambiguous_or_mixed_annotations(self):
         from rdflib import Literal, URIRef
@@ -133,7 +227,7 @@ class TopologyDefinitionTests(unittest.TestCase):
                 with self.assertRaises(ImportFailure):
                     check_graph(graph)
             graph.set((self.node, term, original))
-        for predicate, value in (("context", URIRef(BASE + "schema/a")), ("propertyCount", Literal("1")),
+        for predicate, value in (("context", URIRef(BASE + "schema/missing")), ("propertyCount", Literal("1")),
                                  ("temporal", Literal("true")), ("temporalCardinality", Literal("1:N"))):
             triple = (self.node, URIRef(BASE + "vocab/" + predicate), value)
             graph.add(triple)
@@ -153,6 +247,14 @@ class TopologyDefinitionTests(unittest.TestCase):
             check_graph(graph)
 
     def test_receipt_reconstructs_mapped_link_and_binds_annotations(self):
+        self.check_receipt()
+
+    def test_receipt_maps_and_requires_selected_context_schema(self):
+        self.records["b"] = record("b", "schema", dict(properties=[dict(id="g", name="场景", dataType="string")]))
+        self.link["contextSchemaId"] = "b"
+        self.check_receipt()
+
+    def check_receipt(self):
         from tools.ontology_import import digest, field_ids, receipt_header, verify_bindings
         from tools.ontology_mapping import read_mapping, select_mapping
 
@@ -173,11 +275,23 @@ class TopologyDefinitionTests(unittest.TestCase):
             return read_mapping(source, log, plan["url"], plan["tenant"], category, BASE)
 
         records, ids, iris, _ = mapping()
-        selected, links = select_mapping(records, ids, iris, BASE, [["a", "f"]], ["l"])
+        selections = [["a", "f"]]
+        changes = [dict(topology="dag"), dict(cardinality="1:1"), dict(forwardName="上级", reverseName="下级")]
+        if "contextSchemaId" in self.link:
+            with self.assertRaisesRegex(ImportFailure, "--select"):
+                select_mapping(records, ids, iris, BASE, selections, ["l"])
+            selections.append(["b", "g"])
+            changes.append(dict(contextSchemaId="a"))
+        selected, links = select_mapping(records, ids, iris, BASE, selections, ["l"])
         target = selected[0][0]
         definition = records[links[0]]["definition"]
-        self.assertEqual(definition["link"], dict(self.link, sourceSchemaId=target, targetSchemaId=target))
-        for change in (dict(topology="dag"), dict(cardinality="1:1"), dict(forwardName="上级", reverseName="下级")):
+        expected = dict(self.link, sourceSchemaId=target, targetSchemaId=target)
+        if "contextSchemaId" in self.link:
+            expected["contextSchemaId"] = selected[1][0]
+            with self.assertRaises(ImportFailure):
+                verify_bindings({"link": dict(expected, contextSchemaId=target)}, definition, effective=True)
+        self.assertEqual(definition["link"], expected)
+        for change in changes:
             with self.subTest(change=change), patch.dict(self.link, change):
                 with self.assertRaises(ImportFailure):
                     mapping()

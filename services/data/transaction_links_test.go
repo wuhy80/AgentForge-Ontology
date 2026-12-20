@@ -149,6 +149,41 @@ func TestTransactionLinksRejectInvalidEndpointsAndSharedClientKeys(t *testing.T)
 	}
 }
 
+func TestTransactionLinkContextReferenceValidation(t *testing.T) {
+	f := newTransactionLinkFixture(t)
+	body := f.body()
+	link := &body.Links[0]
+	link.ContextRef = &c.TransactionResultReference{ClientKey: "detail"}
+	if _, _, err := f.prepare(body); err == nil {
+		t.Fatal("unexpected reference allowed for unscoped Link")
+	}
+	rel := f.link.Definition.Link
+	rel.TargetSchemaID = rel.SourceSchemaID
+	rel.ContextSchemaID = f.target.Definition.ID
+	rel.Topology = "tree"
+	rel.Cardinality = "1:N"
+	link.Target = c.TransactionEndpoint{ID: c.NewID()}
+	for _, key := range []string{"", "master", "missing", "edge"} {
+		link.ContextRef.ClientKey = key
+		if _, _, err := f.prepare(body); err == nil {
+			t.Fatalf("unexpected context reference %q", key)
+		}
+	}
+	link.ContextRef.ClientKey = "detail"
+	link.ContextID = c.NewID()
+	if _, _, err := f.prepare(body); err == nil {
+		t.Fatal("dual context rejected too late")
+	}
+	link.ContextID = ""
+	if err := validateCSVLinkShape(body.Operations, body.Links); err == nil {
+		t.Fatal("unexpected CSV context reference")
+	}
+	links, _, err := f.prepare(body)
+	if err != nil || len(links) != 1 || links[0].plan.contextModel == nil || links[0].plan.contextID != "" {
+		t.Fatalf("valid context reference must defer ID resolution: %v", err)
+	}
+}
+
 func TestTransactionLinksRequireIndependentReadAndLinkAuthority(t *testing.T) {
 	for _, deny := range []string{"link.create", "source.read", "target.read", "changed_state"} {
 		t.Run(deny, func(t *testing.T) {
@@ -290,11 +325,12 @@ func TestTransactionLinkHTTPRejectsUnsupportedCommandsAndCombinedBudget(t *testi
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	var caps struct {
-		Operations []string `json:"transactionLinkOperations"`
-		Storage    string   `json:"transactionLinkStorage"`
-		Properties bool     `json:"transactionLinkProperties"`
+		Operations  []string `json:"transactionLinkOperations"`
+		Storage     string   `json:"transactionLinkStorage"`
+		Properties  bool     `json:"transactionLinkProperties"`
+		ContextRefs bool     `json:"transactionLinkContextRefs"`
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || !reflect.DeepEqual(caps.Operations, []string{"create", "delete"}) || caps.Storage != "managed" || !caps.Properties {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || !reflect.DeepEqual(caps.Operations, []string{"create", "delete"}) || caps.Storage != "managed" || !caps.Properties || !caps.ContextRefs {
 		t.Fatal("Link transaction capability boundary missing")
 	}
 }

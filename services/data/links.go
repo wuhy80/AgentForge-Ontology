@@ -64,6 +64,10 @@ func (h *handler) currentLink(ctx context.Context, p c.Principal, id string) (c.
 }
 
 func (h *handler) currentScopedLink(ctx context.Context, p c.Principal, id, contextID string) (c.CurrentDefinition, error) {
+	return h.currentLinkWithScope(ctx, p, id, contextID, nil)
+}
+
+func (h *handler) currentLinkWithScope(ctx context.Context, p c.Principal, id, contextID string, ref *c.TransactionResultReference) (c.CurrentDefinition, error) {
 	current, err := h.current(ctx, p.TenantID, id)
 	if err != nil {
 		return current, err
@@ -72,6 +76,12 @@ func (h *handler) currentScopedLink(ctx context.Context, p c.Principal, id, cont
 		return current, err
 	}
 	scoped := current.Definition.Link.ContextSchemaID != ""
+	if ref != nil {
+		if !scoped || contextID != "" || !validWriteKey(ref.ClientKey) {
+			return current, problem(422, "invalid_link_context", "上下文引用只适用于有上下文的关系，须提供有效 clientKey 且不能同时提供 contextId")
+		}
+		return current, nil
+	}
 	if scoped != (contextID != "") || scoped && !uuidPattern.MatchString(contextID) {
 		return current, problem(422, "invalid_link_context", "此操作必须与关系定义的上下文一致，并提供有效上下文实例 ID")
 	}

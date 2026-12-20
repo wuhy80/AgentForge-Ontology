@@ -12,7 +12,7 @@ from tools.ontology_composition import composition_depths, composition_terms
 from tools.ontology_order import ordered_cardinality
 from tools.ontology_properties import check_property_access, property_types
 from tools.ontology_temporal import temporal_cardinality
-from tools.ontology_topology import topology_cardinality
+from tools.ontology_topology import context_schema_id, topology_cardinality
 
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -145,11 +145,22 @@ def export_graph(records, base, client=None):
         else:
             relation = definition["link"]
             source, target = relation["sourceSchemaId"], relation["targetSchemaId"]
-            context = relation.get("contextSchemaId")
-            if source not in schemas or target not in schemas or (context and context not in schemas):
+            if source not in schemas or target not in schemas:
                 continue
-            # Context links retain the display-only context annotation. They cannot be imported.
-            topology_card = None if context else topology_cardinality(relation)
+            context = context_schema_id(relation)
+            if context is not None:
+                if context not in definitions:
+                    continue
+                model = definitions[context]
+                schema = model.get("schema")
+                if (context not in schemas or not isinstance(schema, dict)
+                        or model.get("categoryId") != definition.get("categoryId")
+                        or model.get("tenantId") != definition.get("tenantId")
+                        or schema.get("abstract", False) is not False
+                        or schema.get("mode", "schema_2_db") != "schema_2_db"
+                        or schema.get("storageBinding") is not None):
+                    raise ImportFailure("上下文须引用同一租户和分类内可见的具体托管模型")
+            topology_card = topology_cardinality(relation)
             composition = composition_terms(relation)
             ordered_card = ordered_cardinality(relation)
             if relation.get("onDelete", "restrict") != "restrict":

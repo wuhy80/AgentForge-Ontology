@@ -46,7 +46,7 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
     ordered_creates = OrderedCreates()
     for (source_link, _), (link, parts) in sorted(statements.items()):
         source, target = parts.get("subject"), parts.get("object")
-        src, dst, cardinality, props, topology, composition, ordered = edges[link]
+        src, dst, cardinality, props, topology, composition, ordered, context = edges[link]
         expected = {"type", "subject", "predicate", "object"}
         if ordered:
             expected.update({"ordered", "orderedCardinality", "ordinal"})
@@ -54,6 +54,8 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
             expected.update(composition)
         elif topology:
             expected.update({"topology", "topologyCardinality"})
+            if context:
+                expected.add("context")
         else:
             expected.update({"propertyCardinality", *props} if props else {"validFrom", "validTo"})
         if (parts.keys() != expected or parts.get("type") != f"<{RDF}Statement>"
@@ -62,8 +64,14 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
             raise ImportFailure("关系声明不完整、谓词不符或端点未闭合")
         item = dict(linkId=link, clientKey=f"edge-{offset+len(creates)}", source={"clientKey": keys[source]},
                     target={"clientKey": keys[target]})
+        scope = parts.get("context")
+        if context:
+            if schemas.get(scope) != context:
+                raise ImportFailure("上下文对象未闭合或模型与关系定义不符")
+            item["contextRef"] = {"clientKey": keys[scope]}
+        group = (link, scope)
         if props or topology or composition or ordered:
-            static_edges.add(link, cardinality, source, target)
+            static_edges.add(group, cardinality, source, target)
         if ordered:
             if (parts["ordered"] != literal("true", "string")
                     or parts["orderedCardinality"] != literal(cardinality, "string")):
@@ -80,7 +88,7 @@ def statement_plans(statements, base, edges, keys, schemas, offset, records):
             if (parts["topology"] != literal(topology, "string")
                     or parts["topologyCardinality"] != literal(cardinality, "string")):
                 raise ImportFailure("关系拓扑或基数与目标定义不符")
-            graphs.add(link, source, target)
+            graphs.add(group, source, target)
             continue
         if props:
             if parts["propertyCardinality"] != literal(cardinality, "string"):
@@ -150,7 +158,7 @@ def transaction(raw, base, records, selections, links, batch, iris=None):
     instance = re.compile(r"<" + re.escape(base) + r"instance/([a-z0-9-]+)/([a-z0-9-]+)>")
     edge = re.compile(r"<" + re.escape(base) + r"edge/([a-z0-9-]+)/([a-z0-9-]+)>")
     terms = {f"<{RDF}{name}>": name for name in ("type", "subject", "predicate", "object")}
-    terms.update({f"<{base}vocab/{key}>": key for key in ("validFrom", "validTo", "topology", "topologyCardinality")})
+    terms.update({f"<{base}vocab/{key}>": key for key in ("validFrom", "validTo", "topology", "topologyCardinality", "context")})
     terms.update({f"<{base}vocab/{key}>": key for spec in edges.values() for key in spec.composition})
     terms.update({f"<{base}vocab/{key}>": key for key in ("ordered", "orderedCardinality", "ordinal", "propertyCardinality")})
     property_terms = {}
@@ -235,6 +243,10 @@ def check_link_access(client, records, links, body, *, writing):
     for link in links:
         definition = records[link]["definition"]["link"]
         props = property_types(definition)
+        # The standalone capability endpoint requires an unscoped Link.
+        # The transaction authorizes the referenced row once it exists.
+        if definition.get("contextSchemaId"):
+            continue
         if props or definition.get("topology") or definition.get("composition") or definition.get("ordered"):
             check_property_access(client, link, props, writing=required.get(link), ordered=definition.get("ordered", False))
 
@@ -274,6 +286,9 @@ def edge_counts(body, records):
     compositions = sum(1 for link in definitions if link.get("composition"))
     if compositions:
         report.update(compositionEdges=compositions)
+    scoped = sum(1 for item in body["links"] if "contextRef" in item)
+    if scoped:
+        report.update(contextEdges=scoped)
     if any(topologies):
         report.update(treeEdges=topologies.count("tree"), dagEdges=topologies.count("dag"))
     if timed:
@@ -315,9 +330,14 @@ def verify_edges(body, objects, edges, *, whole_graph):
                 or edge.get("linkId") != item["linkId"]
                 or whole_graph and not canonical_uuid(edge.get("etag"))
                 or "etag" in edge and (not isinstance(edge["etag"], str) or not edge["etag"])
-                or set(edge) - {"id", "linkId", "sourceId", "targetId", "etag", "validFrom", "validTo"}
+                or set(edge) - {"id", "linkId", "sourceId", "targetId", "etag", "validFrom", "validTo", "contextId"}
+                or ("contextId" in edge) != ("contextRef" in item)
                 or any((k in edge) != (k in item) or edge.get(k) != item.get(k) for k in ("validFrom", "validTo"))):
             raise ImportFailure("关系回执与预览不符，请保留原批次核对")
+        if "contextRef" in item:
+            expected = objects[item["contextRef"]["clientKey"]].get("id")
+            if not canonical_uuid(expected) or edge["contextId"] != expected:
+                raise ImportFailure("关系回执未指向本批上下文对象，请保留原批次核对")
         seen.add((item["linkId"], identity))
         for side in ("source", "target"):
             endpoint = objects[item[side]["clientKey"]].get("id")
@@ -328,11 +348,17 @@ def verify_edges(body, objects, edges, *, whole_graph):
 def commit(client, body, report):
     # Older Data services may ignore unknown Link fields. Check every attempt,
     # including replays and all-unset edges (linkEtag without values).
-    whole_graph = any("linkEtag" in item or "values" in item for item in body["links"])
-    if whole_graph:
+    required = set()
+    for item in body["links"]:
+        if "linkEtag" in item or "values" in item:
+            required.add("transactionLinkProperties")
+        if "contextRef" in item:
+            required.add("transactionLinkContextRefs")
+    if required:
         capabilities = client.request("GET", "/api/data/capabilities")
-        if not isinstance(capabilities, dict) or capabilities.get("transactionLinkProperties") is not True:
-            raise ImportFailure("目标 Data 未明确启用 transactionLinkProperties，未提交整图事务")
+        for name in sorted(required):
+            if not isinstance(capabilities, dict) or capabilities.get(name) is not True:
+                raise ImportFailure(f"目标 Data 未明确启用 {name}，未提交整图事务")
     receipt = client.request("POST", "/api/data/transactions", body)
     if not isinstance(receipt, dict):
         raise ImportFailure("回执格式无法确认，请保留原批次核对")
@@ -344,7 +370,7 @@ def commit(client, body, report):
         raise ImportFailure("回执无法确认，请用原批次、原文件和原摘要核对")
     objects = receipt_rows(body["operations"], receipt.get("results"))
     edges = receipt_rows(body["links"], receipt.get("linkResults", []))
-    whole_graph = whole_graph or any(report.get(k) for k in ("treeEdges", "dagEdges", "compositionEdges", "orderedEdges"))
+    whole_graph = bool(required) or any(report.get(k) for k in ("treeEdges", "dagEdges", "compositionEdges", "orderedEdges"))
     if report.get("intervals") or whole_graph:
         verify_edges(body, objects, edges, whole_graph=whole_graph)
     return dict(report, committed=True, replayed=receipt.get("replayed", False))

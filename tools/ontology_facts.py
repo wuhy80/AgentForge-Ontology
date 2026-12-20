@@ -15,7 +15,7 @@ from tools.ontology_export import RDF, TYPES, XSD, catalog, namespace
 from tools.ontology_order import OrderScope, ordered_cardinality
 from tools.ontology_properties import StaticEdges, canonical_uuid, check_readable, check_scalar, property_types
 from tools.ontology_temporal import Intervals, temporal_cardinality
-from tools.ontology_topology import TopologyGraphs, topology_cardinality
+from tools.ontology_topology import TopologyGraphs, context_schema_id, topology_cardinality
 
 
 MAX_PAGES = 250
@@ -31,6 +31,7 @@ class EdgeSpec(NamedTuple):
     topology: str
     composition: dict[str, str]
     ordered: bool
+    context: str | None
 
 
 def projection(records, selections, links):
@@ -57,15 +58,18 @@ def projection(records, selections, links):
     for identity in links:
         link = active.get(identity, {}).get("link")
         if (not link or identity in edges or link["sourceSchemaId"] not in fields or link["targetSchemaId"] not in fields
-                or not link.get("storageBinding") or link.get("contextSchemaId")):
-            raise ImportFailure("关系须有存储且两端已选，不能重复或包含上下文")
+                or not link.get("storageBinding")):
+            raise ImportFailure("关系须有存储且两端已选，不能重复")
+        context = context_schema_id(link)
+        if context is not None and context not in fields:
+            raise ImportFailure("所选拓扑关系须用 --select 同时选择上下文模型")
         props = property_types(link)
         composition = composition_terms(link)
         ordered = ordered_cardinality(link)
         cardinality = (link["cardinality"] if props or composition or ordered
                        else topology_cardinality(link) or temporal_cardinality(link))
         edges[identity] = EdgeSpec(link["sourceSchemaId"], link["targetSchemaId"], cardinality, props,
-                                   link.get("topology", ""), composition, bool(ordered))
+                                   link.get("topology", ""), composition, bool(ordered), context)
     return fields, edges
 
 
@@ -143,15 +147,18 @@ def export_facts(client, base, fields, edges):
     ownership = Ownership()
     edge_ids = set()
 
-    def managed_edges(link, spec, anchor):
-        source, target, cardinality, props, topology, composition, ordered = spec
+    def managed_edges(link, spec, anchor, context_id):
+        source, target, cardinality, props, topology, composition, ordered, context = spec
+        group = (link, context_id)
         scope = OrderScope() if ordered else None
         if not canonical_uuid(anchor):
             raise ImportFailure("关系锚点缺少合法对象 ID")
 
         def fetch(cursor):
             params = dict(direction="out", instanceId=anchor, limit=100)
-            if ordered:
+            if context:
+                params["contextId"] = context_id
+            elif ordered:
                 params = dict(direction="asc", sourceId=anchor, limit=100)
             elif not props and not topology and not composition:
                 params["allIntervals"] = "true"
@@ -167,7 +174,9 @@ def export_facts(client, base, fields, edges):
             return page
 
         allowed = {"id", "linkId", "etag", "sourceId", "targetId"}
-        if ordered:
+        if context:
+            allowed.add("contextId")
+        elif ordered:
             allowed.update({"previousEdgeId", "nextEdgeId"})
         elif not topology and not composition:
             allowed.update({"values"} if props else {"validFrom", "validTo"})
@@ -178,7 +187,7 @@ def export_facts(client, base, fields, edges):
             if (not canonical_uuid(edge) or (link, edge) in edge_ids or not isinstance(row.get("etag"), str) or not row["etag"]
                     or row.get("linkId") != link or row.get("sourceId") != anchor
                     or not canonical_uuid(endpoint) or endpoint not in objects[target]
-                    or set(row) - allowed
+                    or set(row) - allowed or row.get("contextId") != context_id
                     or "validTo" in row and row["validTo"] is None):
                 raise ImportFailure("关系实例重复、端点缺失或返回值与选择不符")
             edge_ids.add((link, edge))
@@ -188,7 +197,7 @@ def export_facts(client, base, fields, edges):
             add(subject, f"<{RDF}predicate>", iri("link", link))
             add(subject, f"<{RDF}object>", iri("instance", target, endpoint))
             if props or topology or composition or ordered:
-                static_edges.add(link, cardinality, anchor, endpoint)
+                static_edges.add(group, cardinality, anchor, endpoint)
             if scope:
                 add(subject, iri("vocab", "ordered"), literal("true", "string"))
                 add(subject, iri("vocab", "orderedCardinality"), literal(cardinality, "string"))
@@ -200,7 +209,9 @@ def export_facts(client, base, fields, edges):
                     add(subject, iri("vocab", name), literal(value, "string"))
                 continue
             if topology:
-                graphs.add(link, anchor, endpoint)
+                graphs.add(group, anchor, endpoint)
+                if context:
+                    add(subject, iri("vocab", "context"), iri("instance", context, context_id))
                 add(subject, iri("vocab", "topology"), literal(topology, "string"))
                 add(subject, iri("vocab", "topologyCardinality"), literal(cardinality, "string"))
                 continue
@@ -235,10 +246,17 @@ def export_facts(client, base, fields, edges):
         source, target, cardinality = spec.source, spec.target, spec.cardinality
         if cardinality and not objects[source]:
             raise ImportFailure("缺少可读来源对象，无法核对关系权限")
+        if cardinality:
+            scopes = objects[spec.context] if spec.context else (None,)
+            if spec.context and (not scopes or not all(canonical_uuid(key) for key in scopes)):
+                raise ImportFailure("上下文模型缺少可读实例或上下文实例 ID 无效")
+            if len(scopes) * len(objects[source]) > MAX_PAGES - pages:
+                raise ImportFailure("关系和上下文查询超过 250 页")
+            for context_id in scopes:
+                for anchor in objects[source]:
+                    managed_edges(link, spec, anchor, context_id)
+            continue
         for anchor in objects[source]:
-            if cardinality:
-                managed_edges(link, spec, anchor)
-                continue
             via = {"linkId": link, "direction": "out", "instanceId": anchor}
             for identity, values in query(target, via):
                 if objects[target].get(identity) != values:
@@ -265,7 +283,7 @@ def main():
     for argument in ("url", "tenant", "username", "category", "iri-base"):
         parser.add_argument("--" + argument, required=True)
     parser.add_argument("--select", nargs="+", action="append", required=True, help="模型 ID 和一个或多个字段 ID")
-    parser.add_argument("--link", action="append", default=[], help="关系 ID，须同时选择两端模型")
+    parser.add_argument("--link", action="append", default=[], help="关系 ID，须同时选择两端模型和已声明的上下文模型")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     client = None

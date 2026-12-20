@@ -51,12 +51,20 @@ func managedEdgeIndexes(link *c.Link) []edgeIndex {
 }
 
 func (h *handler) scopedLinkPlan(ctx context.Context, p c.Principal, current c.CurrentDefinition, contextID string) (*linkPlan, error) {
+	return h.linkPlanWithScope(ctx, p, current, contextID, nil)
+}
+
+func (h *handler) linkPlanWithScope(ctx context.Context, p c.Principal, current c.CurrentDefinition, contextID string, ref *c.TransactionResultReference) (*linkPlan, error) {
 	plan, err := h.planLink(ctx, current.Definition)
 	if err != nil {
 		return nil, err
 	}
+	if ref != nil && (plan.contextModel == nil || contextID != "") {
+		plan.close()
+		return nil, problem(422, "invalid_link_context", "上下文引用与关系不符")
+	}
 	if plan.contextModel != nil {
-		if !uuidPattern.MatchString(contextID) {
+		if ref == nil && !uuidPattern.MatchString(contextID) {
 			plan.close()
 			return nil, problem(422, "invalid_link_context", "此关系需要上下文实例")
 		}
@@ -187,6 +195,11 @@ func lockedManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, linkID, e
 
 func checkTransactionContexts(ctx context.Context, tx *sql.Tx, p c.Principal, links []preparedTransactionLink) error {
 	for _, link := range links {
+		// New contexts do not exist yet. Resolve and check them from the
+		// completed operations on both initial execution and receipt replay.
+		if link.request.ContextRef != nil {
+			continue
+		}
 		if err := link.plan.checkContextRow(ctx, tx, p); err != nil {
 			return err
 		}

@@ -39,6 +39,16 @@ func TestTransactionLinkFieldsArePublicOnly(t *testing.T) {
 	if !call.AllowsLinkPlan([]TransactionLinkCreate{edge}, nil) {
 		t.Fatal("plain edge denied")
 	}
+	edge.ContextRef = &TransactionResultReference{ClientKey: "scope"}
+	if call.AllowsLinkPlan([]TransactionLinkCreate{edge}, nil) {
+		t.Fatal("runner accepted context reference")
+	}
+	data, err = json.Marshal(edge)
+	var decoded TransactionLinkCreate
+	if err != nil || json.Unmarshal(data, &decoded) != nil || decoded.ContextRef == nil || decoded.ContextRef.ClientKey != "scope" {
+		t.Fatal("context reference lost")
+	}
+	edge.ContextRef = nil
 	edge.LinkETag = "current"
 	if call.AllowsLinkPlan([]TransactionLinkCreate{edge}, nil) {
 		t.Fatal("runner accepted Link definition marker")
