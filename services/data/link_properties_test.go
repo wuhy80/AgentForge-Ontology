@@ -2,9 +2,14 @@ package data
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
@@ -95,6 +100,95 @@ func TestMySQLManagedLinkValues(t *testing.T) {
 		}
 		f.mu.Unlock()
 		check(`"1.5"`)
+	}
+}
+
+func TestMySQLManagedLinkValuesConcurrentUpdate(t *testing.T) {
+	f := newTransactionFixture(t)
+	field := c.NewID()
+	link := f.addLinkDefinition(t, "N:M", "dag", c.LinkProperty{ID: field, Name: "金额", DataType: "decimal"})
+	source, target := f.create("ROOT"), f.create("CHILD")
+	base := "/data/links/" + link.Definition.ID + "/instances"
+	ctx, cancel := context.WithTimeout(platform.WithPrincipal(t.Context(), f.p), 10*time.Second)
+	defer cancel()
+	create := c.LinkWriteRequest{SourceID: source.ID, TargetID: target.ID, Values: map[string]json.RawMessage{field: raw("1.00")}}
+	first := httptest.NewRecorder()
+	f.handler.ServeHTTP(first, httptest.NewRequestWithContext(ctx, "POST", base, bytes.NewReader(mustMutationJSON(t, create))))
+	if first.Code != 201 {
+		t.Fatalf("create edge: HTTP %d", first.Code)
+	}
+	edge := mutationDecode[c.LinkInstance](t, first)
+	tag := first.Header().Get("ETag")
+	if edge.ETag == "" || tag != strconv.Quote(edge.ETag) {
+		t.Fatal("missing or inconsistent initial edge ETag")
+	}
+
+	// Model two admitted requests on separate replicas. The process-wide
+	// single-request limiter would otherwise serialize them before MySQL.
+	writeCtx := context.WithValue(ctx, dataBudgetContextKey{}, dataServiceLimiter)
+	// Hold both PUTs at their first link authorization before either can write.
+	cfg := f.core.cfg
+	authorizer := cfg.Authorizer
+	var arrivals atomic.Int32
+	start := make(chan struct{})
+	cfg.Authorizer = authorizerFunc(func(ctx context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+		if req.Operation == "link.delete" {
+			if arrivals.Add(1) == 2 {
+				close(start)
+			}
+			select {
+			case <-start:
+			case <-ctx.Done():
+				return c.Decision{}, ctx.Err()
+			}
+		}
+		return authorizer.Authorize(ctx, p, req)
+	})
+	handler := NewHandler(cfg)
+	amounts := [2]string{"9007199254740993.001", "9007199254740993.002"}
+	var responses [2]*httptest.ResponseRecorder
+	var wg sync.WaitGroup
+	for i, amount := range amounts {
+		body := mustMutationJSON(t, map[string]any{"values": map[string]string{field: amount}})
+		req := httptest.NewRequestWithContext(writeCtx, "PUT", base+"/"+edge.ID+"/values", bytes.NewReader(body))
+		req.Header.Set("If-Match", tag)
+		responses[i] = httptest.NewRecorder()
+		wg.Go(func() { handler.ServeHTTP(responses[i], req) })
+	}
+	wg.Wait()
+	if arrivals.Load() < 2 {
+		t.Fatal("updates did not overlap at link authorization")
+	}
+
+	winner := 0
+	if responses[1].Code == 200 {
+		winner = 1
+	}
+	success, conflict := responses[winner], responses[1-winner]
+	if success.Code != 200 || conflict.Code != 412 {
+		t.Fatalf("same ETag updates: HTTP %d and %d, want one 200 and one 412", responses[0].Code, responses[1].Code)
+	}
+	if mutationDecode[c.Error](t, conflict).Code != "precondition_failed" {
+		t.Fatal("losing update did not report a stale ETag")
+	}
+	updated := mutationDecode[c.LinkInstance](t, success)
+	want := strconv.Quote(amounts[winner])
+	if updated.ID != edge.ID || updated.ETag == "" || updated.ETag == edge.ETag || success.Header().Get("ETag") != strconv.Quote(updated.ETag) ||
+		len(updated.Values) != 1 || string(updated.Values[field]) != want {
+		t.Fatal("winning response did not return its submitted value and a new ETag")
+	}
+	var stored []byte
+	var etag string
+	var values map[string]json.RawMessage
+	if err := f.engine.DB().QueryRowContext(ctx, "SELECT edge_values,etag FROM "+quote(linkTableName(link.Definition.ID))+" WHERE tenant_id=? AND id=?", f.p.TenantID, edge.ID).Scan(&stored, &etag); err != nil {
+		t.Fatal("read committed edge failed")
+	}
+	if etag != updated.ETag || json.Unmarshal(stored, &values) != nil || len(values) != 1 || string(values[field]) != want {
+		t.Fatal("committed edge differs from the winning update")
+	}
+	var events int
+	if err := f.engine.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM af_data_outbox WHERE tenant_id=? AND schema_id=? AND entity_id=? AND event_type='link.updated'", f.p.TenantID, link.Definition.ID, edge.ID).Scan(&events); err != nil || events != 1 {
+		t.Fatal("expected exactly one committed edge update event")
 	}
 }
 
