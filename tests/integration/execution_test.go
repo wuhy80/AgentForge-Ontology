@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,17 +43,27 @@ func (h *executionHTTP) request(method, endpoint string, body any, headers map[s
 
 func (h *executionHTTP) requestStatus(method, endpoint string, body any, headers map[string]string, out any, want ...int) (http.Header, int) {
 	h.t.Helper()
+	header, status, err := h.doRequest(context.Background(), method, endpoint, body, headers, out, want...)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return header, status
+}
+
+// The caller is responsible for reporting the error on the test goroutine.
+// Do not copy the response body or user credentials into diagnostics.
+func (h *executionHTTP) doRequest(ctx context.Context, method, endpoint string, body any, headers map[string]string, out any, want ...int) (http.Header, int, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			h.t.Fatal(err)
+			return nil, 0, err
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	r, err := http.NewRequest(method, endpoint, reader)
+	r, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
-		h.t.Fatal(err)
+		return nil, 0, err
 	}
 	r.Host = "127.0.0.1:5173"
 	r.Header.Set("Origin", executionOrigin)
@@ -70,20 +81,20 @@ func (h *executionHTTP) requestStatus(method, endpoint string, body any, headers
 	}
 	res, err := client.Do(r)
 	if err != nil {
-		h.t.Fatal(err)
+		return nil, 0, err
 	}
 	defer res.Body.Close()
 	encoded, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		h.t.Fatal(err)
+		return nil, 0, err
 	}
 	if !slices.Contains(want, res.StatusCode) {
-		h.t.Fatalf("%s %s: got %d want %v: %s", method, r.URL.Path, res.StatusCode, want, encoded)
+		return nil, res.StatusCode, fmt.Errorf("%s: got %d want %v", method, res.StatusCode, want)
 	}
 	if out != nil && json.Unmarshal(encoded, out) != nil {
-		h.t.Fatalf("invalid response: %s", encoded)
+		return nil, res.StatusCode, fmt.Errorf("invalid response with status %d", res.StatusCode)
 	}
-	return res.Header, res.StatusCode
+	return res.Header, res.StatusCode, nil
 }
 
 func executionInternal(service string, action func(http.ResponseWriter, *http.Request)) http.Handler {

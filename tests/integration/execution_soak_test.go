@@ -23,12 +23,19 @@ import (
 
 type executionSoakConfig struct {
 	warmup, duration, interval, sample, maxAge time.Duration
-	rounds, workers                            int
+	rounds, workers, submissions               int
 	workload                                   string
 }
 
 func parseExecutionSoak(getenv func(string) string) (executionSoakConfig, error) {
-	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3, workers: 2, workload: "compute"}
+	config := executionSoakConfig{warmup: time.Minute, duration: 30 * time.Minute, interval: time.Second, sample: 10 * time.Second, maxAge: 15 * time.Second, rounds: 3, workers: 2, submissions: 1, workload: "compute"}
+	if value := getenv("ONTOLOGY_TEST_SOAK_SUBMISSIONS"); value != "" {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > 4 {
+			return config, fmt.Errorf("invalid soak SUBMISSIONS")
+		}
+		config.submissions = limit
+	}
 	if value := getenv("ONTOLOGY_TEST_SOAK_WORKERS"); value != "" {
 		workers, err := strconv.Atoi(value)
 		if err != nil || !slices.Contains([]int{1, 2, 4, 6, 8}, workers) {
@@ -121,7 +128,7 @@ func TestExecutionSoakConfiguration(t *testing.T) {
 		}
 	}
 	config, err := parseExecutionSoak(func(string) string { return "" })
-	if err != nil || config.rounds != 3 || config.duration != 30*time.Minute || config.workload != "compute" || config.workers != 2 {
+	if err != nil || config.rounds != 3 || config.duration != 30*time.Minute || config.workload != "compute" || config.workers != 2 || config.submissions != 1 {
 		t.Fatal("invalid default soak")
 	}
 	config, err = parseExecutionSoak(func(key string) string {
@@ -133,7 +140,7 @@ func TestExecutionSoakConfiguration(t *testing.T) {
 	if err != nil || config.workload != "managed-create" {
 		t.Fatal("invalid managed create soak")
 	}
-	for _, pair := range []struct{ key, value string }{{"DURATION", "0s"}, {"DURATION", "2h"}, {"DURATION", "bad"}, {"WARMUP", "0s"}, {"INTERVAL", "0s"}, {"INTERVAL", "24h"}, {"SAMPLE", "0s"}, {"ROUNDS", "0"}, {"ROUNDS", "6"}, {"MAX_AGE", "0s"}, {"WORKLOAD", "unknown"}} {
+	for _, pair := range []struct{ key, value string }{{"DURATION", "0s"}, {"DURATION", "2h"}, {"DURATION", "bad"}, {"WARMUP", "0s"}, {"INTERVAL", "0s"}, {"INTERVAL", "24h"}, {"SAMPLE", "0s"}, {"ROUNDS", "0"}, {"ROUNDS", "6"}, {"MAX_AGE", "0s"}, {"WORKLOAD", "unknown"}, {"SUBMISSIONS", "0"}, {"SUBMISSIONS", "-1"}, {"SUBMISSIONS", "5"}, {"SUBMISSIONS", "bad"}} {
 		if _, err := parseExecutionSoak(func(key string) string {
 			if key == "ONTOLOGY_TEST_SOAK_"+pair.key {
 				return pair.value
@@ -526,7 +533,9 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 		var counters sync.Mutex
 		var offered, limited [2]int
 		var postMS [2][]int64
-		submit := func(sequence int, measure bool) {
+		var slow []soakPostTrace
+		var slowCount int
+		submit := func(sequence int, measure bool) error {
 			index := soakTenant(sequence)
 			size := 1 + sequence%113
 			key := c.NewID()
@@ -536,27 +545,41 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 				Code string
 			}
 			sent := time.Now()
-			_, status := clients[index].requestStatus("POST", path, request, map[string]string{"Idempotency-Key": key}, &response, 202, 429)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			trace := newSoakPostTrace(sent)
+			_, status, err := clients[index].doRequest(trace.context(ctx), "POST", path, request, map[string]string{"Idempotency-Key": key}, &response, 202, 429)
+			if err != nil {
+				return fmt.Errorf("soak submit sequence=%d status=%d error_type=%T", sequence, status, err)
+			}
+			elapsed := time.Since(sent)
+			counters.Lock()
+			defer counters.Unlock()
+			if elapsed >= config.interval {
+				slowCount++
+				if len(slow) < 32 {
+					slow = append(slow, trace.finish(sequence, status, elapsed))
+				}
+			}
 			if measure {
-				counters.Lock()
 				offered[index]++
 				if status == 429 {
 					limited[index]++
 				}
-				counters.Unlock()
-				postMS[index] = append(postMS[index], time.Since(sent).Milliseconds())
+				postMS[index] = append(postMS[index], elapsed.Milliseconds())
 			}
 			if status == 429 {
 				if response.Code != "job_queue_full" {
-					t.Fatal("unexpected soak rejection")
+					return fmt.Errorf("unexpected soak rejection")
 				}
-				return
+				return nil
 			}
 			if response.ID == "" || seen[response.ID] || response.Status != "queued" {
-				t.Fatal("soak duplicate or invalid admission")
+				return fmt.Errorf("soak duplicate or invalid admission")
 			}
 			seen[response.ID] = true
 			jobs = append(jobs, soakJob{id: response.ID, key: key, size: size, tenant: index, request: request})
+			return nil
 		}
 		phase := func(duration time.Duration, measure bool) ([]soakSample, time.Duration, time.Time) {
 			startAt := time.Now()
@@ -582,8 +605,14 @@ func verifyExecutionSoak(t *testing.T, db *sql.DB, hot, light *executionHTTP, pa
 					return soakStabilityError(combined, config.maxAge)
 				}
 			}
-			run, err := runSoakSchedule(t.Context(), duration, config.interval, config.sample, func(sequence int) { submit(sequence, measure) }, snapshot)
+			run, err := runParallelSoak(t.Context(), duration, config.interval, config.sample, config.submissions, func(sequence int) error { return submit(sequence, measure) }, snapshot)
 			run.report(t, round, name, config.sample, err == nil)
+			t.Logf("soak_submit_slow round=%d phase=%s count=%d omitted=%d", round, name, slowCount, slowCount-len(slow))
+			for _, tr := range slow {
+				t.Logf("soak_submit_trace round=%d phase=%s %s", round, name, tr)
+			}
+			slow = nil
+			slowCount = 0
 			if err != nil {
 				t.Fatal(err)
 			}
