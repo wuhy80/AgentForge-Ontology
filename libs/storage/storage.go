@@ -153,6 +153,12 @@ func (e *Engine) Capabilities() Capabilities { return e.capabilities }
 // A commit failure can mean an unknown outcome: callers must reconcile their
 // operation ID instead of automatically retrying a non-idempotent transaction.
 func (e *Engine) WithTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return e.WithTxCommitTiming(ctx, fn, nil)
+}
+
+// WithTxCommitTiming runs WithTx and adds the duration of tx.Commit to elapsed,
+// including failed commits. A nil elapsed disables timing.
+func (e *Engine) WithTxCommitTiming(ctx context.Context, fn func(*sql.Tx) error, elapsed *time.Duration) error {
 	if ctx == nil || fn == nil {
 		return errors.New("transaction context and callback are required")
 	}
@@ -167,7 +173,14 @@ func (e *Engine) WithTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if elapsed == nil {
+		err = tx.Commit()
+	} else {
+		start := time.Now()
+		err = tx.Commit()
+		*elapsed += time.Since(start)
+	}
+	if err != nil {
 		return fmt.Errorf("commit transaction (outcome may be unknown): %w", err)
 	}
 	return nil

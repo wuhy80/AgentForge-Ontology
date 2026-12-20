@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -50,13 +51,15 @@ func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, curr
 		return h.withMappedMutationStore(ctx, p, current, fn)
 	}
 	timing := createTiming(ctx)
+	var commitCall *time.Duration
 	if timing != nil {
+		commitCall = &timing.stages[createCommitCall]
 		timing.attempts++
 	}
 	// WithTx owns BeginTx and Commit. Measure time to callback entry and
 	// time after callback return separately, including errors and retries.
 	end := timing.stage(createTxBegin)
-	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) (callbackErr error) {
+	err := h.cfg.Engine.WithTxCommitTiming(ctx, func(tx *sql.Tx) (callbackErr error) {
 		end()
 		if timing != nil {
 			defer func() {
@@ -71,7 +74,7 @@ func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, curr
 			return err
 		}
 		return fn(&platformMutationStore{h: h, tx: tx, p: p, current: current})
-	})
+	}, commitCall)
 	end()
 	return err
 }

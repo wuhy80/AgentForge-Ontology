@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -32,7 +33,7 @@ func TestCreateTimingsStages(t *testing.T) {
 		const want = "data.create_timing status=200 replayed=true attempts=2 total_us=30 queue_us=2 slot_us=28 session_us=3" +
 			" metadata_us=0 authorize_us=0 tx_begin_us=0 gate_sql_us=10 gate_metadata_us=5 claim_us=0 receipt_read_us=0" +
 			" lookup_us=0 build_us=0 insert_us=0 history_us=0 mentions_us=0 event_us=0 receipt_save_us=0" +
-			" reauthorize_us=0 enum_recheck_us=0 commit_tail_us=5 rollback_tail_us=5\n"
+			" reauthorize_us=0 enum_recheck_us=0 commit_tail_us=5 rollback_tail_us=5 event_sql_us=0 commit_call_us=0\n"
 		if out.String() != want {
 			t.Fatal("create timing fields, units or retry totals changed")
 		}
@@ -110,7 +111,7 @@ func TestCreateTimingsManagedDenial(t *testing.T) {
 	line := out.String()
 	if denials != 1 || out.heldSlot || strings.Count(line, "\n") != 1 ||
 		!strings.HasPrefix(line, "data.create_timing status=403 replayed=false attempts=0 ") ||
-		!strings.HasSuffix(line, " commit_tail_us=0 rollback_tail_us=0\n") {
+		!strings.HasSuffix(line, " commit_tail_us=0 rollback_tail_us=0 event_sql_us=0 commit_call_us=0\n") {
 		t.Fatal("denied create should emit one diagnostic after releasing admission")
 	}
 	for _, private := range []string{"private", d.ID, d.TenantID, d.Name, current.ETag, testFieldCode, "forbidden"} {
@@ -137,6 +138,23 @@ func TestMySQLCreateTimingsReplayAndConflict(t *testing.T) {
 	for i, fields := range []string{"status=201 replayed=false", "status=200 replayed=true", "status=409 replayed=false"} {
 		if !strings.HasPrefix(lines[i], "data.create_timing "+fields+" attempts=1 ") {
 			t.Fatal("timing result disagrees with single create response")
+		}
+		elapsed := func(name string) int64 {
+			t.Helper()
+			for _, field := range strings.Fields(lines[i]) {
+				if raw, ok := strings.CutPrefix(field, name+"="); ok {
+					if us, err := strconv.ParseInt(raw, 10, 64); err == nil && us >= 0 {
+						return us
+					}
+				}
+			}
+			t.Fatalf("missing or invalid %s", name)
+			return 0
+		}
+		event, commit := elapsed("event_sql_us"), elapsed("commit_call_us")
+		if event > elapsed("event_us") || commit > elapsed("commit_tail_us") ||
+			(i == 0) != (event > 0) || (i != 2) != (commit > 0) {
+			t.Fatalf("unexpected outbox or commit timing for request %d", i)
 		}
 		if i > 0 && !strings.Contains(lines[i], " insert_us=0 history_us=0 mentions_us=0 event_us=0 receipt_save_us=0 ") {
 			t.Fatal("unexpected write stages on replay or conflict")

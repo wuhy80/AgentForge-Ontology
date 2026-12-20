@@ -330,7 +330,9 @@ func (h *handler) change(w http.ResponseWriter, r *http.Request, deleting bool) 
 
 func emit(ctx context.Context, tx *sql.Tx, tenant, event string, instance c.Instance) error {
 	payload, _ := json.Marshal(instance)
-	_, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", c.NewID(), tenant, instance.SchemaID, instance.ID, event, string(payload))
+	id, body := c.NewID(), string(payload)
+	defer createTiming(ctx).stage(createEventSQL)()
+	_, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", id, tenant, instance.SchemaID, instance.ID, event, body)
 	return err
 }
 

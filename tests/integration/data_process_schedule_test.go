@@ -16,6 +16,7 @@ type dataArrivalSchedule struct {
 	index              int
 	maxLate            time.Duration
 	skipped            []int
+	probe              *dataScheduleProbeRun
 }
 
 func (s *dataArrivalSchedule) next() time.Duration {
@@ -42,6 +43,109 @@ func (s *dataArrivalSchedule) due(at time.Duration) (int, time.Duration, bool) {
 
 type dataSampleSpan struct {
 	start, end time.Duration
+}
+
+const (
+	dataProbePeriod    = 50 * time.Millisecond
+	dataProbeThreshold = 100 * time.Millisecond
+	dataProbeLogLimit  = 32
+)
+
+type dataScheduleProbeRun struct {
+	wakes, skipped int
+	maxLate        time.Duration
+	delays         []dataSampleSpan
+}
+
+func (p *dataScheduleProbeRun) next() time.Duration {
+	return time.Duration(p.wakes+p.skipped+1) * dataProbePeriod
+}
+
+// Measure from the first outstanding deadline to the actual wake, not the
+// timestamp sent by the timer. Coalesce overdue ticks without catch-up.
+// A stop accounts for expired deadlines but never invents a timer wake.
+func (p *dataScheduleProbeRun) observe(at, duration time.Duration, stopping bool) {
+	next := p.next()
+	if next >= duration || at < next {
+		return
+	}
+	end := min(at, duration)
+	late := end - next
+	p.maxLate = max(p.maxLate, late)
+	if late >= dataProbeThreshold {
+		p.delays = append(p.delays, dataSampleSpan{next, end})
+	}
+	due := 1 + int((min(at, duration-1)-next)/dataProbePeriod)
+	if !stopping && at < duration {
+		p.wakes++
+		due--
+	}
+	p.skipped += due
+}
+
+// Only the probe goroutine touches run until it closes done. No logging,
+// database reads or communication with the sender on individual ticks.
+func startDataScheduleProbe(ctx context.Context, origin time.Time, duration time.Duration) func() *dataScheduleProbeRun {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var run dataScheduleProbeRun
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(time.Until(origin.Add(run.next())))
+		defer timer.Stop()
+		for run.next() < duration {
+			select {
+			case <-ctx.Done():
+				run.observe(time.Since(origin), duration, true)
+				return
+			case <-timer.C:
+				stopping := ctx.Err() != nil
+				run.observe(time.Since(origin), duration, stopping)
+				if stopping || run.next() >= duration {
+					return
+				}
+			}
+			timer.Reset(time.Until(origin.Add(run.next())))
+		}
+	}()
+	return func() *dataScheduleProbeRun {
+		cancel()
+		<-done
+		return &run
+	}
+}
+
+type dataMissOverlap struct {
+	read, probe, both, neither int
+}
+
+// Compare scheduled instants against sorted, disjoint [start,end) spans.
+// A coincident delay is not evidence of a particular cause.
+func (s *dataArrivalSchedule) missOverlap(reads, delays []dataSampleSpan) dataMissOverlap {
+	var counts dataMissOverlap
+	for _, id := range s.skipped {
+		at := time.Duration(id) * s.interval
+		for len(reads) > 0 && reads[0].end <= at {
+			reads = reads[1:]
+		}
+		for len(delays) > 0 && delays[0].end <= at {
+			delays = delays[1:]
+		}
+		read := len(reads) > 0 && reads[0].start <= at
+		probe := len(delays) > 0 && delays[0].start <= at
+		if read {
+			counts.read++
+		}
+		if probe {
+			counts.probe++
+		}
+		if read && probe {
+			counts.both++
+		} else if !read && !probe {
+			counts.neither++
+		}
+	}
+	return counts
 }
 
 type dataSampleRun struct {
@@ -87,23 +191,36 @@ func (s *dataArrivalSchedule) report(t *testing.T, round int, phase string, run 
 		t.Fatal("inconsistent arrival schedule")
 	}
 	var peak time.Duration
-	overlap, j := 0, 0
 	for _, span := range run.spans {
 		peak = max(peak, span.end-span.start)
 	}
-	// Count scheduled instants strictly within a database read. Coincidence
-	// alone does not establish why an arrival was missed.
-	for _, id := range s.skipped {
-		at := time.Duration(id) * s.interval
-		for j < len(run.spans) && run.spans[j].end <= at {
-			j++
-		}
-		if j < len(run.spans) && run.spans[j].start <= at {
-			overlap++
-		}
+	probe := s.probe
+	if probe == nil {
+		t.Fatal("missing scheduling probe result")
 	}
+	overlap := s.missOverlap(run.spans, probe.delays)
 	t.Logf("data_process_schedule round=%d phase=%s planned=%d sent=%d missed=%d unobserved=%d max_late_us=%d samples=%d planned_samples=%d max_sample_late_us=%d max_read_us=%d missed_during_read=%d",
-		round, phase, planned, sent, len(s.skipped), planned-s.index, s.maxLate.Microseconds(), len(run.spans), (s.duration-1)/period, run.maxLate.Microseconds(), peak.Microseconds(), overlap)
+		round, phase, planned, sent, len(s.skipped), planned-s.index, s.maxLate.Microseconds(), len(run.spans), (s.duration-1)/period, run.maxLate.Microseconds(), peak.Microseconds(), overlap.read)
+	probePlanned := int((s.duration - 1) / dataProbePeriod)
+	unobserved := probePlanned - probe.wakes - probe.skipped
+	if unobserved < 0 || complete && unobserved != 0 {
+		t.Fatal("inconsistent scheduling probe counts")
+	}
+	if overlap.read+overlap.probe-overlap.both+overlap.neither != len(s.skipped) {
+		t.Fatal("inconsistent missed arrival counts")
+	}
+	// Limit output only after matching against every delay in the phase.
+	probe.log(t.Logf, round, phase, probePlanned, unobserved, overlap)
+}
+
+func (probe *dataScheduleProbeRun) log(logf func(string, ...any), round int, phase string, probePlanned, unobserved int, overlap dataMissOverlap) {
+	shown := min(len(probe.delays), dataProbeLogLimit)
+	logf("data_process_schedule_probe round=%d phase=%s period_us=%d threshold_us=%d planned=%d wakes=%d skipped=%d unobserved=%d max_late_us=%d delays=%d omitted=%d missed_during_probe=%d missed_during_both=%d missed_during_neither=%d",
+		round, phase, dataProbePeriod.Microseconds(), dataProbeThreshold.Microseconds(), probePlanned, probe.wakes, probe.skipped, unobserved, probe.maxLate.Microseconds(), len(probe.delays), len(probe.delays)-shown, overlap.probe, overlap.both, overlap.neither)
+	for _, span := range probe.delays[:shown] {
+		logf("data_process_schedule_delay round=%d phase=%s from_us=%d to_us=%d late_us=%d",
+			round, phase, span.start.Microseconds(), span.end.Microseconds(), (span.end - span.start).Microseconds())
+	}
 }
 
 func TestDataProcessSchedule(t *testing.T) {

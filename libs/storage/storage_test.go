@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	mysqlorm "gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -23,6 +25,7 @@ type expectation struct {
 	columns      []string
 	rows         [][]driver.Value
 	err          error
+	delay        time.Duration
 }
 type fixture struct {
 	mu           sync.Mutex
@@ -44,6 +47,7 @@ func (f *fixture) next(op, query string, inTx bool) expectation {
 		f.failures = append(f.failures, message)
 		return expectation{err: errors.New(message)}
 	}
+	time.Sleep(e.delay)
 	return e
 }
 func (f *fixture) assert(t *testing.T) {
@@ -216,6 +220,45 @@ func TestSessionORMAndSQLCommitTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestWithTxCommitTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("driver failure")
+		begin := expectation{op: "begin", delay: time.Second}
+		engine := newFixtureEngine(t,
+			begin, expectation{op: "commit", delay: 2 * time.Millisecond},
+			begin, expectation{op: "commit", delay: 3 * time.Millisecond, err: failure},
+			begin, expectation{op: "rollback", delay: time.Second},
+			expectation{op: "begin", delay: time.Second, err: failure},
+			begin, expectation{op: "commit"},
+		)
+		ctx := context.Background()
+		work := func(*sql.Tx) error {
+			time.Sleep(time.Second)
+			return nil
+		}
+		elapsed := time.Millisecond
+		if err := engine.WithTxCommitTiming(ctx, work, &elapsed); err != nil || elapsed != 3*time.Millisecond {
+			t.Fatalf("success: elapsed=%v err=%v", elapsed, err)
+		}
+		err := engine.WithTxCommitTiming(ctx, work, &elapsed)
+		if !errors.Is(err, failure) || !strings.Contains(err.Error(), "outcome may be unknown") || elapsed != 6*time.Millisecond {
+			t.Fatalf("commit failure: elapsed=%v err=%v", elapsed, err)
+		}
+		reject := errors.New("reject")
+		err = engine.WithTxCommitTiming(ctx, func(*sql.Tx) error { return reject }, &elapsed)
+		if err != reject || elapsed != 6*time.Millisecond {
+			t.Fatalf("rollback: elapsed=%v err=%v", elapsed, err)
+		}
+		err = engine.WithTxCommitTiming(ctx, work, &elapsed)
+		if !errors.Is(err, failure) || elapsed != 6*time.Millisecond {
+			t.Fatalf("begin failure: elapsed=%v err=%v", elapsed, err)
+		}
+		if err := engine.WithTxCommitTiming(ctx, work, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestTransactionPanicRollsBack(t *testing.T) {

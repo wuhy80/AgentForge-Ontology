@@ -464,6 +464,8 @@ func (a *dataProcessAuditTail) recordLine(line []byte) {
 				return
 			}
 			window.count++
+			window.maxEventSQL = max(window.maxEventSQL, sample.us[createEventSQLIndex])
+			window.maxCommitCall = max(window.maxCommitCall, sample.us[createCommitCallIndex])
 			if sample.us[0] > window.peak.us[0] {
 				window.peak = sample
 			}
@@ -500,8 +502,15 @@ var dataProcessCreateKeys = [...]string{
 	"total_us", "queue_us", "slot_us", "session_us", "metadata_us", "authorize_us",
 	"tx_begin_us", "gate_sql_us", "gate_metadata_us", "claim_us", "receipt_read_us",
 	"lookup_us", "build_us", "insert_us", "history_us", "mentions_us", "event_us",
-	"receipt_save_us", "reauthorize_us", "enum_recheck_us", "commit_tail_us", "rollback_tail_us",
+	"receipt_save_us", "reauthorize_us", "enum_recheck_us", "commit_tail_us", "rollback_tail_us", "event_sql_us", "commit_call_us",
 }
+
+const (
+	createEventIndex      = 16
+	createCommitTailIndex = 20
+	createEventSQLIndex   = 22
+	createCommitCallIndex = 23
+)
 
 type dataProcessCreateSample struct {
 	at               time.Duration
@@ -547,17 +556,22 @@ func parseDataProcessCreate(line []byte) (dataProcessCreateSample, bool) {
 			return sample, false
 		}
 	}
+	if sample.us[createEventSQLIndex] > sample.us[createEventIndex] ||
+		sample.us[createCommitCallIndex] > sample.us[createCommitTailIndex] {
+		return sample, false
+	}
 	return sample, true
 }
 
 type dataProcessCreateWindow struct {
-	origin         time.Time
-	round          int
-	phase          string
-	samples        []dataProcessCreateSample
-	dropped        int
-	count, invalid int
-	peak           dataProcessCreateSample
+	origin                     time.Time
+	round                      int
+	phase                      string
+	samples                    []dataProcessCreateSample
+	dropped                    int
+	count, invalid             int
+	peak                       dataProcessCreateSample
+	maxEventSQL, maxCommitCall int64
 }
 
 // Drain before the verdict. Keep the window open for delayed pipe writes
@@ -582,7 +596,7 @@ func (a *dataProcessAuditTail) startCreateWindow(start time.Time, round int, pha
 func (window dataProcessCreateWindow) report(t *testing.T, replica int) {
 	t.Helper()
 	if window.count > 0 || window.invalid > 0 {
-		t.Logf("data_process_create_summary round=%d phase=%s replica=%d count=%d invalid=%d slow=%d peak_us=%d", window.round, window.phase, replica, window.count, window.invalid, len(window.samples)+window.dropped, window.peak.us[0])
+		t.Logf("data_process_create_summary round=%d phase=%s replica=%d count=%d invalid=%d slow=%d peak_us=%d max_event_sql_us=%d max_commit_call_us=%d", window.round, window.phase, replica, window.count, window.invalid, len(window.samples)+window.dropped, window.peak.us[0], window.maxEventSQL, window.maxCommitCall)
 		if window.invalid != 0 {
 			t.Error("invalid managed create timing records")
 		}
@@ -621,9 +635,11 @@ func TestDataProcessCreateTimingEvidence(t *testing.T) {
 	const line = "data.create_timing status=201 replayed=false attempts=1 total_us=250000 queue_us=1000 slot_us=249000 session_us=3" +
 		" metadata_us=4 authorize_us=5 tx_begin_us=6 gate_sql_us=7 gate_metadata_us=8 claim_us=9 receipt_read_us=10" +
 		" lookup_us=11 build_us=12 insert_us=13 history_us=14 mentions_us=15 event_us=16 receipt_save_us=17" +
-		" reauthorize_us=18 enum_recheck_us=19 commit_tail_us=20 rollback_tail_us=0"
+		" reauthorize_us=18 enum_recheck_us=19 commit_tail_us=20 rollback_tail_us=0 event_sql_us=14 commit_call_us=18"
 	for _, bad := range []string{
-		"prefix " + line, line + " tenant=private", strings.TrimSuffix(line, " rollback_tail_us=0"),
+		"prefix " + line, line + " tenant=private", strings.TrimSuffix(line, " commit_call_us=18"),
+		strings.Replace(line, "event_sql_us=14", "event_sql_us=17", 1),
+		strings.Replace(line, "commit_call_us=18", "commit_call_us=21", 1),
 		strings.Replace(line, "slot_us=249000", "slot_us=249001", 1),
 		strings.Replace(line, "status=201", "status=900", 1),
 		strings.Replace(line, "replayed=false", "replayed=private", 1),
@@ -658,7 +674,7 @@ func TestDataProcessCreateTimingEvidence(t *testing.T) {
 	window := a.takeCreateWindow(false)
 	if window.count != 3 || window.invalid != 1 || window.peak.us[0] != 250000 || window.round != 2 || window.phase != "measured" || window.dropped != 0 || len(window.samples) != 2 ||
 		window.samples[0].status != 201 || window.samples[1].status != 503 || window.samples[0].attempts != 1 ||
-		window.samples[0].us[0] != 250000 || window.samples[0].us[7] != 7 || window.samples[0].us[20] != 20 {
+		window.samples[0].us[0] != 250000 || window.samples[0].us[7] != 7 || window.samples[0].us[20] != 20 || window.maxEventSQL != 14 || window.maxCommitCall != 18 {
 		t.Fatal("fragmented slow success or failed create evidence was lost")
 	}
 	// Delayed stderr and an early-failure cleanup must not duplicate samples.
@@ -1403,6 +1419,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			}
 			schedule := dataArrivalSchedule{duration: phase.duration, interval: cfg.interval}
 			missed := 0
+			stopProbe := startDataScheduleProbe(ctx, start, phase.duration)
 			sampleCtx, stopSamples := context.WithCancel(ctx)
 			sampleDone := make(chan dataSampleRun, 1)
 			go func() {
@@ -1486,6 +1503,7 @@ func TestIndependentDataProcessesMixedLoad(t *testing.T) {
 			drain := time.Since(draining)
 			elapsed := time.Since(start)
 			cpuAfter := dataProcessCPUSnapshot(t, pids)
+			schedule.probe = stopProbe()
 			samples := <-sampleDone
 			current.waits.report(t, round, phase.name)
 			if aborted != "" {

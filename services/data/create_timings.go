@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// A single handler goroutine owns these counters. Stages are disjoint and
-// accumulate across existing transaction retries. Unvisited stages stay zero.
+// A single handler goroutine owns these counters. Stages accumulate across
+// retries. Event SQL and Commit are nested in their respective parent stages.
 type createTimingKey struct{}
 type createStage int
 
@@ -33,6 +33,8 @@ const (
 	createEnumRecheck
 	createCommitTail
 	createRollbackTail
+	createEventSQL
+	createCommitCall
 )
 
 var createStageNames = [...]string{
@@ -43,6 +45,7 @@ var createStageNames = [...]string{
 	createHistory: "history_us", createMentions: "mentions_us", createEvent: "event_us",
 	createReceiptSave: "receipt_save_us", createReauthorize: "reauthorize_us", createEnumRecheck: "enum_recheck_us",
 	createCommitTail: "commit_tail_us", createRollbackTail: "rollback_tail_us",
+	createEventSQL: "event_sql_us", createCommitCall: "commit_call_us",
 }
 
 type createTimings struct {

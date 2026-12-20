@@ -30,7 +30,7 @@ related: query,automation,troubleshooting
 | 后台写入 | 4 | 每秒 3 项 | 5 分钟 | 每秒 4 项三批分别限流 185、229、199 次 |
 | 后台写入 | 8 | 每秒 4 项 | 3 轮各 10 分钟 | 内部限流 45 次，重试后对账通过 |
 
-可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
+可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
 ## 查询与对象写入 {#data}
 
@@ -691,6 +691,84 @@ CPU 时间只统计 Data 进程。平均占用核数按所有 Data 进程的 CPU
 | 10,000 · 3 → 0 | 750 | 250 | 18 | 782 |
 
 停机返回 502、其他进程可读、原端口重启后原会话继续使用均通过。上述验证只涉及本地测试客户端和隔离环境。
+
+## 万行热点的调度与提交短测 {#data-probe}
+
+2026-12-20，本机四个 Data 进程按在途数分配请求，每租户 10,000 个对象和 1,040 条边。造数 187.7 秒，预热 10 秒，测量 60 秒。正式完成 240 个场景、696 次 HTTP，实际每秒 4.000 个场景，失败 0 次、限流 0 次、漏发 0 个场景。整个用例 268.10 秒，含准备和故障验证。
+
+客户端每 50 毫秒独立检查一次计时器唤醒，达到 100 毫秒记为长延迟。数据库每 10 秒取样，周期数不含首尾快照。表中比值为实际数/计划数，时间单位为毫秒。本次正式窗口未复现长测中出现的漏发，无法据此判断此前漏发的原因。
+
+| 阶段 | 发送场景 | 漏发 | 发送最大滞后 | 定时唤醒 | 唤醒最大滞后 | 长延迟 | 周期采样 | 最长读取 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 预热 | 40/40 | 0 | 3.108 | 199/199 | 3.499 | 0 | 0/0 | 0.000 |
+| 正式 | 240/240 | 0 | 2.971 | 1199/1199 | 4.665 | 0 | 5/5 | 3.737 |
+
+## 事件写入与提交调用峰值 {#data-probe-commit}
+
+正式窗口共 96 条创建与重放计时，事件插入和提交调用峰值分别为 3.200、29.316 毫秒。隔离 MySQL 另测创建、重放与冲突，用时 3.79 秒，通过。慢请求指总耗时达到 250 毫秒。后三列为各自的峰值，单位为毫秒，可能来自不同请求。事件插入仅计写入事件表的数据库调用，提交仅计事务提交调用。两者都包含驱动和等待时间，不能据此判断磁盘延迟。
+
+| 阶段 · 进程 | 计时条数 | 慢请求 | 请求总耗时 | 事件插入 | 提交调用 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 预热 · 0 | 2 | 0 | 29.868 | 1.031 | 9.091 |
+| 预热 · 1 | 4 | 0 | 41.963 | 0.525 | 7.083 |
+| 预热 · 2 | 5 | 0 | 32.281 | 0.752 | 8.490 |
+| 预热 · 3 | 5 | 0 | 69.901 | 1.039 | 47.541 |
+| 正式 · 0 | 25 | 0 | 77.524 | 3.200 | 18.502 |
+| 正式 · 1 | 23 | 0 | 42.937 | 1.194 | 18.452 |
+| 正式 · 2 | 19 | 0 | 53.402 | 1.107 | 29.316 |
+| 正式 · 3 | 29 | 0 | 51.926 | 1.171 | 18.480 |
+
+## 调度短测的场景与请求耗时 {#data-probe-time}
+
+正式测量期的时间单位为毫秒。场景从计划时点计至最后一步返回。各进程依次处理 181、174、165、176 次 HTTP，其中偏离首选进程 39 次，选中时已有在途请求 0 次。发送滞后 P99 为 2，排空耗时 0。
+
+| 操作 | 次数 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| 场景 · 普通查询 | 48 | 61 | 77 |
+| 场景 · 受限查询 | 48 | 78 | 103 |
+| 场景 · 聚合 | 48 | 40 | 59 |
+| 场景 · 普通关系 | 24 | 54 | 99 |
+| 场景 · 对象写入 | 48 | 175 | 180 |
+| 场景 · 完整热点关系 | 24 | 346 | 374 |
+| HTTP · 创建 | 48 | 51 | 78 |
+| HTTP · 幂等重放 | 48 | 22 | 33 |
+| HTTP · 修改 | 48 | 46 | 52 |
+| HTTP · 旧版本修改被拒 | 48 | 15 | 21 |
+| HTTP · 删除 | 48 | 37 | 37 |
+| HTTP · 删除后读取 | 48 | 22 | 34 |
+| HTTP · 普通查询首页 | 48 | 38 | 59 |
+| HTTP · 普通查询续页 | 48 | 23 | 24 |
+| HTTP · 受限查询首页 | 48 | 54 | 75 |
+| HTTP · 受限查询续页 | 48 | 24 | 30 |
+| HTTP · 聚合 | 48 | 39 | 58 |
+| HTTP · 普通关系 | 24 | 52 | 99 |
+| HTTP · 热点关系单页 | 144 | 68 | 90 |
+
+## 调度短测的数据库提交记录 {#data-probe-db}
+
+隔离 MySQL 的整库统计覆盖所有连接。下表从正式测量开始计时，最后一行包含排空。各段的累计提交耗时只统计显式提交。仅当整库历史最大值上升时显示新增峰值，未刷新时无法得到该段峰值。正式阶段 redo 日志写入 594 次，累计 1,035,264 字节。
+
+| 结束时点（秒） | 显式提交次数 | 累计耗时（毫秒） | 新增峰值（毫秒） |
+| --- | ---: | ---: | ---: |
+| 10.002 | 544 | 235.183 | 未刷新 |
+| 20.004 | 544 | 203.177 | 未刷新 |
+| 30.002 | 544 | 211.317 | 未刷新 |
+| 40.002 | 544 | 199.754 | 未刷新 |
+| 50.001 | 541 | 212.784 | 未刷新 |
+| 60.000 | 547 | 194.135 | 未刷新 |
+
+## 调度短测的资源与故障验证 {#data-probe-recovery}
+
+正式阶段 Data 合计平均占用 0.0354 核。隔离 MySQL 整库扫描 2,727,096 行，其中预处理执行 2,725,608 行。行锁等待 5 次，共 59 毫秒。显式提交 3,264 次，日志缓冲等待 0 次，日志与数据文件同步分别为 336、747 次。
+
+正式测量后，依次让四个进程等待一笔创建，固定在该进程的查询按预期返回 429，分配到其他进程的查询返回 200。下表时间单位为毫秒。释放后均完成同键重放和清理。停机时返回 502，重启后原端口与原会话可用。
+
+| 受阻进程 | 接手进程 | 保持等待 | 创建 | 固定查询 429 | 分配查询 200 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 750 | 789 | 253 | 19 |
+| 1 | 2 | 750 | 957 | 253 | 16 |
+| 2 | 3 | 750 | 783 | 254 | 19 |
+| 3 | 0 | 750 | 784 | 254 | 20 |
 
 ## 按上下文交换树与 DAG 的验证耗时 {#context-transfer}
 
