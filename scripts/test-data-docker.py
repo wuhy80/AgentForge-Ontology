@@ -1,4 +1,4 @@
-"""Run Data, Execution and storage checks in disposable local Docker databases."""
+"""Run Metadata, Data, Execution and storage checks in disposable local Docker databases."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -232,6 +232,7 @@ TestPostgreSQLMigrations/changed_and_unconfirmed
 TestPostgreSQLMigrations/rollback_and_retry
 TestPostgreSQLMigrations/cancel_blocked_ddl_and_resume
 TestPostgreSQLMigrations/lock_timeout_and_release
+TestPostgreSQLMigrations/setup_rollback_and_replay
 TestPostgreSQLTransactions/commit_and_statement_visibility
 TestPostgreSQLTransactions/callback_rollback
 TestPostgreSQLTransactions/panic_rollback
@@ -267,6 +268,61 @@ def selection(suite):
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
     return required, "-skip" if excluded else "-run", "^(" + "|".join(roots) + ")$"
+
+
+def metadata_suite():
+    require_local([MYSQL, POSTGRES])
+    with ExitStack() as cleanup:
+        temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        binary = str(temp / ("metadata.exe" if os.name == "nt" else "metadata"))
+        subprocess.run(["go", "-C", "services/metadata", "build", "-o", binary, "./cmd/server"],
+                       cwd=ROOT, env=isolated_environment({}), timeout=240, check=True)
+        pg = Database(cleanup, POSTGRES)
+        mysql = Database(cleanup, MYSQL)
+        pg.setup(["metadata", "module"])
+        mysql.setup(["metadata"])
+        boot = isolated_environment({"ONTOLOGY_METADATA_DB_DRIVER": "postgresql",
+                                     "ONTOLOGY_METADATA_POSTGRES_DSN": pg.dsn("metadata"),
+                                     "ONTOLOGY_MYSQL_DSN": mysql.dsn("metadata")})
+
+        def pg_count(query):
+            return pg.sql("\\connect security_metadata\n"+query).splitlines()[-1]
+
+        for flags in ([], ["-bootstrap-admin"], ["-migrate", "-bootstrap-admin"]):
+            result = subprocess.run([binary, *flags], env=boot, capture_output=True, timeout=20)
+            if not result.returncode or "仅支持显式迁移".encode() not in result.stderr:
+                raise RuntimeError("unexpected Metadata PostgreSQL runtime access")
+        if pg_count("SELECT count(*) FROM pg_tables WHERE schemaname='public';") != "0":
+            raise RuntimeError("Metadata startup modified the empty database")
+        for driver, env in (("postgresql", boot), ("mysql", isolated_environment({
+                "ONTOLOGY_MYSQL_DSN": mysql.dsn("metadata")}))):
+            for attempt in range(2):
+                start = time.monotonic()
+                result = subprocess.run([binary, "-migrate"], env=env, capture_output=True, timeout=40)
+                elapsed = time.monotonic()-start
+                if result.returncode:
+                    raise RuntimeError("Metadata migration failed for "+driver)
+                query = "SELECT count(*) FROM af_storage_migrations WHERE service='metadata' AND status='succeeded';"
+                count = pg_count(query) if driver == "postgresql" else mysql.sql("USE security_metadata;\n"+query)
+                if count != ("38" if driver == "postgresql" else "24"):
+                    raise RuntimeError("unexpected number of Metadata migrations for "+driver+": "+count)
+                print(f"{driver} run={attempt+1} migrations={count} elapsed_s={elapsed:.3f}", flush=True)
+            if driver == "postgresql" and mysql.sql(
+                    "SELECT count(*) FROM information_schema.tables WHERE table_schema='security_metadata';") != "0":
+                raise RuntimeError("Metadata migration fell back to MySQL")
+        constraints = "TestPostgreSQLMetadataConstraints"
+        initialization = "TestPostgreSQLMetadataInitialization"
+        required = [constraints, initialization,
+                    *[constraints+"/"+s for s in ("organization_names", "definition_names", "publication_intent_reuse",
+                                                 "usernames", "role_names", "login_budget_buckets_and_binary_widths")],
+                    initialization+"/af_identity_login_budget_key", initialization+"/af_identity_oauth_registration_guard"]
+        result = subprocess.run(["go", "-C", "services/metadata", "test", "-json", "-count=1", "-timeout=2m",
+                                 "-run", "^TestPostgreSQLMetadata", "."], cwd=ROOT,
+                                env=isolated_environment({"METADATA_POSTGRES_TEST_DSN": pg.dsn("module")}),
+                                capture_output=True, encoding="utf-8", timeout=180)
+        verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
+        if result.returncode:
+            raise RuntimeError("Metadata migration tests failed")
 
 
 def execution_suite(go_image, http_driver="both"):
@@ -351,6 +407,8 @@ def execution_suite(go_image, http_driver="both"):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "metadata":
+        return metadata_suite()
     if suite == "execution":
         return execution_suite(go_image, http_driver)
     if suite == "storage":
@@ -379,7 +437,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

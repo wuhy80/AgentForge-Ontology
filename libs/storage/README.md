@@ -1,6 +1,6 @@
 # 共享存储模块
 
-当前模块使用 Go 1.26。`database/sql` 和 GORM v2 共用连接池。默认平台驱动认证 MySQL 26.7.0，未知产品/版本明确拒绝，不以“8或更新”无限放行。PostgreSQL 17.11 已有显式注册的存储适配包。默认注册表仍只启用 MySQL。[Execution](../../services/execution/README.md#构建与启动) 可为新空库单独注册 PostgreSQL，Metadata 和 Data 平台库保持 MySQL。Data 外部来源独立使用公共版本检测。达梦尚未适配。模块负责连接、事务及平台迁移设施，不包含五类定义、实例或任务的业务仓储。
+当前模块使用 Go 1.26。`database/sql` 和 GORM v2 共用连接池。默认平台驱动认证 MySQL 26.7.0，未知产品/版本明确拒绝，不以“8或更新”无限放行。PostgreSQL 17.11 已有显式注册的存储适配包。默认注册表仍只启用 MySQL。[Execution](../../services/execution/README.md#构建与启动) 可为新空库单独注册 PostgreSQL，[Metadata](../../services/metadata/README.md#postgresql-空库迁移)仅提供 PostgreSQL 显式迁移。Metadata 和 Data 运行时仍使用 MySQL。Data 外部来源独立使用公共版本检测。达梦尚未适配。模块负责连接、事务及平台迁移设施，不包含五类定义、实例或任务的业务仓储。
 
 ```go
 engine, err := storage.Open(ctx, storage.Config{
@@ -35,6 +35,7 @@ return postgresql.Migrate(ctx, engine, "example", []storage.Migration{
 - 使用带用户名、主机和库名的 `postgres://` 或 `postgresql://` URL。可配置 sslmode、sslrootcert、sslcert、sslkey、connect_timeout、application_name。拨号默认超时 5 秒。直接 SQL 使用 `$1` 等占位符。固定 ORM 表名使用不超过 63 字节的 ASCII 标识符。
 - 使用专用数据库和可信的 public 模式，避免授予不受信任的账号在该模式创建对象的权限。每次从池复用连接都会额外查询会话配置。版本范围与检查项见[存储引擎](../../docs/存储引擎.md#postgresql-存储适配器)。
 - 仅在显式迁移命令中调用 `postgresql.Migrate`。每项使用可信的单条 PostgreSQL DDL，首个词须为 CREATE、ALTER、DROP、COMMENT 或 TRUNCATE。按操作 ID 和 SQL 原文校验记录，批次回滚后可重试。提交响应丢失时先核对迁移表，禁止改写已登记的 SQL。不要向该适配器提交 MySQL 脚本。
+- 需要与 DDL 同时提交初始化数据时，`postgresql.MigrateWithSetup` 在同一事务中执行服务提供的初始化函数。函数收到本次实际应用的迁移 ID 集合，原批次重放时集合为空，仍可核对已有记录。函数返回错误会回滚全批，禁止在其中提交、回滚或调用外部服务。
 
 ## MySQL 显式迁移
 

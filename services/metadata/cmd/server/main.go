@@ -31,6 +31,13 @@ func run() error {
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	switch os.Getenv("ONTOLOGY_METADATA_DB_DRIVER") {
+	case "", "mysql":
+	case "postgresql":
+		return migratePostgreSQL(ctx, *migrate, *bootstrap, os.Getenv("ONTOLOGY_METADATA_POSTGRES_DSN"))
+	default:
+		return fmt.Errorf("不支持的 Metadata 存储驱动")
+	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	e, err := storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})

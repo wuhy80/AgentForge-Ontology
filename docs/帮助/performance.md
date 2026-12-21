@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
+**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -1463,6 +1463,27 @@ CPU 只计四个 Data 进程。读写量、扫描和行锁统计覆盖隔离 MyS
 表中为测试耗时，包含建表、断连、等待和核对。子项已计入各自合计，不能相加。迁移锁测试主动持锁约 2 秒。另测 MySQL 离线迁移工具，4 项共 0.207 秒，含维护锁检查 0.010 秒，未执行实际业务迁入。
 
 PostgreSQL 第二条变更等待表锁时取消，第一条变更和迁移记录一起回滚。释放锁后按原批次重跑成功，重复执行未新增记录。本表只覆盖存储适配器，执行服务实测单列。
+
+## 元数据控制表迁移 {#metadata-migration}
+
+2026-12-21，两轮均在本机 Docker 的独立空库中运行，每个数据库容器限 1 CPU、768 MiB 内存。Metadata 的 PostgreSQL 17.11 路径仅验证建表和初始化。服务启动和管理员初始化仍使用 MySQL 26.7.0。未搬迁任何已有账号或定义。
+
+| 测试项目 | 第一轮（秒） | 第二轮（秒） |
+| --- | ---: | ---: |
+| PostgreSQL 首次迁移 38 项 | 0.234 | 0.172 |
+| PostgreSQL 原批次重放 | 0.062 | 0.062 |
+| MySQL 首次迁移 24 项 | 1.734 | 1.610 |
+| MySQL 原批次重放 | 0.078 | 0.125 |
+| PostgreSQL 名称和字段约束 | 0.210 | 0.220 |
+| PostgreSQL 初始化记录检查 | 0.050 | 0.050 |
+| Metadata 测试包合计 | 0.401 | 0.408 |
+| 共享存储根包 | 1.218 | 1.189 |
+| PostgreSQL 存储适配包 | 2.667 | 2.635 |
+| 其中初始化失败回滚及重放 | 0.020 | 0.030 |
+
+迁移耗时从启动命令算至进程结束，不含编译和容器启动。同一库重放后记录数保持不变。两个数据库的迁移拆分方式不同，不能用记录数比较功能数量。命令耗时与测试包独立计时，子项已包含在相应包内。
+
+每轮 Metadata 通过 2 个顶层用例和 8 个子用例。验证分类与定义名称的唯一范围、重复发布意图、用户和角色的租户隔离、登录限流字段边界。重复迁移未替换初始化记录，模拟缺失时要求修复。共享存储两包每轮通过 34 个顶层用例和 46 个子用例，零跳过。模拟初始化失败后，建表变更、写入和迁移记录同时回滚，原批次重跑成功。
 
 ## 执行服务双库验证 {#execution-storage}
 

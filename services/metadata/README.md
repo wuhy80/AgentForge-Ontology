@@ -1,5 +1,13 @@
 # Metadata 开发入口
 
+## PostgreSQL 空库迁移
+
+默认或显式设置 `ONTOLOGY_METADATA_DB_DRIVER=mysql` 时，原有服务启动、管理员初始化和 MySQL 迁移流程保持不变。设置 `ONTOLOGY_METADATA_DB_DRIVER=postgresql` 后，只允许在独立的 PostgreSQL 17.11 测试库执行 `go run ./cmd/server -migrate`。通过 `ONTOLOGY_METADATA_POSTGRES_DSN` 提供专用地址，连接要求见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。未提供地址或连接失败时直接退出，不会改用 MySQL。
+
+空库迁移在一个事务中执行 14 项元数据 DDL 和 24 项身份 DDL，初始化注册控制行与登录限流密钥。重放时核对已有记录，不重置密钥。初始化失败则整批回滚，已迁移但初始化记录缺失时须检查恢复，禁止直接覆盖。参见[隔离复验](../../docs/开发指南.md#metadata-控制表迁移复验)。
+
+该路径不复制已有定义、用户或会话。PostgreSQL 尚未开放普通启动、`-bootstrap-admin` 或业务读写，组合使用迁移和管理员初始化参数也会拒绝。
+
 单继承首批通过 `baseSchemaRef` 和 `abstract` 声明，保存及发布时产生带 `inheritedFrom`、`ancestorIds` 的完整有效快照；客户端仅编辑本地声明，不能覆盖派生字段。`GET /internal/schemas/{id}/family` 仅供有效服务身份及明确租户调用，返回当前生效根和后代，不向公开网关开放，也不授予业务查询权限。结构约束和当前迁移阻断见[Schema](../../docs/模块/Schema.md#单继承首批实施)与[定义生效与迁移](../../docs/发布与迁移.md#单继承的首批发布边界)。
 
 本模块实现组织管理、五类定义草稿与当前态、名称解析、方向发现、与 Data 协作的持久发布操作，以及本地账号、会话和权限管理。身份及管理接口协议见 [identity](identity/README.md)，公共权限规则以[权限设计](../../docs/权限/权限设计.md)为主要说明；架构、组织及定义生效分别见[总体架构](../../docs/总体架构.md)、[组织与隔离](../../docs/组织与隔离.md)及[发布与迁移](../../docs/发布与迁移.md)。

@@ -175,6 +175,41 @@ func TestPostgreSQLMigrations(t *testing.T) {
 		}
 		journal(t, 5)
 	})
+	t.Run("setup_rollback_and_replay", func(t *testing.T) {
+		step := storage.Migration{ID: "seed", SQL: "ALTER TABLE public." + table + " ADD COLUMN label TEXT"}
+		failed := errors.New("setup aborted")
+		setup := func(wantNew bool, result error) error {
+			return MigrateWithSetup(ctx, e, service, []storage.Migration{initial, step}, func(tx *sql.Tx, applied map[string]bool) error {
+				if applied[initial.ID] || applied[step.ID] != wantNew {
+					t.Fatal("setup received incorrect migration IDs")
+				}
+				if wantNew {
+					if _, err := tx.ExecContext(ctx, "INSERT INTO public."+table+" (id,label) VALUES (99,'ready')"); err != nil {
+						return err
+					}
+				}
+				var label string
+				if err := tx.QueryRowContext(ctx, "SELECT label FROM public."+table+" WHERE id=99").Scan(&label); err != nil {
+					return err
+				}
+				if label != "ready" {
+					t.Fatal("setup record changed")
+				}
+				return result
+			})
+		}
+		if err := setup(true, failed); !errors.Is(err, failed) {
+			t.Fatal("setup error not propagated", err)
+		}
+		journal(t, 5)
+		if err := setup(true, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := setup(false, nil); err != nil {
+			t.Fatal(err)
+		}
+		journal(t, 6)
+	})
 	t.Run("lock_timeout_and_release", func(t *testing.T) {
 		err := second.WithTx(ctx, func(tx *sql.Tx) error {
 			if err := lockMigrations(ctx, tx); err != nil {

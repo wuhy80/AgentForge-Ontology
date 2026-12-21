@@ -31,6 +31,14 @@ var ddlStart = regexp.MustCompile(`(?i)^\s*(CREATE|ALTER|DROP|COMMENT|TRUNCATE)\
 // Migrate applies a batch of trusted PostgreSQL DDL and records its successes
 // in the same transaction. Each statement must start with a DDL keyword.
 func Migrate(ctx context.Context, engine *storage.Engine, service string, migrations []storage.Migration) error {
+	return MigrateWithSetup(ctx, engine, service, migrations, nil)
+}
+
+// MigrateWithSetup runs trusted service initialization after the DDL, before
+// committing the same transaction. Only newly applied IDs are true in applied.
+// On replay setup can validate existing state without replacing it. The callback
+// must not commit or roll back the transaction or perform external operations.
+func MigrateWithSetup(ctx context.Context, engine *storage.Engine, service string, migrations []storage.Migration, setup func(*sql.Tx, map[string]bool) error) error {
 	if engine == nil || engine.Capabilities().Driver != "postgresql" {
 		return fmt.Errorf("%w: PostgreSQL migration requires a PostgreSQL engine", storage.ErrUnsupportedDriver)
 	}
@@ -48,10 +56,14 @@ func Migrate(ctx context.Context, engine *storage.Engine, service string, migrat
 		if _, err := tx.ExecContext(ctx, migrationTableDDL); err != nil {
 			return fmt.Errorf("create migration journal: %w", err)
 		}
+		applied := make(map[string]bool)
 		for _, m := range migrations {
-			if err := applyMigration(ctx, tx, service, m); err != nil {
+			if err := applyMigration(ctx, tx, service, m, applied); err != nil {
 				return fmt.Errorf("migration %s/%s: %w", service, m.ID, err)
 			}
+		}
+		if setup != nil {
+			return setup(tx, applied)
 		}
 		return nil
 	})
@@ -96,7 +108,7 @@ func lockMigrations(ctx context.Context, tx *sql.Tx) error {
 	}
 }
 
-func applyMigration(ctx context.Context, tx *sql.Tx, service string, m storage.Migration) error {
+func applyMigration(ctx context.Context, tx *sql.Tx, service string, m storage.Migration, applied map[string]bool) error {
 	checksum := storage.MigrationChecksum(m)
 	var recorded, status string
 	err := tx.QueryRowContext(ctx, `SELECT checksum, status FROM public.af_storage_migrations
@@ -133,5 +145,6 @@ func applyMigration(ctx context.Context, tx *sql.Tx, service string, m storage.M
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return errors.New("could not confirm migration journal insert")
 	}
+	applied[m.ID] = true
 	return nil
 }
