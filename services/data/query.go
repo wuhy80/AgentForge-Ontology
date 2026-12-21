@@ -264,6 +264,10 @@ type sqlPredicate struct {
 }
 
 func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Decision, q c.QuerySpec, secret string, relation *sqlPredicate) (compiledQuery, error) {
+	return compileManagedQuery(d, etag, p, dec, q, secret, relation, false)
+}
+
+func compileManagedQuery(d c.Definition, etag string, p c.Principal, dec c.Decision, q c.QuerySpec, secret string, relation *sqlPredicate, postgres bool) (compiledQuery, error) {
 	var result compiledQuery
 	if q.Aggregate != nil {
 		return result, problem(422, "aggregate_context_required", "聚合查询必须通过独立聚合编译器")
@@ -372,7 +376,16 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		} else {
 			scan(f)
 		}
-		order = sortColumn + " " + strings.ToUpper(direction) + ", `id` ASC"
+		order = sortColumn + " " + strings.ToUpper(direction)
+		// Keep page boundaries consistent with the cursor conditions below.
+		if postgres {
+			if descending {
+				order += " NULLS LAST"
+			} else {
+				order += " NULLS FIRST"
+			}
+		}
+		order += ", `id` ASC"
 	}
 	bound := q
 	bound.Page.Cursor = ""
@@ -417,6 +430,7 @@ func compileQueryPredicate(d c.Definition, etag string, p c.Principal, dec c.Dec
 		}
 	}
 	result.SQL = "SELECT " + strings.Join(cols, ",") + " FROM " + quote(tableName(d.ID)) + " WHERE " + strings.Join(conditions, " AND ") + " ORDER BY " + order + " LIMIT ?"
+	result.SQL = managedReadSQL(result.SQL, postgres)
 	result.Args = append(allArgs, q.Page.Limit+1)
 	result.Limit = q.Page.Limit
 	return result, nil

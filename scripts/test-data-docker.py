@@ -92,6 +92,18 @@ MANAGED_TABLES = ["TestPostgreSQLManaged"+case for case in (
     "Publication", "Publication/constraints", "Catalog/FK_delete_rule", "Catalog/extra_index",
 )]
 
+MANAGED_READS = ["Test"+driver+"Managed"+case
+                 for driver in ("MySQL", "PostgreSQL")
+                 for case in ("QueryReads", "QueryReads/detail_and_projection", "QueryReads/predicates",
+                              "QueryReads/decimal_asc", "QueryReads/decimal_desc", "QueryReads/timestamp_asc",
+                              "QueryReads/column_permissions", "QueryReads/revoked_cursor",
+                              *("QueryReads/predicates/"+name for name in ("literal_prefix", "decimal_equal",
+                                "decimal_greater", "timezone_offset", "microsecond_boundary", "boolean")),
+                              "SavedReads", "AggregateReads", "AggregateReads/group_pages",
+                              "AggregateReads/precision_and_extrema", "AggregateReads/filter_and_empty_input",
+                              "AggregateReads/authorization", "AggregateReads/unsupported_types_and_limits",
+                              "AggregateReads/numeric_range")] + ["TestPostgreSQLManagedQueryReads/non_finite"]
+
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
 
@@ -182,7 +194,8 @@ def migrate_data_platform(pg):
     return {"DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_MIGRATION_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_SAVED_TEST_DSN": pg.dsn("registry"),
-            "DATA_POSTGRES_MANAGED_TEST_DSN": pg.dsn("registry")}
+            "DATA_POSTGRES_MANAGED_TEST_DSN": pg.dsn("registry"),
+            "DATA_POSTGRES_READ_TEST_DSN": pg.dsn("registry")}
 
 
 def fixtures(cleanup, suite):
@@ -195,7 +208,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite == "data-saved":
+    if suite in ("data-saved", "data-reads"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -326,9 +339,9 @@ def storage_suite():
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
-                "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES,
+                "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
-                              SAVED_STORES + MANAGED_TABLES}.get(suite, SOURCES)
+                              SAVED_STORES + MANAGED_TABLES + MANAGED_READS}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -825,7 +838,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

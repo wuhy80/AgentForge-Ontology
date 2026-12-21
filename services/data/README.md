@@ -20,6 +20,10 @@
 
 [发布处理器](postgres_publication.go)已通过 PostgreSQL 17.11 新库的首次发布、激活及原操作重试测试。[建表计划](postgres_managed_ddl.go)与[物理目录复核](postgres_managed_catalog.go)共用同一表结构描述。规则见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管表首次发布)。[隔离测试](../../docs/开发指南.md#postgresql-托管表首次发布复验)使用模拟 Metadata 和真实数据库，未开放 PostgreSQL 普通启动。[手册](../../docs/帮助/performance.md#data-managed)记录各轮耗时。
 
+## 托管单模型读取双库复验
+
+[单模型读取](../../docs/数据查询/DataSet.md#托管平台双库读取)在 MySQL 26.7.0 和 PostgreSQL 17.11 通过 HTTP 处理器及真实平台业务表验证。覆盖详情、投影、筛选、续页、聚合、保存查询执行及共享快照刷新和撤权。直接装入合成数据，未通过公开写入接口建数。普通启动仍为 MySQL。见[隔离复验](../../docs/开发指南.md#托管单模型读取双库复验)和[手册数据](../../docs/帮助/performance.md#data-reads)。
+
 ## 运行与迁移
 
 2026-12-13 新增[记录变更历史](../../docs/数据读写.md#记录变更历史2026-12-13)，须先显式执行 `042_data_record_history`。平台创建、更新、删除与历史证据同事务提交；来源映射尚不支持。`GET /data/capabilities` 的 `recordHistory/recordHistoryRestore` 声明接口能力，实际读取和恢复仍按当前行列权限校验。存量记录不回填虚构历史，留存策略与数据范围以主说明为准。

@@ -1,5 +1,7 @@
 package data
 
+import "strings"
+
 // Keep platform driver errors separate from failures returned by external
 // sources. Handlers for the two platform stores expose the same conflicts.
 func platformWriteError(err error) error {
@@ -23,4 +25,22 @@ func (h *handler) platformNow() string {
 		return "statement_timestamp()"
 	}
 	return "UTC_TIMESTAMP(6)"
+}
+
+func (h *handler) platformPostgres() bool {
+	return h.cfg.Engine != nil && h.cfg.Engine.Capabilities().Driver == "postgresql"
+}
+
+// Only compiler-generated statements with simple internal identifiers can
+// enter here. All values are bound separately, including LIKE patterns.
+// Never use this conversion for external catalog names or user SQL.
+func managedReadSQL(statement string, postgres bool) string {
+	if !postgres {
+		return statement
+	}
+	return sourceBind("postgresql", strings.ReplaceAll(statement, "`", `"`))
+}
+
+func (h *handler) managedReadSQL(statement string) string {
+	return managedReadSQL(statement, h.platformPostgres())
 }

@@ -47,6 +47,10 @@ func selectInstance(ctx context.Context, tx *sql.Tx, d c.Definition, tenant, id 
 }
 
 func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, fields []c.Property, tenant, id string, filter *c.Expression, lock bool) (c.Instance, error) {
+	return selectManagedFields(ctx, tx, d, fields, tenant, id, filter, lock, false)
+}
+
+func selectManagedFields(ctx context.Context, tx *sql.Tx, d c.Definition, fields []c.Property, tenant, id string, filter *c.Expression, lock, postgres bool) (c.Instance, error) {
 	if d.Schema != nil && d.Schema.Abstract {
 		return c.Instance{}, problem(404, "not_found", "实例不存在或不可访问")
 	}
@@ -71,7 +75,7 @@ func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, field
 	for i := range values {
 		dest[i] = &values[i]
 	}
-	err = tx.QueryRowContext(ctx, query, allArgs...).Scan(dest...)
+	err = tx.QueryRowContext(ctx, managedReadSQL(query, postgres), allArgs...).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, problem(404, "not_found", "实例不存在或不可访问")
 	}
@@ -88,7 +92,7 @@ func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, field
 	out.ID = dbString(values[0])
 	out.ETag = dbString(values[1])
 	for i, p := range fields {
-		raw, e := rawDatabaseValue(p, values[i+2])
+		raw, e := managedReadValue(p, values[i+2], postgres)
 		if e != nil {
 			return out, e
 		}
@@ -99,6 +103,22 @@ func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, field
 	}
 	return out, nil
 }
+
+// PostgreSQL NUMERIC admits NaN even with declared precision. Reject
+// non-finite or out-of-contract values before emitting a row or cursor.
+func managedReadValue(field c.Property, value any, postgres bool) (json.RawMessage, error) {
+	raw, err := rawDatabaseValue(field, value)
+	if postgres && value != nil && (field.DataType == "decimal" || field.DataType == "timestamp") {
+		if err == nil {
+			_, err = typedValue(field, raw)
+		}
+		if err != nil {
+			return nil, problem(422, "invalid_value", "数据库值超出托管属性支持的范围")
+		}
+	}
+	return raw, err
+}
+
 func dbString(v any) string {
 	switch x := v.(type) {
 	case []byte:
@@ -268,6 +288,10 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 			projected = append(projected, f)
 		}
 	}
+	if h.platformPostgres() && len(projected) > 0 {
+		writeError(w, problem(422, "unsupported_calculation", "PostgreSQL 暂不支持关系汇总属性"))
+		return
+	}
 	rollups, err := h.planRelationCalculations(r.Context(), p, current, projected, true)
 	if err != nil {
 		writeError(w, err)
@@ -284,7 +308,7 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 				fields = append(fields, field)
 			}
 		}
-		out, e = selectInstanceFields(r.Context(), tx, current.Definition, fields, p.TenantID, r.PathValue("entityId"), dec.RowFilter, false)
+		out, e = selectManagedFields(r.Context(), tx, current.Definition, fields, p.TenantID, r.PathValue("entityId"), dec.RowFilter, false, h.platformPostgres())
 		if e != nil {
 			return e
 		}
@@ -379,6 +403,10 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 			}
 		}
 	}()
+	postgres := h.platformPostgres()
+	if postgres && (req.IncludeSubtypes || req.Rows != nil || req.Via != nil || req.Relation != nil) {
+		return c.QueryResult{}, problem(422, "unsupported", "PostgreSQL 平台目前仅支持单模型查询")
+	}
 	if req.IncludeSubtypes {
 		return h.querySubtypes(ctx, p, req)
 	}
@@ -428,12 +456,15 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 	if len(projected) > 8 {
 		return c.QueryResult{}, problem(422, "calculation_relation_budget", "单次查询最多投影8个关系汇总")
 	}
+	if postgres && len(projected) > 0 {
+		return c.QueryResult{}, problem(422, "unsupported_calculation", "PostgreSQL 暂不支持关系汇总属性")
+	}
 	rollups, err := h.planRelationCalculations(ctx, p, current, projected, false)
 	if err != nil {
 		return c.QueryResult{}, err
 	}
 	bound := rollupDecision(dec, rollups)
-	compiled, err := compileQuery(current.Definition, current.ETag, p, bound, req, h.cfg.CursorSecret)
+	compiled, err := compileManagedQuery(current.Definition, current.ETag, p, bound, req, h.cfg.CursorSecret, nil, postgres)
 	if err != nil {
 		return c.QueryResult{}, err
 	}
@@ -471,7 +502,7 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 			item := c.Instance{ID: dbString(values[0]), ETag: dbString(values[1]), SchemaID: current.Definition.ID, Values: map[string]json.RawMessage{}}
 			scanned := make(map[string]json.RawMessage, len(compiled.ScanFields))
 			for i, f := range compiled.ScanFields {
-				raw, e := rawDatabaseValue(f, values[i+2])
+				raw, e := managedReadValue(f, values[i+2], postgres)
 				if e != nil {
 					return e
 				}

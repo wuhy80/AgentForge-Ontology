@@ -33,6 +33,10 @@ func aggregateAlias(index int) string { return quote(fmt.Sprintf("af_a%d", index
 // bindAggregateQuery is purely logical. It never scans business data or opens a
 // physical source; saved templates and OntologySQL use the same checks.
 func bindAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec) (c.QuerySpec, []c.Property, []string, error) {
+	return bindManagedAggregateQuery(d, dec, q, false)
+}
+
+func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, postgres bool) (c.QuerySpec, []c.Property, []string, error) {
 	if d.Kind != c.KindSchema || d.Schema == nil {
 		return q, nil, nil, problem(422, "aggregate_unsupported", "聚合需要可查询Schema")
 	}
@@ -142,11 +146,16 @@ func bindAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec) (c.QueryS
 			}
 			p.DataType, p.Precision, p.Scale = "decimal", 65, scale
 			decimal := fmt.Sprintf("DECIMAL(65,%d)", scale)
-			// Casting the AVG input to the declared output scale guarantees at
-			// least that many fraction digits even if div_precision_increment=0.
 			input := column
 			if m.Op == "avg" {
-				input = "CAST(" + column + " AS " + decimal + ")"
+				// MySQL must retain the output scale even with div_precision_increment=0.
+				// PostgreSQL AVG(numeric) can round before ROUND. Keep 20 extra
+				// places for the bigint divisor without reducing the integer range.
+				inputType := decimal
+				if postgres {
+					inputType = fmt.Sprintf("NUMERIC(85,%d)", scale+20)
+				}
+				input = "CAST(" + column + " AS " + inputType + ")"
 			}
 			operation := strings.ToUpper(m.Op) + "(" + input + ")"
 			if m.Op == "avg" {
@@ -155,7 +164,9 @@ func bindAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec) (c.QueryS
 			expression = "CAST(" + operation + " AS " + decimal + ")"
 			display = strings.ToUpper(m.Op) + "(" + source.Name + ")"
 		case "min", "max":
-			if source.DataType == "text" || source.DataType == "longtext" || source.DataType == "boolean" {
+			switch source.DataType {
+			case "int64", "decimal", "string", "uuid", "timestamp":
+			default:
 				return q, nil, nil, problem(422, "aggregate_type_unsupported", "MIN/MAX首批支持数值、string、uuid和timestamp属性")
 			}
 			p = source
@@ -194,11 +205,15 @@ func bindAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec) (c.QueryS
 }
 
 func compileAggregateQuery(d c.Definition, etag string, p c.Principal, dec c.Decision, q c.QuerySpec, secret string) (compiledAggregate, error) {
+	return compileManagedAggregateQuery(d, etag, p, dec, q, secret, false)
+}
+
+func compileManagedAggregateQuery(d c.Definition, etag string, p c.Principal, dec c.Decision, q c.QuerySpec, secret string, postgres bool) (compiledAggregate, error) {
 	var out compiledAggregate
 	if err := validateSchema(d); err != nil {
 		return out, err
 	}
-	bound, fields, expressions, err := bindAggregateQuery(d, dec, q)
+	bound, fields, expressions, err := bindManagedAggregateQuery(d, dec, q, postgres)
 	if err != nil {
 		return out, err
 	}
@@ -216,11 +231,24 @@ func compileAggregateQuery(d c.Definition, etag string, p c.Principal, dec c.Dec
 	for i, expression := range expressions {
 		cols = append(cols, expression+" AS "+aggregateAlias(i))
 	}
+	// Match MySQL's NULL placement for both the requested sort and every
+	// remaining group key used to break ties across pages.
+	addOrder := func(i int, direction string) {
+		order := aggregateAlias(i) + " " + strings.ToUpper(direction)
+		if postgres {
+			if direction == "desc" {
+				order += " NULLS LAST"
+			} else {
+				order += " NULLS FIRST"
+			}
+		}
+		orders = append(orders, order)
+	}
 	ordered := map[int]bool{}
 	if len(bound.OrderBy) == 1 {
 		for i, f := range fields {
 			if f.ID == bound.OrderBy[0].Field {
-				orders = append(orders, aggregateAlias(i)+" "+strings.ToUpper(bound.OrderBy[0].Direction))
+				addOrder(i, bound.OrderBy[0].Direction)
 				ordered[i] = true
 			}
 		}
@@ -228,7 +256,7 @@ func compileAggregateQuery(d c.Definition, etag string, p c.Principal, dec c.Dec
 	for i := range bound.Aggregate.GroupBy {
 		groups = append(groups, expressions[i])
 		if !ordered[i] {
-			orders = append(orders, aggregateAlias(i)+" ASC")
+			addOrder(i, "asc")
 		}
 	}
 	out.SQL = "SELECT " + strings.Join(cols, ",") + " FROM " + quote(tableName(d.ID)) + " WHERE `tenant_id`=? AND (" + user + ") AND (" + auth + ")"
@@ -264,7 +292,8 @@ func compileAggregateQuery(d c.Definition, etag string, p c.Principal, dec c.Dec
 
 func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.CurrentDefinition, dec c.Decision, q c.QuerySpec) (c.QueryResult, error) {
 	out := c.QueryResult{Data: []c.Instance{}, AggregateMode: true, AggregateRows: []c.AggregateRow{}}
-	compiled, err := compileAggregateQuery(current.Definition, current.ETag, p, dec, q, h.cfg.CursorSecret)
+	postgres := h.platformPostgres()
+	compiled, err := compileManagedAggregateQuery(current.Definition, current.ETag, p, dec, q, h.cfg.CursorSecret, postgres)
 	if err != nil {
 		return out, err
 	}
@@ -278,7 +307,7 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 		if e := h.readGate(ctx, tx, p, current); e != nil {
 			return e
 		}
-		rows, e := tx.QueryContext(ctx, compiled.SQL, compiled.Args...)
+		rows, e := tx.QueryContext(ctx, h.managedReadSQL(compiled.SQL), compiled.Args...)
 		if e != nil {
 			return e
 		}
@@ -303,6 +332,12 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 				if err != nil {
 					return err
 				}
+				// PostgreSQL allows NaN even in precision-constrained NUMERIC.
+				if postgres && field.DataType == "decimal" && values[i] != nil {
+					if _, err := typedValue(field, raw); err != nil {
+						return problem(422, "aggregate_numeric_range", "聚合超出受支持的精度或范围")
+					}
+				}
 				item.Values[field.ID] = raw
 			}
 			if e = budget.add(item); e != nil {
@@ -316,16 +351,16 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 		if e = rows.Close(); e != nil {
 			return e
 		}
-		// SELECT can clamp an out-of-range DECIMAL and merely report a warning.
-		// AVG explicitly rounds to its declared scale above; no implicit
-		// truncation, saturation or other numeric warning is an accepted result.
-		// Read the count before any later statement can replace diagnostics.
-		var warnings int
-		if e = tx.QueryRowContext(ctx, "SHOW COUNT(*) WARNINGS").Scan(&warnings); e != nil {
-			return e
-		}
-		if warnings != 0 {
-			return problem(422, "aggregate_numeric_range", "聚合产生数值溢出或截断，不能交付不精确的统计结果")
+		if !postgres {
+			// MySQL SELECT can clamp an out-of-range DECIMAL. Read warnings
+			// before any later statement can replace the diagnostics.
+			var warnings int
+			if e = tx.QueryRowContext(ctx, "SHOW COUNT(*) WARNINGS").Scan(&warnings); e != nil {
+				return e
+			}
+			if warnings != 0 {
+				return problem(422, "aggregate_numeric_range", "聚合产生数值溢出或截断，不能交付不精确的统计结果")
+			}
 		}
 		if e = h.recheck(ctx, p, "instance.query", current.Definition.ID, dec); e != nil {
 			return e
@@ -334,7 +369,8 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 	})
 	if err != nil {
 		var numeric *mysql.MySQLError
-		if errors.As(err, &numeric) && (numeric.Number == 1264 || numeric.Number == 1265 || numeric.Number == 1690) {
+		if postgres && postgresErrorCode(err) == "22003" ||
+			!postgres && errors.As(err, &numeric) && (numeric.Number == 1264 || numeric.Number == 1265 || numeric.Number == 1690) {
 			return c.QueryResult{}, problem(422, "aggregate_numeric_range", "聚合超出受支持的精度或范围")
 		}
 		return c.QueryResult{}, err
