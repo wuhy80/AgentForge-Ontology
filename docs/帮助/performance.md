@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[托管表首次发布](performance#data-managed)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
+**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[托管表首次发布](performance#data-managed)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -1726,6 +1726,43 @@ PostgreSQL 第二条变更等待表锁时取消，第一条变更和迁移记录
 
 **并发与失败**  四个请求同时使用相同的创建键，只有一个返回 201，另外三个返回 200。各响应的记录标识和版本标识一致，只留一条记录、一次历史变更、一条待发送事件和一份创建回执。用相同键提交不同内容返回 409。批量更新第二条版本已过期时，第一条的修改和历史一起回滚。关联表中仍有引用时，删除任一端点均返回 409。
 
+## 托管关系查询双库复验 {#data-relations}
+
+2026-12-21，本机 Docker 使用 MySQL 26.7.0 和 PostgreSQL 17.11。真实托管业务表中直接装入合成的对象与关系，模拟元数据、会话和授权，通过 Data HTTP 处理器查询。初测通过 6 个顶层和 24 个子用例，耗时 9.035 秒。补充跨租户与异常值验证时，测试请求的聚合指标标识缺少规定的 m 前缀，服务按协议拒绝。修正请求后完整两轮各通过 9 个顶层和 24 个子用例，零跳过，测试包分别耗时 9.407 秒和 13.274 秒。
+
+| 测试内容 | MySQL 首轮（秒） | MySQL 复测（秒） | PostgreSQL 首轮（秒） | PostgreSQL 复测（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 上下文隔离 | 4.020 | 5.610 | 0.150 | 0.170 |
+| 同标识跨租户隔离 | 0.400 | 0.520 | 0.150 | 0.140 |
+| 关系导航与事实 | 1.750 | 2.780 | 0.570 | 0.800 |
+| 关联行与聚合 | 1.430 | 2.130 | 0.670 | 0.900 |
+| 非有限小数拒绝 | 未运行 | 未运行 | 0.090 | 0.090 |
+
+**用时范围**  上表展示完整两轮。MySQL 的上下文隔离用例包含平台表迁移。PostgreSQL 在计时前迁移，另测非有限小数。用时包含建表和清理，复测时有其他测试并行。不能用两列差值比较数据库性能。各场景见[分项耗时](performance#data-relation-details)。
+
+**隔离与授权**  在两个租户使用相同的对象、关系和端点标识，分别连接不同目标。双向关联、关系事实、无关联筛选和路径计数只包含当前租户的数据。同一对象使用两个不同上下文时，只读取指定上下文的关系。撤销上下文权限后，关系导航和事实列表均拒绝访问。
+
+## 托管关系查询分项耗时 {#data-relation-details}
+
+下表对应[完整两轮](performance#data-relations)中关系导航与事实、关联行与聚合的子用例。部分场景复用已创建的表。0.000 表示低于计时显示精度。
+
+| 验证项 | MySQL 首轮（秒） | MySQL 复测（秒） | PostgreSQL 首轮（秒） | PostgreSQL 复测（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 双向导航与游标 | 0.410 | 0.600 | 0.150 | 0.190 |
+| 只检查有权读取的邻居 | 0.420 | 0.600 | 0.150 | 0.270 |
+| 事实列表和属性授权 | 0.380 | 0.530 | 0.110 | 0.160 |
+| 关系有效区间 | 0.550 | 1.060 | 0.160 | 0.170 |
+| 内连接筛选和投影 | 0.010 | 0.020 | 0.020 | 0.020 |
+| 反向及两跳关联 | 0.040 | 0.030 | 0.050 | 0.050 |
+| 左连接空值分页 | 0.090 | 0.090 | 0.120 | 0.140 |
+| 关联聚合与分组分页 | 0.030 | 0.030 | 0.040 | 0.040 |
+| 预算与非法组合 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 节点授权与撤权 | 0.060 | 0.070 | 0.070 | 0.090 |
+| 关联行中的关系属性 | 0.380 | 0.610 | 0.120 | 0.180 |
+| 关联行的有效时间 | 0.380 | 0.590 | 0.130 | 0.190 |
+
+**数据核对**  左连接分别核对没有目标、目标无权读取和目标字段为空的情况。升序和降序均用每页一行检查续页。关系属性核对相差 0.000000000001 的小数、最大有符号 64 位整数、布尔和中文字符串。时间筛选在边界前一微秒和边界时点核对左闭右开区间。分组汇总分别核对路径数、非空目标数、去重目标数、求和、平均和极值。
+
 ## 账号与会话双库测试 {#identity-sessions}
 
 2026-12-21，在本机 Docker 的 MySQL 26.7.0 和 PostgreSQL 17.11 隔离库上，通过 Go 测试请求直接调用身份模块。每个数据库容器限 1 CPU、768 MiB 内存。首轮、增加限流后、完整回归分别通过 3、5、33 个顶层用例和 1、1、14 个子用例，均零跳过。最后一轮包含前两轮项目。
@@ -1852,6 +1889,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 托管表首次发布 | 484 | 678 | 319.618 |
 | 单模型读取和聚合 | 490 | 717 | 321.593 |
 | 记录写入与历史恢复 | 502 | 778 | 322.183 |
+| 托管关系查询 | 511 | 802 | 341.812 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

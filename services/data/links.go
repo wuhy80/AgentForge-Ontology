@@ -297,19 +297,19 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 			if !uuidPattern.MatchString(via.InstanceID) {
 				return problem(422, "invalid_link_query", "平台对象实例标识必须为UUID")
 			}
-			if _, err := selectInstance(ctx, tx, origin.Definition, p.TenantID, via.InstanceID, originDecision.RowFilter, false); err != nil {
+			if err := plan.checkReadAnchor(ctx, tx, p, origin.Definition, via.InstanceID, originDecision); err != nil {
 				return err
 			}
 			predicate, err := managedLinkPredicate(ctx, plan, via.Direction, via.InstanceID, originDecision, nil)
 			if err != nil {
 				return err
 			}
-			compiled, err := compileQueryPredicate(target.Definition, target.ETag, p, bound, query, h.cfg.CursorSecret, &predicate)
+			compiled, err := compileManagedQuery(target.Definition, target.ETag, p, bound, query, h.cfg.CursorSecret, &predicate, plan.postgres)
 			if err != nil {
 				return err
 			}
 			fingerprint = compiled.Fingerprint
-			result, lastValue, err = readLocalProjection(ctx, tx, compiled, target.Definition.ID)
+			result, lastValue, err = readLocalProjection(ctx, tx, compiled, target.Definition.ID, plan.postgres)
 			if err != nil {
 				return err
 			}
@@ -384,7 +384,13 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 	return result, err
 }
 
-func readLocalProjection(ctx context.Context, tx *sql.Tx, compiled compiledQuery, schemaID string) (c.QueryResult, json.RawMessage, error) {
+func (plan *linkPlan) checkReadAnchor(ctx context.Context, tx *sql.Tx, p c.Principal, origin c.Definition, id string, decision c.Decision) error {
+	fields := storedProperties(origin.Schema.Properties)
+	_, err := selectManagedFields(ctx, tx, origin, fields, p.TenantID, id, decision.RowFilter, false, plan.postgres)
+	return err
+}
+
+func readLocalProjection(ctx context.Context, tx *sql.Tx, compiled compiledQuery, schemaID string, postgres bool) (c.QueryResult, json.RawMessage, error) {
 	result := c.QueryResult{Data: []c.Instance{}, Fields: compiled.Projection}
 	budget, err := newQueryBudget(safeQueryProperties(compiled.Projection))
 	if err != nil {
@@ -414,7 +420,7 @@ func readLocalProjection(ctx context.Context, tx *sql.Tx, compiled compiledQuery
 		}
 		item := c.Instance{ID: dbString(values[0]), ETag: dbString(values[1]), SchemaID: schemaID, Values: map[string]json.RawMessage{}}
 		for i, property := range compiled.ScanFields {
-			raw, err := rawDatabaseValue(property, values[i+2])
+			raw, err := managedReadValue(property, values[i+2], postgres)
 			if err != nil {
 				return result, nil, err
 			}
@@ -861,7 +867,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		HasMore        bool             `json:"hasMore"`
 	}{AsOf: asOf, Data: []c.LinkInstance{}, ReadableFields: readableFields}
 	err = h.readLinkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
-		if _, err := selectInstance(r.Context(), tx, origin.Definition, p.TenantID, anchor, originDecision.RowFilter, false); err != nil {
+		if err := plan.checkReadAnchor(r.Context(), tx, p, origin.Definition, anchor, originDecision); err != nil {
 			return err
 		}
 		fromCol, toCol := "source_id", "target_id"
@@ -884,7 +890,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		}
 		projection := "e.id,e.source_id,e.target_id,e.etag"
 		if current.Definition.Link.Temporal {
-			projection += ",DATE_FORMAT(e.valid_from,'%Y-%m-%dT%H:%i:%s.%fZ'),DATE_FORMAT(e.valid_to,'%Y-%m-%dT%H:%i:%s.%fZ')"
+			projection += ",e.valid_from,e.valid_to"
 		}
 		withValues := len(current.Definition.Link.Properties) > 0
 		if withValues {
@@ -894,8 +900,9 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		args := append([]any{p.TenantID, anchor}, originArgs...)
 		args = append(args, targetArgs...)
 		if asOf != "" {
-			statement += " AND e.valid_from<=? AND (e.valid_to IS NULL OR e.valid_to>?)"
-			args = append(args, temporalSQLTime(asOf), temporalSQLTime(asOf))
+			condition, values := temporalLinkPredicate(current.Definition.Link, "e", asOf)
+			statement += " AND " + condition
+			args = append(args, values...)
 		}
 		if contextID != "" {
 			statement += " AND e.context_id=?"
@@ -907,7 +914,7 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 		}
 		statement += " ORDER BY e.id ASC LIMIT ?"
 		args = append(args, limit+1)
-		rows, err := tx.QueryContext(r.Context(), statement, args...)
+		rows, err := tx.QueryContext(r.Context(), managedSQL(statement, plan.postgres), args...)
 		if err != nil {
 			return err
 		}
@@ -915,9 +922,10 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 			edge := c.LinkInstance{LinkID: current.Definition.ID, ContextID: contextID}
 			var payload []byte
 			dest := []any{&edge.ID, &edge.SourceID, &edge.TargetID, &edge.ETag}
-			var end sql.NullString
+			var start time.Time
+			var end sql.NullTime
 			if current.Definition.Link.Temporal {
-				dest = append(dest, &edge.ValidFrom, &end)
+				dest = append(dest, &start, &end)
 			}
 			if withValues {
 				dest = append(dest, &payload)
@@ -926,10 +934,16 @@ func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {
 				rows.Close()
 				return err
 			}
-			edge.ValidTo = end.String
 			if len(out.Data) == limit {
 				out.HasMore = true
 				break
+			}
+			if current.Definition.Link.Temporal {
+				const layout = "2006-01-02T15:04:05.000000Z"
+				edge.ValidFrom = start.UTC().Format(layout)
+				if end.Valid {
+					edge.ValidTo = end.Time.UTC().Format(layout)
+				}
 			}
 			if len(payload) > 0 {
 				if err = json.Unmarshal(payload, &edge.Values); err != nil {

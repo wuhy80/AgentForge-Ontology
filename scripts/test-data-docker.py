@@ -117,6 +117,17 @@ MANAGED_WRITES += ["TestPostgreSQLManagedMutationConditions"+case
                                 "/boolean_false", "/boolean_true", "/bigint", "/adjacent_bigint", "/decimal_scale",
                                 "/adjacent_decimal", "/UTC_instant", "/adjacent_microsecond", "/normalized_UUID")]
 
+MANAGED_RELATIONS = ["Test"+driver+"Managed"+case
+                     for driver in ("MySQL", "PostgreSQL")
+                     for case in ("ContextReads", "RelationIsolation", "RelationReads", "RelationReads/ViaDirectionsAndCursor",
+                                  "RelationReads/VisibleNeighborsAndCursor", "RelationReads/LinkFactsAndFieldGrants",
+                                  "RelationReads/TemporalBoundaries", "RowReads", "RowReads/inner_filter_projection",
+                                  "RowReads/reverse_and_two_hops", "RowReads/left_null_pagination",
+                                  "RowReads/aggregate_and_group_pages", "RowReads/budget_and_invalid_plan",
+                                  "RowReads/authorization_and_revocation", "RowReads/edge_properties",
+                                  "RowReads/temporal_boundaries")]
+MANAGED_RELATIONS += ["TestPostgreSQLManagedRelationNumericRange"]
+
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
 
@@ -209,7 +220,8 @@ def migrate_data_platform(pg):
             "DATA_POSTGRES_SAVED_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_MANAGED_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_READ_TEST_DSN": pg.dsn("registry"),
-            "DATA_POSTGRES_WRITE_TEST_DSN": pg.dsn("registry")}
+            "DATA_POSTGRES_WRITE_TEST_DSN": pg.dsn("registry"),
+            "DATA_POSTGRES_RELATION_TEST_DSN": pg.dsn("registry")}
 
 
 def fixtures(cleanup, suite):
@@ -222,7 +234,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -354,9 +366,9 @@ def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
-                "data-writes": MANAGED_WRITES,
+                "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
-                              SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES}.get(suite, SOURCES)
+                              SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -853,7 +865,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

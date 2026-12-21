@@ -82,7 +82,7 @@ func (plan *linkPlan) checkContextRow(ctx context.Context, tx *sql.Tx, p c.Princ
 	if plan.contextModel == nil {
 		return nil
 	}
-	_, err := selectInstanceFields(ctx, tx, plan.contextModel.Definition, nil, p.TenantID, plan.contextID, plan.contextDecision.RowFilter, true)
+	_, err := selectManagedFields(ctx, tx, plan.contextModel.Definition, nil, p.TenantID, plan.contextID, plan.contextDecision.RowFilter, true, plan.postgres)
 	return err
 }
 

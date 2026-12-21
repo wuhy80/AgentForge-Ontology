@@ -56,6 +56,7 @@ func validateLinkDefinition(d c.Definition) error {
 }
 
 type linkPlan struct {
+	postgres                   bool // Platform driver only, independent of any mapped source.
 	contextModel               *c.CurrentDefinition
 	contextID                  string
 	contextDecision            c.Decision
@@ -79,7 +80,12 @@ func (h *handler) logicalLinkPlan(ctx context.Context, definition c.Definition) 
 	if err := validateLinkDefinition(definition); err != nil {
 		return nil, err
 	}
-	p := &linkPlan{definition: definition}
+	p := &linkPlan{definition: definition, postgres: h.platformPostgres()}
+	if p.postgres {
+		if _, err := postgresManagedTable(definition); err != nil {
+			return nil, err
+		}
+	}
 	if id := definition.Link.ContextSchemaID; id != "" {
 		model, err := h.current(ctx, definition.TenantID, id)
 		if err != nil {

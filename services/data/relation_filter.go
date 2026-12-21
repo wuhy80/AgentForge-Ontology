@@ -191,12 +191,12 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 				return err
 			}
 		} else {
-			compiled, err := compileQueryPredicate(root.Definition, root.ETag, p, bound, q, h.cfg.CursorSecret, &predicate)
+			compiled, err := compileManagedQuery(root.Definition, root.ETag, p, bound, q, h.cfg.CursorSecret, &predicate, physical.postgres)
 			if err != nil {
 				return err
 			}
 			fingerprint = compiled.Fingerprint
-			result, lastValue, err = readLocalProjection(ctx, tx, compiled, root.Definition.ID)
+			result, lastValue, err = readLocalProjection(ctx, tx, compiled, root.Definition.ID, physical.postgres)
 			if err != nil {
 				return err
 			}
