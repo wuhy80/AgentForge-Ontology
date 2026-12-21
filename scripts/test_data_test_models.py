@@ -61,6 +61,21 @@ class ModelHTTPTests(unittest.TestCase):
             self.assertEqual(result["choices"], [
                 {"finish_reason": reason, "message": {"role": "assistant", "content": "synthetic"}}])
 
+    def test_unknown_path_consumes_only_a_bounded_body_before_reply(self):
+        from email.message import Message
+        for size, consumed in ((8, 8), (models.MAX_BODY + 1, 0)):
+            handler = object.__new__(models._Handler)
+            handler.path = "/other"
+            handler.headers = Message()
+            handler.headers["Content-Length"] = str(size)
+            handler.rfile = io.BytesIO(b"not json" + b"extra")
+            handler.send_error = Mock()
+            handler.infer = Mock()
+            handler.do_POST()
+            handler.send_error.assert_called_once_with(404)
+            self.assertEqual(handler.rfile.tell(), consumed)
+            handler.infer.assert_not_called()
+
     def test_invalid_requests_never_reach_inference(self):
         path = "/v1/embeddings"
         self.post("/other", {}, 404)

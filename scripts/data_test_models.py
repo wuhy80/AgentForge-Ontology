@@ -73,17 +73,20 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        if self.path not in ("/v1/embeddings", "/v1/chat/completions"):
-            return self.send_error(404)
+        known_path = self.path in ("/v1/embeddings", "/v1/chat/completions")
         sizes = self.headers.get_all("Content-Length", [])
         if ("Transfer-Encoding" in self.headers or len(sizes) != 1
                 or not sizes[0].isascii() or not sizes[0].isdigit()):
-            return self.send_error(400)
+            return self.send_error(400 if known_path else 404)
         if len(sizes[0]) > 6 or int(sizes[0]) > MAX_BODY:
-            return self.send_error(413)
+            return self.send_error(413 if known_path else 404)
         try:
             size = int(sizes[0])
+            # Closing a Windows socket with unread request bytes may reset
+            # the connection before the local client receives the 404.
             raw = self.rfile.read(size)
+            if not known_path:
+                return self.send_error(404)
             if len(raw) != size:
                 return self.send_error(400)
             body = json.loads(raw.decode("utf-8"))
