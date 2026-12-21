@@ -81,7 +81,7 @@ func verifyAsyncWriteRecoveryHTTP(t *testing.T, admin, submitter *executionHTTP,
 	collection, headers, job, loss := submitWithLostReceipt(admin)
 	path := "/execution/invocations/" + job.ID
 	admin.request("DELETE", collection+"/"+job.ID, nil, nil, 409, nil)
-	if _, err := db.ExecContext(window, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE id=? AND status='committing'", job.ID); err != nil {
+	if _, err := db.ExecContext(window, executionFixtureSQL(db, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE id=? AND status='committing'"), job.ID); err != nil {
 		t.Fatal(err)
 	}
 	replacement, stopReplacement := context.WithCancel(window)

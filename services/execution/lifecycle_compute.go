@@ -225,12 +225,11 @@ func (s *SQLStore) retryLifecycleJob(ctx context.Context, record Record) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
-		ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, record.TenantID); err != nil {
+	if err := s.lockAdmission(ctx, tx, record.TenantID); err != nil {
 		return err
 	}
-	previous, err := scanRecord(tx.QueryRowContext(ctx, `SELECT record_json FROM af_execution_invocations
-		WHERE tenant_id=? AND subject_id=? AND id=? AND `+retainedJob+` FOR UPDATE`,
+	previous, err := scanRecord(tx.QueryRowContext(ctx, s.bind(`SELECT record_json FROM af_execution_invocations
+		WHERE tenant_id=? AND subject_id=? AND id=? AND `+retainedJob+` FOR UPDATE`),
 		record.TenantID, record.SubjectID, record.Invocation.ID))
 	if err != nil {
 		return err
@@ -244,8 +243,8 @@ func (s *SQLStore) retryLifecycleJob(ctx context.Context, record Record) error {
 		return nil
 	}
 	var pending int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_execution_invocations
-		WHERE tenant_id=? AND (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))`, record.TenantID).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind(`SELECT COUNT(*) FROM af_execution_invocations
+		WHERE tenant_id=? AND (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))`), record.TenantID).Scan(&pending); err != nil {
 		return err
 	}
 	if pending >= 32 {
@@ -258,8 +257,8 @@ func (s *SQLStore) retryLifecycleJob(ctx context.Context, record Record) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE af_execution_invocations SET status='queued',job_attempt=0,
-		deadline_at=UTC_TIMESTAMP(6),job_purge_at=NULL,record_json=? WHERE tenant_id=? AND subject_id=? AND id=?`,
+	_, err = tx.ExecContext(ctx, s.bind(`UPDATE af_execution_invocations SET status='queued',job_attempt=0,
+		deadline_at=UTC_TIMESTAMP(6),job_purge_at=NULL,record_json=? WHERE tenant_id=? AND subject_id=? AND id=?`),
 		string(raw), record.TenantID, record.SubjectID, record.Invocation.ID)
 	if err != nil {
 		return err

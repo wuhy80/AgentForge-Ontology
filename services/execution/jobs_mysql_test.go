@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 type jobTestAuthority struct {
@@ -88,29 +86,26 @@ func (a jobTestAuthority) CheckSession(ctx context.Context, check c.SessionCheck
 }
 
 func TestMySQLJobLifecycle(t *testing.T) {
-	dsn := os.Getenv("EXECUTION_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set EXECUTION_TEST_DSN for isolated job lifecycle")
-	}
+	testJobLifecycle(t, "mysql")
+}
+
+func TestPostgreSQLJobLifecycle(t *testing.T) {
+	testJobLifecycle(t, "postgresql")
+}
+
+func testJobLifecycle(t *testing.T, driver string) {
+	t.Helper()
+	store := testExecutionStore(t, driver)
 	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(ctx, engine.DB(), "execution", Migrations); err != nil {
-		t.Fatal(err)
-	}
 	f := newFixture()
 	tenant := "jobs-" + c.NewID()
 	defer func() {
-		_, _ = engine.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=?", tenant)
-		_, _ = engine.DB().Exec("DELETE FROM af_execution_job_admissions WHERE tenant_id=?", tenant)
+		_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=?"), tenant)
+		_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_job_admissions WHERE tenant_id=?"), tenant)
 	}()
 	f.fn.TenantID = tenant
 	f.meta.set(f.fn)
-	store := &SQLStore{DB: engine.DB()}
 	var unavailable atomic.Bool
 	auth := jobTestAuthority{testAuthority: f.auth, tenant: tenant, unavailable: &unavailable}
 	// A stopped initial worker allows deterministic testing of enqueue and
@@ -147,7 +142,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatalf("admit write job: inserted=%v err=%v", inserted, err)
 		}
 		defer func() {
-			if _, err := store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=? AND id=?"), tenant, job.Invocation.ID); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -160,7 +155,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		expire := func() {
 			t.Helper()
-			if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+			if _, err := store.DB.ExecContext(ctx, store.bind("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?"), tenant, job.Invocation.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -201,7 +196,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatalf("admit write job: inserted=%v err=%v", inserted, err)
 		}
 		t.Cleanup(func() {
-			if _, err := store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=? AND id=?"), tenant, job.Invocation.ID); err != nil {
 				t.Error(err)
 			}
 		})
@@ -223,7 +218,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			}
 		}
 		first := claim(1)
-		if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?", tenant, job.Invocation.ID); err != nil {
+		if _, err := store.DB.ExecContext(ctx, store.bind("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?"), tenant, job.Invocation.ID); err != nil {
 			t.Fatal(err)
 		}
 		assertRejected(first)
@@ -258,7 +253,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 				record := Record{TenantID: tenant, SubjectID: "user", RequestKey: c.NewID(), DeadlineAt: now,
 					Job:        &jobAdmission{Lifecycle: &lifecycleJob{Retry: tc.generation}},
 					Invocation: c.Invocation{ID: c.NewID(), Status: "canceled", CreatedAt: created, FirstClaimedAt: tc.first, Attempt: tc.attempt}}
-				if inserted, err := claimRecord(ctx, store.DB, record); err != nil || !inserted {
+				if inserted, err := store.claimRecord(ctx, store.DB, record); err != nil || !inserted {
 					t.Fatalf("create previous generation: inserted=%v err=%v", inserted, err)
 				}
 				record.Job.Lifecycle.Retry++
@@ -285,6 +280,11 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 	})
 	t.Run("ScheduleLifecycleAdmission", func(t *testing.T) {
+		// Earlier jobs may have created the guard. Exercise the first
+		// registration when no committed guard exists yet.
+		if _, err := store.DB.ExecContext(ctx, store.bind("DELETE FROM af_execution_job_admissions WHERE tenant_id=?"), tenant); err != nil {
+			t.Fatal(err)
+		}
 		config := cfg
 		reader := scheduleAdmissionReader{MetadataReader: f.meta, entered: make(chan bool, 1), resume: make(chan struct{})}
 		config.Store, config.ExternalWorkers, config.Metadata = store, true, reader
@@ -292,7 +292,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		app = NewHandler(config)
 		defer func() {
 			app = previous
-			_, _ = store.DB.Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
+			_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_schedules WHERE tenant_id=?"), tenant)
 		}()
 		resume := sync.OnceFunc(func() { close(reader.resume) })
 		defer resume()
@@ -331,7 +331,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		check(tenant, true, true)
 		check(tenant+"-other", true, false)
-		if _, err := store.DB.Exec("UPDATE af_execution_schedules SET expires_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+		if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET expires_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?"), tenant, rule.ID); err != nil {
 			t.Fatal(err)
 		}
 		check(tenant, true, false)
@@ -343,8 +343,8 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		app = NewHandler(config)
 		defer func() {
 			app = previous
-			_, _ = engine.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
-			_, _ = engine.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant)
+			_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_schedules WHERE tenant_id=?"), tenant)
+			_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'"), tenant)
 		}()
 		scheduleBody := strings.TrimSuffix(validBody, "}") + `,"everySeconds":60}`
 		created := call("POST", "/execution/schedules", "schedule-request", scheduleBody, tenant)
@@ -373,7 +373,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatalf("changed schedule request: %d %s", changed.Code, changed.Body)
 		}
 		past := time.Now().Unix() - 180
-		if _, err := engine.DB().Exec("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?", past, tenant, rule.ID); err != nil {
+		if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?"), past, tenant, rule.ID); err != nil {
 			t.Fatal(err)
 		}
 		worker := newExecutionHandler(config)
@@ -405,12 +405,12 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &other) != nil {
 			t.Fatal("could not register another rule during backoff")
 		}
-		if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?", tenant, other.ID); err != nil {
+		if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?"), tenant, other.ID); err != nil {
 			t.Fatal(err)
 		}
 		worker.scheduleTick(ctx, store)
 		var otherJob string
-		if err := store.DB.QueryRow("SELECT last_job_id FROM af_execution_schedules WHERE tenant_id=? AND id=? AND last_outcome='queued'", tenant, other.ID).Scan(&otherJob); err != nil || otherJob == "" {
+		if err := store.DB.QueryRow(store.bind("SELECT last_job_id FROM af_execution_schedules WHERE tenant_id=? AND id=? AND last_outcome='queued'"), tenant, other.ID).Scan(&otherJob); err != nil || otherJob == "" {
 			t.Fatalf("one retry starved another rule: %v", err)
 		}
 		if call("DELETE", "/execution/schedules/"+other.ID, "", "", tenant).Code != 204 {
@@ -419,7 +419,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		if _, err := store.cancelJob(ctx, tenant, "user", otherJob); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.DB.Exec("UPDATE af_execution_schedules SET retry_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+		if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET retry_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?"), tenant, rule.ID); err != nil {
 			t.Fatal(err)
 		}
 		var group sync.WaitGroup
@@ -428,7 +428,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		group.Wait()
 		var count int
-		if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+rule.ID+":%").Scan(&count); err != nil || count != 1 {
+		if err := store.DB.QueryRow(store.bind("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?"), tenant, "schedule:"+rule.ID+":%").Scan(&count); err != nil || count != 1 {
 			t.Fatalf("expected one task after concurrent ticks: count=%d err=%v", count, err)
 		}
 		queued := last("queued")
@@ -437,7 +437,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		triggerAgain := func() {
 			t.Helper()
-			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?"), tenant, rule.ID); err != nil {
 				t.Fatal(err)
 			}
 			worker.scheduleTick(ctx, store)
@@ -449,7 +449,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		if _, err := store.cancelJob(ctx, tenant, "user", queued.JobID); err != nil {
 			t.Fatal(err)
 		}
-		defer store.DB.Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'fill-schedule-%'", tenant)
+		defer store.DB.Exec(store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'fill-schedule-%'"), tenant)
 		var fillerID string
 		for range 32 {
 			now := time.Now().UTC()
@@ -481,7 +481,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.BacklogPolicy != policy {
 				t.Fatalf("create %s rule: HTTP %d", policy, w.Code)
 			}
-			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?", due, tenant, result.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?"), due, tenant, result.ID); err != nil {
 				t.Fatal(err)
 			}
 			return result
@@ -493,7 +493,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			t.Fatal("skip policy retained a stale occurrence")
 		}
 		var future int64
-		if err := store.DB.QueryRow("SELECT next_at FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, skip.ID).Scan(&future); err != nil || future != past+180 {
+		if err := store.DB.QueryRow(store.bind("SELECT next_at FROM af_execution_schedules WHERE tenant_id=? AND id=?"), tenant, skip.ID).Scan(&future); err != nil || future != past+180 {
 			t.Fatalf("expected first future slot after skipping all missed slots: %v", err)
 		}
 		if call("DELETE", "/execution/schedules/"+skip.ID, "", "", tenant).Code != 204 {
@@ -502,7 +502,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		catch := scheduleAt("catch_up", past)
 		releaseBackoff := func() {
 			t.Helper()
-			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET retry_at=0 WHERE tenant_id=? AND id=?", tenant, catch.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET retry_at=0 WHERE tenant_id=? AND id=?"), tenant, catch.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -550,7 +550,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		}
 		releaseBackoff()
 		worker.scheduleTick(ctx, store)
-		if err := store.DB.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+catch.ID+":%").Scan(&count); err != nil || count != 2 {
+		if err := store.DB.QueryRow(store.bind("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?"), tenant, "schedule:"+catch.ID+":%").Scan(&count); err != nil || count != 2 {
 			t.Fatalf("stopped catch-up rule created extra jobs: %d, %v", count, err)
 		}
 	})
@@ -561,8 +561,8 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		app = NewHandler(config)
 		defer func() {
 			app = previous
-			_, _ = engine.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
-			_, _ = engine.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'", tenant)
+			_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_schedules WHERE tenant_id=?"), tenant)
+			_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE 'schedule:%'"), tenant)
 		}()
 		worker := newExecutionHandler(config)
 		for _, stop := range []bool{true, false} {
@@ -572,12 +572,12 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &rule) != nil {
 				t.Fatalf("create delegated schedule: %s", w.Body)
 			}
-			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-1 WHERE tenant_id=? AND id=?"), tenant, rule.ID); err != nil {
 				t.Fatal(err)
 			}
 			worker.scheduleTick(ctx, store)
 			var id string
-			if err := store.DB.QueryRow("SELECT last_job_id FROM af_execution_schedules WHERE tenant_id=? AND id=? AND last_outcome='queued'", tenant, rule.ID).Scan(&id); err != nil {
+			if err := store.DB.QueryRow(store.bind("SELECT last_job_id FROM af_execution_schedules WHERE tenant_id=? AND id=? AND last_outcome='queued'"), tenant, rule.ID).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
 			record, err := store.FindID(ctx, tenant, "user", id)
@@ -591,7 +591,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 				if call("DELETE", "/execution/schedules/"+rule.ID, "", "", tenant).Code != 204 {
 					t.Fatal("cannot revoke delegation")
 				}
-			} else if _, err = store.DB.Exec("UPDATE af_execution_schedules SET expires_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+			} else if _, err = store.DB.Exec(store.bind("UPDATE af_execution_schedules SET expires_at=UNIX_TIMESTAMP() WHERE tenant_id=? AND id=?"), tenant, rule.ID); err != nil {
 				t.Fatal(err)
 			}
 			record.Invocation.Attempt = 1
@@ -611,7 +611,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		app = NewHandler(config)
 		defer func() {
 			app = previous
-			_, _ = store.DB.Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant)
+			_, _ = store.DB.Exec(store.bind("DELETE FROM af_execution_schedules WHERE tenant_id=?"), tenant)
 		}()
 		body := strings.TrimSuffix(validBody, "}") + `,"everySeconds":60}`
 		for _, damage := range []struct {
@@ -631,7 +631,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &rule) != nil {
 				t.Fatalf("create schedule: HTTP %d", w.Code)
 			}
-			if _, err := store.DB.Exec("UPDATE af_execution_schedules SET schedule_json=?,next_at=0 WHERE tenant_id=? AND id=?", strings.ReplaceAll(damage.raw, "RULE", rule.ID), tenant, rule.ID); err != nil {
+			if _, err := store.DB.Exec(store.bind("UPDATE af_execution_schedules SET schedule_json=?,next_at=0 WHERE tenant_id=? AND id=?"), strings.ReplaceAll(damage.raw, "RULE", rule.ID), tenant, rule.ID); err != nil {
 				t.Fatal(err)
 			}
 			found, err := store.hasActiveDefinitionSchedule(ctx, tenant, "fn", true)
@@ -661,11 +661,11 @@ func TestMySQLJobLifecycle(t *testing.T) {
 			newExecutionHandler(config).scheduleTick(ctx, store)
 			assertConflict()
 			var stopped bool
-			if err := store.DB.QueryRow("SELECT stopped FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, rule.ID).Scan(&stopped); err != nil || !stopped {
+			if err := store.DB.QueryRow(store.bind("SELECT stopped FROM af_execution_schedules WHERE tenant_id=? AND id=?"), tenant, rule.ID).Scan(&stopped); err != nil || !stopped {
 				t.Fatalf("worker did not retain the stopped rule: %v", err)
 			}
 			var jobs int
-			if err := store.DB.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+rule.ID+":%").Scan(&jobs); err != nil || jobs != 0 {
+			if err := store.DB.QueryRow(store.bind("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?"), tenant, "schedule:"+rule.ID+":%").Scan(&jobs); err != nil || jobs != 0 {
 				t.Fatal("damaged schedule generated a job")
 			}
 		}
@@ -726,7 +726,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 	if _, err := store.cancelJob(ctx, tenant+"-other", "user", job.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("cross-tenant cancel: %v", err)
 	}
-	if _, err := engine.DB().Exec("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND id=?", tenant, job.ID); err != nil {
+	if _, err := store.DB.Exec(store.bind("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND id=?"), tenant, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	old := winners[0]
@@ -886,7 +886,7 @@ func TestMySQLJobLifecycle(t *testing.T) {
 	if foreign, err := store.listJobs(ctx, tenant, "another-user", "9999", "", 20); err != nil || len(foreign) != 0 {
 		t.Fatalf("foreign job history exposed: %v", err)
 	}
-	if _, err := engine.DB().Exec("UPDATE af_execution_invocations SET job_purge_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND status='canceled'", tenant); err != nil {
+	if _, err := store.DB.Exec(store.bind("UPDATE af_execution_invocations SET job_purge_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND status='canceled'"), tenant); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.FindKey(ctx, tenant, "user", "cancel-job"); !errors.Is(err, sql.ErrNoRows) {
@@ -916,12 +916,12 @@ func TestMySQLJobLifecycle(t *testing.T) {
 		t.Fatalf("transient authority failure was not rescheduled: %+v %v", retried.Invocation, err)
 	}
 	var scheduled bool
-	if err := engine.DB().QueryRow("SELECT deadline_at>UTC_TIMESTAMP(6) FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, leased.Invocation.ID).Scan(&scheduled); err != nil || !scheduled {
+	if err := store.DB.QueryRow(store.bind("SELECT deadline_at>UTC_TIMESTAMP(6) FROM af_execution_invocations WHERE tenant_id=? AND id=?"), tenant, leased.Invocation.ID).Scan(&scheduled); err != nil || !scheduled {
 		t.Fatalf("retry was not delayed: %v", err)
 	}
 	// The quota test leaves 31 other ready jobs. Put this retry before
 	// those jobs regardless of how long the assertions above took.
-	if _, err := engine.DB().Exec("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 DAY WHERE tenant_id=? AND id=?", tenant, leased.Invocation.ID); err != nil {
+	if _, err := store.DB.Exec(store.bind("UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 DAY WHERE tenant_id=? AND id=?"), tenant, leased.Invocation.ID); err != nil {
 		t.Fatal(err)
 	}
 	recovered, err := store.leaseJob(ctx)

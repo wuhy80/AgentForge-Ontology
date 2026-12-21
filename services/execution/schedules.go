@@ -134,13 +134,21 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if err != nil {
 		return err
 	}
+	// A PostgreSQL NOWAIT read cannot see a newly inserted, uncommitted
+	// guard. Publish the empty tenant guard before locking it so the first
+	// schedule is fenced exactly like subsequent registrations. This row
+	// carries no schedule state and stays in place even on rollback.
+	if store.postgres {
+		if _, err := store.DB.ExecContext(r.Context(), "INSERT INTO af_execution_job_admissions (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING", p.TenantID); err != nil {
+			return err
+		}
+	}
 	tx, err := store.DB.BeginTx(r.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
- ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, p.TenantID); err != nil {
+	if err := store.lockAdmission(r.Context(), tx, p.TenantID); err != nil {
 		return err
 	}
 	// Lifecycle holds the Metadata definition row through its final impact
@@ -153,8 +161,8 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		var storedID string
 		var raw []byte
 		var stopped bool
-		err := tx.QueryRowContext(r.Context(), `SELECT id,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),next_at,expires_at,stopped FROM af_execution_schedules
- WHERE tenant_id=? AND subject_id=? AND request_identity IN (?,?)`, maxStoredScheduleBytes, p.TenantID, p.Subject, identity, alternate).Scan(&storedID, &raw, &out.NextAt, &out.ExpiresAt, &stopped)
+		err := tx.QueryRowContext(r.Context(), store.bind(`SELECT id,CASE WHEN OCTET_LENGTH(schedule_json)<=? THEN schedule_json END,next_at,expires_at,stopped FROM af_execution_schedules
+ WHERE tenant_id=? AND subject_id=? AND request_identity IN (?,?)`), maxStoredScheduleBytes, p.TenantID, p.Subject, identity, alternate).Scan(&storedID, &raw, &out.NextAt, &out.ExpiresAt, &stopped)
 		if err == nil {
 			previous, _, valid := readStoredSchedule(raw, storedID, now, now)
 			if !valid {
@@ -178,7 +186,7 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 		return problem(422, "invalid_schedule", "首次触发须在规则有效期内")
 	}
 	var count int
-	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM af_execution_schedules WHERE tenant_id=? AND expires_at>?`, p.TenantID, now).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(r.Context(), store.bind(`SELECT COUNT(*) FROM af_execution_schedules WHERE tenant_id=? AND expires_at>?`), p.TenantID, now).Scan(&count); err != nil {
 		return err
 	}
 	if count >= 32 {
@@ -189,8 +197,8 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(r.Context(), `INSERT INTO af_execution_schedules
- (tenant_id,subject_id,id,next_at,expires_at,schedule_json,request_identity) VALUES (?,?,?,?,?,?,?)`,
+	if _, err := tx.ExecContext(r.Context(), store.bind(`INSERT INTO af_execution_schedules
+ (tenant_id,subject_id,id,next_at,expires_at,schedule_json,request_identity) VALUES (?,?,?,?,?,?,?)`),
 		p.TenantID, p.Subject, item.ID, out.NextAt, out.ExpiresAt, string(raw), identity); err != nil {
 		return err
 	}
@@ -207,8 +215,8 @@ func (h *handler) listSchedules(w http.ResponseWriter, r *http.Request, p c.Prin
 		return err
 	}
 	now := time.Now().Unix()
-	rows, err := store.DB.QueryContext(r.Context(), `SELECT id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),last_due_at,last_outcome,last_job_id,retry_at
- FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 32`,
+	rows, err := store.DB.QueryContext(r.Context(), store.bind(`SELECT id,next_at,expires_at,CASE WHEN OCTET_LENGTH(schedule_json)<=? THEN schedule_json END,last_due_at,last_outcome,last_job_id,retry_at
+ FROM af_execution_schedules WHERE tenant_id=? AND subject_id=? AND expires_at>? AND stopped=FALSE ORDER BY next_at,id LIMIT 32`),
 		maxStoredScheduleBytes, p.TenantID, p.Subject, now)
 	if err != nil {
 		return err
@@ -247,8 +255,8 @@ func (h *handler) deleteSchedule(w http.ResponseWriter, r *http.Request, p c.Pri
 	if err != nil {
 		return err
 	}
-	_, err = store.DB.ExecContext(r.Context(), `UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at
- WHERE tenant_id=? AND subject_id=? AND id=?`, p.TenantID, p.Subject, r.PathValue("id"))
+	_, err = store.DB.ExecContext(r.Context(), store.bind(`UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at
+ WHERE tenant_id=? AND subject_id=? AND id=?`), p.TenantID, p.Subject, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -272,12 +280,20 @@ func (h *handler) runSchedules(ctx context.Context, store *SQLStore) {
 }
 
 func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
-	_, _ = store.DB.ExecContext(ctx, "DELETE FROM af_execution_schedules WHERE expires_at<=UNIX_TIMESTAMP() LIMIT 32")
+	_, _ = store.DB.ExecContext(ctx, store.bind(store.pick(
+		"DELETE FROM af_execution_schedules WHERE expires_at<=UNIX_TIMESTAMP() LIMIT 32",
+		`WITH expired AS (
+ SELECT tenant_id,subject_id,id FROM af_execution_schedules
+ WHERE expires_at<=UNIX_TIMESTAMP() ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
+)
+DELETE FROM af_execution_schedules AS s USING expired AS e
+ WHERE s.tenant_id=e.tenant_id AND s.subject_id=e.subject_id AND s.id=e.id`,
+	)))
 	var tenant, subject, id string
 	var raw []byte
 	var due, expires, claimTime int64
-	err := store.DB.QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,next_at,expires_at,IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),UNIX_TIMESTAMP()
- FROM af_execution_schedules WHERE ready_at<=UNIX_TIMESTAMP() AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE ORDER BY ready_at,id LIMIT 1`, maxStoredScheduleBytes).
+	err := store.DB.QueryRowContext(ctx, store.bind(`SELECT tenant_id,subject_id,id,next_at,expires_at,CASE WHEN OCTET_LENGTH(schedule_json)<=? THEN schedule_json END,UNIX_TIMESTAMP()
+ FROM af_execution_schedules WHERE ready_at<=UNIX_TIMESTAMP() AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE ORDER BY ready_at,id LIMIT 1`), maxStoredScheduleBytes).
 		Scan(&tenant, &subject, &id, &due, &expires, &raw, &claimTime)
 	if err != nil {
 		return
@@ -286,7 +302,7 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 	item, next, valid := readStoredSchedule(raw, id, due, claimTime)
 	if !valid {
 		// Keep the idempotency identity for an unprocessable stored rule.
-		_, _ = store.DB.ExecContext(ctx, "UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=?", tenant, subject, id, due)
+		_, _ = store.DB.ExecContext(ctx, store.bind("UPDATE af_execution_schedules SET stopped=TRUE,next_at=expires_at WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=?"), tenant, subject, id, due)
 		return
 	}
 	record := Record{TenantID: tenant, SubjectID: subject,
@@ -322,10 +338,10 @@ func (h *handler) scheduleTick(ctx context.Context, store *SQLStore) {
 		// The authority call may have consumed this tick's whole deadline.
 		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		_, _ = store.DB.ExecContext(save, `UPDATE af_execution_schedules
+		_, _ = store.DB.ExecContext(save, store.bind(`UPDATE af_execution_schedules
  SET last_due_at=?,last_outcome='retrying',last_job_id='',retry_at=LEAST(expires_at,UNIX_TIMESTAMP()+15)
  WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND ready_at<=UNIX_TIMESTAMP()
- AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`, due, tenant, subject, id, due)
+ AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`), due, tenant, subject, id, due)
 		return
 	}
 	outcome := "rejected"
@@ -359,8 +375,8 @@ func (h *handler) delegatedSchedulePrincipal(ctx context.Context, record Record)
 	}
 	var raw []byte
 	var expires int64
-	err := store.DB.QueryRowContext(ctx, `SELECT IF(OCTET_LENGTH(schedule_json)<=?,schedule_json,NULL),expires_at FROM af_execution_schedules
- WHERE tenant_id=? AND subject_id=? AND id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`, maxStoredScheduleBytes, record.TenantID, record.SubjectID, id).Scan(&raw, &expires)
+	err := store.DB.QueryRowContext(ctx, store.bind(`SELECT CASE WHEN OCTET_LENGTH(schedule_json)<=? THEN schedule_json END,expires_at FROM af_execution_schedules
+ WHERE tenant_id=? AND subject_id=? AND id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`), maxStoredScheduleBytes, record.TenantID, record.SubjectID, id).Scan(&raw, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c.Principal{}, denied
 	}
@@ -398,9 +414,9 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 	}
 	defer tx.Rollback()
 	var locked int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM af_execution_schedules
+	err = tx.QueryRowContext(ctx, s.bind(`SELECT 1 FROM af_execution_schedules
  WHERE tenant_id=? AND subject_id=? AND id=? AND next_at=? AND ready_at<=UNIX_TIMESTAMP()
- AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE FOR UPDATE`, record.TenantID, record.SubjectID, id, due).Scan(&locked)
+ AND expires_at>UNIX_TIMESTAMP() AND stopped=FALSE FOR UPDATE`), record.TenantID, record.SubjectID, id, due).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -409,7 +425,7 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 	}
 	var jobID string
 	if outcome == "queued" {
-		outcome, jobID, err = admitScheduledJob(ctx, tx, record, id)
+		outcome, jobID, err = s.admitScheduledJob(ctx, tx, record, id)
 		if err != nil {
 			return err
 		}
@@ -423,8 +439,8 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 			outcome = "waiting_queue"
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE af_execution_schedules SET next_at=?,last_due_at=?,last_outcome=?,last_job_id=?,
- retry_at=IF(?,LEAST(expires_at,UNIX_TIMESTAMP()+15),0) WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UNIX_TIMESTAMP()`,
+	result, err := tx.ExecContext(ctx, s.bind(`UPDATE af_execution_schedules SET next_at=?,last_due_at=?,last_outcome=?,last_job_id=?,
+ retry_at=CASE WHEN ? THEN LEAST(expires_at,UNIX_TIMESTAMP()+15) ELSE 0 END WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UNIX_TIMESTAMP()`),
 		next, due, outcome, jobID, wait, record.TenantID, record.SubjectID, id)
 	if err != nil {
 		return err
@@ -435,17 +451,17 @@ func (s *SQLStore) advanceSchedule(ctx context.Context, record Record, id string
 	return tx.Commit()
 }
 
-func admitScheduledJob(ctx context.Context, tx *sql.Tx, record Record, scheduleID string) (string, string, error) {
+func (s *SQLStore) admitScheduledJob(ctx context.Context, tx *sql.Tx, record Record, scheduleID string) (string, string, error) {
 	var active bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
- WHERE tenant_id=? AND subject_id=? AND request_key LIKE ? AND status IN ('queued','job_running','committing'))`,
+	if err := tx.QueryRowContext(ctx, s.bind(`SELECT EXISTS(SELECT 1 FROM af_execution_invocations
+ WHERE tenant_id=? AND subject_id=? AND request_key LIKE ? AND status IN ('queued','job_running','committing'))`),
 		record.TenantID, record.SubjectID, "schedule:"+scheduleID+":%").Scan(&active); err != nil {
 		return "", "", err
 	}
 	if active {
 		return "overlap", "", nil
 	}
-	created, err := admitJobTx(ctx, tx, record)
+	created, err := s.admitJobTx(ctx, tx, record)
 	if err != nil {
 		var failure *apiError
 		if errors.As(err, &failure) && failure.code == "job_queue_full" {
@@ -455,7 +471,7 @@ func admitScheduledJob(ctx context.Context, tx *sql.Tx, record Record, scheduleI
 	}
 	jobID := record.Invocation.ID
 	if !created {
-		err = tx.QueryRowContext(ctx, "SELECT id FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=?", record.TenantID, record.SubjectID, record.RequestKey).Scan(&jobID)
+		err = tx.QueryRowContext(ctx, s.bind("SELECT id FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=?"), record.TenantID, record.SubjectID, record.RequestKey).Scan(&jobID)
 	}
 	return "queued", jobID, err
 }

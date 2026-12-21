@@ -43,6 +43,11 @@ func verifyExecutionProcesses(t *testing.T, binary string, browser, secondSessio
 		cmd.Env = append(os.Environ(), "ONTOLOGY_LISTEN="+addr, "ONTOLOGY_MYSQL_DSN="+os.Getenv("ONTOLOGY_TEST_EXECUTION_DSN"),
 			"ONTOLOGY_METADATA_URL="+metadata.URL, "ONTOLOGY_DATA_URL="+data.URL, "ONTOLOGY_SERVICE_TOKEN="+serviceToken,
 			"ONTOLOGY_TRUSTED_PROXY_CIDRS=127.0.0.1/32", "ONTOLOGY_EXECUTION_ISOLATION=trusted", "ONTOLOGY_EXECUTION_MAX_CONCURRENT=1")
+		if postgresExecutionDB(db) {
+			cmd.Env = append(cmd.Env, "ONTOLOGY_EXECUTION_DB_DRIVER=postgresql", "ONTOLOGY_EXECUTION_POSTGRES_DSN="+os.Getenv("ONTOLOGY_TEST_EXECUTION_POSTGRES_DSN"))
+		} else {
+			cmd.Env = append(cmd.Env, "ONTOLOGY_EXECUTION_DB_DRIVER=mysql")
+		}
 		if err := cmd.Start(); err != nil {
 			stop()
 			t.Fatal(err)

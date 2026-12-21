@@ -127,9 +127,17 @@ func publishExecutionDefinition(admin *executionHTTP, metaURL, category, group s
 }
 
 // Uses the real account store, current OPA policy, public cookie/CSRF routes,
-// three independent MySQL databases and actual restricted language containers.
+// three independent databases and actual restricted language containers.
 func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
-	mdsn, ddsn, edsn := os.Getenv("ONTOLOGY_TEST_METADATA_DSN"), os.Getenv("ONTOLOGY_TEST_DATA_DSN"), os.Getenv("ONTOLOGY_TEST_EXECUTION_DSN")
+	verifyCallableExecution(t, "mysql", os.Getenv("ONTOLOGY_TEST_EXECUTION_DSN"))
+}
+
+func TestPostgreSQLCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
+	verifyCallableExecution(t, "postgresql", os.Getenv("ONTOLOGY_TEST_EXECUTION_POSTGRES_DSN"))
+}
+
+func verifyCallableExecution(t *testing.T, driver, edsn string) {
+	mdsn, ddsn := os.Getenv("ONTOLOGY_TEST_METADATA_DSN"), os.Getenv("ONTOLOGY_TEST_DATA_DSN")
 	opaURL := os.Getenv("ONTOLOGY_TEST_OPA_URL")
 	if mdsn == "" || ddsn == "" || edsn == "" || opaURL == "" || os.Getenv("EXECUTION_TEST_DOCKER") != "1" {
 		t.Skip("set three ONTOLOGY_TEST_*_DSN values, ONTOLOGY_TEST_OPA_URL and EXECUTION_TEST_DOCKER=1 for real callable/session/OPA integration")
@@ -153,14 +161,22 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		t.Cleanup(func() { _ = e.Close() })
 		return e
 	}
-	me, de, ee := open(mdsn), open(ddsn), open(edsn)
+	me, de := open(mdsn), open(ddsn)
+	ee, err := execution.OpenDatabase(ctx, storage.Config{Driver: driver, DSN: edsn, MaxOpen: 6, MaxIdle: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ee.Close() })
+	if err := execution.MigrateDatabase(ctx, ee); err != nil {
+		t.Fatal(err)
+	}
 	for _, set := range []struct {
 		engine     *storage.Engine
 		name       string
 		migrations []storage.Migration
 	}{
 		{me, "metadata", append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)},
-		{de, "data", data.Migrations}, {ee, "execution", execution.Migrations},
+		{de, "data", data.Migrations},
 	} {
 		if err := storage.Migrate(ctx, set.engine.DB(), set.name, set.migrations); err != nil {
 			t.Fatal(err)
@@ -175,13 +191,13 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	tenant, otherTenant := "python-e2e-"+c.NewID(), "python-other-"+c.NewID()
 	t.Cleanup(func() {
 		for _, tenantID := range []string{tenant, otherTenant} {
-			if _, err := ee.DB().Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenantID); err != nil {
+			if _, err := ee.DB().Exec(executionFixtureSQL(ee.DB(), "DELETE FROM af_execution_schedules WHERE tenant_id=?"), tenantID); err != nil {
 				t.Error(err)
 			}
-			if _, err := ee.DB().Exec("DELETE FROM af_execution_invocations WHERE tenant_id=?", tenantID); err != nil {
+			if _, err := ee.DB().Exec(executionFixtureSQL(ee.DB(), "DELETE FROM af_execution_invocations WHERE tenant_id=?"), tenantID); err != nil {
 				t.Error(err)
 			}
-			if _, err := ee.DB().Exec("DELETE FROM af_execution_job_admissions WHERE tenant_id=?", tenantID); err != nil {
+			if _, err := ee.DB().Exec(executionFixtureSQL(ee.DB(), "DELETE FROM af_execution_job_admissions WHERE tenant_id=?"), tenantID); err != nil {
 				t.Error(err)
 			}
 			cleanupOntologyTenant(t, me, de, tenantID)
@@ -277,7 +293,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	workerContext, stopWorker := context.WithCancel(ctx)
 	defer stopWorker()
-	execConfig := execution.Config{WorkerContext: workerContext, ServiceToken: serviceToken, Store: &execution.SQLStore{DB: ee.DB()}, Authorizer: &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, Runner: runner, DataTransactions: &execution.RemoteDataTransactions{URL: dataServer.URL, ServiceToken: serviceToken, Client: dataServer.Client()}}
+	execConfig := execution.Config{WorkerContext: workerContext, ServiceToken: serviceToken, Store: execution.NewSQLStore(ee), Authorizer: &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, SessionChecker: checker, Metadata: &execution.RemoteMetadata{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}, Runner: runner, DataTransactions: &execution.RemoteDataTransactions{URL: dataServer.URL, ServiceToken: serviceToken, Client: dataServer.Client()}}
 	execApp := execution.NewHandler(execConfig)
 	execReplica := execution.NewHandler(execConfig)
 	execConfig.WorkerContext = nil
@@ -366,7 +382,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 			if kind == c.KindAction {
 				// Only the isolated fixture is damaged. Management and recovery
 				// must remain available through ordinary session routes.
-				if _, err := ee.DB().ExecContext(ctx, "UPDATE af_execution_schedules SET schedule_json='{' WHERE tenant_id=? AND id=?", tenant, rule.ID); err != nil {
+				if _, err := ee.DB().ExecContext(ctx, executionFixtureSQL(ee.DB(), "UPDATE af_execution_schedules SET schedule_json='{' WHERE tenant_id=? AND id=?"), tenant, rule.ID); err != nil {
 					t.Fatal(err)
 				}
 				var healthy c.ScheduleSummary
@@ -505,7 +521,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}, map[string]string{"If-Match": recordHeaders.Get("ETag")}, 200, nil)
 		admin.request("GET", execServer.URL+"/execution/invocations/"+run.ID, nil, nil, 409, nil)
 		var count int
-		if err := ee.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key=?", tenant, "lifecycle/"+run.ID).Scan(&count); err != nil || count != 1 {
+		if err := ee.DB().QueryRowContext(ctx, executionFixtureSQL(ee.DB(), "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key=?"), tenant, "lifecycle/"+run.ID).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("want one task for the event, count=%d err=%v", count, err)
 		}
 		revoked, _ := login(tenant, "admin")
@@ -537,7 +553,7 @@ func TestCallableExecutionSessionsAndOPAEndToEnd(t *testing.T) {
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; {
 		var status string
-		if err := ee.DB().QueryRowContext(ctx, "SELECT status FROM af_execution_invocations WHERE tenant_id=? AND id=?", tenant, job.ID).Scan(&status); err != nil {
+		if err := ee.DB().QueryRowContext(ctx, executionFixtureSQL(ee.DB(), "SELECT status FROM af_execution_invocations WHERE tenant_id=? AND id=?"), tenant, job.ID).Scan(&status); err != nil {
 			t.Fatal(err)
 		}
 		if status != "queued" && status != "job_running" {

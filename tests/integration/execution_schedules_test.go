@@ -32,7 +32,7 @@ func verifyDelegatedScheduleHTTP(t *testing.T, db *sql.DB, creator, owner, forei
 		t.Fatal("delegation expiry or cross-session replay incorrect")
 	}
 	var hasFingerprint bool
-	if err := db.QueryRow("SELECT JSON_CONTAINS_PATH(schedule_json,'one','$.sessionFingerprint') FROM af_execution_schedules WHERE tenant_id=? AND id=?", tenant, rule.ID).Scan(&hasFingerprint); err != nil || hasFingerprint {
+	if err := db.QueryRow(executionFixtureSQL(db, "SELECT JSON_CONTAINS_PATH(schedule_json,'one','$.sessionFingerprint') FROM af_execution_schedules WHERE tenant_id=? AND id=?"), tenant, rule.ID).Scan(&hasFingerprint); err != nil || hasFingerprint {
 		t.Fatal("delegated rule retained a browser credential reference")
 	}
 	req.DelegationDays = 31
@@ -43,7 +43,7 @@ func verifyDelegatedScheduleHTTP(t *testing.T, db *sql.DB, creator, owner, forei
 	creator.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
 	trigger := func(id string) {
 		t.Helper()
-		if _, err := db.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-2 WHERE tenant_id=? AND id=?", tenant, id); err != nil {
+		if _, err := db.Exec(executionFixtureSQL(db, "UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-2 WHERE tenant_id=? AND id=?"), tenant, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,7 +89,7 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 	owner.t, observer.t, other.t = t, t, t
 	path := execURL + "/execution/schedules"
 	t.Cleanup(func() {
-		if _, err := db.Exec("DELETE FROM af_execution_schedules WHERE tenant_id=?", tenant); err != nil {
+		if _, err := db.Exec(executionFixtureSQL(db, "DELETE FROM af_execution_schedules WHERE tenant_id=?"), tenant); err != nil {
 			t.Error(err)
 		}
 	})
@@ -171,7 +171,7 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 	// Move only the isolated test rule's clock. Real scheduler replicas,
 	// original session checks, queue admission and Python execution stay active.
 	due := func(id string) {
-		if _, err := db.Exec("UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-60 WHERE tenant_id=? AND id=?", tenant, id); err != nil {
+		if _, err := db.Exec(executionFixtureSQL(db, "UPDATE af_execution_schedules SET next_at=UNIX_TIMESTAMP()-60 WHERE tenant_id=? AND id=?"), tenant, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,14 +216,14 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 		}
 	}
 	first := time.Now().Unix() - seconds - 3
-	if _, err := db.Exec("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?", first, tenant, interval.ID); err != nil {
+	if _, err := db.Exec(executionFixtureSQL(db, "UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?"), first, tenant, interval.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, slot := range []int64{first, first + seconds} {
 		key := fmt.Sprintf("schedule:%s:%d", interval.ID, slot)
 		var jobID string
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-			err := db.QueryRow("SELECT id FROM af_execution_invocations WHERE tenant_id=? AND request_key=?", tenant, key).Scan(&jobID)
+			err := db.QueryRow(executionFixtureSQL(db, "SELECT id FROM af_execution_invocations WHERE tenant_id=? AND request_key=?"), tenant, key).Scan(&jobID)
 			if err == nil {
 				break
 			}
@@ -244,7 +244,7 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 		t.Fatal("catch-up did not retain the original interval")
 	}
 	owner.request("POST", metaURL+"/metadata/auth/logout", nil, nil, 204, nil)
-	if _, err := db.Exec("UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?", target.AddDate(0, 0, -2).Unix(), tenant, denied.ID); err != nil {
+	if _, err := db.Exec(executionFixtureSQL(db, "UPDATE af_execution_schedules SET next_at=? WHERE tenant_id=? AND id=?"), target.AddDate(0, 0, -2).Unix(), tenant, denied.ID); err != nil {
 		t.Fatal(err)
 	}
 	rejected := waitTrigger(denied.ID, "rejected")
@@ -253,11 +253,11 @@ func verifyCalendarScheduleHTTP(t *testing.T, db *sql.DB, submitter, admin, fore
 	}
 	var count int
 	for _, id := range []string{rule.ID, cronRule.ID} {
-		if err := db.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+id+":%").Scan(&count); err != nil || count != 1 {
+		if err := db.QueryRow(executionFixtureSQL(db, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?"), tenant, "schedule:"+id+":%").Scan(&count); err != nil || count != 1 {
 			t.Fatal("calendar slot was not admitted exactly once")
 		}
 	}
-	if err := db.QueryRow("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?", tenant, "schedule:"+denied.ID+":%").Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRow(executionFixtureSQL(db, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND request_key LIKE ?"), tenant, "schedule:"+denied.ID+":%").Scan(&count); err != nil || count != 0 {
 		t.Fatal("revoked calendar rule created a job")
 	}
 	for _, id := range []string{rule.ID, denied.ID, interval.ID, cronRule.ID} {

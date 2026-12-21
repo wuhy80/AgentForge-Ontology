@@ -1,4 +1,4 @@
-"""Run Data and storage checks in disposable local Docker databases."""
+"""Run Data, Execution and storage checks in disposable local Docker databases."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import sys
 import time
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MYSQL = "mysql:26.7.0"
@@ -194,7 +195,11 @@ def verify(events, required, capacity):
         metric = re.fullmatch(r"[\w.]+_test\.go:\d+: (.+)", line)
         if metric and capacity and metric[1].startswith("fixed path exceeded request budget"):
             failures.add(test+"/fixed_path")
-        if metric and capacity and re.fullmatch(
+        if metric and test.endswith("/SplitExecutionProcesses/MultiWorkerQueue") and re.fullmatch(
+                r"jobs=32 limited=1 worker_claims=\[\d+ \d+\] queue_P95_ms=\d+ queue_P99_ms=\d+ "
+                r"drain_s=\d+\.\d{2} jobs_per_s=\d+\.\d{2}", metric[1]):
+            print(test, metric[1])
+        elif metric and capacity and re.fullmatch(
                 r"(?:entity|continuation|aggregate|relation_filter|relation_aggregate|fixed_path|"
                 r"(?:rows=|warmup=|concurrency=|mysql new connections=|fixed path exceeded request budget after )[a-z0-9= .µ]+)",
                 metric[1]):
@@ -264,7 +269,90 @@ def selection(suite):
     return required, "-skip" if excluded else "-run", "^(" + "|".join(roots) + ")$"
 
 
-def run(suite, model_root):
+def execution_suite(go_image, http_driver="both"):
+    opa = "openpolicyagent/opa:1.21.2-static"
+    python_image, node_image = "python:3.12-alpine", "node:22-alpine"
+    require_local([MYSQL, POSTGRES, opa, python_image, node_image, go_image])
+    with ExitStack() as cleanup:
+        temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        binary = str(temp / ("execution.exe" if os.name == "nt" else "execution"))
+        subprocess.run(["go", "-C", "services/execution", "build", "-o", binary, "./cmd/server"],
+                       cwd=ROOT, env=isolated_environment({}), timeout=240, check=True)
+        pg = Database(cleanup, POSTGRES)
+        mysql = Database(cleanup, MYSQL)
+        pg.setup(["execution", "module"])
+        mysql.setup(["metadata", "data", "module", "execution", "metadata_mysql", "data_mysql"])
+        # A fresh store must not acquire control tables on a normal API start.
+        boot = isolated_environment({
+            "ONTOLOGY_EXECUTION_DB_DRIVER": "postgresql",
+            "ONTOLOGY_EXECUTION_POSTGRES_DSN": pg.dsn("execution"),
+            "ONTOLOGY_LISTEN": "127.0.0.1:0", "ONTOLOGY_EXECUTION_ISOLATION": "trusted",
+            "ONTOLOGY_METADATA_URL": "http://127.0.0.1:1", "ONTOLOGY_SERVICE_TOKEN": secrets.token_hex(32),
+        })
+        result = subprocess.run([binary, "-mode=api"], env=boot, capture_output=True, timeout=20)
+        if not result.returncode or "请检查显式迁移".encode() not in result.stderr:
+            raise RuntimeError("expected a missing Execution migration on first startup")
+        def count(query):
+            return pg.sql("\\connect security_execution\n"+query).splitlines()[-1]
+        if count("SELECT count(*) FROM pg_tables WHERE schemaname='public';") != "0":
+            raise RuntimeError("Execution startup modified an empty database")
+        for _ in range(2):
+            result = subprocess.run([binary, "-migrate"], env=boot, capture_output=True, timeout=30)
+            if result.returncode or count("SELECT count(*) FROM af_storage_migrations "
+                                          "WHERE service='execution' AND status='succeeded';") != "13":
+                raise RuntimeError("Execution explicit migration did not complete")
+        print("startup_tables=0 explicit_migrations=13 replays=1", flush=True)
+
+        def run_group(directory, settings, flags, required):
+            result = subprocess.run(["go", "-C", directory, "test", "-json", "-count=1",
+                                     "-timeout=7m", *flags, "."], cwd=ROOT,
+                                    env=isolated_environment(settings), capture_output=True,
+                                    encoding="utf-8", timeout=480)
+            verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
+            if result.returncode:
+                raise RuntimeError(directory+" tests failed")
+
+        cases = ["Test"+driver+name for driver in ("MySQL", "PostgreSQL")
+                 for name in ("JobLifecycle", "ExecutionDurabilityIsolationAndConcurrentClaim")]
+        cases.append("TestPostgreSQLExecutionProjection")
+        run_group("services/execution", {"EXECUTION_TEST_DSN": mysql.dsn("module"),
+                                        "EXECUTION_POSTGRES_TEST_DSN": pg.dsn("module")},
+                  ["-run", "^("+"|".join(cases)+")$"], cases)
+        cid = docker("run", "-d", "--pull=never", "--memory=128m", "-p", "127.0.0.1::8181",
+                     "--mount", f"type=bind,source={ROOT/'deploy'/'opa'},target=/policy,readonly",
+                     opa, "run", "--server", "--addr=0.0.0.0:8181",
+                     "/policy/ontology.rego", "/policy/data.example.json")
+        if not re.fullmatch("[0-9a-f]{64}", cid):
+            raise RuntimeError("missing owned OPA container ID")
+        cleanup.callback(docker, "rm", "-f", "-v", cid)
+        address = docker("port", cid, "8181/tcp")
+        if not re.fullmatch(r"127\.0\.0\.1:\d+", address):
+            raise RuntimeError("unexpected OPA binding")
+        parts = ["CallableFieldMigration", "ScheduleLifecycle", "LifecycleCompute",
+                 "CalendarSchedule", "DelegatedSchedule", "RecordMutationCompute", "SplitExecutionProcesses"]
+        for prefix, suffix, key, db in (
+                ("PostgreSQL", "", "ONTOLOGY_TEST_EXECUTION_POSTGRES_DSN", pg),
+                ("", "_mysql", "ONTOLOGY_TEST_EXECUTION_DSN", mysql)):
+            if http_driver != "both" and http_driver != ("mysql" if db.mysql else "postgresql"):
+                continue
+            root = "Test"+prefix+"CallableExecutionSessionsAndOPAEndToEnd"
+            print("running", root, flush=True)
+            run_group("tests/integration", {
+                "ONTOLOGY_TEST_METADATA_DSN": mysql.dsn("metadata"+suffix),
+                "ONTOLOGY_TEST_DATA_DSN": mysql.dsn("data"+suffix),
+                key: db.dsn("execution"),
+                "ONTOLOGY_TEST_OPA_URL": "http://"+address,
+                "ONTOLOGY_PYTHON_IMAGE": python_image, "ONTOLOGY_JAVASCRIPT_IMAGE": node_image,
+                "ONTOLOGY_GO_IMAGE": go_image, "ONTOLOGY_TEST_EXECUTION_BINARY": binary,
+                "EXECUTION_TEST_DOCKER": "1", "ONTOLOGY_TEST_WORKER_CAPACITY": "1",
+            }, ["-run", "^"+root+"$", "-skip", "^"+root+"$/^SplitExecutionProcesses$/"
+                "^(SteadyWorkerSoak|SustainedWorkerQueue|MultiTenantWorkerQueue)$"],
+                [root, root+"/SplitExecutionProcesses/MultiWorkerQueue", *[root+"/"+p for p in parts]])
+
+
+def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "execution":
+        return execution_suite(go_image, http_driver)
     if suite == "storage":
         return storage_suite()
     required, flag, pattern = selection(suite)
@@ -291,10 +379,13 @@ def run(suite, model_root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
+                        help="Execution HTTP tests only. The module tests always check both databases.")
+    parser.add_argument("--go-image", default="agentforge-go:1.26.10")
     parser.add_argument("--model-root", type=Path, default=ROOT/".cache"/"semantic-models")
     try:
         args = parser.parse_args()
-        run(args.suite, args.model_root)
+        run(args.suite, args.model_root, args.go_image, args.execution_http_driver)
     except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as error:
         sys.exit(str(error))

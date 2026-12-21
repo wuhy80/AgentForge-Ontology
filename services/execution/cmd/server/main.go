@@ -18,6 +18,23 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/services/execution"
 )
 
+func databaseConfig(getenv func(string) string) (storage.Config, error) {
+	cfg := storage.Config{Driver: getenv("ONTOLOGY_EXECUTION_DB_DRIVER"), MaxOpen: 10, MaxIdle: 5}
+	switch cfg.Driver {
+	case "", "mysql":
+		cfg.Driver = "mysql"
+		cfg.DSN = getenv("ONTOLOGY_MYSQL_DSN")
+	case "postgresql":
+		cfg.DSN = getenv("ONTOLOGY_EXECUTION_POSTGRES_DSN")
+	default:
+		return storage.Config{}, errors.New("Execution 数据库类型须为 mysql 或 postgresql")
+	}
+	if cfg.DSN == "" {
+		return storage.Config{}, errors.New("未配置所选 Execution 数据库的连接地址")
+	}
+	return cfg, nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Print(err)
@@ -46,13 +63,17 @@ func run() error {
 	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	engine, err := storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})
+	cfgDB, err := databaseConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	engine, err := execution.OpenDatabase(start, cfgDB)
 	if err != nil {
 		return fmt.Errorf("Execution存储连接失败: %w", err)
 	}
 	defer engine.Close()
 	if *migrate {
-		return storage.Migrate(ctx, engine.DB(), "execution", execution.Migrations)
+		return execution.MigrateDatabase(ctx, engine)
 	}
 	service, metadataURL := os.Getenv("ONTOLOGY_SERVICE_TOKEN"), os.Getenv("ONTOLOGY_METADATA_URL")
 	if len(service) < 32 || metadataURL == "" {
@@ -69,7 +90,7 @@ func run() error {
 			return fmt.Errorf("ONTOLOGY_EXECUTION_MAX_CONCURRENT须为1到4的整数")
 		}
 	}
-	store := &execution.SQLStore{DB: engine.DB()}
+	store := execution.NewSQLStore(engine)
 	if err := store.CheckJobs(start); err != nil {
 		return fmt.Errorf("Execution持久任务存储不可用，请检查显式迁移: %w", err)
 	}

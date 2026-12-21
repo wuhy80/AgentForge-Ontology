@@ -28,17 +28,22 @@ const retainedJob = "(job_purge_at IS NULL OR job_purge_at>UTC_TIMESTAMP(6))"
 
 func (s *SQLStore) hasReadyJob(ctx context.Context) (bool, error) {
 	var ready bool
-	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
+	err := s.DB.QueryRowContext(ctx, s.bind(`SELECT EXISTS(SELECT 1 FROM af_execution_invocations
 		WHERE (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))
-		AND deadline_at<=UTC_TIMESTAMP(6))`).Scan(&ready)
+		AND deadline_at<=UTC_TIMESTAMP(6))`)).Scan(&ready)
 	return ready, err
+}
+
+func (s *SQLStore) retryPredicate() string {
+	return s.pick("COALESCE(JSON_EXTRACT(record_json,'$.job.lifecycle.retry'),0)=?",
+		"COALESCE((record_json::json #>> '{job,lifecycle,retry}')::bigint,0)=?")
 }
 
 func (s *SQLStore) jobActive(ctx context.Context, record Record) (bool, error) {
 	var active bool
-	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
+	err := s.DB.QueryRowContext(ctx, s.bind(`SELECT EXISTS(SELECT 1 FROM af_execution_invocations
 		WHERE tenant_id=? AND id=? AND status='job_running' AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)
-		AND COALESCE(JSON_EXTRACT(record_json,'$.job.lifecycle.retry'),0)=?)`,
+		AND `+s.retryPredicate()+`)`),
 		record.TenantID, record.Invocation.ID, record.Invocation.Attempt, lifecycleJobGeneration(record)).Scan(&active)
 	return active, err
 }
@@ -57,35 +62,34 @@ func (s *SQLStore) admitJob(ctx context.Context, record Record) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	claimed, err := admitJobTx(ctx, tx, record)
+	claimed, err := s.admitJobTx(ctx, tx, record)
 	if err != nil {
 		return false, err
 	}
 	return claimed, tx.Commit()
 }
 
-func admitJobTx(ctx context.Context, tx *sql.Tx, record Record) (bool, error) {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO af_execution_job_admissions (tenant_id) VALUES (?)
-		ON DUPLICATE KEY UPDATE tenant_id=tenant_id`, record.TenantID); err != nil {
+func (s *SQLStore) admitJobTx(ctx context.Context, tx *sql.Tx, record Record) (bool, error) {
+	if err := s.lockAdmission(ctx, tx, record.TenantID); err != nil {
 		return false, err
 	}
 	var pending int
 	var duplicate bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_execution_invocations
-		WHERE tenant_id=? AND subject_id=? AND request_key=? AND `+retainedJob+`)`, record.TenantID, record.SubjectID, record.RequestKey).Scan(&duplicate); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind(`SELECT EXISTS(SELECT 1 FROM af_execution_invocations
+		WHERE tenant_id=? AND subject_id=? AND request_key=? AND `+retainedJob+`)`), record.TenantID, record.SubjectID, record.RequestKey).Scan(&duplicate); err != nil {
 		return false, err
 	}
 	if duplicate {
 		return false, nil
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_execution_invocations
-		WHERE tenant_id=? AND (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))`, record.TenantID).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind(`SELECT COUNT(*) FROM af_execution_invocations
+		WHERE tenant_id=? AND (status IN ('queued','job_running') OR (status='committing' AND job_created IS NOT NULL))`), record.TenantID).Scan(&pending); err != nil {
 		return false, err
 	}
 	if pending >= 32 {
 		return false, problem(429, "job_queue_full", "当前租户待处理任务已满，请稍后重试")
 	}
-	return claimRecord(ctx, tx, record)
+	return s.claimRecord(ctx, tx, record)
 }
 
 func awaitingFirstClaim(record Record) bool {
@@ -107,15 +111,16 @@ func (s *SQLStore) leaseReadyJob(ctx context.Context, committingOnly bool) (Reco
 		return Record{}, err
 	}
 	defer tx.Rollback()
-	const claim = `SELECT record_json FROM af_execution_invocations FORCE INDEX (job_claim)
+	source := "SELECT record_json FROM af_execution_invocations" + s.pick(" FORCE INDEX (job_claim)", "")
+	claim := source + `
 		WHERE status=? AND deadline_at<=UTC_TIMESTAMP(6)
 		ORDER BY deadline_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`
-	record, err := scanRecord(tx.QueryRowContext(ctx, `SELECT record_json FROM af_execution_invocations FORCE INDEX (job_claim)
+	record, err := scanRecord(tx.QueryRowContext(ctx, s.bind(source+`
 		WHERE status='committing' AND job_created IS NOT NULL AND deadline_at<=UTC_TIMESTAMP(6)
-		ORDER BY deadline_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`))
+		ORDER BY deadline_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`)))
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND
-			WHERE tenant_id=? AND id=?`, record.TenantID, record.Invocation.ID)
+		_, err = tx.ExecContext(ctx, s.bind(`UPDATE af_execution_invocations SET deadline_at=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND
+			WHERE tenant_id=? AND id=?`), record.TenantID, record.Invocation.ID)
 		if err != nil {
 			return Record{}, err
 		}
@@ -124,9 +129,9 @@ func (s *SQLStore) leaseReadyJob(ctx context.Context, committingOnly bool) (Reco
 	if committingOnly || !errors.Is(err, sql.ErrNoRows) {
 		return Record{}, err
 	}
-	record, err = scanRecord(tx.QueryRowContext(ctx, claim, "job_running"))
+	record, err = scanRecord(tx.QueryRowContext(ctx, s.bind(claim), "job_running"))
 	if errors.Is(err, sql.ErrNoRows) {
-		record, err = scanRecord(tx.QueryRowContext(ctx, claim, "queued"))
+		record, err = scanRecord(tx.QueryRowContext(ctx, s.bind(claim), "queued"))
 	}
 	if err != nil {
 		return Record{}, err
@@ -141,9 +146,9 @@ func (s *SQLStore) leaseReadyJob(ctx context.Context, committingOnly bool) (Reco
 	if err != nil {
 		return Record{}, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE af_execution_invocations SET status='job_running',
+	_, err = tx.ExecContext(ctx, s.bind(`UPDATE af_execution_invocations SET status='job_running',
 		job_attempt=?,deadline_at=UTC_TIMESTAMP(6)+INTERVAL 60 SECOND,record_json=?
-		WHERE tenant_id=? AND id=?`, record.Invocation.Attempt, string(raw), record.TenantID, record.Invocation.ID)
+		WHERE tenant_id=? AND id=?`), record.Invocation.Attempt, string(raw), record.TenantID, record.Invocation.ID)
 	if err != nil {
 		return Record{}, err
 	}
@@ -159,11 +164,11 @@ func (s *SQLStore) finishJob(ctx context.Context, record Record) (bool, error) {
 	if record.Invocation.Status == "queued" {
 		delay = 5 * record.Invocation.Attempt
 	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations SET status=?,record_json=?,
-		deadline_at=UTC_TIMESTAMP(6)+INTERVAL ? SECOND,
-		job_purge_at=IF(?='queued',NULL,UTC_TIMESTAMP(6)+INTERVAL 30 DAY)
+	result, err := s.DB.ExecContext(ctx, s.bind(`UPDATE af_execution_invocations SET status=?,record_json=?,
+		deadline_at=UTC_TIMESTAMP(6)+`+s.pick("INTERVAL ? SECOND", "(?::integer * INTERVAL '1 second')")+`,
+        job_purge_at=CASE WHEN ?='queued' THEN NULL ELSE UTC_TIMESTAMP(6)+INTERVAL 30 DAY END
 		WHERE tenant_id=? AND id=? AND status='job_running' AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)
-		AND COALESCE(JSON_EXTRACT(record_json,'$.job.lifecycle.retry'),0)=?`,
+		AND `+s.retryPredicate()),
 		record.Invocation.Status, string(raw), delay, record.Invocation.Status, record.TenantID, record.Invocation.ID, record.Invocation.Attempt, lifecycleJobGeneration(record))
 	if err != nil {
 		return false, err
@@ -178,8 +183,8 @@ func (s *SQLStore) cancelJob(ctx context.Context, tenant, subject, id string) (R
 		return Record{}, err
 	}
 	defer tx.Rollback()
-	record, err := scanRecord(tx.QueryRowContext(ctx, `SELECT record_json FROM af_execution_invocations
-		WHERE tenant_id=? AND subject_id=? AND id=? AND `+retainedJob+` FOR UPDATE`, tenant, subject, id))
+	record, err := scanRecord(tx.QueryRowContext(ctx, s.bind(`SELECT record_json FROM af_execution_invocations
+		WHERE tenant_id=? AND subject_id=? AND id=? AND `+retainedJob+` FOR UPDATE`), tenant, subject, id))
 	if err != nil {
 		return Record{}, err
 	}
@@ -193,7 +198,7 @@ func (s *SQLStore) cancelJob(ctx context.Context, tenant, subject, id string) (R
 		if err != nil {
 			return Record{}, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE af_execution_invocations SET status='canceled',record_json=?,job_purge_at=UTC_TIMESTAMP(6)+INTERVAL 30 DAY WHERE tenant_id=? AND id=?", string(raw), tenant, id); err != nil {
+		if _, err := tx.ExecContext(ctx, s.bind("UPDATE af_execution_invocations SET status='canceled',record_json=?,job_purge_at=UTC_TIMESTAMP(6)+INTERVAL 30 DAY WHERE tenant_id=? AND id=?"), string(raw), tenant, id); err != nil {
 			return Record{}, err
 		}
 	case "canceled":
@@ -206,13 +211,19 @@ func (s *SQLStore) cancelJob(ctx context.Context, tenant, subject, id string) (R
 }
 
 func (s *SQLStore) purgeJobs(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, "DELETE FROM af_execution_invocations WHERE job_purge_at<=UTC_TIMESTAMP(6) ORDER BY job_purge_at LIMIT 200")
+	_, err := s.DB.ExecContext(ctx, s.bind(s.pick("DELETE FROM af_execution_invocations WHERE job_purge_at<=UTC_TIMESTAMP(6) ORDER BY job_purge_at LIMIT 200",
+		`WITH expired AS (SELECT tenant_id,id FROM af_execution_invocations
+            WHERE job_purge_at<=UTC_TIMESTAMP(6) ORDER BY job_purge_at LIMIT 200 FOR UPDATE SKIP LOCKED)
+        DELETE FROM af_execution_invocations i USING expired e WHERE i.tenant_id=e.tenant_id AND i.id=e.id`)))
 	return err
 }
 
 // A synchronous claim may outlive its API process. Both Prepare and Finish
 // compare the same status, so a committed plan can never be interrupted here.
 func (s *SQLStore) interruptExpiredInvocations(ctx context.Context) error {
+	if s.postgres {
+		return s.interruptPostgres(ctx)
+	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations FORCE INDEX (job_claim)
 		SET status='interrupted',record_json=JSON_SET(JSON_REMOVE(record_json,'$.invocation.output'),
 			'$.invocation.status','interrupted','$.invocation.finishedAt',?,
@@ -226,15 +237,19 @@ func (s *SQLStore) interruptExpiredInvocations(ctx context.Context) error {
 }
 
 func (s *SQLStore) listJobs(ctx context.Context, tenant, subject, created, id string, limit int) ([]c.InvocationSummary, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,job_created,job_attempt,
+	rows, err := s.DB.QueryContext(ctx, s.bind(`SELECT id,job_created,job_attempt,`+s.pick(`
 		JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.definitionName')),
 		JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.kind')),
 		IF(status='job_running','running',status),
-		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.finishedAt')),'')
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_json,'$.invocation.finishedAt')),'')`,
+		`record_json::json #>> '{invocation,definitionName}',
+        record_json::json #>> '{invocation,kind}',
+        CASE WHEN status='job_running' THEN 'running' ELSE status END,
+        COALESCE(record_json::json #>> '{invocation,finishedAt}','')`)+`
 		FROM af_execution_invocations
 		WHERE tenant_id=? AND subject_id=? AND job_created IS NOT NULL
 		AND `+retainedJob+`
-		AND (job_created<? OR (job_created=? AND id<?)) ORDER BY job_created DESC,id DESC LIMIT ?`,
+		AND (job_created<? OR (job_created=? AND id<?)) ORDER BY job_created DESC,id DESC LIMIT ?`),
 		tenant, subject, created, created, id, limit)
 	if err != nil {
 		return nil, err

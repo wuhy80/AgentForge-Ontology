@@ -81,6 +81,18 @@ class DataDrillTest(unittest.TestCase):
                            "Output": "capacity_mysql_test.go:234: fixed path exceeded request budget after 5s"},
                           {"Action": "pass", "Test": "TestData", "Elapsed": 5}], ["TestData"], True)
 
+    def test_worker_metric_requires_only_numeric_output(self):
+        test = "TestExecution/SplitExecutionProcesses/MultiWorkerQueue"
+        metric = ("jobs=32 limited=1 worker_claims=[17 15] queue_P95_ms=1100 "
+                  "queue_P99_ms=1160 drain_s=1.25 jobs_per_s=25.60")
+        output = StringIO()
+        with redirect_stdout(output):
+            drill.verify([{"Action": "output", "Test": test, "Output": "queue_test.go:1: "+line}
+                          for line in (metric, metric+" private input")] +
+                         [{"Action": "pass", "Test": test, "Elapsed": 1.25}], [test], False)
+        self.assertEqual(output.getvalue().count(metric), 1)
+        self.assertNotIn("private input", output.getvalue())
+
     def test_metric_output_does_not_copy_raw_response(self):
         output = StringIO()
         with redirect_stdout(output):

@@ -42,18 +42,21 @@ type Store interface {
 	Finish(context.Context, Record) (bool, error)
 }
 
-type SQLStore struct{ DB *sql.DB }
+type SQLStore struct {
+	DB       *sql.DB
+	postgres bool
+}
 
 // hasUnfinishedDefinitionInvocation includes both the requested callable and
 // the implementation captured by a bound Action. Expired attempts still
 // count until their durable state is resolved.
 func (s *SQLStore) hasUnfinishedDefinitionInvocation(ctx context.Context, tenant, id string) (bool, error) {
 	var pending, unknown bool
-	err := s.DB.QueryRowContext(ctx, `SELECT
+	err := s.DB.QueryRowContext(ctx, s.bind(`SELECT
 		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_target=?) OR
 		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_implementation=?),
 		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_target='') OR
-		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_implementation='')`,
+		EXISTS(SELECT 1 FROM af_execution_invocations WHERE tenant_id=? AND pending_implementation='')`),
 		tenant, id, tenant, id, tenant, tenant).Scan(&pending, &unknown)
 	if err == nil && !pending && unknown {
 		return false, problem(503, "execution_impact_unavailable", "未完成调用的定义引用无法确认")
@@ -72,19 +75,21 @@ func (s *SQLStore) hasActiveDefinitionSchedule(ctx context.Context, tenant, id s
 		// Registration may already hold this row and be waiting for the
 		// Metadata lock held by the caller. Let it finish before retrying.
 		var guard string
-		err = tx.QueryRowContext(ctx, "SELECT tenant_id FROM af_execution_job_admissions WHERE tenant_id=? FOR SHARE NOWAIT", tenant).Scan(&guard)
+		err = tx.QueryRowContext(ctx, s.bind("SELECT tenant_id FROM af_execution_job_admissions WHERE tenant_id=? FOR SHARE NOWAIT"), tenant).Scan(&guard)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			var conflict *mysql.MySQLError
-			if errors.As(err, &conflict) && conflict.Number == 3572 {
+			if (errors.As(err, &conflict) && conflict.Number == 3572) || (s.postgres && postgresLockConflict(err)) {
 				return false, problem(409, "execution_admission_busy", "执行请求正在登记，请稍后重试")
 			}
 			return false, err
 		}
 		query = tx.QueryContext
 	}
-	rows, err := query(ctx, `SELECT IF(JSON_TYPE(target)='STRING' AND OCTET_LENGTH(JSON_UNQUOTE(target))<=128,JSON_UNQUOTE(target),'')
+	rows, err := query(ctx, s.bind(s.pick(`SELECT IF(JSON_TYPE(target)='STRING' AND OCTET_LENGTH(JSON_UNQUOTE(target))<=128,JSON_UNQUOTE(target),'')
 		FROM (SELECT IF(OCTET_LENGTH(schedule_json)<=? AND JSON_VALID(schedule_json),JSON_EXTRACT(schedule_json,'$.definitionId'),NULL) AS target
-		  FROM af_execution_schedules WHERE tenant_id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()) rules`, maxStoredScheduleBytes, tenant)
+		  FROM af_execution_schedules WHERE tenant_id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()) rules`,
+		`SELECT CASE WHEN octet_length(schedule_json)<=? THEN schedule_json ELSE '' END
+        FROM af_execution_schedules WHERE tenant_id=? AND stopped=FALSE AND expires_at>UNIX_TIMESTAMP()`)), maxStoredScheduleBytes, tenant)
 	if err != nil {
 		return false, err
 	}
@@ -94,6 +99,17 @@ func (s *SQLStore) hasActiveDefinitionSchedule(ctx context.Context, tenant, id s
 		var target string
 		if err := rows.Scan(&target); err != nil {
 			return false, err
+		}
+		if s.postgres {
+			// Invalid or oversize schedules must block deletion even if
+			// PostgreSQL cannot cast the stored text to a JSON object.
+			var rule map[string]json.RawMessage
+			var ref string
+			if json.Unmarshal([]byte(target), &rule) != nil || json.Unmarshal(rule["definitionId"], &ref) != nil {
+				unknown = true
+				continue
+			}
+			target = ref
 		}
 		if target == id {
 			return true, nil
@@ -125,7 +141,7 @@ func (s *SQLStore) Prepare(ctx context.Context, record Record) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	result, err := s.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET status='committing',record_json=? WHERE tenant_id=? AND subject_id=? AND id=? AND status='running'", string(raw), record.TenantID, record.SubjectID, record.Invocation.ID)
+	result, err := s.DB.ExecContext(ctx, s.bind("UPDATE af_execution_invocations SET status='committing',record_json=? WHERE tenant_id=? AND subject_id=? AND id=? AND status='running'"), string(raw), record.TenantID, record.SubjectID, record.Invocation.ID)
 	if err != nil {
 		return false, err
 	}
@@ -157,18 +173,18 @@ func scanRecord(row *sql.Row) (Record, error) {
 }
 
 func (s *SQLStore) FindKey(ctx context.Context, tenant, subject, key string) (Record, error) {
-	return scanRecord(s.DB.QueryRowContext(ctx, "SELECT record_json FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=? AND "+retainedJob, tenant, subject, key))
+	return scanRecord(s.DB.QueryRowContext(ctx, s.bind("SELECT record_json FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=? AND "+retainedJob), tenant, subject, key))
 }
 
 func (s *SQLStore) FindID(ctx context.Context, tenant, subject, id string) (Record, error) {
-	return scanRecord(s.DB.QueryRowContext(ctx, "SELECT record_json FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND id=? AND "+retainedJob, tenant, subject, id))
+	return scanRecord(s.DB.QueryRowContext(ctx, s.bind("SELECT record_json FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND id=? AND "+retainedJob), tenant, subject, id))
 }
 
 func (s *SQLStore) Claim(ctx context.Context, record Record) (bool, error) {
-	return claimRecord(ctx, s.DB, record)
+	return s.claimRecord(ctx, s.DB, record)
 }
 
-func claimRecord(ctx context.Context, db interface {
+func (s *SQLStore) claimRecord(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, record Record) (bool, error) {
 	raw, err := json.Marshal(record)
@@ -177,17 +193,23 @@ func claimRecord(ctx context.Context, db interface {
 	}
 	// Reuse expired keys even if the background retention sweep is delayed.
 	// The expiry predicate also protects a new concurrent claim of this key.
-	if _, err := db.ExecContext(ctx, "DELETE FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=? AND job_purge_at<=UTC_TIMESTAMP(6)",
+	if _, err := db.ExecContext(ctx, s.bind("DELETE FROM af_execution_invocations WHERE tenant_id=? AND subject_id=? AND request_key=? AND job_purge_at<=UTC_TIMESTAMP(6)"),
 		record.TenantID, record.SubjectID, record.RequestKey); err != nil {
 		return false, err
 	}
-	_, err = db.ExecContext(ctx, "INSERT INTO af_execution_invocations (tenant_id,subject_id,request_key,request_hash,id,status,deadline_at,record_json) VALUES (?,?,?,?,?,?,IF(?='queued',UTC_TIMESTAMP(6),?),?)",
+	result, err := db.ExecContext(ctx, s.bind(`INSERT INTO af_execution_invocations
+        (tenant_id,subject_id,request_key,request_hash,id,status,deadline_at,record_json)
+        VALUES (?,?,?,?,?,?,CASE WHEN ?='queued' THEN UTC_TIMESTAMP(6) ELSE ? END,?)`+s.pick("", " ON CONFLICT DO NOTHING")),
 		record.TenantID, record.SubjectID, record.RequestKey, record.RequestHash, record.Invocation.ID, record.Invocation.Status, record.Invocation.Status, record.DeadlineAt.UTC(), string(raw))
 	var duplicate *mysql.MySQLError
 	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // A terminal record is immutable. A late process cannot overwrite an already
@@ -202,9 +224,9 @@ func (s *SQLStore) Finish(ctx context.Context, record Record) (bool, error) {
 		from = "committing"
 	}
 	if record.Job != nil && record.Transaction != nil {
-		result, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations SET status=?,record_json=?,
+		result, err := s.DB.ExecContext(ctx, s.bind(`UPDATE af_execution_invocations SET status=?,record_json=?,
 			job_purge_at=UTC_TIMESTAMP(6)+INTERVAL 30 DAY
-			WHERE tenant_id=? AND subject_id=? AND id=? AND status='committing' AND job_created IS NOT NULL`,
+			WHERE tenant_id=? AND subject_id=? AND id=? AND status='committing' AND job_created IS NOT NULL`),
 			record.Invocation.Status, string(raw), record.TenantID, record.SubjectID, record.Invocation.ID)
 		if err != nil {
 			return false, err
@@ -212,7 +234,7 @@ func (s *SQLStore) Finish(ctx context.Context, record Record) (bool, error) {
 		n, err := result.RowsAffected()
 		return n == 1, err
 	}
-	result, err := s.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET status=?,record_json=? WHERE tenant_id=? AND subject_id=? AND id=? AND status=?", record.Invocation.Status, string(raw), record.TenantID, record.SubjectID, record.Invocation.ID, from)
+	result, err := s.DB.ExecContext(ctx, s.bind("UPDATE af_execution_invocations SET status=?,record_json=? WHERE tenant_id=? AND subject_id=? AND id=? AND status=?"), record.Invocation.Status, string(raw), record.TenantID, record.SubjectID, record.Invocation.ID, from)
 	if err != nil {
 		return false, err
 	}

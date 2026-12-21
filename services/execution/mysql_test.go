@@ -7,7 +7,6 @@ import (
 	"errors"
 	"maps"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,32 +14,28 @@ import (
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
-	dsn := os.Getenv("EXECUTION_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set EXECUTION_TEST_DSN for an isolated real MySQL execution store test")
-	}
+	testExecutionDurabilityIsolationAndConcurrentClaim(t, "mysql")
+}
+
+func TestPostgreSQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
+	testExecutionDurabilityIsolationAndConcurrentClaim(t, "postgresql")
+}
+
+func testExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T, driver string) {
+	t.Helper()
+	store := testExecutionStore(t, driver)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(ctx, engine.DB(), "execution", Migrations); err != nil {
-		t.Fatal(err)
-	}
 	tenant := "execution-test-" + c.NewID()
 	defer func() {
-		_, err := engine.DB().ExecContext(context.Background(), "DELETE FROM af_execution_invocations WHERE tenant_id=?", tenant)
+		_, err := store.DB.ExecContext(context.Background(), store.bind("DELETE FROM af_execution_invocations WHERE tenant_id=?"), tenant)
 		if err != nil {
 			t.Error(err)
 		}
 	}()
-	store := &SQLStore{DB: engine.DB()}
 	t.Run("SynchronousDeadline", func(t *testing.T) { verifySynchronousDeadline(t, ctx, store, tenant) })
 	record := Record{TenantID: tenant, SubjectID: "caller", RequestKey: "same", RequestHash: digest("request"), ImageID: "sha256:test", Input: map[string]json.RawMessage{"输入": json.RawMessage(`"9223372036854775807"`)}, DeadlineAt: time.Now().UTC().Add(time.Minute), Invocation: c.Invocation{ID: c.NewID(), DefinitionID: "fn", Kind: c.KindFunction, Status: "running", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), CodeDigest: sourceDigest("code")}}
 	record.Root = c.Definition{ID: "fn", Kind: c.KindFunction}
@@ -88,7 +83,7 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 			}
 		}
 		for _, state := range []string{"running", "committing", "queued", "job_running", "unknown_state", "succeeded"} {
-			if _, err := engine.DB().ExecContext(ctx, "UPDATE af_execution_invocations SET status=? WHERE tenant_id=? AND id=?", state, tenant, copy.Invocation.ID); err != nil {
+			if _, err := store.DB.ExecContext(ctx, store.bind("UPDATE af_execution_invocations SET status=? WHERE tenant_id=? AND id=?"), state, tenant, copy.Invocation.ID); err != nil {
 				t.Fatal(err)
 			}
 			check(tenant, action, state != "succeeded")
@@ -113,6 +108,8 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 			!maps.Equal(impact, map[string]bool{"pending": false, "writeAdmissionFence": true, "draftAdmissionFence": true, "pendingReferencesChecked": true}) {
 			t.Fatalf("unexpected authorized terminal impact response: %d %s", w.Code, w.Body.String())
 		}
+		setJSON := store.pick("JSON_SET(?,?,?)", "jsonb_set(?::jsonb, string_to_array(?, '.'), ?::jsonb)")
+		updateDamaged := store.bind("UPDATE af_execution_invocations SET status='running', record_json=" + setJSON + " WHERE tenant_id=? AND id=?")
 		for _, damaged := range []struct {
 			path  string
 			value any
@@ -124,8 +121,12 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 			{"$.invocation.definitionId", strings.Repeat("x", 129), function},
 			{"$.root.id", c.NewID(), function},
 		} {
-			if _, err := store.DB.ExecContext(ctx, `UPDATE af_execution_invocations SET status='running',
-				record_json=JSON_SET(?,?,?) WHERE tenant_id=? AND id=?`, mustJSON(copy), damaged.path, damaged.value, tenant, copy.Invocation.ID); err != nil {
+			if store.postgres {
+				damaged.path = strings.TrimPrefix(damaged.path, "$.")
+				// jsonb_set needs a JSON value, including JSON null instead of SQL NULL.
+				damaged.value = mustJSON(damaged.value)
+			}
+			if _, err := store.DB.ExecContext(ctx, updateDamaged, mustJSON(copy), damaged.path, damaged.value, tenant, copy.Invocation.ID); err != nil {
 				t.Fatal(err)
 			}
 			check(tenant, damaged.known, true)
@@ -139,20 +140,20 @@ func TestMySQLExecutionDurabilityIsolationAndConcurrentClaim(t *testing.T) {
 			direct.Invocation.DefinitionID = invalid
 			direct.Root = c.Definition{ID: invalid, Kind: c.KindFunction}
 			direct.Implementation = direct.Root
-			if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET record_json=? WHERE tenant_id=? AND id=?", mustJSON(direct), tenant, copy.Invocation.ID); err != nil {
+			if _, err := store.DB.ExecContext(ctx, store.bind("UPDATE af_execution_invocations SET record_json=? WHERE tenant_id=? AND id=?"), mustJSON(direct), tenant, copy.Invocation.ID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := store.hasUnfinishedDefinitionInvocation(ctx, tenant, c.NewID()); err == nil {
 				t.Fatal("invalid reference in both snapshots was treated as absent")
 			}
 		}
-		if _, err := store.DB.ExecContext(ctx, "UPDATE af_execution_invocations SET status='failed' WHERE tenant_id=? AND id=?", tenant, copy.Invocation.ID); err != nil {
+		if _, err := store.DB.ExecContext(ctx, store.bind("UPDATE af_execution_invocations SET status='failed' WHERE tenant_id=? AND id=?"), tenant, copy.Invocation.ID); err != nil {
 			t.Fatal(err)
 		}
 		check(tenant, c.NewID(), false)
 	})
 	// A second repository observes the durable operation, without process cache.
-	reopened := &SQLStore{DB: engine.DB()}
+	reopened := &SQLStore{DB: store.DB, postgres: store.postgres}
 	read, err := reopened.FindKey(ctx, tenant, "caller", "same")
 	if err != nil || read.Invocation.ID != record.Invocation.ID || string(read.Input["输入"]) != `"9223372036854775807"` {
 		t.Fatalf("read=%+v err=%v", read, err)
@@ -272,7 +273,7 @@ func verifySynchronousDeadline(t *testing.T, ctx context.Context, store *SQLStor
 		t.Fatal(err)
 	}
 	var interrupted int
-	if err := store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND status='interrupted'", tenant).Scan(&interrupted); err != nil || interrupted != 32 {
+	if err := store.DB.QueryRowContext(ctx, store.bind("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND status='interrupted'"), tenant).Scan(&interrupted); err != nil || interrupted != 32 {
 		t.Fatalf("interrupted records in one batch: %d, %v", interrupted, err)
 	}
 	lookup := func(row Record) Record {
@@ -306,7 +307,7 @@ func verifySynchronousDeadline(t *testing.T, ctx context.Context, store *SQLStor
 	if after := lookup(oldest); after.Invocation.FinishedAt != before.Invocation.FinishedAt || after.Invocation.Status != "interrupted" {
 		t.Fatal("second sweep changed a terminal record")
 	}
-	if err := store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND status='interrupted'", tenant).Scan(&interrupted); err != nil || interrupted != 33 {
+	if err := store.DB.QueryRowContext(ctx, store.bind("SELECT COUNT(*) FROM af_execution_invocations WHERE tenant_id=? AND status='interrupted'"), tenant).Scan(&interrupted); err != nil || interrupted != 33 {
 		t.Fatalf("interrupted records after second batch: %d, %v", interrupted, err)
 	}
 	for _, row := range excluded {

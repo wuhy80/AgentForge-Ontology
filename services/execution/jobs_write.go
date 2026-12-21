@@ -72,10 +72,10 @@ func (s *SQLStore) prepareWriteJob(ctx context.Context, record Record) (bool, er
 	if err != nil {
 		return false, err
 	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE af_execution_invocations
+	result, err := s.DB.ExecContext(ctx, s.bind(`UPDATE af_execution_invocations
 		SET status='committing', record_json=?, deadline_at=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND
 		WHERE tenant_id=? AND subject_id=? AND id=? AND status='job_running'
-		AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)`,
+		AND job_attempt=? AND deadline_at>UTC_TIMESTAMP(6)`),
 		string(raw), record.TenantID, record.SubjectID, record.Invocation.ID, record.Invocation.Attempt)
 	if err != nil {
 		return false, err

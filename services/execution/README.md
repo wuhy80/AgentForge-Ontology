@@ -1,12 +1,12 @@
 # Execution：Python、JavaScript 与 Go 调用
 
-本服务拥有 Function/Action 调用与执行记录，使用独立 MySQL 数据库。Metadata 继续拥有当前定义、账号、会话和策略；服务通过窄 HTTP 接口读取，不查询其他服务的私有表。公共运行设计见[执行与调度](../../docs/执行与调度.md)，权限规则见[权限设计](../../docs/权限/权限设计.md)，源码与参数协议见 [contracts](../../contracts/execution.go)。
+本服务拥有 Function/Action 调用与执行记录，使用独立控制库，默认使用 MySQL。新空库可[显式选用 PostgreSQL 17.11](#构建与启动)。Metadata 继续拥有当前定义、账号、会话和策略；服务通过窄 HTTP 接口读取，不查询其他服务的私有表。公共运行设计见[执行与调度](../../docs/执行与调度.md)，权限规则见[权限设计](../../docs/权限/权限设计.md)，源码与参数协议见 [contracts](../../contracts/execution.go)。
 
 ## 当前能力
 
-周期规则的最近触发结果及故障补试依赖 Execution 迁移 `010_execution_schedule_triggers`。旧库需显式迁移，再更新所有 Worker。首次处理规则前，列表省略最近触发结果。[周期触发与恢复](../../docs/执行与调度.md#6-周期触发)
+MySQL 旧库需显式应用 `010_execution_schedule_triggers`，再更新所有 Worker，以记录周期规则的最近触发结果并支持故障补试。首次处理规则前，列表省略最近触发结果。[周期触发与恢复](../../docs/执行与调度.md#6-周期触发)
 
-定义生命周期影响检查依赖 Execution 迁移 `009_execution_impact_indexes`。旧库升级时显式运行本服务的 `-migrate`，API 和 Worker 启动会核对新列。迁移将已有调用纳入目标及实现索引，回执和故障语义见[定义删除的执行影响检查](../../docs/执行与调度.md#定义删除的执行影响检查)。
+定义生命周期影响检查使用调用目标及实现索引。MySQL 旧库显式应用 `009_execution_impact_indexes` 后，已有调用也会纳入索引。API 和 Worker 启动时核对相关列。回执和故障语义见[定义删除的执行影响检查](../../docs/执行与调度.md#定义删除的执行影响检查)。
 
 默认要求 `ONTOLOGY_EXECUTION_ISOLATION=sandbox` 的rootless Docker、runsc及cgroup v2资源预算；仅受控开发显式设为 `trusted` 时兼容普通Docker。缺少沙盒条件不会自动降级；`-check-isolation` 可单独检查环境。隔离协议唯一见[Function](../../docs/模块/Function.md)，单机准备和未部署边界见[部署与运维](../../docs/部署与运维.md#后续安全加固代码尚未部署)。
 
@@ -114,6 +114,8 @@ Go镜像的可信启动器在容器内校验`package main`、标准库导入与�
 
 ## 构建与启动
 
+在 `services/execution` 目录运行以下命令。先按下表配置所选驱动和连接地址。`-migrate` 只应用该驱动对应的 Execution 迁移，完成后退出。普通启动只检查所需表和列，启动和请求均不自动迁移。
+
 ```powershell
 $env:GOWORK='off'
 go test ./...
@@ -122,11 +124,16 @@ go run ./cmd/server -migrate
 go run ./cmd/server
 ```
 
-只有显式 `-migrate` 应用本服务平台表，普通启动及请求不迁移。配置：
+- 默认沿用 [MySQL 迁移](migrations.go)。已有 MySQL 库按原迁移记录继续升级。
+- 首次接入 PostgreSQL 时，先准备独立的 PostgreSQL 17.11 空库和可信的 `public` 模式，迁移账号须能在其中建表和建索引。设置 `ONTOLOGY_EXECUTION_DB_DRIVER=postgresql` 和 `ONTOLOGY_EXECUTION_POSTGRES_DSN` 后执行上面的 `-migrate`。[PostgreSQL 迁移](migrations_postgresql.go)使用独立编号，在一个事务内建立与 MySQL `001` 至 `010` 对应的表和索引。连接采用 UTC，地址参数和迁移约束见[存储适配器](../../libs/storage/README.md#显式注册-postgresql)。
+
+同一部署的 `combined`、`api` 和 `worker` 进程须使用相同驱动并连接同一 Execution 库。驱动值无效、所选连接地址缺失或连接失败时直接报错，不回退到另一驱动。切换配置或执行 `-migrate` 都不会把 MySQL 中的调用、幂等键、待处理任务或周期规则转入 PostgreSQL。
 
 | 变量 | 含义 |
 | --- | --- |
-| `ONTOLOGY_MYSQL_DSN` | 本服务独立 MySQL 数据库 |
+| `ONTOLOGY_EXECUTION_DB_DRIVER` | 留空或 `mysql` 使用 MySQL，显式设为 `postgresql` 选择 PostgreSQL 17.11 |
+| `ONTOLOGY_MYSQL_DSN` | 选择 MySQL 时必填，指向本服务独立 MySQL 库 |
+| `ONTOLOGY_EXECUTION_POSTGRES_DSN` | 选择 PostgreSQL 时必填，使用包含用户名、主机和库名的 `postgres://` 或 `postgresql://` URL |
 | `ONTOLOGY_METADATA_URL` | Metadata 地址 |
 | `ONTOLOGY_DATA_URL` | Data地址；启用受控写计划必须配置，缺省仅开放纯计算 |
 | `ONTOLOGY_SERVICE_TOKEN` | 至少32字节内部服务凭据 |
@@ -174,7 +181,7 @@ go run ./cmd/server
 
 草稿专项覆盖未发布Function、Action绑定当前Function、edit与invoke联合授权、ETag变更/发布后的拒绝、当前态不受草稿影响、诊断坐标和受控消息；Metadata/identity测试覆盖样例保存发布与对应类型草稿资源授权。
 
-`EXECUTION_TEST_DSN` 开启真实 MySQL 隔离测试，以随机租户检查唯一并发认领、重开仓库读取、用户/租户隔离及终态不可覆盖，只清理该次随机租户。`EXECUTION_TEST_DOCKER=1` 开启真实三语言容器测试，检查精确值、隔离、日志丢弃、严格标量输出、安全诊断、超时、取消、Go源码限制和解析格式化；使用相同镜像配置。测试入口不自动下载镜像。
+`EXECUTION_TEST_DSN` 和 `EXECUTION_POSTGRES_TEST_DSN` 分别开启 MySQL 和 PostgreSQL 隔离测试。测试会应用对应迁移，须使用可丢弃的专用测试库。用例以随机租户检查唯一并发认领、重开仓库读取、用户/租户隔离及终态不可覆盖，只清理该次随机租户。`EXECUTION_TEST_DOCKER=1` 开启真实三语言容器测试，检查精确值、隔离、日志丢弃、严格标量输出、安全诊断、超时、取消、Go源码限制和解析格式化；使用相同镜像配置。测试入口不自动下载镜像。
 
 跨服务真实 MySQL、OPA、会话与 Docker 的 HTTP 验证位于 [tests/integration](../../tests/integration)。模块测试或容器测试通过不代表完整调度、委托、生产隔离、三库或性能验收。
 
