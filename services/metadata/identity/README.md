@@ -6,7 +6,7 @@
 
 两库通过同一处理器提供账号、角色、用户组、策略、模拟授权和外部连接功能。外部连接校验及提及对象检查各自使用一致的只读快照。策略写入与定义写入共用租户锁，审批候选按直接角色和启用组角色筛选，再复核有效角色。PostgreSQL 注册清理每轮最多清除 1,024 个过期客户端及 1,024 条过期授权码。
 
-[双库复验](../../../docs/开发指南.md#身份与浏览器会话双库复验)直接调用模块，Metadata 主程序仍只允许 PostgreSQL 显式迁移。下文的迁移编号和 `NewStore` 对应 MySQL。PostgreSQL 使用 `NewDatabaseStore` 及独立的[显式迁移](../README.md#postgresql-空库迁移)。
+[双库复验](../../../docs/开发指南.md#身份与浏览器会话双库复验)直接调用模块。另有[独立进程测试](../../../docs/帮助/performance.md#metadata-service)验证首个管理员初始化、登录及服务重启。下文的迁移编号和 `NewStore` 对应 MySQL。PostgreSQL 使用 `NewDatabaseStore` 及独立的[显式迁移](../README.md#postgresql-空库迁移)。
 
 阶段审批使用私有 `POST /internal/identity/approval-candidates` 解析角色或用户组的启用账号；有效角色复用真实授权的直接与组角色集合，候选池最多 20 人，并返回本次身份状态供 Data 复核。该端点只接内部服务凭据，不提供公开账号枚举。实际阶段规则及业务行授权由 [Data 服务](../../data/README.md#角色用户组与会签或签)维护。
 

@@ -323,7 +323,7 @@ SchemaReparentAuthorityAndOriginalRecovery
 
 
 def metadata_suite():
-    require_local([MYSQL, POSTGRES])
+    require_local([MYSQL, POSTGRES, OPA])
     with ExitStack() as cleanup:
         temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
         binary = str(temp / ("metadata.exe" if os.name == "nt" else "metadata"))
@@ -331,8 +331,8 @@ def metadata_suite():
                        cwd=ROOT, env=isolated_environment({}), timeout=240, check=True)
         pg = Database(cleanup, POSTGRES)
         mysql = Database(cleanup, MYSQL)
-        pg.setup(["metadata", "module"])
-        mysql.setup(["metadata"])
+        pg.setup(["metadata", "module", "process", "http"])
+        mysql.setup(["metadata", "process", "http", "http_data", "http_data_pg"])
         boot = isolated_environment({"ONTOLOGY_METADATA_DB_DRIVER": "postgresql",
                                      "ONTOLOGY_METADATA_POSTGRES_DSN": pg.dsn("metadata"),
                                      "ONTOLOGY_MYSQL_DSN": mysql.dsn("metadata")})
@@ -340,9 +340,15 @@ def metadata_suite():
         def pg_count(query):
             return pg.sql("\\connect security_metadata\n"+query).splitlines()[-1]
 
+        no_pg = dict(boot)
+        del no_pg["ONTOLOGY_METADATA_POSTGRES_DSN"]
+        missing = subprocess.run([binary, "-migrate"], env=no_pg, capture_output=True, timeout=20)
+        if not missing.returncode or "未配置 Metadata PostgreSQL".encode() not in missing.stderr:
+            raise RuntimeError("missing PostgreSQL DSN was not rejected")
         for flags in ([], ["-bootstrap-admin"], ["-migrate", "-bootstrap-admin"]):
             result = subprocess.run([binary, *flags], env=boot, capture_output=True, timeout=20)
-            if not result.returncode or "仅支持显式迁移".encode() not in result.stderr:
+            expected = "不能同时指定" if len(flags) == 2 else "请检查显式迁移"
+            if not result.returncode or expected.encode() not in result.stderr:
                 raise RuntimeError("unexpected Metadata PostgreSQL runtime access")
         if pg_count("SELECT count(*) FROM pg_tables WHERE schemaname='public';") != "0":
             raise RuntimeError("Metadata startup modified the empty database")
@@ -368,6 +374,8 @@ def metadata_suite():
                     *[constraints+"/"+s for s in ("organization_names", "definition_names", "publication_intent_reuse",
                                                  "usernames", "role_names", "login_budget_buckets_and_binary_widths")],
                     initialization+"/af_identity_login_budget_key", initialization+"/af_identity_oauth_registration_guard"]
+        required.extend(initialization+"/"+s for s in ("missing_metadata_entry", "unrecognized_identity_entry",
+                                                      "metadata_status", "identity_checksum"))
         required.append("TestMySQLDefaultStorageRelocationAtomicityAndEvidence")
         required.extend("Test"+driver+name for driver in ("MySQL", "PostgreSQL") for name in METADATA_CASES)
         env = isolated_environment({"METADATA_POSTGRES_TEST_DSN": pg.dsn("module"),
@@ -378,6 +386,41 @@ def metadata_suite():
         verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
         if result.returncode:
             raise RuntimeError("Metadata tests failed")
+
+        opa = start_opa(cleanup)
+        for db in (pg, mysql):
+            for name in ("process", "http"):
+                settings = {"ONTOLOGY_MYSQL_DSN": db.dsn(name)} if db.mysql else {
+                    "ONTOLOGY_METADATA_DB_DRIVER": "postgresql", "ONTOLOGY_METADATA_POSTGRES_DSN": db.dsn(name)}
+                result = subprocess.run([binary, "-migrate"], env=isolated_environment(settings),
+                                        capture_output=True, timeout=40)
+                if result.returncode:
+                    raise RuntimeError("Metadata service fixture migration failed")
+
+        def integration(test, settings, children=()):
+            print("running", test, flush=True)
+            result = subprocess.run(["go", "-C", "tests/integration", "test", "-json", "-count=1",
+                                     "-timeout=2m", "-run", "^"+test+"$", "."], cwd=ROOT,
+                                    env=isolated_environment({"ONTOLOGY_TEST_OPA_URL": opa, **settings}),
+                                    capture_output=True, encoding="utf-8", timeout=180)
+            verify((json.loads(line) for line in result.stdout.splitlines()),
+                   [test, *[test+"/"+child for child in children]], False)
+            if result.returncode:
+                raise RuntimeError(test+" failed")
+
+        integration("TestMetadataServerProcess", {
+            "ONTOLOGY_TEST_METADATA_BINARY": binary,
+            "ONTOLOGY_TEST_METADATA_DSN": mysql.dsn("process"),
+            "ONTOLOGY_TEST_METADATA_POSTGRES_DSN": pg.dsn("process"),
+        }, ("MySQL", "PostgreSQL"))
+        integration("TestPostgreSQLMetadataAndOPAEndToEnd", {
+            "ONTOLOGY_TEST_METADATA_POSTGRES_DSN": pg.dsn("http"),
+            "ONTOLOGY_TEST_DATA_DSN": mysql.dsn("http_data_pg"),
+        })
+        integration("TestMySQLAndOPAEndToEnd", {
+            "ONTOLOGY_TEST_METADATA_DSN": mysql.dsn("http"),
+            "ONTOLOGY_TEST_DATA_DSN": mysql.dsn("http_data"),
+        })
 
 
 def start_opa(cleanup):

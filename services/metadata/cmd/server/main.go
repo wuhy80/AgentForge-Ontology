@@ -17,6 +17,7 @@ import (
 	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/helpdocs"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/pgmigration"
 )
 
 func main() {
@@ -31,23 +32,40 @@ func run() error {
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	switch os.Getenv("ONTOLOGY_METADATA_DB_DRIVER") {
-	case "", "mysql":
-	case "postgresql":
-		return migratePostgreSQL(ctx, *migrate, *bootstrap, os.Getenv("ONTOLOGY_METADATA_POSTGRES_DSN"))
-	default:
-		return fmt.Errorf("不支持的 Metadata 存储驱动")
+	driver := os.Getenv("ONTOLOGY_METADATA_DB_DRIVER")
+	if driver == "postgresql" && *migrate && *bootstrap {
+		return fmt.Errorf("不能同时指定 -migrate 和 -bootstrap-admin")
 	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	e, err := storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})
+	var e *storage.Engine
+	var err error
+	switch driver {
+	case "", "mysql":
+		e, err = storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})
+	case "postgresql":
+		e, err = openPostgreSQL(start, os.Getenv("ONTOLOGY_METADATA_POSTGRES_DSN"))
+	default:
+		return fmt.Errorf("不支持的 Metadata 存储驱动")
+	}
 	if err != nil {
 		return fmt.Errorf("Metadata 存储连接失败: %w", err)
 	}
 	defer e.Close()
 	if *migrate {
+		if driver == "postgresql" {
+			if err := pgmigration.Migrate(ctx, e); err != nil {
+				return fmt.Errorf("Metadata PostgreSQL 显式迁移失败")
+			}
+			return nil
+		}
 		migrations := append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)
 		return storage.Migrate(ctx, e.DB(), "metadata", migrations)
+	}
+	if driver == "postgresql" {
+		if err := pgmigration.CheckReady(start, e); err != nil {
+			return fmt.Errorf("Metadata PostgreSQL 存储未就绪，请检查显式迁移")
+		}
 	}
 	service := os.Getenv("ONTOLOGY_SERVICE_TOKEN")
 	if len(service) < 32 {
@@ -60,7 +78,7 @@ func run() error {
 	if origin == "" {
 		origin = "http://127.0.0.1:5173"
 	}
-	accounts := identity.NewStore(e.DB(), &platform.OPAAuthorizer{URL: os.Getenv("ONTOLOGY_OPA_URL"), BearerToken: os.Getenv("ONTOLOGY_OPA_TOKEN")}, origin)
+	accounts := identity.NewDatabaseStore(e, &platform.OPAAuthorizer{URL: os.Getenv("ONTOLOGY_OPA_URL"), BearerToken: os.Getenv("ONTOLOGY_OPA_TOKEN")}, origin)
 	accounts.SharedGroupMentionAccounts = os.Getenv("ONTOLOGY_SHARED_GROUP_MENTION_ACCOUNTS") == "true"
 	contextValues := &platform.RemoteObjectContext{URL: os.Getenv("ONTOLOGY_DATA_URL"), ServiceToken: service}
 	accounts.ObjectContext = contextValues.Read
@@ -71,7 +89,11 @@ func run() error {
 		return err
 	}
 	if *bootstrap {
-		return accounts.Bootstrap(ctx, os.Getenv("ONTOLOGY_BOOTSTRAP_TENANT"), os.Getenv("ONTOLOGY_BOOTSTRAP_USERNAME"), os.Getenv("ONTOLOGY_BOOTSTRAP_PASSWORD"))
+		err := accounts.Bootstrap(ctx, os.Getenv("ONTOLOGY_BOOTSTRAP_TENANT"), os.Getenv("ONTOLOGY_BOOTSTRAP_USERNAME"), os.Getenv("ONTOLOGY_BOOTSTRAP_PASSWORD"))
+		if err != nil && driver == "postgresql" {
+			return fmt.Errorf("Metadata PostgreSQL 管理员初始化失败")
+		}
+		return err
 	}
 	help, err := helpdocs.New(helpdocs.Config{Provider: os.Getenv("ONTOLOGY_HELP_AI_PROVIDER"), BaseURL: os.Getenv("ONTOLOGY_HELP_AI_BASE_URL"), Endpoint: os.Getenv("ONTOLOGY_HELP_AI_ENDPOINT"), Model: os.Getenv("ONTOLOGY_HELP_AI_MODEL"), APIKey: os.Getenv("ONTOLOGY_HELP_AI_API_KEY")})
 	if err != nil {

@@ -6,24 +6,19 @@ import (
 
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql"
-	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/pgmigration"
 )
 
-func migratePostgreSQL(ctx context.Context, migrate, bootstrap bool, dsn string) error {
-	if !migrate || bootstrap {
-		return errors.New("Metadata PostgreSQL 当前仅支持显式迁移，尚未开放服务启动和管理员初始化")
-	}
+func openPostgreSQL(ctx context.Context, dsn string) (*storage.Engine, error) {
 	if dsn == "" {
-		return errors.New("须配置 ONTOLOGY_METADATA_POSTGRES_DSN")
+		return nil, errors.New("未配置 Metadata PostgreSQL 连接地址")
 	}
 	registry := storage.NewRegistry()
 	if err := postgresql.Register(registry); err != nil {
-		return err
+		return nil, err
 	}
-	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 2, MaxIdle: 1})
+	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 10, MaxIdle: 5})
 	if err != nil {
-		return errors.New("Metadata PostgreSQL 存储连接失败")
+		return nil, errors.New("无法连接 Metadata PostgreSQL")
 	}
-	defer engine.Close()
-	return pgmigration.Migrate(ctx, engine)
+	return engine, nil
 }

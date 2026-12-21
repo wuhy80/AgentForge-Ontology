@@ -1,6 +1,6 @@
 # 共享存储模块
 
-当前模块使用 Go 1.26。`database/sql` 和 GORM v2 共用连接池。默认平台驱动认证 MySQL 26.7.0，未知产品/版本明确拒绝，不以“8或更新”无限放行。PostgreSQL 17.11 已有显式注册的存储适配包。默认注册表仍只启用 MySQL。[Execution](../../services/execution/README.md#构建与启动) 可为新空库单独注册 PostgreSQL，[Metadata](../../services/metadata/README.md#postgresql-空库迁移)仅提供 PostgreSQL 显式迁移。Metadata 和 Data 运行时仍使用 MySQL。Data 外部来源独立使用公共版本检测。达梦尚未适配。模块负责连接、事务及平台迁移设施，不包含五类定义、实例或任务的业务仓储。
+当前模块使用 Go 1.26。`database/sql` 和 GORM v2 共用连接池。默认平台驱动认证 MySQL 26.7.0，未知产品/版本明确拒绝，不以“8或更新”无限放行。PostgreSQL 17.11 已有显式注册的存储适配包。默认注册表仍只启用 MySQL。[Execution](../../services/execution/README.md#构建与启动) 可为新空库单独注册 PostgreSQL，[Metadata](../../services/metadata/README.md#postgresql-空库迁移) 也可选择独立 PostgreSQL 新库。Data 平台运行时仍使用 MySQL。Data 外部来源独立使用公共版本检测。达梦尚未适配。模块负责连接、事务及平台迁移设施，不包含五类定义、实例或任务的业务仓储。
 
 ```go
 engine, err := storage.Open(ctx, storage.Config{

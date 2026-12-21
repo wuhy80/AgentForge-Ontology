@@ -18,19 +18,19 @@ func cleanupOntologyTenant(t *testing.T, me, de *storage.Engine, tenant string) 
 	t.Helper()
 	rows, err := de.DB().Query("SELECT definition FROM af_data_gates WHERE tenant_id=?", tenant)
 	if err != nil {
-		t.Error(err)
+		t.Errorf("read fixture definitions: %T", err)
 		return
 	}
 	var schemas, links []string
 	for rows.Next() {
 		var body string
 		if err := rows.Scan(&body); err != nil {
-			t.Error(err)
+			t.Errorf("scan fixture definition: %T", err)
 			continue
 		}
 		var d c.Definition
 		if err := json.Unmarshal([]byte(body), &d); err != nil {
-			t.Error(err)
+			t.Errorf("decode fixture definition: %T", err)
 			continue
 		}
 		if d.TenantID != tenant {
@@ -47,22 +47,26 @@ func cleanupOntologyTenant(t *testing.T, me, de *storage.Engine, tenant string) 
 		}
 	}
 	if err := rows.Err(); err != nil {
-		t.Error(err)
+		t.Errorf("iterate fixture definitions: %T", err)
 	}
 	_ = rows.Close()
 	for _, table := range append(links, schemas...) {
 		if _, err := de.DB().Exec("DROP TABLE IF EXISTS `" + table + "`"); err != nil {
-			t.Error(err)
+			t.Errorf("remove Data fixture table: %T", err)
 		}
 	}
 	for _, table := range []string{"af_data_composition_owners", "af_data_composition_locks", "af_data_semantic_vectors", "af_data_saved_queries", "af_data_saved_query_owners", "af_data_schema_family_members", "af_data_schema_families", "af_data_schema_migrations", "af_data_outbox", "af_data_idempotency", "af_data_write_receipts", "af_data_transaction_receipts", "af_data_gates"} {
 		if _, err := de.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); err != nil {
-			t.Error(err)
+			t.Errorf("clean up Data tenant: %T", err)
 		}
 	}
+	tenantParam := "?"
+	if me.Capabilities().Driver == "postgresql" {
+		tenantParam = "$1"
+	}
 	for _, table := range []string{"af_meta_dependencies", "af_meta_outbox", "af_meta_schema_family_publications", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
-		if _, err := me.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); err != nil {
-			t.Error(err)
+		if _, err := me.DB().Exec("DELETE FROM "+table+" WHERE tenant_id="+tenantParam, tenant); err != nil {
+			t.Errorf("clean up Metadata tenant: %T", err)
 		}
 	}
 }
@@ -90,7 +94,7 @@ func verifyManagedLinks(t *testing.T, h harness, ctx context.Context, me, de *st
 		sum := sha256.Sum256(body)
 		table := "af_l_" + hex.EncodeToString(sum[:])[:32]
 		if _, err := de.DB().Exec("DROP TABLE IF EXISTS `" + table + "`"); err != nil {
-			t.Errorf("clean isolated Link table: %v", err)
+			t.Errorf("remove managed Link fixture table: %T", err)
 		}
 		for _, table := range []string{"af_data_outbox", "af_data_gates"} {
 			column := "definition_id"
@@ -98,8 +102,12 @@ func verifyManagedLinks(t *testing.T, h harness, ctx context.Context, me, de *st
 				column = "schema_id"
 			}
 			if _, err := de.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=? AND "+column+"=?", tenant, id); err != nil {
-				t.Error(err)
+				t.Errorf("clean up Data Link fixture: %T", err)
 			}
+		}
+		tenantParam, linkParam := "?", "?"
+		if me.Capabilities().Driver == "postgresql" {
+			tenantParam, linkParam = "$1", "$2"
 		}
 		for _, table := range []string{"af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions"} {
 			column := "definition_id"
@@ -111,8 +119,8 @@ func verifyManagedLinks(t *testing.T, h harness, ctx context.Context, me, de *st
 			case "af_meta_definitions":
 				column = "id"
 			}
-			if _, err := me.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=? AND "+column+"=?", tenant, id); err != nil {
-				t.Error(err)
+			if _, err := me.DB().Exec("DELETE FROM "+table+" WHERE tenant_id="+tenantParam+" AND "+column+"="+linkParam, tenant, id); err != nil {
+				t.Errorf("clean up Metadata Link fixture: %T", err)
 			}
 		}
 	})

@@ -2,11 +2,17 @@
 
 ## PostgreSQL 空库迁移
 
-默认或显式设置 `ONTOLOGY_METADATA_DB_DRIVER=mysql` 时，原有服务启动、管理员初始化和 MySQL 迁移流程保持不变。设置 `ONTOLOGY_METADATA_DB_DRIVER=postgresql` 后，只允许在独立的 PostgreSQL 17.11 测试库执行 `go run ./cmd/server -migrate`。通过 `ONTOLOGY_METADATA_POSTGRES_DSN` 提供专用地址，连接要求见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。未提供地址或连接失败时直接退出，不会改用 MySQL。
+默认或显式设置 `ONTOLOGY_METADATA_DB_DRIVER=mysql` 时，原有服务启动、管理员初始化和 MySQL 迁移流程保持不变。使用全新独立的 PostgreSQL 17.11 库时，设置 `ONTOLOGY_METADATA_DB_DRIVER=postgresql`，从本目录显式执行 `go run ./cmd/server -migrate`。通过 `ONTOLOGY_METADATA_POSTGRES_DSN` 提供专用地址，连接要求见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。未提供地址或连接失败时直接退出，不会改用 MySQL。
 
 空库迁移在一个事务中执行 14 项元数据 DDL 和 24 项身份 DDL，初始化注册控制行与登录限流密钥。重放时核对已有记录，不重置密钥。初始化失败则整批回滚，已迁移但初始化记录缺失时须检查恢复，禁止直接覆盖。参见[隔离复验](../../docs/开发指南.md#metadata-控制表迁移复验)。
 
-[身份模块](identity/README.md#postgresql-浏览器会话验证)已单独完成 PostgreSQL 浏览器会话、账号管理、业务授权和外部连接验证。该迁移路径不复制已有定义、用户或会话。PostgreSQL 尚未开放普通启动、`-bootstrap-admin` 或业务读写，组合使用迁移和管理员初始化参数也会拒绝。
+[身份模块](identity/README.md#postgresql-浏览器会话验证)已单独完成 PostgreSQL 浏览器会话、账号管理、业务授权和外部连接验证。该迁移路径不复制已有定义、用户或会话。在 PostgreSQL 上按以下顺序启动。
+
+1. 单独运行迁移命令。迁移和初始化管理员不可合并执行。
+2. 首次使用时，配置与 MySQL 相同的服务凭据、OPA、Data、工作台来源及管理员环境变量，运行 `go run ./cmd/server -bootstrap-admin`。完成后移除初始化账号和密码变量。
+3. 保持驱动、数据库地址及服务配置一致，运行 `go run ./cmd/server`。普通启动和管理员初始化都先在同一只读快照中核对全部 38 项迁移的标识、状态、校验和以及两条初始化记录。空库或记录不匹配时退出。检查不自动补表、重置限流密钥或修复迁移记录。
+
+实际验证范围见[独立进程和 HTTP 联调](../../docs/帮助/performance.md#metadata-service)。Data 平台仍使用 MySQL。部署和恢复边界见[运维说明](../../docs/部署与运维.md#metadata-选择独立控制库)。
 
 ## 定义与发布双库测试
 

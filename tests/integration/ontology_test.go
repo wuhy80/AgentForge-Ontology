@@ -19,6 +19,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql"
 	data "github.com/wuhy80/AgentForge-Ontology/services/data"
 	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
 )
@@ -51,13 +52,13 @@ func (h harness) request(method, path, token, etag string, body any, want int, o
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			h.t.Fatal(err)
+			h.t.Fatalf("encode test request: %T", err)
 		}
 		reader = bytes.NewReader(b)
 	}
 	r, err := http.NewRequest(method, path, reader)
 	if err != nil {
-		h.t.Fatal(err)
+		h.t.Fatalf("build test request: %T", err)
 	}
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -68,44 +69,66 @@ func (h harness) request(method, path, token, etag string, body any, want int, o
 	r.Header.Set("Content-Type", "application/json")
 	res, err := h.client.Do(r)
 	if err != nil {
-		h.t.Fatal(err)
+		h.t.Fatalf("send test request: %T", err)
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if err != nil {
-		h.t.Fatal(err)
+		h.t.Fatalf("read test response: %T", err)
 	}
 	if res.StatusCode != want {
-		h.t.Fatalf("%s %s: got %d want %d: %s", method, r.URL.Path, res.StatusCode, want, b)
+		h.t.Fatalf("%s: HTTP %d, want %d", method, res.StatusCode, want)
 	}
 	if out != nil && json.Unmarshal(b, out) != nil {
-		h.t.Fatalf("invalid response on %s: %s", r.URL.Path, b)
+		h.t.Fatalf("%s: invalid JSON response", method)
 	}
 	return res.Header
 }
 
 func TestMySQLAndOPAEndToEnd(t *testing.T) {
-	mdsn, ddsn, opaURL := os.Getenv("ONTOLOGY_TEST_METADATA_DSN"), os.Getenv("ONTOLOGY_TEST_DATA_DSN"), os.Getenv("ONTOLOGY_TEST_OPA_URL")
+	testMetadataAndOPAEndToEnd(t, "mysql")
+}
+
+func TestPostgreSQLMetadataAndOPAEndToEnd(t *testing.T) {
+	testMetadataAndOPAEndToEnd(t, "postgresql")
+}
+
+func testMetadataAndOPAEndToEnd(t *testing.T, metadataDriver string) {
+	t.Helper()
+	metadataEnv := "ONTOLOGY_TEST_METADATA_DSN"
+	if metadataDriver == "postgresql" {
+		metadataEnv = "ONTOLOGY_TEST_METADATA_POSTGRES_DSN"
+	}
+	mdsn, ddsn, opaURL := os.Getenv(metadataEnv), os.Getenv("ONTOLOGY_TEST_DATA_DSN"), os.Getenv("ONTOLOGY_TEST_OPA_URL")
 	if mdsn == "" || ddsn == "" || opaURL == "" {
-		t.Skip("set ONTOLOGY_TEST_METADATA_DSN, ONTOLOGY_TEST_DATA_DSN and ONTOLOGY_TEST_OPA_URL to run real MySQL + OPA verification")
+		t.Skip("isolated Metadata, MySQL Data and OPA configuration required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	me, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: mdsn, MaxOpen: 6, MaxIdle: 2})
+	registry := storage.NewRegistry()
+	if metadataDriver == "postgresql" {
+		if err := postgresql.Register(registry); err != nil {
+			t.Fatalf("register PostgreSQL Metadata connector: %T", err)
+		}
+	}
+	me, err := registry.Open(ctx, storage.Config{Driver: metadataDriver, DSN: mdsn, MaxOpen: 6, MaxIdle: 2})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open %s Metadata store: %T", metadataDriver, err)
 	}
 	t.Cleanup(func() { _ = me.Close() })
 	de, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: ddsn, MaxOpen: 6, MaxIdle: 2})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open MySQL Data store: %T", err)
 	}
 	t.Cleanup(func() { _ = de.Close() })
-	if err := storage.Migrate(ctx, me.DB(), "metadata", metadata.Migrations); err != nil {
-		t.Fatal(err)
+	// PostgreSQL Metadata is migrated explicitly by the integration runner.
+	if metadataDriver == "mysql" {
+		if err := storage.Migrate(ctx, me.DB(), "metadata", metadata.Migrations); err != nil {
+			t.Fatalf("migrate MySQL Metadata store: %T", err)
+		}
 	}
 	if err := storage.Migrate(ctx, de.DB(), "data", data.Migrations); err != nil {
-		t.Fatal(err)
+		t.Fatalf("migrate MySQL Data store: %T", err)
 	}
 	h := harness{t: t, client: &http.Client{Timeout: 20 * time.Second}}
 	tenant := "verification-" + c.NewID()
@@ -132,7 +155,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	identity := func(subject, tenant string) string {
 		token, err := platform.SignToken(authSecret, c.Principal{Subject: subject, TenantID: tenant, ExpiresAt: time.Now().Add(time.Hour).Unix()})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("initialize test identity: %T", err)
 		}
 		legacySessions[legacyOntologyCookie(token)] = c.Session{User: c.User{ID: subject, TenantID: tenant, Enabled: true, ETag: "legacy-test"}, ExpiresAt: time.Now().Add(time.Hour).Unix(), CSRFToken: strings.Repeat("c", 64)}
 		return token
@@ -195,7 +218,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	h.request("POST", definitionURL+"/publish", admin, draftHeaders.Get("ETag"), nil, 503, nil)
 	var gate string
 	if err := de.DB().QueryRowContext(ctx, "SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", tenant, schemaID).Scan(&gate); err != nil {
-		t.Fatal(err)
+		t.Fatalf("read Data publication gate: %T", err)
 	}
 	if gate == "ready" || gate == "active" {
 		t.Fatal("failed activation reopened data gate")
@@ -206,7 +229,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	var pub c.Publication
 	h.request("POST", definitionURL+"/publish", admin, draftHeaders.Get("ETag"), nil, 200, &pub)
 	if pub.Status != "succeeded" {
-		t.Fatalf("publication not completed: %+v", pub)
+		t.Fatal("publication did not succeed")
 	}
 	var current c.CurrentDefinition
 	h.request("GET", definitionURL, admin, "", nil, 200, &current)
@@ -237,7 +260,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 		body := c.WriteRequest{Values: map[string]json.RawMessage{codeID: raw(code), nameID: raw("输送泵"), deptID: raw(department), priceID: raw(price), countID: raw("9007199254740993")}, IdempotencyKey: c.NewID()}
 		h.request("POST", instancesURL, admin, "", body, 201, &result)
 		if string(result.Values[countID]) != `"9007199254740993"` {
-			t.Fatalf("int64 lost precision: %s", result.Values[countID])
+			t.Fatal("int64 value was not preserved")
 		}
 		var replay c.Instance
 		h.request("POST", instancesURL, admin, "", body, 200, &replay)
@@ -254,7 +277,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	h.request("POST", instancesURL, admin, "", c.WriteRequest{Values: map[string]json.RawMessage{codeID: raw("PUMP-001"), nameID: raw("duplicate"), deptID: raw("D1"), countID: raw("1")}, IdempotencyKey: c.NewID()}, 409, nil)
 	var outboxCount int
 	if err := de.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM af_data_outbox WHERE tenant_id=?", tenant).Scan(&outboxCount); err != nil {
-		t.Fatal(err)
+		t.Fatalf("count Data events: %T", err)
 	}
 	if outboxCount != 3 {
 		t.Fatalf("duplicate or failed create wrote outbox: %d", outboxCount)
@@ -272,7 +295,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	var page c.QueryResult
 	h.request("POST", dataSrv.URL+"/data/query", reader, "", query, 200, &page)
 	if len(page.Data) != 1 || page.Data[0].ID != first.ID || !page.HasMore || page.NextCursor == "" {
-		t.Fatalf("first page: %+v", page)
+		t.Fatal("unexpected first authorized page")
 	}
 	if len(page.Data[0].Values) != 2 || len(page.Fields) != 2 {
 		t.Fatal("hidden fields leaked")
@@ -281,7 +304,7 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	query.Page.Cursor = oldCursor
 	h.request("POST", dataSrv.URL+"/data/query", reader, "", query, 200, &page)
 	if len(page.Data) != 1 || page.Data[0].ID != second.ID || page.HasMore {
-		t.Fatalf("second page: %+v", page)
+		t.Fatal("unexpected second authorized page")
 	}
 	query.Page.Cursor = oldCursor + "tampered"
 	h.request("POST", dataSrv.URL+"/data/query", reader, "", query, 422, nil)
@@ -324,5 +347,5 @@ func TestMySQLAndOPAEndToEnd(t *testing.T) {
 	h.request("POST", dataSrv.URL+"/data/query", reader, "", query, 403, nil)
 	h.request("GET", itemURL, serviceToken, "", nil, 401, nil)
 	h.request("POST", dataSrv.URL+"/internal/publications/activate", admin, "", c.ActivateRequest{DefinitionID: schemaID, Digest: current.ETag}, 401, nil)
-	t.Logf("verified schema %s in isolated tenant %s; only this test's new records were created", schemaID, tenant)
+	t.Logf("completed %s Metadata with MySQL Data and OPA", metadataDriver)
 }
