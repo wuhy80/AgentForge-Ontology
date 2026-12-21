@@ -16,10 +16,22 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-// Match definition bindings in persisted plans, excluding SQL source and field IDs.
-const savedQueryDefinitionMatch = `JSON_CONTAINS(JSON_EXTRACT(template_json,
+// Match only definition bindings. The list and impact queries each bind one ID.
+func (h *handler) savedQueryDefinitionMatch() string {
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		return `jsonb_path_match(template_json::jsonb,
+			'$.query.from.schemaId == $id ||
+			 $.query.relation.linkId == $id ||
+			 $.query.relation.neighborSchemaId == $id ||
+			 $.query.rows.nodes[*].schemaId == $id ||
+			 $.query.rows.joins[*].linkId == $id ||
+			 $.parameters[*].enumId == $id',
+			jsonb_build_object('id', ?::text))`
+	}
+	return `JSON_CONTAINS(JSON_EXTRACT(template_json,
  '$.query.from.schemaId', '$.query.relation.linkId', '$.query.relation.neighborSchemaId', '$.query.rows.nodes[*].schemaId',
  '$.query.rows.joins[*].linkId', '$.parameters[*].enumId'), JSON_QUOTE(?))`
+}
 
 const savedQueryImpactBudget = 200
 
@@ -39,11 +51,11 @@ func (h *handler) savedQueryImpactHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Ontology-Enum-Admission") == "final" {
 		err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
 			var checkErr error
-			out, checkErr = savedQueryImpact(r.Context(), tx, tenant, id, true)
+			out, checkErr = h.savedQueryImpact(r.Context(), tx, tenant, id, true)
 			return checkErr
 		})
 	} else {
-		out, err = savedQueryImpact(r.Context(), h.cfg.Engine.DB(), tenant, id, false)
+		out, err = h.savedQueryImpact(r.Context(), h.cfg.Engine.DB(), tenant, id, false)
 	}
 	if err != nil {
 		writeError(w, err)
@@ -56,7 +68,7 @@ type savedQueryImpactReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func savedQueryImpact(ctx context.Context, db savedQueryImpactReader, tenant, id string, finalEnum bool) (c.SavedQueryDefinitionImpact, error) {
+func (h *handler) savedQueryImpact(ctx context.Context, db savedQueryImpactReader, tenant, id string, finalEnum bool) (c.SavedQueryDefinitionImpact, error) {
 	var scanned int
 	out := c.SavedQueryDefinitionImpact{EnumAdmissionChecked: finalEnum}
 	lock := ""
@@ -65,14 +77,22 @@ func savedQueryImpact(ctx context.Context, db savedQueryImpactReader, tenant, id
 		// Enum row held by Metadata. Never wait in the opposite direction.
 		lock = " FOR SHARE NOWAIT"
 	}
-	// LIMIT keeps the scan bounded. An over-budget sample cannot certify absence.
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*),
- COALESCE(MAX(`+savedQueryDefinitionMatch+`),0)
+	postgres := h.cfg.Engine.Capabilities().Driver == "postgresql"
+	match := h.savedQueryDefinitionMatch()
+	referenced := "COALESCE(MAX(" + match + "),0)"
+	if postgres {
+		referenced = "COALESCE(BOOL_OR(" + match + "),FALSE)"
+	}
+	// Keep the limit and row locks inside the aggregate. An over-budget sample
+	// can prove presence, but cannot certify absence.
+	query := `SELECT COUNT(*),` + referenced + `
  FROM (SELECT template_json FROM af_data_saved_queries WHERE tenant_id=?
- ORDER BY user_id,id LIMIT ?`+lock+`) AS templates`, id, tenant, savedQueryImpactBudget+1).Scan(&scanned, &out.Referenced)
+ ORDER BY user_id,id LIMIT ?` + lock + `) AS templates`
+	err := db.QueryRowContext(ctx, h.platformBind(query), id, tenant, savedQueryImpactBudget+1).Scan(&scanned, &out.Referenced)
 	if err != nil {
 		var conflict *mysql.MySQLError
-		if finalEnum && errors.As(err, &conflict) && conflict.Number == 3572 {
+		if finalEnum && ((postgres && postgresErrorCode(err) == "55P03") ||
+			(!postgres && errors.As(err, &conflict) && conflict.Number == 3572)) {
 			return out, problem(409, "saved_query_admission_busy", "保存查询正在变更，请稍后重试")
 		}
 		return out, err

@@ -81,7 +81,7 @@ func (h *handler) loadSavedQuery(ctx context.Context, p c.Principal, id string) 
 	if !uuidPattern.MatchString(id) {
 		return c.SavedQuery{}, savedQueryNotFound()
 	}
-	return scanSavedQuery(h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT "+savedSummaryColumns+"FALSE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?", p.TenantID, p.Subject, id), true)
+	return scanSavedQuery(h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind("SELECT "+savedSummaryColumns+"FALSE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?"), p.TenantID, p.Subject, id), true)
 }
 
 func savedQueryInput(out c.SavedQuery) c.SavedQueryInput {
@@ -120,12 +120,16 @@ func (h *handler) savedQueriesGetHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-func lockSavedQueryOwner(ctx context.Context, tx *sql.Tx, p c.Principal) error {
-	if _, err := tx.ExecContext(ctx, "INSERT IGNORE INTO af_data_saved_query_owners (tenant_id,user_id) VALUES (?,?)", p.TenantID, p.Subject); err != nil {
+func (h *handler) lockSavedQueryOwner(ctx context.Context, tx *sql.Tx, p c.Principal) error {
+	insert := "INSERT IGNORE INTO af_data_saved_query_owners (tenant_id,user_id) VALUES (?,?)"
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		insert = "INSERT INTO af_data_saved_query_owners (tenant_id,user_id) VALUES (?,?) ON CONFLICT (tenant_id,user_id) DO NOTHING"
+	}
+	if _, err := tx.ExecContext(ctx, h.platformBind(insert), p.TenantID, p.Subject); err != nil {
 		return err
 	}
 	var owner string
-	return tx.QueryRowContext(ctx, "SELECT user_id FROM af_data_saved_query_owners WHERE tenant_id=? AND user_id=? FOR UPDATE", p.TenantID, p.Subject).Scan(&owner)
+	return tx.QueryRowContext(ctx, h.platformBind("SELECT user_id FROM af_data_saved_query_owners WHERE tenant_id=? AND user_id=? FOR UPDATE"), p.TenantID, p.Subject).Scan(&owner)
 }
 
 func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
@@ -179,7 +183,7 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 			if update {
 				var actual string
 				var created time.Time
-				if err := tx.QueryRowContext(r.Context(), "SELECT etag,created_at FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=? FOR UPDATE", p.TenantID, p.Subject, id).Scan(&actual, &created); err != nil {
+				if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT etag,created_at FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=? FOR UPDATE"), p.TenantID, p.Subject, id).Scan(&actual, &created); err != nil {
 					if errors.Is(err, sql.ErrNoRows) {
 						return savedQueryNotFound()
 					}
@@ -189,30 +193,30 @@ func (h *handler) savedQueriesSaveHTTP(update bool) http.HandlerFunc {
 					return problem(412, "precondition_failed", "保存查询已改变，请重新读取后修改")
 				}
 				out.CreatedAt = created.UTC().Format(time.RFC3339Nano)
-				_, err := tx.ExecContext(r.Context(), "UPDATE af_data_saved_queries SET name=?,name_key=?,template_json=?,etag=?,updated_at=? WHERE tenant_id=? AND user_id=? AND id=?", out.Name, nameKey(out.Name), string(encoded), out.ETag, now, p.TenantID, p.Subject, id)
+				_, err := tx.ExecContext(r.Context(), h.platformBind("UPDATE af_data_saved_queries SET name=?,name_key=?,template_json=?,etag=?,updated_at=? WHERE tenant_id=? AND user_id=? AND id=?"), out.Name, []byte(nameKey(out.Name)), string(encoded), out.ETag, now, p.TenantID, p.Subject, id)
 				if err != nil {
 					return err
 				}
 				return h.confirmSavedQueryEnums(r.Context(), p.TenantID, savedQueryEnumIDs(input.Parameters))
 			}
-			if err := lockSavedQueryOwner(r.Context(), tx, p); err != nil {
+			if err := h.lockSavedQueryOwner(r.Context(), tx, p); err != nil {
 				return err
 			}
 			var count int
-			if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_data_saved_queries WHERE tenant_id=? AND user_id=?", p.TenantID, p.Subject).Scan(&count); err != nil {
+			if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT COUNT(*) FROM af_data_saved_queries WHERE tenant_id=? AND user_id=?"), p.TenantID, p.Subject).Scan(&count); err != nil {
 				return err
 			}
 			if count >= c.MaxSavedQueries {
 				return problem(422, "saved_query_quota", "每个用户最多保存100份查询，请先删除不再使用的模板")
 			}
-			_, err := tx.ExecContext(r.Context(), "INSERT INTO af_data_saved_queries (tenant_id,user_id,id,name,name_key,template_json,etag,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)", p.TenantID, p.Subject, id, out.Name, nameKey(out.Name), string(encoded), out.ETag, now, now)
+			_, err := tx.ExecContext(r.Context(), h.platformBind("INSERT INTO af_data_saved_queries (tenant_id,user_id,id,name,name_key,template_json,etag,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)"), p.TenantID, p.Subject, id, out.Name, []byte(nameKey(out.Name)), string(encoded), out.ETag, now, now)
 			if err != nil {
 				return err
 			}
 			return h.confirmSavedQueryEnums(r.Context(), p.TenantID, savedQueryEnumIDs(input.Parameters))
 		})
 		if err != nil {
-			writeError(w, err)
+			writeError(w, platformWriteError(err))
 			return
 		}
 		// Saving private configuration is independent from business access.
@@ -248,11 +252,11 @@ func (h *handler) savedQueriesDeleteHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
-		if err := lockSavedQueryOwner(r.Context(), tx, p); err != nil {
+		if err := h.lockSavedQueryOwner(r.Context(), tx, p); err != nil {
 			return err
 		}
 		var actual string
-		if err := tx.QueryRowContext(r.Context(), "SELECT etag FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=? FOR UPDATE", p.TenantID, p.Subject, id).Scan(&actual); err != nil {
+		if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT etag FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=? FOR UPDATE"), p.TenantID, p.Subject, id).Scan(&actual); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return savedQueryNotFound()
 			}
@@ -261,11 +265,11 @@ func (h *handler) savedQueriesDeleteHTTP(w http.ResponseWriter, r *http.Request)
 		if actual != previous {
 			return problem(412, "precondition_failed", "保存查询已改变，请重新读取后删除")
 		}
-		_, err := tx.ExecContext(r.Context(), "DELETE FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?", p.TenantID, p.Subject, id)
+		_, err := tx.ExecContext(r.Context(), h.platformBind("DELETE FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id=?"), p.TenantID, p.Subject, id)
 		return err
 	})
 	if err != nil {
-		writeError(w, err)
+		writeError(w, platformWriteError(err))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -340,18 +344,18 @@ func (h *handler) savedQueriesListHTTP(w http.ResponseWriter, r *http.Request) {
 	statement := "SELECT " + columns + " FROM af_data_saved_queries WHERE tenant_id=? AND user_id=? AND id>?"
 	args := []any{p.TenantID, p.Subject, after}
 	if shared {
-		statement = "SELECT " + savedSummaryColumns + "TRUE FROM af_data_saved_queries WHERE tenant_id=? AND user_id<>? AND id>? AND " + savedShareGroupFilter
+		statement = "SELECT " + savedSummaryColumns + "TRUE FROM af_data_saved_queries WHERE tenant_id=? AND user_id<>? AND id>? AND " + h.savedShareGroupFilter()
 		args = append(args, savedGroupJSON(groups))
 	}
 	if definitionID != "" {
-		statement += " AND " + savedQueryDefinitionMatch
+		statement += " AND " + h.savedQueryDefinitionMatch()
 		args = append(args, definitionID)
 	}
 	scanLimit := limit + 1
 	if fieldID != "" {
 		scanLimit = c.MaxSavedQueries
 	}
-	rows, err := h.cfg.Engine.DB().QueryContext(r.Context(), statement+" ORDER BY id LIMIT ?", append(args, scanLimit)...)
+	rows, err := h.cfg.Engine.DB().QueryContext(r.Context(), h.platformBind(statement+" ORDER BY id LIMIT ?"), append(args, scanLimit)...)
 	if err != nil {
 		writeError(w, err)
 		return

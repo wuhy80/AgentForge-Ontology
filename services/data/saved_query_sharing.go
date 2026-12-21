@@ -10,7 +10,12 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
-const savedShareGroupFilter = "share_group_id IN (SELECT group_id FROM JSON_TABLE(?, '$[*]' COLUMNS(group_id CHAR(36) PATH '$')) AS member_groups)"
+func (h *handler) savedShareGroupFilter() string {
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		return "share_group_id IN (SELECT jsonb_array_elements_text(?::jsonb))"
+	}
+	return "share_group_id IN (SELECT group_id FROM JSON_TABLE(?, '$[*]' COLUMNS(group_id CHAR(36) PATH '$')) AS member_groups)"
+}
 
 func savedSharedCursorKey(saved c.SavedQuery) string {
 	return digest([]string{saved.ID, saved.GroupID, saved.ETag})
@@ -66,7 +71,7 @@ func (h *handler) accessSavedQuery(r *http.Request, p c.Principal, id string) (c
 		return out, savedQueryNotFound()
 	}
 	return scanSavedQuery(h.cfg.Engine.DB().QueryRowContext(r.Context(),
-		"SELECT "+savedSummaryColumns+"TRUE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id<>? AND id=? AND "+savedShareGroupFilter,
+		h.platformBind("SELECT "+savedSummaryColumns+"TRUE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND user_id<>? AND id=? AND "+h.savedShareGroupFilter()),
 		p.TenantID, p.Subject, id, savedGroupJSON(groups)), true)
 }
 
@@ -119,12 +124,12 @@ func (h *handler) updateSavedSharing(w http.ResponseWriter, r *http.Request, p c
 			return err
 		}
 	}
-	res, err := h.cfg.Engine.DB().ExecContext(r.Context(), `UPDATE af_data_saved_queries
-		SET share_group_id=NULLIF(?,''), etag=?, updated_at=UTC_TIMESTAMP(6)
-		WHERE tenant_id=? AND user_id=? AND id=? AND etag=?`, input.GroupID, digest(c.NewID()),
+	res, err := h.cfg.Engine.DB().ExecContext(r.Context(), h.platformBind(`UPDATE af_data_saved_queries
+		SET share_group_id=NULLIF(?,''), etag=?, updated_at=`+h.platformNow()+`
+		WHERE tenant_id=? AND user_id=? AND id=? AND etag=?`), input.GroupID, digest(c.NewID()),
 		p.TenantID, p.Subject, owned.ID, etag)
 	if err != nil {
-		return err
+		return platformWriteError(err)
 	}
 	n, err := res.RowsAffected()
 	if err == nil && n != 1 {

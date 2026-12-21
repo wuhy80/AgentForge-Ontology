@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,36 +17,7 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql"
 )
-
-func sourceRegistryTestEngine(t *testing.T, driver string) *storage.Engine {
-	t.Helper()
-	registry := storage.NewRegistry()
-	key := "MYSQL_TEST_DSN"
-	if driver == "postgresql" {
-		if err := postgresql.Register(registry); err != nil {
-			t.Fatal(err)
-		}
-		key = "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN"
-	}
-	dsn := os.Getenv(key)
-	if dsn == "" {
-		t.Skip("set " + key + " for an isolated Data source registry")
-	}
-	engine, err := registry.Open(t.Context(), storage.Config{Driver: driver, DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal("cannot open isolated source configuration test store")
-	}
-	t.Cleanup(func() { engine.Close() })
-	if driver == "mysql" {
-		if err = storage.Migrate(t.Context(), engine.DB(), "data", Migrations); err != nil {
-			t.Fatal("source registry migration failed")
-		}
-	}
-	return engine
-}
 
 func TestMySQLSourceConfigurationLifecycleIsolationAndBoundEndpoint(t *testing.T) {
 	testSourceConfigurationLifecycle(t, "mysql")

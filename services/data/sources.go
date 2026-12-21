@@ -182,12 +182,6 @@ func endpointKey(s c.DataSource) string {
 	return digest([]any{s.Driver, strings.ToLower(strings.TrimSuffix(s.Host, ".")), s.Port, database})
 }
 
-// The registration store uses the platform driver independently of the
-// external database being registered. Only fixed platform SQL reaches here.
-func (h *handler) platformBind(statement string) string {
-	return sourceBind(h.cfg.Engine.Capabilities().Driver, statement)
-}
-
 func (h *handler) lockSourceGuard(ctx context.Context, tx *sql.Tx, key string) error {
 	insert := "INSERT INTO af_data_source_guards (endpoint_key) VALUES (?) ON DUPLICATE KEY UPDATE endpoint_key=endpoint_key"
 	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
@@ -429,13 +423,7 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	})
 	if err != nil {
-		if postgresErrorCode(err) == "23505" {
-			return problem(409, "constraint_conflict", "写入与当前唯一约束冲突")
-		}
-		if state := postgresErrorCode(err); state == "40P01" || state == "40001" {
-			return problem(409, "transaction_conflict", "并发操作冲突，请核对后重试")
-		}
-		return err
+		return platformWriteError(err)
 	}
 	w.Header().Set("ETag", `"`+s.ETag+`"`)
 	status := http.StatusOK

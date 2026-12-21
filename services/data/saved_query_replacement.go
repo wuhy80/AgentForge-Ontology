@@ -142,8 +142,8 @@ func (h *handler) replaceSavedQueryBatch(r *http.Request, p c.Principal, input c
 			for i := range changes {
 				item := &changes[i]
 				next := digest([]any{item.summary.ID, c.NewID(), item.body})
-				res, err := tx.ExecContext(ctx, `UPDATE af_data_saved_queries SET template_json=?,etag=?,updated_at=?
-					WHERE tenant_id=? AND user_id=? AND id=? AND etag=?`, string(item.body), next, now,
+				res, err := tx.ExecContext(ctx, h.platformBind(`UPDATE af_data_saved_queries SET template_json=?,etag=?,updated_at=?
+					WHERE tenant_id=? AND user_id=? AND id=? AND etag=?`), string(item.body), next, now,
 					p.TenantID, p.Subject, item.summary.ID, item.summary.ETag)
 				if err != nil {
 					return err
@@ -160,7 +160,7 @@ func (h *handler) replaceSavedQueryBatch(r *http.Request, p c.Principal, input c
 			return h.confirmSavedQueryEnums(ctx, p.TenantID, enumIDs)
 		})
 		if err != nil {
-			return nil, err
+			return nil, platformWriteError(err)
 		}
 	}
 	out := make([]c.SavedQuerySummary, 0, len(changes))

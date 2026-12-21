@@ -72,6 +72,19 @@ TestPostgreSQLSourceHTTPConnectionAndCatalogRealDrivers/postgresql
 """.split()
 SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY))
 
+SAVED_STORES = ["Test"+driver+case
+                for driver in ("MySQL", "PostgreSQL")
+                for case in (
+                    "SavedQueryStore", "SavedQueryStore/private_templates_and_preconditions",
+                    "SavedQueryStore/filtered_pages_and_batch_replacement",
+                    "SavedQueryStore/group_sharing_and_current_permissions",
+                    "SavedQueryStore/concurrent_per-owner_quota",
+                    "SavedQueryImpactStore", "SavedSnapshotStore", "SavedSnapshotStore/worker_lease_takeover",
+                    *("SavedQueryImpactStore/"+path for path in (
+                        "from", "relation", "neighbor", "node", "join", "enum",
+                        "source", "field", "value", "prefix", "absent", "admission_lock")),
+                )]
+
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
 
@@ -153,30 +166,36 @@ class Database:
         return f"postgres://postgres:{self.password}@{self.address}/security_{database}?sslmode=disable"
 
 
-def migrate_data_registry(pg):
+def migrate_data_platform(pg):
     settings = {"ONTOLOGY_DATA_DB_DRIVER": "postgresql", "ONTOLOGY_DATA_POSTGRES_DSN": pg.dsn("registry")}
     result = subprocess.run(["go", "-C", "services/data", "run", "./cmd/server", "-migrate"],
                             cwd=ROOT, env=isolated_environment(settings), capture_output=True, timeout=180)
     if result.returncode:
-        raise RuntimeError("PostgreSQL Data registry migration failed")
+        raise RuntimeError("PostgreSQL Data platform migration failed")
     return {"DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": pg.dsn("registry"),
-            "DATA_POSTGRES_MIGRATION_TEST_DSN": pg.dsn("registry")}
+            "DATA_POSTGRES_MIGRATION_TEST_DSN": pg.dsn("registry"),
+            "DATA_POSTGRES_SAVED_TEST_DSN": pg.dsn("registry")}
 
 
-def fixtures(cleanup, capacity, registry_only=False):
+def fixtures(cleanup, suite):
     require_local([MYSQL, POSTGRES])
     mysql = Database(cleanup, MYSQL)
     pg = Database(cleanup, POSTGRES)
-    if capacity:
+    if suite == "capacity":
         mysql.setup(["platform"])
         pg.setup(["source"])
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if registry_only:
+    if suite == "data-saved":
+        mysql.setup(["platform"])
+        pg.setup(["registry"])
+        return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
+
+    if suite == "data-registry":
         mysql.setup(["platform", "source"])
         pg.setup(["registry", "source"])
-        return {**migrate_data_registry(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
+        return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
                 "MYSQL_SOURCE_TEST_DSN": mysql.dsn("source"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source")}
 
     wrong = Database(cleanup, MYSQL, "--ngram-token-size=3")
@@ -187,7 +206,7 @@ def fixtures(cleanup, capacity, registry_only=False):
     mysql.sql(f"CREATE USER 'limited'@'%' IDENTIFIED BY '{limited}';\n"
               "GRANT SELECT, INSERT, UPDATE, DELETE ON security_dedicated.* TO 'limited'@'%';")
     return {
-        **migrate_data_registry(pg),
+        **migrate_data_platform(pg),
         "MYSQL_TEST_DSN": mysql.dsn("platform"),
         "MYSQL_SOURCE_TEST_DSN": mysql.dsn("source"),
         "MYSQL_INCOMPATIBLE_NGRAM_TEST_DSN": wrong.dsn("ngram"),
@@ -299,7 +318,8 @@ def storage_suite():
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
-                "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES}.get(suite, SOURCES)
+                "data-saved": SAVED_STORES,
+                "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES + SAVED_STORES}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -779,7 +799,7 @@ def run(suite, model_root, go_image, http_driver="both"):
             mysql.setup(["platform"])
             settings["MYSQL_TEST_DSN"] = mysql.dsn("platform")
         else:
-            settings = fixtures(cleanup, suite == "capacity", suite == "data-registry")
+            settings = fixtures(cleanup, suite)
         env = isolated_environment(settings)
         result = subprocess.run(["go", "-C", "services/data", "test", "-json", "-count=1",
                                  "-timeout=12m", flag, pattern, "."],
@@ -791,7 +811,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

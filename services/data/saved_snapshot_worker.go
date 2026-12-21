@@ -36,16 +36,37 @@ func RunSavedSnapshotWorker(ctx context.Context, cfg Config) {
 }
 
 func (h *handler) refreshDueSnapshot(ctx context.Context) error {
-	db := h.cfg.Engine.DB()
-	if _, err := db.ExecContext(ctx, "DELETE FROM af_data_saved_query_snapshots WHERE expires_at<=UTC_TIMESTAMP(6) ORDER BY expires_at LIMIT 32"); err != nil {
+	return h.refreshSnapshotBatch(ctx, "")
+}
+
+// A nonempty tenant scopes both cleanup and claiming to the same queue.
+func (h *handler) refreshSnapshotBatch(ctx context.Context, tenant string) error {
+	scope := ""
+	var args []any
+	if tenant != "" {
+		scope, args = " AND tenant_id=?", []any{tenant}
+	}
+	now := h.platformNow()
+	expired := "expires_at<=" + now + scope + " ORDER BY expires_at LIMIT 32"
+	purge := "DELETE FROM af_data_saved_query_snapshots WHERE " + expired
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		purge = `WITH expired AS (
+			SELECT tenant_id,user_id,template_id FROM af_data_saved_query_snapshots
+			WHERE ` + expired + ` FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM af_data_saved_query_snapshots s USING expired e
+		WHERE s.tenant_id=e.tenant_id AND s.user_id=e.user_id AND s.template_id=e.template_id`
+	}
+	if _, err := h.cfg.Engine.DB().ExecContext(ctx, h.platformBind(purge), args...); err != nil {
 		return err
 	}
 	var job snapshotJob
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		var params []byte
-		err := tx.QueryRowContext(ctx, `SELECT tenant_id,user_id,template_id,template_etag,config_id,fingerprint,params
- FROM af_data_saved_query_snapshots WHERE due_at<=UTC_TIMESTAMP(6) AND expires_at>UTC_TIMESTAMP(6)
- ORDER BY due_at,tenant_id,user_id,template_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&job.p.TenantID, &job.p.Subject, &job.templateID, &job.templateETag, &job.info.ID, &job.fingerprint, &params)
+		claim := `SELECT tenant_id,user_id,template_id,template_etag,config_id,fingerprint,params
+			FROM af_data_saved_query_snapshots WHERE due_at<=` + now + " AND expires_at>" + now + scope +
+			" ORDER BY due_at,tenant_id,user_id,template_id LIMIT 1 FOR UPDATE SKIP LOCKED"
+		err := tx.QueryRowContext(ctx, h.platformBind(claim), args...).Scan(&job.p.TenantID, &job.p.Subject, &job.templateID, &job.templateETag, &job.info.ID, &job.fingerprint, &params)
 		if err != nil {
 			return err
 		}
@@ -53,7 +74,8 @@ func (h *handler) refreshDueSnapshot(ctx context.Context) error {
 			return err
 		}
 		job.lease = c.NewID()
-		_, err = tx.ExecContext(ctx, "UPDATE af_data_saved_query_snapshots SET lease_id=?, due_at=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE WHERE "+snapshotKey, job.lease, job.p.TenantID, job.p.Subject, job.templateID)
+		lease := "UPDATE af_data_saved_query_snapshots SET lease_id=?,due_at=" + h.snapshotDue("1") + " WHERE " + snapshotKey
+		_, err = tx.ExecContext(ctx, h.platformBind(lease), job.lease, job.p.TenantID, job.p.Subject, job.templateID)
 		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -65,23 +87,38 @@ func (h *handler) refreshDueSnapshot(ctx context.Context) error {
 	run, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	payload, _, failure := h.captureSnapshot(run, job)
-	// An expired lease, unsubscribe, or replacement excludes this worker from
-	// updating the row. No business data is delivered by the background worker.
-	const owned = snapshotLive + " AND config_id=? AND lease_id=?"
+	return h.finishSnapshotRefresh(ctx, job, payload, failure)
+}
+
+// minutes is a fixed SQL expression. Use the same statement clock for the
+// check time and the next due time, even after waiting for a row lock.
+func (h *handler) snapshotDue(minutes string) string {
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		return h.platformNow() + " + (" + minutes + ") * INTERVAL '1 minute'"
+	}
+	return "TIMESTAMPADD(MINUTE," + minutes + "," + h.platformNow() + ")"
+}
+
+func (h *handler) finishSnapshotRefresh(ctx context.Context, job snapshotJob, payload []byte, failure error) error {
+	// Unsubscribing, replacing the snapshot or reclaiming the lease fences
+	// out stale completions, including failures and revocations.
+	owned := h.snapshotLive() + " AND config_id=? AND lease_id=?"
 	key := []any{job.p.TenantID, job.p.Subject, job.templateID, job.info.ID, job.lease}
 	if failure != nil {
 		var access *apiError
+		db := h.cfg.Engine.DB()
 		if errors.As(failure, &access) && (access.status == 401 || access.status == 403 || access.status == 404) {
-			_, err = db.ExecContext(ctx, "DELETE FROM af_data_saved_query_snapshots WHERE "+owned, key...)
-		} else {
-			_, err = db.ExecContext(ctx, `UPDATE af_data_saved_query_snapshots SET failed=TRUE,payload='',lease_id=NULL,
- checked_at=UTC_TIMESTAMP(6),due_at=TIMESTAMPADD(MINUTE,GREATEST(interval_minutes,5),UTC_TIMESTAMP(6)) WHERE `+owned, key...)
+			_, err := db.ExecContext(ctx, h.platformBind("DELETE FROM af_data_saved_query_snapshots WHERE "+owned), key...)
+			return err
 		}
+		retry := "UPDATE af_data_saved_query_snapshots SET failed=TRUE,payload='',lease_id=NULL,checked_at=" +
+			h.platformNow() + ",due_at=" + h.snapshotDue("GREATEST(interval_minutes,5)") + " WHERE " + owned
+		_, err := db.ExecContext(ctx, h.platformBind(retry), key...)
 		return err
 	}
 	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		var previous []byte
-		if err := tx.QueryRowContext(ctx, "SELECT payload FROM af_data_saved_query_snapshots WHERE "+owned+" FOR UPDATE", key...).Scan(&previous); err != nil {
+		if err := tx.QueryRowContext(ctx, h.platformBind("SELECT payload FROM af_data_saved_query_snapshots WHERE "+owned+" FOR UPDATE"), key...).Scan(&previous); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -91,9 +128,9 @@ func (h *handler) refreshDueSnapshot(ctx context.Context) error {
 		if !sameSnapshotContent(previous, payload) {
 			changed = 1
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE af_data_saved_query_snapshots
- SET result_revision=result_revision+?,payload=?,failed=FALSE,
- checked_at=UTC_TIMESTAMP(6),due_at=TIMESTAMPADD(MINUTE,interval_minutes,UTC_TIMESTAMP(6)),lease_id=NULL WHERE `+owned, append([]any{changed, payload}, key...)...)
+		update := "UPDATE af_data_saved_query_snapshots SET result_revision=result_revision+?,payload=?,failed=FALSE,checked_at=" +
+			h.platformNow() + ",due_at=" + h.snapshotDue("interval_minutes") + ",lease_id=NULL WHERE " + owned
+		_, err := tx.ExecContext(ctx, h.platformBind(update), append([]any{changed, payload}, key...)...)
 		return err
 	})
 }

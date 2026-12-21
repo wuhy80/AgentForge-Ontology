@@ -15,7 +15,10 @@ import (
 const maxSnapshotRows = 100
 const maxSnapshotBytes = 2 << 20
 const snapshotKey = "tenant_id=? AND user_id=? AND template_id=?"
-const snapshotLive = snapshotKey + " AND expires_at>UTC_TIMESTAMP(6)"
+
+func (h *handler) snapshotLive() string {
+	return snapshotKey + " AND expires_at>" + h.platformNow()
+}
 
 // A moving query instant is observation metadata. Recheck current data and
 // authority at a new instant, but report a change only when its content differs.
@@ -65,7 +68,7 @@ func (h *handler) snapshotTemplate(ctx context.Context, p c.Principal, id, etag,
 		return c.SavedQuery{}, expires, savedQueryNotFound()
 	}
 	item, err := scanSavedQuery(h.cfg.Engine.DB().QueryRowContext(ctx,
-		"SELECT "+savedSummaryColumns+"TRUE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND id=? AND etag=? AND "+savedShareGroupFilter,
+		h.platformBind("SELECT "+savedSummaryColumns+"TRUE,template_json FROM af_data_saved_queries WHERE tenant_id=? AND id=? AND etag=? AND "+h.savedShareGroupFilter()),
 		p.TenantID, id, etag, savedGroupJSON(session.User.SessionGroups)), true)
 	return item, expires, err
 }
@@ -139,10 +142,14 @@ func (h *handler) loadSnapshot(ctx context.Context, job *snapshotJob, result boo
 		fields += ",params,payload"
 		dest = append(dest, &params, &payload)
 	}
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT "+fields+" FROM af_data_saved_query_snapshots WHERE "+snapshotLive,
+	err := h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind("SELECT "+fields+" FROM af_data_saved_query_snapshots WHERE "+h.snapshotLive()),
 		job.p.TenantID, job.p.Subject, job.templateID).Scan(dest...)
-	if err == nil && result {
-		err = json.Unmarshal(params, &job.params)
+	if err == nil {
+		job.info.CheckedAt = job.info.CheckedAt.UTC()
+		job.info.ExpiresAt = job.info.ExpiresAt.UTC()
+		if result {
+			err = json.Unmarshal(params, &job.params)
+		}
 	}
 	return payload, err
 }
@@ -193,9 +200,11 @@ func (h *handler) savedSnapshotHTTP(w http.ResponseWriter, r *http.Request) {
 		id, err = savedQueryPrecondition(r)
 		if err == nil {
 			var res sql.Result
-			res, err = h.cfg.Engine.DB().ExecContext(ctx, "DELETE FROM af_data_saved_query_snapshots WHERE "+snapshotKey+" AND config_id=?",
+			res, err = h.cfg.Engine.DB().ExecContext(ctx, h.platformBind("DELETE FROM af_data_saved_query_snapshots WHERE "+snapshotKey+" AND config_id=?"),
 				job.p.TenantID, job.p.Subject, job.templateID, id)
-			if err == nil {
+			if err != nil {
+				err = platformWriteError(err)
+			} else {
 				var count int64
 				count, err = res.RowsAffected()
 				if err == nil && count != 1 {
@@ -230,7 +239,13 @@ func (h *handler) createSnapshot(w http.ResponseWriter, r *http.Request, job *sn
 	if err != nil {
 		return err
 	}
-	params, err := json.Marshal(input.Parameters)
+	return h.storeSnapshot(ctx, job, input.IntervalMinutes, payload, expires)
+}
+
+// storeSnapshot serializes quota checks per subscriber and locks the shared
+// template until its matching configuration has been persisted.
+func (h *handler) storeSnapshot(ctx context.Context, job *snapshotJob, interval int, payload []byte, expires time.Time) error {
+	params, err := json.Marshal(job.params)
 	if err != nil || len(params) > 60<<10 {
 		return problem(422, "snapshot_budget", "快照参数不能超过60KiB")
 	}
@@ -238,39 +253,43 @@ func (h *handler) createSnapshot(w http.ResponseWriter, r *http.Request, job *sn
 	if limit := now.Add(24 * time.Hour); expires.After(limit) {
 		expires = limit
 	}
-	job.info = c.SavedQuerySnapshot{ID: c.NewID(), IntervalMinutes: input.IntervalMinutes, ResultRevision: 1, CheckedAt: now, ExpiresAt: expires}
+	job.info = c.SavedQuerySnapshot{ID: c.NewID(), IntervalMinutes: interval, ResultRevision: 1, CheckedAt: now, ExpiresAt: expires}
 	var due any
-	if input.IntervalMinutes > 0 {
-		due = now.Add(time.Duration(input.IntervalMinutes) * time.Minute)
+	if interval > 0 {
+		due = now.Add(time.Duration(interval) * time.Minute)
 	}
-	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := lockSavedQueryOwner(ctx, tx, job.p); err != nil {
+	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := h.lockSavedQueryOwner(ctx, tx, job.p); err != nil {
 			return err
 		}
 		var owner string
-		err := tx.QueryRowContext(ctx, "SELECT user_id FROM af_data_saved_queries WHERE tenant_id=? AND id=? AND etag=? AND share_group_id IS NOT NULL FOR SHARE", job.p.TenantID, job.templateID, etag).Scan(&owner)
+		err := tx.QueryRowContext(ctx, h.platformBind("SELECT user_id FROM af_data_saved_queries WHERE tenant_id=? AND id=? AND etag=? AND share_group_id IS NOT NULL FOR SHARE"), job.p.TenantID, job.templateID, job.templateETag).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) {
 			return savedQueryNotFound()
 		}
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM af_data_saved_query_snapshots WHERE "+snapshotKey+" AND (expires_at<=UTC_TIMESTAMP(6) OR template_etag<>?)", job.p.TenantID, job.p.Subject, job.templateID, etag)
+		_, err = tx.ExecContext(ctx, h.platformBind("DELETE FROM af_data_saved_query_snapshots WHERE "+snapshotKey+" AND (expires_at<="+h.platformNow()+" OR template_etag<>?)"), job.p.TenantID, job.p.Subject, job.templateID, job.templateETag)
 		if err != nil {
 			return err
 		}
 		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_data_saved_query_snapshots WHERE tenant_id=? AND user_id=? AND expires_at>UTC_TIMESTAMP(6)", job.p.TenantID, job.p.Subject).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, h.platformBind("SELECT COUNT(*) FROM af_data_saved_query_snapshots WHERE tenant_id=? AND user_id=? AND expires_at>"+h.platformNow()), job.p.TenantID, job.p.Subject).Scan(&count); err != nil {
 			return err
 		}
 		if count >= 20 {
 			return problem(422, "snapshot_quota", "每人最多保留20份查询快照")
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO af_data_saved_query_snapshots
+		_, err = tx.ExecContext(ctx, h.platformBind(`INSERT INTO af_data_saved_query_snapshots
  (tenant_id,user_id,template_owner,template_id,template_etag,config_id,fingerprint,params,interval_minutes,payload,checked_at,due_at,expires_at)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.p.TenantID, job.p.Subject, owner, job.templateID, etag, job.info.ID, job.fingerprint, params, input.IntervalMinutes, payload, now, due, expires)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`), job.p.TenantID, job.p.Subject, owner, job.templateID, job.templateETag, job.info.ID, job.fingerprint, params, interval, payload, now, due, expires)
 		return err
 	})
+	if err != nil {
+		return platformWriteError(err)
+	}
+	return nil
 }
 
 func (h *handler) savedSnapshotResultHTTP(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +313,7 @@ func (h *handler) savedSnapshotResultHTTP(w http.ResponseWriter, r *http.Request
 	}
 	if err == nil {
 		var active int
-		err = h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT 1 FROM af_data_saved_query_snapshots WHERE "+snapshotLive+" AND config_id=? AND result_revision=? AND NOT failed",
+		err = h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind("SELECT 1 FROM af_data_saved_query_snapshots WHERE "+h.snapshotLive()+" AND config_id=? AND result_revision=? AND NOT failed"),
 			job.p.TenantID, job.p.Subject, job.templateID, job.info.ID, job.info.ResultRevision).Scan(&active)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = problem(409, "snapshot_stale", "快照已改变，请重新读取")

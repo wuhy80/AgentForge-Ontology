@@ -190,7 +190,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 					}
 				}
 			}
-			impact, err := savedQueryImpact(ctx, tx, tenant, id, false)
+			impact, err := h.savedQueryImpact(ctx, tx, tenant, id, false)
 			if err != nil {
 				return err
 			}
@@ -265,7 +265,7 @@ func (h *handler) lockSavedQueryDefinitionIDs(r *http.Request, tx *sql.Tx, tenan
 		}
 		previous = id
 		var status string
-		err := tx.QueryRowContext(r.Context(), "SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", tenant, id).Scan(&status)
+		err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE"), tenant, id).Scan(&status)
 		if err == sql.ErrNoRows || err == nil && status != "ready" {
 			return problem(409, "mapping_unavailable", "保存查询引用的定义存储未就绪")
 		}
