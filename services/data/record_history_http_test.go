@@ -240,10 +240,10 @@ func TestMySQLRecordHistoryPolicyAfterSchemaAddition(t *testing.T) {
 	schema := *f.current.Definition.Schema
 	schema.Properties = append(slices.Clone(schema.Properties), c.Property{ID: c.NewID(), Name: "新增属性", DataType: "string", Nullable: true})
 	err := f.engine.WithTx(context.Background(), func(tx *sql.Tx) error {
-		if err := historyRowAllowed(context.Background(), tx, &schema, &row, &c.Expression{Op: "eq", Field: testFieldDept, Value: raw("D1")}); err != nil {
+		if err := historyRowAllowed(context.Background(), &platformMutationStore{tx: tx}, &schema, &row, &c.Expression{Op: "eq", Field: testFieldDept, Value: raw("D1")}); err != nil {
 			return err
 		}
-		if err := historyRowAllowed(context.Background(), tx, &schema, &row, &c.Expression{Op: "isNull", Field: schema.Properties[len(schema.Properties)-1].ID}); err == nil {
+		if err := historyRowAllowed(context.Background(), &platformMutationStore{tx: tx}, &schema, &row, &c.Expression{Op: "isNull", Field: schema.Properties[len(schema.Properties)-1].ID}); err == nil {
 			t.Fatal("missing historical policy input was fabricated")
 		}
 		return nil

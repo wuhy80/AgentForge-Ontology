@@ -307,7 +307,7 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 		if e := h.readGate(ctx, tx, p, current); e != nil {
 			return e
 		}
-		rows, e := tx.QueryContext(ctx, h.managedReadSQL(compiled.SQL), compiled.Args...)
+		rows, e := tx.QueryContext(ctx, h.managedSQL(compiled.SQL), compiled.Args...)
 		if e != nil {
 			return e
 		}

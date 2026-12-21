@@ -42,14 +42,32 @@ type platformMutationStore struct {
 
 func (s *platformMutationStore) Tx() *sql.Tx { return s.tx }
 
+func (s *platformMutationStore) bind(statement string) string {
+	return managedSQL(statement, s.postgres())
+}
+
+// Some transaction paths construct a store directly, outside admission.
+func (s *platformMutationStore) checkLifecycle() error {
+	if s.postgres() && s.current.Definition.Schema.Lifecycle != nil {
+		return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持配置记录生命周期的模型写入")
+	}
+	return nil
+}
+
 func (h *handler) withMutationStore(ctx context.Context, p c.Principal, current c.CurrentDefinition, fn func(mutationStore) error) error {
 	return h.withMutationAdmission(ctx, p, current, false, fn)
 }
 
 func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, current c.CurrentDefinition, singleCreate bool, fn func(mutationStore) error) error {
+	if h.platformPostgres() {
+		if err := validatePostgresMutation(current.Definition); err != nil {
+			return err
+		}
+	}
 	if current.Definition.Schema.StorageBinding != nil {
 		return h.withMappedMutationStore(ctx, p, current, fn)
 	}
+	store := &platformMutationStore{h: h, p: p, current: current}
 	timing := createTiming(ctx)
 	var commitCall *time.Duration
 	if timing != nil {
@@ -73,7 +91,8 @@ func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, curr
 		if err := h.checkGate(ctx, tx, p, current, singleCreate); err != nil {
 			return err
 		}
-		return fn(&platformMutationStore{h: h, tx: tx, p: p, current: current})
+		store.tx = tx
+		return fn(store)
 	}, commitCall)
 	end()
 	return err
@@ -96,7 +115,8 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 		}
 		// Use the selected real unique key only. A conflict on another unique
 		// index must never choose a different target as an upsert side effect.
-		err := s.tx.QueryRowContext(ctx, "SELECT id FROM "+quote(tableName(s.current.Definition.ID))+" WHERE "+strings.Join(conditions, " AND ")+" FOR UPDATE", args...).Scan(&id)
+		lookup := "SELECT id FROM " + quote(tableName(s.current.Definition.ID)) + " WHERE " + strings.Join(conditions, " AND ") + " FOR UPDATE"
+		err := s.tx.QueryRowContext(ctx, s.bind(lookup), args...).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.Instance{}, false, nil
 		}
@@ -104,7 +124,8 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 			return c.Instance{}, false, err
 		}
 	}
-	out, err := selectInstance(ctx, s.tx, s.current.Definition, s.p.TenantID, id, nil, true)
+	d := s.current.Definition
+	out, err := selectManagedFields(ctx, s.tx, d, storedProperties(d.Schema.Properties), s.p.TenantID, id, nil, true, s.postgres())
 	var api *apiError
 	if errors.As(err, &api) && api.status == 404 {
 		return c.Instance{}, false, nil
@@ -112,11 +133,36 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 	return out, err == nil, err
 }
 
-func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) error {
-	if !s.deferOwnerCheck {
-		if err := preventOrphan(ctx, s.tx, s.p.TenantID, out.SchemaID); err != nil {
-			return err
+func (s *platformMutationStore) checkInsertOwner(ctx context.Context, model string) error {
+	if !s.postgres() {
+		if s.deferOwnerCheck {
+			return nil
 		}
+		return preventOrphan(ctx, s.tx, s.p.TenantID, model)
+	}
+	// The Schema gate serializes this check with Link publication. Include
+	// preparing/prepared gates and match the JSON boolean, not the string.
+	const required = `SELECT EXISTS(SELECT 1 FROM af_data_gates
+		WHERE tenant_id=? AND composition_part=? AND status<>'lifecycle_paused'
+		AND CASE WHEN definition IS JSON OBJECT THEN
+			(definition::json #> '{link,requiredOwner}')::text COLLATE "C" = 'true'
+		END)`
+	var yes bool
+	if err := s.tx.QueryRowContext(ctx, s.bind(required), s.p.TenantID, model).Scan(&yes); err != nil {
+		return err
+	}
+	if yes {
+		return requireCompositionError()
+	}
+	return nil
+}
+
+func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) error {
+	if err := s.checkLifecycle(); err != nil {
+		return err
+	}
+	if err := s.checkInsertOwner(ctx, out.SchemaID); err != nil {
+		return err
 	}
 	cols := []string{"`tenant_id`", "`id`", "`etag`"}
 	marks := []string{"?", "?", "?"}
@@ -132,23 +178,28 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 	}
 	timing := createTiming(ctx)
 	endInsert := timing.stage(createInsert)
-	_, err := s.tx.ExecContext(ctx, "INSERT INTO "+quote(tableName(out.SchemaID))+" ("+strings.Join(cols, ",")+") VALUES ("+strings.Join(marks, ",")+")", args...)
+	insert := "INSERT INTO " + quote(tableName(out.SchemaID)) + " (" + strings.Join(cols, ",") + ") VALUES (" + strings.Join(marks, ",") + ")"
+	_, err := s.tx.ExecContext(ctx, s.bind(insert), args...)
 	endInsert()
 	if err != nil {
 		return err
 	}
 	if lifecycle := s.current.Definition.Schema.Lifecycle; lifecycle != nil {
-		_, err = s.tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?)",
+		initStage := "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?," + managedNow(s.postgres()) + ",?)"
+		_, err = s.tx.ExecContext(ctx, s.bind(initStage),
 			s.p.TenantID, out.SchemaID, out.ID, lifecycle.InitialStageID, s.p.Subject)
 	}
 	if err != nil {
 		return err
 	}
 	defer timing.stage(createHistory)()
-	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryCreate, nil, &out)
+	return savePlatformRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryCreate, nil, &out, s.postgres())
 }
 
 func (s *platformMutationStore) Update(ctx context.Context, old, next c.Instance, changed []string) error {
+	if err := s.checkLifecycle(); err != nil {
+		return err
+	}
 	sets := []string{"`etag`=?"}
 	args := []any{next.ETag}
 	for _, fieldID := range changed {
@@ -161,14 +212,15 @@ func (s *platformMutationStore) Update(ctx context.Context, old, next c.Instance
 		args = append(args, value)
 	}
 	args = append(args, s.p.TenantID, old.ID, old.ETag)
-	result, err := s.tx.ExecContext(ctx, "UPDATE "+quote(tableName(next.SchemaID))+" SET "+strings.Join(sets, ",")+" WHERE tenant_id=? AND id=? AND etag=?", args...)
+	update := "UPDATE " + quote(tableName(next.SchemaID)) + " SET " + strings.Join(sets, ",") + " WHERE tenant_id=? AND id=? AND etag=?"
+	result, err := s.tx.ExecContext(ctx, s.bind(update), args...)
 	if err != nil {
 		return err
 	}
 	if err = mutationAffected(result); err != nil {
 		return err
 	}
-	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryUpdate, &old, &next)
+	return savePlatformRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryUpdate, &old, &next, s.postgres())
 }
 
 func mutationAffected(result sql.Result) error {
@@ -183,34 +235,33 @@ func mutationAffected(result sql.Result) error {
 }
 
 func (s *platformMutationStore) Delete(ctx context.Context, old c.Instance) error {
-	result, err := s.tx.ExecContext(ctx, "DELETE FROM "+quote(tableName(old.SchemaID))+" WHERE tenant_id=? AND id=? AND etag=?", s.p.TenantID, old.ID, old.ETag)
+	if err := s.checkLifecycle(); err != nil {
+		return err
+	}
+	remove := "DELETE FROM " + quote(tableName(old.SchemaID)) + " WHERE tenant_id=? AND id=? AND etag=?"
+	result, err := s.tx.ExecContext(ctx, s.bind(remove), s.p.TenantID, old.ID, old.ETag)
 	if err != nil {
 		return err
 	}
 	if err := mutationAffected(result); err != nil {
 		return err
 	}
-	if _, err := s.tx.ExecContext(ctx, "DELETE FROM af_data_comment_reply_reads WHERE "+commentScope, s.p.TenantID, old.SchemaID, old.ID); err != nil {
-		return err
-	}
-	if _, err := s.tx.ExecContext(ctx, "DELETE FROM af_data_record_comments WHERE "+commentScope, s.p.TenantID, old.SchemaID, old.ID); err != nil {
-		return err
-	}
-	for _, table := range []string{"af_data_record_follows", "af_data_record_notices", "af_data_record_approvals", "af_data_record_lifecycles", "af_data_record_lifecycle_runs"} {
-		if _, err := s.tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+commentScope, s.p.TenantID, old.SchemaID, old.ID); err != nil {
-			return err
-		}
+	tables := []string{
+		"af_data_comment_reply_reads", "af_data_record_comments", "af_data_record_follows",
+		"af_data_record_notices", "af_data_record_approvals", "af_data_record_lifecycles", "af_data_record_lifecycle_runs",
 	}
 	for _, property := range s.current.Definition.Schema.Properties {
 		if property.FileKind != "" {
-			_, err = s.tx.ExecContext(ctx, "DELETE FROM af_data_property_files WHERE tenant_id=? AND schema_id=? AND entity_id=?", s.p.TenantID, old.SchemaID, old.ID)
-			if err != nil {
-				return err
-			}
+			tables = append(tables, "af_data_property_files")
 			break
 		}
 	}
-	return saveRecordRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryDelete, &old, nil)
+	for _, table := range tables {
+		if _, err := s.tx.ExecContext(ctx, s.bind("DELETE FROM "+table+" WHERE "+commentScope), s.p.TenantID, old.SchemaID, old.ID); err != nil {
+			return err
+		}
+	}
+	return savePlatformRevision(ctx, s.tx, s.p, s.current, c.RecordHistoryDelete, &old, nil, s.postgres())
 }
 
 func (s *platformMutationStore) Receipt(ctx context.Context, operation, key string) (hash, raw string, found bool, err error) {
@@ -219,15 +270,23 @@ func (s *platformMutationStore) Receipt(ctx context.Context, operation, key stri
 		// UPDATE. Claim it before touching business uniqueness constraints.
 		// A concurrent retry waits here for the first commit or rollback.
 		owner := "pending:" + c.NewID()
+		claim := "INSERT INTO af_data_idempotency (tenant_id,schema_id,subject_id,request_key,request_hash,entity_id,response) VALUES (?,?,?,?,'','',?)"
+		if s.postgres() {
+			claim += " ON CONFLICT (tenant_id,schema_id,subject_id,request_key) DO NOTHING"
+		} else {
+			claim += " ON DUPLICATE KEY UPDATE request_key=request_key"
+		}
 		timing := createTiming(ctx)
 		endClaim := timing.stage(createClaim)
-		_, err = s.tx.ExecContext(ctx, "INSERT INTO af_data_idempotency (tenant_id,schema_id,subject_id,request_key,request_hash,entity_id,response) VALUES (?,?,?,?,'','',?) ON DUPLICATE KEY UPDATE request_key=request_key", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, owner)
+		_, err = s.tx.ExecContext(ctx, s.bind(claim), s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, owner)
 		endClaim()
 		if err != nil {
 			return "", "", false, err
 		}
+		// Use a fresh statement snapshot after a conflicting PostgreSQL insert.
+		const read = "SELECT request_hash,response FROM af_data_idempotency WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? FOR UPDATE"
 		endRead := timing.stage(createReceiptRead)
-		err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_idempotency WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, key).Scan(&hash, &raw)
+		err = s.tx.QueryRowContext(ctx, s.bind(read), s.p.TenantID, s.current.Definition.ID, s.p.Subject, key).Scan(&hash, &raw)
 		endRead()
 		if err != nil {
 			return "", "", false, err
@@ -243,9 +302,10 @@ func (s *platformMutationStore) Receipt(ctx context.Context, operation, key stri
 		}
 		encoded, e := json.Marshal(mutationSaved{Items: []mutationSavedItem{{Instance: instance, Outcome: "created", Operation: "instance.create"}}})
 		return hash, string(encoded), true, e
-	} else {
-		err = s.tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_write_receipts WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=? FOR UPDATE", s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key).Scan(&hash, &raw)
 	}
+	// Other operations hold the exclusive Schema gate until SaveReceipt.
+	const read = "SELECT request_hash,response FROM af_data_write_receipts WHERE tenant_id=? AND schema_id=? AND subject_id=? AND operation=? AND request_key=? FOR UPDATE"
+	err = s.tx.QueryRowContext(ctx, s.bind(read), s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key).Scan(&hash, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
 	}
@@ -267,7 +327,8 @@ func (s *platformMutationStore) SaveReceipt(ctx context.Context, operation, key,
 		if s.createClaim == "" {
 			return problem(500, "idempotency_corrupt", "创建幂等键尚未锁定")
 		}
-		updated, err := s.tx.ExecContext(ctx, "UPDATE af_data_idempotency SET request_hash=?,entity_id=?,response=? WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? AND request_hash='' AND response=?", hash, instance.ID, string(body), s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, s.createClaim)
+		const save = "UPDATE af_data_idempotency SET request_hash=?,entity_id=?,response=? WHERE tenant_id=? AND schema_id=? AND subject_id=? AND request_key=? AND request_hash='' AND response=?"
+		updated, err := s.tx.ExecContext(ctx, s.bind(save), hash, instance.ID, string(body), s.p.TenantID, s.current.Definition.ID, s.p.Subject, key, s.createClaim)
 		if err != nil {
 			return err
 		}
@@ -280,12 +341,16 @@ func (s *platformMutationStore) SaveReceipt(ctx context.Context, operation, key,
 		}
 		return nil
 	}
-	_, err := s.tx.ExecContext(ctx, "INSERT INTO af_data_write_receipts (tenant_id,schema_id,subject_id,operation,request_key,request_hash,response) VALUES (?,?,?,?,?,?,?)", s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key, hash, raw)
+	const save = "INSERT INTO af_data_write_receipts (tenant_id,schema_id,subject_id,operation,request_key,request_hash,response) VALUES (?,?,?,?,?,?,?)"
+	_, err := s.tx.ExecContext(ctx, s.bind(save), s.p.TenantID, s.current.Definition.ID, s.p.Subject, operation, key, hash, raw)
 	return err
 }
 
 func (s *platformMutationStore) Emit(ctx context.Context, event string, instance c.Instance) error {
-	if err := emit(ctx, s.tx, s.p.TenantID, event, instance); err != nil {
+	if err := s.checkLifecycle(); err != nil {
+		return err
+	}
+	if err := emitPlatformEvent(ctx, s.tx, s.p.TenantID, event, instance, s.postgres()); err != nil {
 		return err
 	}
 	var eventType string
@@ -303,7 +368,7 @@ func (s *platformMutationStore) Emit(ctx context.Context, event string, instance
 	if event != "instance.updated" {
 		return nil
 	}
-	return notifyRecordFollowers(ctx, s.tx, s.p, instance.SchemaID, instance.ID, c.NewID(), recordUpdateNoticeKind)
+	return notifyRecordFollowers(ctx, s.tx, s.p, instance.SchemaID, instance.ID, c.NewID(), recordUpdateNoticeKind, s.postgres())
 }
 
 func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model c.CurrentDefinition, recordID, eventType, linkID string) error {
@@ -337,10 +402,11 @@ func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model
 	return nil
 }
 
-func notifyRecordFollowers(ctx context.Context, tx *sql.Tx, p c.Principal, schemaID, recordID, eventID, kind string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_record_notices(tenant_id,subject_id,id,schema_id,entity_id,created_at,kind)
-SELECT tenant_id,subject_id,?,schema_id,entity_id,UTC_TIMESTAMP(6),? FROM af_data_record_follows
-WHERE tenant_id=? AND schema_id=? AND entity_id=? AND subject_id<>?`,
+func notifyRecordFollowers(ctx context.Context, tx *sql.Tx, p c.Principal, schemaID, recordID, eventID, kind string, postgres bool) error {
+	insert := `INSERT INTO af_data_record_notices(tenant_id,subject_id,id,schema_id,entity_id,created_at,kind)
+SELECT tenant_id,subject_id,?,schema_id,entity_id,` + managedNow(postgres) + `,? FROM af_data_record_follows
+WHERE tenant_id=? AND schema_id=? AND entity_id=? AND subject_id<>?`
+	_, err := tx.ExecContext(ctx, managedSQL(insert, postgres),
 		eventID, kind, p.TenantID, schemaID, recordID, p.Subject)
 	return err
 }

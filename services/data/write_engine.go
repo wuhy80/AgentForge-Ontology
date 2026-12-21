@@ -216,7 +216,7 @@ func (h *handler) recheckMutations(ctx context.Context, p c.Principal, current c
 
 func mutationCheckOld(ctx context.Context, store mutationStore, schema *c.Schema, old c.Instance, relevant []c.Decision, upsert bool) error {
 	for _, decision := range relevant {
-		if err := checkRowFilter(ctx, store.Tx(), schema, old.Values, decision.RowFilter); err != nil {
+		if err := checkMutationRow(ctx, store, schema, old.Values, decision.RowFilter); err != nil {
 			var api *apiError
 			if errors.As(err, &api) && api.status == 403 {
 				if upsert {
@@ -237,12 +237,12 @@ func mutationBuild(ctx context.Context, store mutationStore, schema *c.Schema, i
 		if err != nil {
 			return nil, err
 		}
-		if err = checkNewRow(ctx, store.Tx(), schema, values, decision); err != nil {
+		if err = checkMutationNewRow(ctx, store, schema, values, decision); err != nil {
 			return nil, err
 		}
 		out = values
 	}
-	if err := enforceDataQuality(ctx, store.Tx(), schema, out, relevant); err != nil {
+	if err := enforceDataQuality(ctx, store, schema, out, relevant); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -341,14 +341,33 @@ func (h *handler) executeMutations(ctx context.Context, p c.Principal, current c
 		if err == nil {
 			return result, nil
 		}
-		var db *mysql.MySQLError
-		if attempt < 2 && ctx.Err() == nil && errors.As(err, &db) && (db.Number == 1213 || db.Number == 1205 || db.Number == 1062 && req.Operation == "upsert") {
+		postgres := h.platformPostgres() && current.Definition.Schema.StorageBinding == nil
+		if attempt < 2 && ctx.Err() == nil && retryMutation(err, req.Operation, postgres) {
 			continue
 		}
 		h.logNoticeFailure(ctx, p, err)
+		if postgres {
+			err = managedMutationError(err)
+		}
 		return c.BulkWriteResult{}, err
 	}
 	return c.BulkWriteResult{}, problem(409, "transaction_conflict", "并发操作冲突，请核对后重试")
+}
+
+func retryMutation(err error, operation string, postgres bool) bool {
+	if postgres {
+		code := postgresErrorCode(err)
+		return code == "40P01" || code == "40001" || code == "23505" && operation == "upsert"
+	}
+	var db *mysql.MySQLError
+	return errors.As(err, &db) && (db.Number == 1213 || db.Number == 1205 || db.Number == 1062 && operation == "upsert")
+}
+
+func managedMutationError(err error) error {
+	if postgresErrorCode(err) == "23503" {
+		return problem(409, "link_restrict", "对象仍有关联关系，需先移除关系再删除")
+	}
+	return platformWriteError(err)
 }
 
 func mutationValuesEqual(ctx context.Context, store mutationStore, schema *c.Schema, fieldID string, a, b json.RawMessage) (bool, error) {
@@ -360,6 +379,9 @@ func mutationValuesEqual(ctx context.Context, store mutationStore, schema *c.Sch
 	}
 	if re != nil {
 		return false, re
+	}
+	if postgresMutation(store) {
+		return mutationEqualPostgres(ctx, store, property, left, right)
 	}
 	cast := "CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin"
 	switch property.DataType {
@@ -450,6 +472,23 @@ func (h *handler) upsertHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, result.Results[0])
 }
 
+// PostgreSQL currently accepts writes only for the managed single-table layout.
+func validatePostgresMutation(d c.Definition) error {
+	if d.Schema == nil || d.Schema.StorageBinding != nil {
+		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
+	}
+	if d.Schema.Lifecycle != nil {
+		return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持配置记录生命周期的模型写入")
+	}
+	for _, field := range d.Schema.Properties {
+		if field.FileKind != "" {
+			return problem(422, "unsupported", "PostgreSQL 平台库暂不支持带文件属性的模型写入")
+		}
+	}
+	_, err := postgresManagedTable(d)
+	return err
+}
+
 func (h *handler) prepareMutation(ctx context.Context, p c.Principal, schemaID, operation, policy string) (c.CurrentDefinition, mutationDecisions, error) {
 	timing := createTiming(ctx)
 	endMetadata := timing.stage(createMetadata)
@@ -471,6 +510,10 @@ func (h *handler) prepareMutation(ctx context.Context, p c.Principal, schemaID, 
 		err = validateWriteContext(current, mutationContextDecisions(decisions), map[string]bool{current.Definition.ID: true})
 	}
 	if err == nil && current.Definition.Schema.StorageBinding != nil {
+		// Do not open a mapped source before confirming platform support.
+		if h.platformPostgres() {
+			return current, nil, validatePostgresMutation(current.Definition)
+		}
 		ready, _, readinessErr := h.mappedMutationReadiness(ctx, current)
 		if readinessErr != nil {
 			return current, nil, readinessErr
@@ -649,13 +692,13 @@ func replayMutation(ctx context.Context, store mutationStore, current c.CurrentD
 		return c.WriteResult{}, problem(500, "idempotency_corrupt", "无法核对原写入结果")
 	}
 	for _, decision := range decisions.relevant(item.Operation) {
-		if err := checkRowFilter(ctx, store.Tx(), current.Definition.Schema, item.Instance.Values, decision.RowFilter); err != nil {
+		if err := checkMutationRow(ctx, store, current.Definition.Schema, item.Instance.Values, decision.RowFilter); err != nil {
 			return c.WriteResult{}, err
 		}
 	}
 	if item.Outcome != "deleted" {
 		for _, decision := range decisions.relevant(item.Operation) {
-			if err := checkNewRow(ctx, store.Tx(), current.Definition.Schema, item.Instance.Values, decision); err != nil {
+			if err := checkMutationNewRow(ctx, store, current.Definition.Schema, item.Instance.Values, decision); err != nil {
 				return c.WriteResult{}, err
 			}
 		}
@@ -679,7 +722,7 @@ func replayMutation(ctx context.Context, store mutationStore, current c.CurrentD
 		}
 		if item.Outcome != "deleted" {
 			for _, decision := range decisions.relevant(item.Operation) {
-				if err = checkNewRow(ctx, store.Tx(), current.Definition.Schema, actual.Values, decision); err != nil {
+				if err = checkMutationNewRow(ctx, store, current.Definition.Schema, actual.Values, decision); err != nil {
 					return c.WriteResult{}, err
 				}
 			}

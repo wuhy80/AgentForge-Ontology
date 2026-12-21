@@ -272,7 +272,7 @@ func (h *handler) writePropertyFile(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err = enforceDataQuality(ctx, store.Tx(), d.Schema, next.Values, relevant); err != nil {
+		if err = enforceDataQuality(ctx, store, d.Schema, next.Values, relevant); err != nil {
 			return err
 		}
 		if err = store.Update(ctx, old, next, []string{field.ID}); err != nil {

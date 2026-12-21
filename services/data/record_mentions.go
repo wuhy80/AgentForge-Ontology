@@ -65,7 +65,7 @@ func (s *platformMutationStore) notifyMentions(ctx context.Context, old, next c.
 		if err != nil {
 			return mentionAccessError(err)
 		}
-		if _, err := selectInstanceFields(ctx, s.tx, d, nil, s.p.TenantID, next.ID, read.RowFilter, false); err != nil {
+		if _, err := selectManagedFields(ctx, s.tx, d, nil, s.p.TenantID, next.ID, read.RowFilter, false, s.postgres()); err != nil {
 			return mentionAccessError(err)
 		}
 		// Keep one notice per field so revoking access to all originating fields hides the mentions.
@@ -73,9 +73,9 @@ func (s *platformMutationStore) notifyMentions(ctx context.Context, old, next c.
 			if !fieldAllowed(read.ReadFields, fieldID) {
 				return problem(403, "mention_target_forbidden", "包含不能读取此记录属性的账号")
 			}
-			if _, err := s.tx.ExecContext(ctx, `INSERT INTO af_data_record_notices
+			if _, err := s.tx.ExecContext(ctx, s.bind(`INSERT INTO af_data_record_notices
 				(tenant_id,subject_id,id,schema_id,entity_id,created_at,kind,field_id)
-				VALUES (?,?,?,?,?,UTC_TIMESTAMP(6),?,?)`, s.p.TenantID, id, c.NewID(), d.ID, next.ID, accountMentionNoticeKind, fieldID); err != nil {
+				VALUES (?,?,?,?,?,`+managedNow(s.postgres())+`,?,?)`), s.p.TenantID, id, c.NewID(), d.ID, next.ID, accountMentionNoticeKind, fieldID); err != nil {
 				return err
 			}
 		}

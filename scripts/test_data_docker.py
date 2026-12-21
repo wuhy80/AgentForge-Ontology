@@ -30,7 +30,7 @@ class DataDrillTest(unittest.TestCase):
         self.assertEqual(flag, "-skip")
         self.assertEqual(required, drill.SOURCES + drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
-                         drill.MANAGED_READS)
+                         drill.MANAGED_READS + drill.MANAGED_WRITES)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -100,11 +100,26 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedRecovery", pattern)
 
+    def test_write_suite_checks_both_platforms_and_conditions(self):
+        required, flag, pattern = drill.selection("data-writes")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("Mutations/concurrent_create_replay", "Mutations/atomic_rollback",
+                         "HistoryReads", "HistoryRestore", "WriteMentions", "MutationLimits/foreign_key", "MutationLimits/unsigned_history"):
+                self.assertIn("Test"+driver+"Managed"+case, required)
+        self.assertIn("TestPostgreSQLManagedMutationConditions/adjacent_decimal", required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLManagedQueryReads", pattern)
+
     def test_no_inherited_databases_models_or_flags(self):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
                                      "POSTGRES_STORAGE_TEST_DSN": "existing", "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": "old",
                                      "DATA_POSTGRES_SAVED_TEST_DSN": "old", "DATA_POSTGRES_MANAGED_TEST_DSN": "old",
                                      "DATA_POSTGRES_READ_TEST_DSN": "old",
+                                     "DATA_POSTGRES_WRITE_TEST_DSN": "old",
                                      "ONTOLOGY_TEST_KNOWLEDGE_API_KEY": "old", "PGHOST": "old",
                                      "IDENTITY_TEST_OPA_URL": "old", "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
             env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})

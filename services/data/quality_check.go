@@ -460,7 +460,7 @@ func (h *handler) dataQualityCheck(w http.ResponseWriter, r *http.Request) {
 // Evaluate explicitly enabled assertion rules against the complete candidate,
 // before any side effect. The condition compiler and bound-value SQL preserve
 // the same exact scalar and NULL semantics as ordinary queries.
-func enforceDataQuality(ctx context.Context, tx *sql.Tx, schema *c.Schema, values map[string]json.RawMessage, decisions []c.Decision) error {
+func enforceDataQuality(ctx context.Context, store mutationStore, schema *c.Schema, values map[string]json.RawMessage, decisions []c.Decision) error {
 	conditions := []c.Expression{}
 	for _, rule := range schema.QualityRules {
 		if rule.Kind != "assertion" || !rule.Enforce {
@@ -481,7 +481,7 @@ func enforceDataQuality(ctx context.Context, tx *sql.Tx, schema *c.Schema, value
 	if len(conditions) == 0 {
 		return nil
 	}
-	err := checkRowFilter(ctx, tx, schema, values, &c.Expression{Op: "and", Args: conditions})
+	err := checkMutationRow(ctx, store, schema, values, &c.Expression{Op: "and", Args: conditions})
 	if failure, ok := err.(*apiError); ok && failure.code == "forbidden_row" {
 		return problem(422, "quality_violation", "数据不满足模型的强制质量规则，请检查字段值")
 	}

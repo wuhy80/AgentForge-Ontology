@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"strconv"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -15,11 +16,11 @@ func withHistoryRestore(ctx context.Context, revisionID string) context.Context 
 	return context.WithValue(ctx, historyRestoreKey{}, revisionID)
 }
 
-// saveRecordRevision runs inside the same transaction and Schema gate as its
+// savePlatformRevision runs inside the same transaction and Schema gate as its
 // mutation. Existing-object writes hold the exclusive gate. A single create
 // owns the new object row before allocating its first history ordinal.
 // A revision is evidence, not a replacement for the event outbox or receipt.
-func saveRecordRevision(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition, operation string, before, after *c.Instance) error {
+func savePlatformRevision(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition, operation string, before, after *c.Instance, postgres bool) error {
 	if current.Definition.Schema == nil || current.Definition.Schema.StorageBinding != nil ||
 		current.Definition.TenantID != p.TenantID || p.Subject == "" || current.ETag == "" {
 		return problem(500, "history_context_invalid", "无法保存记录变更证据")
@@ -40,10 +41,10 @@ func saveRecordRevision(ctx context.Context, tx *sql.Tx, p c.Principal, current 
 		}
 		recordID = row.ID
 	}
-	// Stored values may be normalized by MySQL (for example DECIMAL padding).
+	// Stored values may be normalized by the database (for example DECIMAL padding).
 	// Capture the authoritative row while the writer still owns its lock.
 	if after != nil {
-		actual, err := selectInstance(ctx, tx, current.Definition, p.TenantID, recordID, nil, false)
+		actual, err := selectManagedFields(ctx, tx, current.Definition, storedProperties(current.Definition.Schema.Properties), p.TenantID, recordID, nil, false, postgres)
 		if err != nil {
 			return err
 		}
@@ -71,15 +72,16 @@ func saveRecordRevision(ctx context.Context, tx *sql.Tx, p c.Principal, current 
 		operation, restoredFrom = c.RecordHistoryRestore, id
 	}
 	var ordinal uint64
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(ordinal),0) FROM af_data_record_history WHERE tenant_id=? AND schema_id=? AND entity_id=?", p.TenantID, current.Definition.ID, recordID).Scan(&ordinal); err != nil {
+	if err := tx.QueryRowContext(ctx, managedSQL("SELECT COALESCE(MAX(ordinal),0) FROM af_data_record_history WHERE tenant_id=? AND schema_id=? AND entity_id=?", postgres), p.TenantID, current.Definition.ID, recordID).Scan(&ordinal); err != nil {
 		return err
 	}
 	if ordinal == math.MaxUint64 {
 		return problem(422, "history_revision_budget", "记录变更次数超过可支持范围")
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO af_data_record_history
+	insert := `INSERT INTO af_data_record_history
 (tenant_id,schema_id,entity_id,id,ordinal,operation,actor_id,schema_digest,before_json,after_json,restored_from,created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`, p.TenantID, current.Definition.ID, recordID, c.NewID(), ordinal+1,
+VALUES (?,?,?,?,?,?,?,?,?,?,?,` + managedNow(postgres) + `)`
+	_, err = tx.ExecContext(ctx, managedSQL(insert, postgres), p.TenantID, current.Definition.ID, recordID, c.NewID(), strconv.FormatUint(ordinal+1, 10),
 		operation, p.Subject, current.ETag, beforeRaw, afterRaw, restoredFrom)
 	return err
 }

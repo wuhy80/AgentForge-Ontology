@@ -199,7 +199,7 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 				if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT af_transaction_writes"); rollbackErr != nil {
 					return rollbackErr
 				}
-				if err := saveNoticeFailure(ctx, tx, p, txErr); err != nil {
+				if err := saveNoticeFailure(ctx, tx, p, txErr, h.platformPostgres()); err != nil {
 					return err
 				}
 				saved = transactionSaved{Status: "failed", Error: failure}

@@ -430,7 +430,7 @@ func compileManagedQuery(d c.Definition, etag string, p c.Principal, dec c.Decis
 		}
 	}
 	result.SQL = "SELECT " + strings.Join(cols, ",") + " FROM " + quote(tableName(d.ID)) + " WHERE " + strings.Join(conditions, " AND ") + " ORDER BY " + order + " LIMIT ?"
-	result.SQL = managedReadSQL(result.SQL, postgres)
+	result.SQL = managedSQL(result.SQL, postgres)
 	result.Args = append(allArgs, q.Page.Limit+1)
 	result.Limit = q.Page.Limit
 	return result, nil

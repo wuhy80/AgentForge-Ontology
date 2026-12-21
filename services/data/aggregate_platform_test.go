@@ -234,7 +234,7 @@ func testManagedAggregateReads(t *testing.T, driver string) {
 			reject(t, query(sum), 422, "aggregate_numeric_range")
 			alter = "ALTER TABLE " + table + " ALTER COLUMN " + column + " TYPE NUMERIC(65,6)"
 		}
-		if _, err := f.engine.DB().ExecContext(t.Context(), managedReadSQL(alter, driver == "postgresql")); err != nil {
+		if _, err := f.engine.DB().ExecContext(t.Context(), managedSQL(alter, driver == "postgresql")); err != nil {
 			t.Fatalf("widen isolated aggregate fixture column: %T", err)
 		}
 		for range 2 {

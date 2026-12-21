@@ -113,7 +113,7 @@ func testManagedSavedReads(t *testing.T, driver string) {
 		id, etag := c.NewID(), c.NewID()
 		stmt := "INSERT INTO " + quote(tableName(d.ID)) + " (tenant_id,id,etag," +
 			quote(columnName(code)) + "," + quote(columnName(state)) + "," + quote(columnName(scope)) + ") VALUES (?,?,?,?,?,?)"
-		if _, err := engine.DB().ExecContext(t.Context(), f.worker.managedReadSQL(stmt), tenant, id, etag, label, status, visibility); err != nil {
+		if _, err := engine.DB().ExecContext(t.Context(), f.worker.managedSQL(stmt), tenant, id, etag, label, status, visibility); err != nil {
 			t.Fatalf("insert managed saved read row: %T", err)
 		}
 		return c.Instance{ID: id, SchemaID: d.ID, ETag: etag, Values: map[string]json.RawMessage{code: raw(label)}}

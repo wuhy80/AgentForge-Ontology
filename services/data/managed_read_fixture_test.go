@@ -46,7 +46,7 @@ func createManagedReadTable(t *testing.T, engine *storage.Engine, d c.Definition
 				if _, err := db.ExecContext(ctx, sourceBind(driver, "DELETE FROM af_data_gates WHERE tenant_id=? AND definition_id=?"), d.TenantID, d.ID); err != nil {
 					t.Error("clean up read fixture gate")
 				}
-				if _, err := db.ExecContext(ctx, managedReadSQL("DROP TABLE "+quote(tableName(d.ID)), driver == "postgresql")); err != nil {
+				if _, err := db.ExecContext(ctx, managedSQL("DROP TABLE "+quote(tableName(d.ID)), driver == "postgresql")); err != nil {
 					t.Error("clean up read fixture table")
 				}
 			})
@@ -129,7 +129,7 @@ func (f *managedReadFixture) insert(t *testing.T, tenant, id string, fields map[
 		args = append(args, v)
 	}
 	stmt := "INSERT INTO " + quote(tableName(f.d.ID)) + " (" + strings.Join(cols, ",") + ") VALUES (" + strings.Repeat("?,", len(args)-1) + "?)"
-	if _, err := f.engine.DB().ExecContext(t.Context(), managedReadSQL(stmt, f.engine.Capabilities().Driver == "postgresql"), args...); err != nil {
+	if _, err := f.engine.DB().ExecContext(t.Context(), managedSQL(stmt, f.engine.Capabilities().Driver == "postgresql"), args...); err != nil {
 		t.Fatalf("insert read fixture: %T, state %s", err, postgresErrorCode(err))
 	}
 	return etag

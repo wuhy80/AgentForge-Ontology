@@ -21,7 +21,11 @@ func (h *handler) platformBind(statement string) string {
 
 // Use a single database clock value for all expressions in a statement.
 func (h *handler) platformNow() string {
-	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+	return managedNow(h.platformPostgres())
+}
+
+func managedNow(postgres bool) string {
+	if postgres {
 		return "statement_timestamp()"
 	}
 	return "UTC_TIMESTAMP(6)"
@@ -34,13 +38,23 @@ func (h *handler) platformPostgres() bool {
 // Only compiler-generated statements with simple internal identifiers can
 // enter here. All values are bound separately, including LIKE patterns.
 // Never use this conversion for external catalog names or user SQL.
-func managedReadSQL(statement string, postgres bool) string {
+func managedSQL(statement string, postgres bool) string {
 	if !postgres {
 		return statement
 	}
 	return sourceBind("postgresql", strings.ReplaceAll(statement, "`", `"`))
 }
 
-func (h *handler) managedReadSQL(statement string) string {
-	return managedReadSQL(statement, h.platformPostgres())
+func (h *handler) managedSQL(statement string) string {
+	return managedSQL(statement, h.platformPostgres())
+}
+
+func (s *platformMutationStore) postgres() bool {
+	return s != nil && s.h != nil && s.h.platformPostgres()
+}
+
+// Mapped mutations can use a different driver than their control database.
+func postgresMutation(store mutationStore) bool {
+	s, ok := store.(*platformMutationStore)
+	return ok && s.postgres()
 }

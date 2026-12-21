@@ -19,7 +19,7 @@ type noticeFailure struct {
 func (e *noticeFailure) Error() string { return e.cause.Error() }
 func (e *noticeFailure) Unwrap() error { return e.cause }
 
-func saveNoticeFailure(ctx context.Context, tx *sql.Tx, p c.Principal, cause error) error {
+func saveNoticeFailure(ctx context.Context, tx *sql.Tx, p c.Principal, cause error, postgres bool) error {
 	var failed *noticeFailure
 	if !errors.As(cause, &failed) {
 		return nil
@@ -34,9 +34,10 @@ func saveNoticeFailure(ctx context.Context, tx *sql.Tx, p c.Principal, cause err
 			code = "mention_target_forbidden"
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_record_notices
+	insert := `INSERT INTO af_data_record_notices
   (tenant_id,subject_id,id,schema_id,entity_id,created_at,is_read,kind,failure_code)
-  VALUES (?,?,?,?,?,UTC_TIMESTAMP(6),true,?,?)`, p.TenantID, p.Subject, c.NewID(), failed.schema, failed.record, mentionFailureKind, code)
+  VALUES (?,?,?,?,?,` + managedNow(postgres) + `,true,?,?)`
+	_, err := tx.ExecContext(ctx, managedSQL(insert, postgres), p.TenantID, p.Subject, c.NewID(), failed.schema, failed.record, mentionFailureKind, code)
 	return err
 }
 
@@ -48,7 +49,7 @@ func (h *handler) logNoticeFailure(ctx context.Context, p c.Principal, cause err
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err := h.cfg.Engine.WithTx(auditCtx, func(tx *sql.Tx) error {
-		return saveNoticeFailure(auditCtx, tx, p, cause)
+		return saveNoticeFailure(auditCtx, tx, p, cause, h.platformPostgres())
 	}); err != nil {
 		log.Print("Data could not persist notification delivery failure")
 	}

@@ -120,8 +120,9 @@ func scanRecordHistory(row interface{ Scan(...any) error }, model c.CurrentDefin
 	return out, err
 }
 
-func loadRecordHistory(ctx context.Context, tx *sql.Tx, p c.Principal, model c.CurrentDefinition, recordID, revisionID string, remaining *int) (recordHistorySnapshot, error) {
-	row := tx.QueryRowContext(ctx, "SELECT "+recordHistoryColumns+" FROM af_data_record_history WHERE "+recordHistoryScope+" AND id=?", p.TenantID, model.Definition.ID, recordID, revisionID)
+func loadRecordHistory(ctx context.Context, store mutationStore, p c.Principal, model c.CurrentDefinition, recordID, revisionID string, remaining *int) (recordHistorySnapshot, error) {
+	const detail = "SELECT " + recordHistoryColumns + " FROM af_data_record_history WHERE " + recordHistoryScope + " AND id=?"
+	row := store.Tx().QueryRowContext(ctx, managedSQL(detail, postgresMutation(store)), p.TenantID, model.Definition.ID, recordID, revisionID)
 	out, err := scanRecordHistory(row, model, recordID, remaining)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = historyUnavailable()
@@ -132,7 +133,7 @@ func loadRecordHistory(ctx context.Context, tx *sql.Tx, p c.Principal, model c.C
 // Evaluate only the fields the current policy actually reads. A newly-added
 // unrelated column cannot invalidate an old snapshot, while missing policy
 // inputs fail closed instead of receiving a fabricated NULL or default.
-func historyRowAllowed(ctx context.Context, tx *sql.Tx, schema *c.Schema, instance *c.Instance, filter *c.Expression) error {
+func historyRowAllowed(ctx context.Context, store mutationStore, schema *c.Schema, instance *c.Instance, filter *c.Expression) error {
 	if instance == nil || filter == nil {
 		return nil
 	}
@@ -169,7 +170,7 @@ func historyRowAllowed(ctx context.Context, tx *sql.Tx, schema *c.Schema, instan
 			minimal.Properties = append(minimal.Properties, field)
 		}
 	}
-	err := checkRowFilter(ctx, tx, &minimal, instance.Values, filter)
+	err := checkMutationRow(ctx, store, &minimal, instance.Values, filter)
 	var failure *apiError
 	if errors.As(err, &failure) && failure.status < 500 {
 		return historyUnavailable()
@@ -177,9 +178,9 @@ func historyRowAllowed(ctx context.Context, tx *sql.Tx, schema *c.Schema, instan
 	return err
 }
 
-func historySnapshotAllowed(ctx context.Context, tx *sql.Tx, model c.CurrentDefinition, read c.Decision, item recordHistorySnapshot) error {
+func historySnapshotAllowed(ctx context.Context, store mutationStore, model c.CurrentDefinition, read c.Decision, item recordHistorySnapshot) error {
 	for _, instance := range []*c.Instance{item.before, item.after} {
-		if err := historyRowAllowed(ctx, tx, model.Definition.Schema, instance, read.RowFilter); err != nil {
+		if err := historyRowAllowed(ctx, store, model.Definition.Schema, instance, read.RowFilter); err != nil {
 			return err
 		}
 	}
@@ -193,13 +194,15 @@ func loadRecordHistoryState(ctx context.Context, store mutationStore, p c.Princi
 		return state, err
 	}
 	if found {
-		if err := historyRowAllowed(ctx, store.Tx(), model.Definition.Schema, &current, read.RowFilter); err != nil {
+		if err := historyRowAllowed(ctx, store, model.Definition.Schema, &current, read.RowFilter); err != nil {
 			return state, err
 		}
 		state.current = &current
 		return state, nil
 	}
-	latest, err := scanRecordHistory(store.Tx().QueryRowContext(ctx, "SELECT "+recordHistoryColumns+" FROM af_data_record_history WHERE "+recordHistoryScope+" ORDER BY ordinal DESC LIMIT 1", p.TenantID, model.Definition.ID, id), model, id, remaining)
+	const last = "SELECT " + recordHistoryColumns + " FROM af_data_record_history WHERE " + recordHistoryScope + " ORDER BY ordinal DESC LIMIT 1"
+	row := store.Tx().QueryRowContext(ctx, managedSQL(last, postgresMutation(store)), p.TenantID, model.Definition.ID, id)
+	latest, err := scanRecordHistory(row, model, id, remaining)
 	if errors.Is(err, sql.ErrNoRows) {
 		if !found {
 			return state, historyUnavailable()
@@ -214,7 +217,7 @@ func loadRecordHistoryState(ctx context.Context, store mutationStore, p c.Princi
 		if latest.after != nil || latest.before == nil || latest.entry.Operation != "delete" && latest.entry.Operation != "deleted" {
 			return state, historyUnavailable()
 		}
-		if err := historySnapshotAllowed(ctx, store.Tx(), model, read, latest); err != nil {
+		if err := historySnapshotAllowed(ctx, store, model, read, latest); err != nil {
 			return state, err
 		}
 	}
@@ -341,6 +344,9 @@ func (h *handler) recordHistoryList(w http.ResponseWriter, r *http.Request) {
 		fingerprint := digest([]string{"record-history", model.Definition.ID, id, strconv.Itoa(limit)})
 		authorization := digest([]any{read, historyAnchor(state), c.EnumContextDigest(model.Definition)})
 		var beforeOrdinal uint64
+		// An UNSIGNED cast lost the preceding ordinal at MaxUint64 on MySQL.
+		// Compare exactly across the entire uint64 range on both drivers.
+		const earlier = " AND ordinal<CAST(? AS DECIMAL(20,0))"
 		if cursor := r.URL.Query().Get("cursor"); cursor != "" {
 			bound, err := parseCursor(h.cfg.CursorSecret, cursor)
 			if err != nil {
@@ -349,7 +355,8 @@ func (h *handler) recordHistoryList(w http.ResponseWriter, r *http.Request) {
 			if bound.TenantID != p.TenantID || bound.Subject != p.Subject || bound.SchemaID != model.Definition.ID || bound.Digest != model.ETag || bound.Fingerprint != fingerprint || bound.Authorization != authorization {
 				return problem(422, "invalid_cursor", "历史游标已失效，请重新读取")
 			}
-			if err := store.Tx().QueryRowContext(ctx, "SELECT ordinal FROM af_data_record_history WHERE "+recordHistoryScope+" AND id=?", p.TenantID, model.Definition.ID, id, bound.LastID).Scan(&beforeOrdinal); err != nil {
+			const position = "SELECT ordinal FROM af_data_record_history WHERE " + recordHistoryScope + " AND id=?"
+			if err := store.Tx().QueryRowContext(ctx, h.platformBind(position), p.TenantID, model.Definition.ID, id, bound.LastID).Scan(&beforeOrdinal); err != nil {
 				return historyUnavailable()
 			}
 		}
@@ -361,7 +368,8 @@ func (h *handler) recordHistoryList(w http.ResponseWriter, r *http.Request) {
 		cursorID := ""
 		for !result.HasMore {
 			if count == recordHistoryScanLimit || len(result.Data) == limit {
-				if err := store.Tx().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_history WHERE "+recordHistoryScope+" AND ordinal<CAST(? AS UNSIGNED))", p.TenantID, model.Definition.ID, id, strconv.FormatUint(beforeOrdinal, 10)).Scan(&result.HasMore); err != nil {
+				const hasMore = "SELECT EXISTS(SELECT 1 FROM af_data_record_history WHERE " + recordHistoryScope + earlier + ")"
+				if err := store.Tx().QueryRowContext(ctx, h.platformBind(hasMore), p.TenantID, model.Definition.ID, id, strconv.FormatUint(beforeOrdinal, 10)).Scan(&result.HasMore); err != nil {
 					return err
 				}
 				break
@@ -372,12 +380,12 @@ func (h *handler) recordHistoryList(w http.ResponseWriter, r *http.Request) {
 			statement := "SELECT " + recordHistoryColumns + " FROM af_data_record_history WHERE " + recordHistoryScope
 			args := []any{p.TenantID, model.Definition.ID, id}
 			if beforeOrdinal != 0 {
-				statement += " AND ordinal<CAST(? AS UNSIGNED)"
+				statement += earlier
 				args = append(args, strconv.FormatUint(beforeOrdinal, 10))
 			}
 			statement += " ORDER BY ordinal DESC LIMIT ?"
 			args = append(args, chunk)
-			rows, err := store.Tx().QueryContext(ctx, statement, args...)
+			rows, err := store.Tx().QueryContext(ctx, h.platformBind(statement), args...)
 			if err != nil {
 				return err
 			}
@@ -405,7 +413,7 @@ func (h *handler) recordHistoryList(w http.ResponseWriter, r *http.Request) {
 				count++
 				beforeOrdinal = item.ordinal
 				cursorID = item.entry.ID
-				if err := historySnapshotAllowed(ctx, store.Tx(), model, read, item); err != nil {
+				if err := historySnapshotAllowed(ctx, store, model, read, item); err != nil {
 					var hidden *apiError
 					if errors.As(err, &hidden) && hidden.status == 404 {
 						continue
@@ -507,11 +515,11 @@ func (h *handler) recordHistoryDetail(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		item, err := loadRecordHistory(ctx, store.Tx(), p, model, id, revision, &budget)
+		item, err := loadRecordHistory(ctx, store, p, model, id, revision, &budget)
 		if err != nil {
 			return err
 		}
-		if err := historySnapshotAllowed(ctx, store.Tx(), model, read, item); err != nil {
+		if err := historySnapshotAllowed(ctx, store, model, read, item); err != nil {
 			return err
 		}
 		fields := recordHistoryFields(model, read)
@@ -633,11 +641,11 @@ func (h *handler) restoreRecordHistory(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		item, err := loadRecordHistory(ctx, store.Tx(), p, model, id, revision, &budget)
+		item, err := loadRecordHistory(ctx, store, p, model, id, revision, &budget)
 		if err != nil {
 			return err
 		}
-		if err := historySnapshotAllowed(ctx, store.Tx(), model, read, item); err != nil {
+		if err := historySnapshotAllowed(ctx, store, model, read, item); err != nil {
 			return err
 		}
 		history := historyTarget(item)
@@ -691,7 +699,7 @@ func (h *handler) restoreRecordHistory(w http.ResponseWriter, r *http.Request) {
 				return historyUnavailable()
 			}
 			applied.Instance = actual
-			if err := historyRowAllowed(ctx, store.Tx(), model.Definition.Schema, &actual, read.RowFilter); err != nil {
+			if err := historyRowAllowed(ctx, store, model.Definition.Schema, &actual, read.RowFilter); err != nil {
 				return err
 			}
 			authorization := map[string]string{"enumContext": c.EnumContextDigest(model.Definition)}
@@ -718,6 +726,9 @@ func (h *handler) restoreRecordHistory(w http.ResponseWriter, r *http.Request) {
 		return h.historyRecheck(ctx, p, model, read)
 	})
 	if err != nil {
+		if h.platformPostgres() {
+			err = managedMutationError(err)
+		}
 		writeError(w, err)
 		return
 	}
