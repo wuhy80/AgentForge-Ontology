@@ -47,10 +47,19 @@ class DataDrillTest(unittest.TestCase):
 
     def test_no_inherited_databases_models_or_flags(self):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
+                                     "POSTGRES_STORAGE_TEST_DSN": "existing",
                                      "ONTOLOGY_TEST_KNOWLEDGE_API_KEY": "old", "PGHOST": "old",
                                      "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
             env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})
             self.assertEqual(env, {"MYSQL_TEST_DSN": "new", "GOWORK": "off", "GOMAXPROCS": "2"})
+
+    def test_storage_suite_requires_interruption_recovery(self):
+        required = drill.POSTGRES_STORAGE
+        interrupted = "TestPostgreSQLMigrations/cancel_blocked_ddl_and_resume"
+        self.assertIn(interrupted, required)
+        events = [{"Action": "pass", "Test": name, "Elapsed": 0.01} for name in required if name != interrupted]
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, interrupted):
+            drill.verify(events, required, False)
 
     def test_docker_context_overrides_local_host(self):
         with patch.dict(os.environ, {"DOCKER_HOST": "unix:///var/run/docker.sock", "DOCKER_CONTEXT": "other"}), \

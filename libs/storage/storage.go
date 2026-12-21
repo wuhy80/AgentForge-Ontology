@@ -219,7 +219,7 @@ var identifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
 // Create is for fixed service record mappings. table must come from trusted
 // adapter code; dynamic user values are bound by GORM, never SQL text.
 func (s *Session) Create(table string, value any) error {
-	if !identifier.MatchString(table) {
+	if !identifier.MatchString(table) || (s.orm.Dialector.Name() == "postgres" && len(table) > 63) {
 		return errors.New("invalid trusted table identifier")
 	}
 	if value == nil {

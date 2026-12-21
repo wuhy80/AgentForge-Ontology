@@ -1,6 +1,6 @@
 # 共享存储模块
 
-当前实现面向 Go 1.22，使用 `database/sql`、GORM v2 和同一个连接池。平台用途当前仅认证MySQL 26.7.0，未知产品/版本明确拒绝，不以“8或更新”无限放行。PostgreSQL、达梦平台适配尚未实现；新增公共MySQL/PostgreSQL版本检测供Data外部来源复用，不表示已注册PostgreSQL平台驱动。模块负责连接、事务及平台迁移设施，不包含五类定义、实例或任务的业务仓储。
+当前模块使用 Go 1.26。`database/sql` 和 GORM v2 共用连接池。平台用途当前仅认证MySQL 26.7.0，未知产品/版本明确拒绝，不以“8或更新”无限放行。PostgreSQL 17.11 已有显式注册的存储适配包。默认注册表和各服务控制库仍使用 MySQL。Data 外部来源独立使用公共版本检测。达梦尚未适配。模块负责连接、事务及平台迁移设施，不包含五类定义、实例或任务的业务仓储。
 
 ```go
 engine, err := storage.Open(ctx, storage.Config{
@@ -17,7 +17,26 @@ DSN 必须指向已有数据库，禁止 `multiStatements` 和 `interpolateParam
 
 `Engine.WithTx(ctx, func(*sql.Tx) error)` 创建 READ COMMITTED 本地事务，回调失败或 panic 时回滚。`Engine.WithSession(ctx, func(*Session) error)` 在同一个事务中混用参数化 SQL 和固定记录的 ORM `Create`，不会额外打开一个事务外连接。提交失败可能表示提交结果未知，应由业务用例按操作 ID 核对，不自动重做。
 
-## 显式迁移
+## 显式注册 PostgreSQL
+
+调用方从 `github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql` 导入适配包。在专用注册表首次打开前注册。示例中的连接配置由调用方提供，必须指向已创建的独立数据库。打开连接只检查配置，不创建表。
+
+```go
+registry := storage.NewRegistry()
+if err := postgresql.Register(registry); err != nil { return err }
+engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn})
+if err != nil { return err }
+defer engine.Close()
+return postgresql.Migrate(ctx, engine, "example", []storage.Migration{
+    {ID: "001", SQL: "CREATE TABLE public.example_items (id BIGINT PRIMARY KEY)"},
+})
+```
+
+- 使用带用户名、主机和库名的 `postgres://` 或 `postgresql://` URL。可配置 sslmode、sslrootcert、sslcert、sslkey、connect_timeout、application_name。拨号默认超时 5 秒。直接 SQL 使用 `$1` 等占位符。固定 ORM 表名使用不超过 63 字节的 ASCII 标识符。
+- 使用专用数据库和可信的 public 模式，避免授予不受信任的账号在该模式创建对象的权限。每次从池复用连接都会额外查询会话配置。版本范围与检查项见[存储引擎](../../docs/存储引擎.md#postgresql-存储适配器)。
+- 仅在显式迁移命令中调用 `postgresql.Migrate`。每项使用可信的单条 PostgreSQL DDL，首个词须为 CREATE、ALTER、DROP、COMMENT 或 TRUNCATE。按操作 ID 和 SQL 原文校验记录，批次回滚后可重试。提交响应丢失时先核对迁移表，禁止改写已登记的 SQL。不要向该适配器提交 MySQL 脚本。
+
+## MySQL 显式迁移
 
 服务的迁移命令调用 `Migrate(ctx, engine.DB(), service, migrations)`；每个 `Migration{ID, SQL}` 仅包含一条由服务维护的可信语句。迁移按当前数据库及服务名取得 MySQL `GET_LOCK`，专用连接持续持锁并执行 DDL、写入 `af_storage_migrations`，最后在同一连接释放锁。锁等待上限为 5 秒。记录成功的迁移重跑不执行 SQL；修改已登记语句会因校验和冲突而拒绝。
 
@@ -26,6 +45,8 @@ MySQL DDL 不可由外层事务回滚。语句执行前先持久化 `running`，
 恢复应先核对目标实际结构，必要时由受控运维流程向前修复，再调用 `CompleteMigration` 并提供检查完整目标结构的 verifier。该接口在同一迁移锁内检查、确认记录，不重新执行原 DDL。模块没有“忽略失败继续执行”或盲目标记成功的入口；应用启动不应自动调用恢复。
 
 ## 验证
+
+在仓库根目录执行 `python -B scripts/test-data-docker.py storage`，自动准备和清理专用的两个隔离库。PostgreSQL 用例需要可建表、创建测试角色及中断自己测试连接的权限。它使用单独的 `POSTGRES_STORAGE_TEST_DSN`，不会复用外部映射来源。不要指向现有业务库。
 
 ```powershell
 $env:GOWORK = 'off'

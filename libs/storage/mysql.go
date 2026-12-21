@@ -9,6 +9,7 @@ import (
 	"time"
 
 	mysqlsql "github.com/go-sql-driver/mysql"
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage/internal/sessionprobe"
 	mysqlorm "gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
@@ -97,39 +98,15 @@ func (c *platformMySQLConnector) Connect(ctx context.Context) (driver.Conn, erro
 	return conn, nil
 }
 
-// Pin a single borrowed session so database/sql cannot retry a failed probe
-// on another connection. Only the outer connector may close the physical one.
 func inspectPlatformMySQL(ctx context.Context, base driver.Driver, conn driver.Conn) (DatabaseVersion, error) {
-	probe := sql.OpenDB(mysqlProbeConnector{base, conn})
-	defer probe.Close()
-	session, err := probe.Conn(ctx)
-	if err != nil {
-		return DatabaseVersion{}, mysqlConnectionError(ctx)
-	}
-	defer session.Close()
-	version, err := InspectDatabaseVersion(ctx, session, "mysql", "auto", "")
-	if err != nil {
-		return version, err
-	}
-	return version, validatePlatformDatabaseVersion(version)
-}
-
-type mysqlProbeConnector struct {
-	base driver.Driver
-	conn driver.Conn
-}
-
-func (p mysqlProbeConnector) Driver() driver.Driver { return p.base }
-func (p mysqlProbeConnector) Connect(context.Context) (driver.Conn, error) {
-	return mysqlProbeConn{p.conn}, nil
-}
-
-type mysqlProbeConn struct{ driver.Conn }
-
-func (p mysqlProbeConn) Close() error { return nil }
-func (p mysqlProbeConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if q, ok := p.Conn.(driver.QueryerContext); ok {
-		return q.QueryContext(ctx, query, args)
-	}
-	return nil, driver.ErrSkip
+	var version DatabaseVersion
+	err := sessionprobe.Run(ctx, base, conn, func(session *sql.Conn) error {
+		var err error
+		version, err = InspectDatabaseVersion(ctx, session, "mysql", "auto", "")
+		if err != nil {
+			return err
+		}
+		return validatePlatformDatabaseVersion(version)
+	})
+	return version, err
 }

@@ -1,4 +1,4 @@
-"""Run the Data source or capacity checks in disposable local Docker databases."""
+"""Run Data and storage checks in disposable local Docker databases."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -211,6 +211,49 @@ def verify(events, required, capacity):
 MODELS = ["TestMySQLSemanticRealEmbeddingParaphrase", "TestMySQLKnowledgeRealModelsAndCurrentCitation"]
 
 
+MYSQL_STORAGE = """
+TestMySQLPlatformReconnect
+TestMySQLORMAndSQLShareTransaction
+TestMySQLMigrationConcurrentAndVerifiedRecovery
+""".split()
+
+POSTGRES_STORAGE = """
+TestPostgreSQLPool
+TestPostgreSQLTransactions
+TestPostgreSQLMigrations
+TestPostgreSQLPermissions
+TestPostgreSQLMigrations/concurrent_setup
+TestPostgreSQLMigrations/changed_and_unconfirmed
+TestPostgreSQLMigrations/rollback_and_retry
+TestPostgreSQLMigrations/cancel_blocked_ddl_and_resume
+TestPostgreSQLMigrations/lock_timeout_and_release
+TestPostgreSQLTransactions/commit_and_statement_visibility
+TestPostgreSQLTransactions/callback_rollback
+TestPostgreSQLTransactions/panic_rollback
+TestPostgreSQLTransactions/unique_violation_rolls_back_both_writes
+TestPostgreSQLTransactions/disconnect_before_commit_and_recover
+""".split()
+
+
+def storage_suite():
+    with ExitStack() as cleanup:
+        require_local([MYSQL, POSTGRES])
+        mysql = Database(cleanup, MYSQL)
+        pg = Database(cleanup, POSTGRES)
+        mysql.setup(["storage"])
+        pg.setup(["storage"])
+        env = isolated_environment({"MYSQL_TEST_DSN": mysql.dsn("storage"),
+                                    "POSTGRES_STORAGE_TEST_DSN": pg.dsn("storage")})
+        for package, targets in [(".", MYSQL_STORAGE), ("./postgresql", POSTGRES_STORAGE)]:
+            print("storage", package, flush=True)
+            result = subprocess.run(["go", "-C", "libs/storage", "test", "-json", "-count=1",
+                                     "-timeout=2m", package], env=env, cwd=ROOT,
+                                    encoding="utf-8", capture_output=True, timeout=180)
+            verify((json.loads(line) for line in result.stdout.splitlines()), targets, False)
+            if result.returncode:
+                raise RuntimeError("storage tests failed")
+
+
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY,
@@ -222,6 +265,8 @@ def selection(suite):
 
 
 def run(suite, model_root):
+    if suite == "storage":
+        return storage_suite()
     required, flag, pattern = selection(suite)
     with ExitStack() as cleanup:
         if suite in ("models", "recovery"):
@@ -246,7 +291,7 @@ def run(suite, model_root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--model-root", type=Path, default=ROOT/".cache"/"semantic-models")
     try:
         args = parser.parse_args()

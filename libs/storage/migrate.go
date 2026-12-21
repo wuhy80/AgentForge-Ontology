@@ -40,7 +40,9 @@ func MigrationChecksum(migration Migration) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func validateMigration(service string, migrations []Migration) error {
+// ValidateMigrations checks service names, unique operation IDs and nonempty SQL.
+// Adapters must also enforce their own dialect and transaction constraints.
+func ValidateMigrations(service string, migrations []Migration) error {
 	if !identifier.MatchString(service) {
 		return errors.New("migration service must be an ASCII identifier of at most 64 characters")
 	}
@@ -70,7 +72,7 @@ func validateMigration(service string, migrations []Migration) error {
 // MySQL DDL is not transactional. A previously running or failed statement is
 // never automatically retried: its actual structure must first be reconciled.
 func Migrate(ctx context.Context, db *sql.DB, service string, migrations []Migration) error {
-	if err := validateMigration(service, migrations); err != nil {
+	if err := ValidateMigrations(service, migrations); err != nil {
 		return err
 	}
 	return withMigrationLock(ctx, db, service, func(conn *sql.Conn) error {
@@ -127,7 +129,7 @@ func recordMigrationFailure(conn *sql.Conn, service, id string, cause error) {
 // must establish that the migration's full intended effect is already present.
 // It never executes the migration again and never marks an unknown DDL as done.
 func CompleteMigration(ctx context.Context, db *sql.DB, service string, migration Migration, verify func(context.Context, *sql.Conn) error) error {
-	if err := validateMigration(service, []Migration{migration}); err != nil {
+	if err := ValidateMigrations(service, []Migration{migration}); err != nil {
 		return err
 	}
 	if verify == nil {
