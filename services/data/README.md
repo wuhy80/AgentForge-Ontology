@@ -16,6 +16,10 @@
 
 已在 MySQL 26.7.0 和 PostgreSQL 17.11 验证模板保存、强更新条件、列表筛选、原子字段替换、组共享、定义引用检查和用户配额。快照覆盖订阅存储、租约接管、过期清理和撤权处理。测试使用真实数据库和模拟身份，快照的成功结果直接传入持久化层。普通启动和业务查询执行仍使用 MySQL。[复验命令](../../docs/开发指南.md#保存查询与共享快照双库复验)和[各轮耗时](../../docs/帮助/performance.md#data-saved)分别记录。
 
+## PostgreSQL 托管表首次发布
+
+[发布处理器](postgres_publication.go)已通过 PostgreSQL 17.11 新库的首次发布、激活及原操作重试测试。[建表计划](postgres_managed_ddl.go)与[物理目录复核](postgres_managed_catalog.go)共用同一表结构描述。规则见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管表首次发布)。[隔离测试](../../docs/开发指南.md#postgresql-托管表首次发布复验)使用模拟 Metadata 和真实数据库，未开放 PostgreSQL 普通启动。[手册](../../docs/帮助/performance.md#data-managed)记录各轮耗时。
+
 ## 运行与迁移
 
 2026-12-13 新增[记录变更历史](../../docs/数据读写.md#记录变更历史2026-12-13)，须先显式执行 `042_data_record_history`。平台创建、更新、删除与历史证据同事务提交；来源映射尚不支持。`GET /data/capabilities` 的 `recordHistory/recordHistoryRestore` 声明接口能力，实际读取和恢复仍按当前行列权限校验。存量记录不回填虚构历史，留存策略与数据范围以主说明为准。

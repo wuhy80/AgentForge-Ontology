@@ -414,7 +414,7 @@ func (h *handler) checkGate(ctx context.Context, tx *sql.Tx, p c.Principal, curr
 	var status, actual string
 	timing := createTiming(ctx)
 	endSQL := timing.stage(createGateSQL)
-	err := tx.QueryRowContext(ctx, query, p.TenantID, current.Definition.ID).Scan(&status, &actual)
+	err := tx.QueryRowContext(ctx, h.platformBind(query), p.TenantID, current.Definition.ID).Scan(&status, &actual)
 	endSQL()
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(409, "mapping_unavailable", "Schema 物理映射未就绪")

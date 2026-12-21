@@ -30,6 +30,15 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
+	if h.postgresPublicationTarget(req.Definition) {
+		result, err := h.postgresPublication(r.Context(), req, pgPreview)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
 	if req.Definition.Kind == c.KindLink && req.Definition.Link != nil && req.Definition.Link.StorageBinding != nil {
 		result, err := h.previewLink(r.Context(), req)
 		if err != nil {
@@ -135,6 +144,15 @@ func (h *handler) prepare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(422, "invalid_publication", "操作、定义、租户或内容摘要不匹配"))
 		return
 	}
+	if h.postgresPublicationTarget(req.Definition) {
+		result, err := h.postgresPublication(r.Context(), req, pgPrepare)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
 	if req.Definition.Kind == c.KindLink && req.Definition.Link != nil && req.Definition.Link.StorageBinding != nil {
 		result, err := h.prepareLink(r.Context(), req)
 		if err != nil {
@@ -187,6 +205,21 @@ func (h *handler) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	if current.Definition.Kind != c.KindSchema && !(current.Definition.Kind == c.KindLink && current.Definition.Link != nil && current.Definition.Link.StorageBinding != nil) {
 		writeJSON(w, 200, c.PrepareResult{OperationID: req.OperationID, Status: "ready"})
+		return
+	}
+	if h.postgresPublicationTarget(current.Definition) {
+		if current.Definition.ID != req.DefinitionID || !uuidPattern.MatchString(req.OperationID) {
+			writeError(w, pgPublicationConflict())
+			return
+		}
+		result, err := h.postgresPublication(r.Context(), c.PrepareRequest{
+			Definition: current.Definition, OperationID: req.OperationID, Digest: req.Digest,
+		}, pgActivate)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, result)
 		return
 	}
 	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {

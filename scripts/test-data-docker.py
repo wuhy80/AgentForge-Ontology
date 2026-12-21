@@ -85,6 +85,13 @@ SAVED_STORES = ["Test"+driver+case
                         "source", "field", "value", "prefix", "absent", "admission_lock")),
                 )]
 
+MANAGED_TABLES = ["TestPostgreSQLManaged"+case for case in (
+    "SchemaDDL", "LinkDDL", "LinkTables", "DDLRejectsUnsupportedDefinitions", "Catalog", "Recovery",
+    *(suite+"/"+cardinality+"/"+mode for suite in ("LinkDDL", "LinkTables")
+      for cardinality in ("1:1", "1:N", "N:1", "N:M") for mode in ("plain", "ordered", "temporal", "context")),
+    "Publication", "Publication/constraints", "Catalog/FK_delete_rule", "Catalog/extra_index",
+)]
+
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
 
@@ -174,7 +181,8 @@ def migrate_data_platform(pg):
         raise RuntimeError("PostgreSQL Data platform migration failed")
     return {"DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_MIGRATION_TEST_DSN": pg.dsn("registry"),
-            "DATA_POSTGRES_SAVED_TEST_DSN": pg.dsn("registry")}
+            "DATA_POSTGRES_SAVED_TEST_DSN": pg.dsn("registry"),
+            "DATA_POSTGRES_MANAGED_TEST_DSN": pg.dsn("registry")}
 
 
 def fixtures(cleanup, suite):
@@ -318,8 +326,9 @@ def storage_suite():
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
-                "data-saved": SAVED_STORES,
-                "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES + SAVED_STORES}.get(suite, SOURCES)
+                "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES,
+                "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
+                              SAVED_STORES + MANAGED_TABLES}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -789,7 +798,12 @@ def run(suite, model_root, go_image, http_driver="both"):
         return storage_suite()
     required, flag, pattern = selection(suite)
     with ExitStack() as cleanup:
-        if suite in ("models", "recovery"):
+        if suite == "data-managed":
+            require_local([POSTGRES])
+            pg = Database(cleanup, POSTGRES)
+            pg.setup(["registry"])
+            settings = migrate_data_platform(pg)
+        elif suite in ("models", "recovery"):
             require_local([MYSQL])
             settings = {}
             if suite == "models":
@@ -811,7 +825,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")
