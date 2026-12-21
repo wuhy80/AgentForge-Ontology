@@ -6,7 +6,7 @@
 
 空库迁移在一个事务中执行 14 项元数据 DDL 和 24 项身份 DDL，初始化注册控制行与登录限流密钥。重放时核对已有记录，不重置密钥。初始化失败则整批回滚，已迁移但初始化记录缺失时须检查恢复，禁止直接覆盖。参见[隔离复验](../../docs/开发指南.md#metadata-控制表迁移复验)。
 
-[浏览器会话](identity/README.md#postgresql-浏览器会话验证)已单独完成 PostgreSQL 模块验证。该迁移路径不复制已有定义、用户或会话。PostgreSQL 尚未开放普通启动、`-bootstrap-admin` 或业务读写，组合使用迁移和管理员初始化参数也会拒绝。
+[身份模块](identity/README.md#postgresql-浏览器会话验证)已单独完成 PostgreSQL 浏览器会话、账号管理、业务授权和外部连接验证。该迁移路径不复制已有定义、用户或会话。PostgreSQL 尚未开放普通启动、`-bootstrap-admin` 或业务读写，组合使用迁移和管理员初始化参数也会拒绝。
 
 单继承首批通过 `baseSchemaRef` 和 `abstract` 声明，保存及发布时产生带 `inheritedFrom`、`ancestorIds` 的完整有效快照；客户端仅编辑本地声明，不能覆盖派生字段。`GET /internal/schemas/{id}/family` 仅供有效服务身份及明确租户调用，返回当前生效根和后代，不向公开网关开放，也不授予业务查询权限。结构约束和当前迁移阻断见[Schema](../../docs/模块/Schema.md#单继承首批实施)与[定义生效与迁移](../../docs/发布与迁移.md#单继承的首批发布边界)。
 

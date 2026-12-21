@@ -2,7 +2,6 @@ package identity_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,36 +9,27 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
-	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
 // Explicit opt-in, isolated tenants, and explicit migrations. Credentials and
 // database connection strings are never written to test output.
-func TestMySQLExternalConnectionsAndOAuth(t *testing.T) {
-	dsn := os.Getenv("IDENTITY_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set IDENTITY_TEST_DSN for the external authentication lifecycle")
-	}
-	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal("open isolated test database")
-	}
-	defer engine.Close()
-	migrations := append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)
-	if err := storage.Migrate(ctx, engine.DB(), "metadata", migrations); err != nil {
-		t.Fatal(err)
-	}
+func TestMySQLExternalConnectionsAndOAuth(t *testing.T) { testExternalConnectionsAndOAuth(t, "mysql") }
+
+func TestPostgreSQLExternalConnectionsAndOAuth(t *testing.T) {
+	testExternalConnectionsAndOAuth(t, "postgresql")
+}
+
+func testExternalConnectionsAndOAuth(t *testing.T, driver string) {
+	ctx := t.Context()
+	engine := identityTestEngine(t, driver)
 	const origin, resource = "http://localhost:5173", "http://127.0.0.1:18084/mcp"
-	store := identity.NewStore(engine.DB(), nil, origin)
+	store := identity.NewDatabaseStore(engine, nil, origin)
 	if err := store.ConfigureExternal("http://127.0.0.1:18084", resource); err != nil {
 		t.Fatal(err)
 	}
@@ -222,19 +212,19 @@ func TestMySQLExternalConnectionsAndOAuth(t *testing.T) {
 	checkToken(token.Value, "POST", "/mcp", resource, 401)
 	form.Set("code", issueCode(input))
 	hash := sha256.Sum256([]byte(form.Get("code")))
-	if _, err := engine.DB().Exec("UPDATE af_identity_oauth_codes SET expires_at=1 WHERE code_hash=?", hex.EncodeToString(hash[:])); err != nil {
+	if _, err := engine.DB().Exec(fixtureSQL(engine.DB(), "UPDATE af_identity_oauth_codes SET expires_at=1 WHERE code_hash=?"), hex.EncodeToString(hash[:])); err != nil {
 		t.Fatal(err)
 	}
 	expect(request("POST", "/oauth/token", nil, form), 400, nil)
 	// Role hash changes are detected even when the user ETag is unchanged.
 	roleToken := create(platform.ScopeDiscover)
-	if _, err := engine.DB().Exec("UPDATE af_identity_users SET role_ids='[]' WHERE tenant_id=? AND id=?", tenant, admin.session.User.ID); err != nil {
+	if _, err := engine.DB().Exec(fixtureSQL(engine.DB(), "UPDATE af_identity_users SET role_ids='[]' WHERE tenant_id=? AND id=?"), tenant, admin.session.User.ID); err != nil {
 		t.Fatal(err)
 	}
 	checkToken(roleToken.AccessToken, "POST", "/mcp", resource, 401)
 	admin = login(tenant)
 	changed := create(platform.ScopeDiscover)
-	if _, err := engine.DB().Exec("UPDATE af_identity_users SET enabled=0 WHERE tenant_id=? AND id=?", tenant, admin.session.User.ID); err != nil {
+	if _, err := engine.DB().Exec(fixtureSQL(engine.DB(), "UPDATE af_identity_users SET enabled=false WHERE tenant_id=? AND id=?"), tenant, admin.session.User.ID); err != nil {
 		t.Fatal(err)
 	}
 	checkToken(changed.AccessToken, "POST", "/mcp", resource, 401)

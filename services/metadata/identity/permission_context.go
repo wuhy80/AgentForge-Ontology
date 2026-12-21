@@ -40,7 +40,7 @@ func visitValueRefs(e *c.Expression, visit func(c.PermissionValueRef) error) err
 	return nil
 }
 
-func permissionSubjectFor(ctx context.Context, tx *sql.Tx, user c.User, roles []string, runtime *c.RuntimePolicy, request c.AuthorizationRequest) (permissionSubject, error) {
+func (s *Store) permissionSubjectFor(ctx context.Context, tx *sql.Tx, user c.User, roles []string, runtime *c.RuntimePolicy, request c.AuthorizationRequest) (permissionSubject, error) {
 	result := permissionSubject{user: user, roles: roles, groups: []string{}}
 	needGroups := false
 	for _, rule := range runtime.Rules {
@@ -57,7 +57,7 @@ func permissionSubjectFor(ctx context.Context, tx *sql.Tx, user c.User, roles []
 	if !needGroups {
 		return result, nil
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT g.id FROM af_identity_user_group_members m JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id WHERE m.tenant_id=? AND m.user_id=? AND g.enabled=TRUE ORDER BY g.id LIMIT 65", user.TenantID, user.ID)
+	rows, err := tx.QueryContext(ctx, s.bind("SELECT g.id FROM af_identity_user_group_members m JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id WHERE m.tenant_id=? AND m.user_id=? AND g.enabled=TRUE ORDER BY g.id LIMIT 65"), user.TenantID, user.ID)
 	if err != nil {
 		return result, err
 	}
@@ -121,9 +121,9 @@ func validateUserReference(field c.Property, ref c.PermissionValueRef) error {
 	return nil
 }
 
-func contextSchema(ctx context.Context, tx *sql.Tx, tenant, id string) (*c.Schema, error) {
+func (s *Store) contextSchema(ctx context.Context, tx *sql.Tx, tenant, id string) (*c.Schema, error) {
 	var raw string
-	if err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND status='active' AND current_json IS NOT NULL", tenant, id).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind("SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND status='active' AND current_json IS NOT NULL"), tenant, id).Scan(&raw); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, problem(422, "invalid_context_source", "取值来源必须是当前租户已生效的对象模型")
 		}
@@ -145,13 +145,13 @@ func contextProperty(schema *c.Schema, id string) (c.Property, bool) {
 	return c.Property{}, false
 }
 
-func validateObjectReferences(ctx context.Context, tx *sql.Tx, tenant string, e *c.Expression, targets map[string]c.Property) error {
+func (s *Store) validateObjectReferences(ctx context.Context, tx *sql.Tx, tenant string, e *c.Expression, targets map[string]c.Property) error {
 	if e == nil {
 		return nil
 	}
 	if e.ValueRef != nil && e.ValueRef.Source == "object" {
 		ref := *e.ValueRef
-		schema, err := contextSchema(ctx, tx, tenant, ref.SchemaID)
+		schema, err := s.contextSchema(ctx, tx, tenant, ref.SchemaID)
 		if err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func validateObjectReferences(ctx context.Context, tx *sql.Tx, tenant string, e 
 		}
 	}
 	for i := range e.Args {
-		if err := validateObjectReferences(ctx, tx, tenant, &e.Args[i], targets); err != nil {
+		if err := s.validateObjectReferences(ctx, tx, tenant, &e.Args[i], targets); err != nil {
 			return err
 		}
 	}
@@ -227,7 +227,7 @@ func (s *Store) resolvePermissionContext(ctx context.Context, runtime c.RuntimeP
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if err := s.transaction(ctx, func(tx *sql.Tx) error {
-		return validatePolicy(ctx, tx, subject.user.TenantID, c.PermissionPolicy{Rules: resolved.Rules})
+		return s.validatePolicy(ctx, tx, subject.user.TenantID, c.PermissionPolicy{Rules: resolved.Rules})
 	}); err != nil {
 		return resolved, true, err
 	}
@@ -322,10 +322,10 @@ func (s *Store) resolvePermissionContext(ctx context.Context, runtime c.RuntimeP
 	// Recheck source bindings as well as resolved target values in one Metadata
 	// snapshot; validating only literals would lose the source type/selector.
 	if err := s.transaction(ctx, func(tx *sql.Tx) error {
-		if err := validatePolicy(ctx, tx, subject.user.TenantID, c.PermissionPolicy{Rules: originalRules}); err != nil {
+		if err := s.validatePolicy(ctx, tx, subject.user.TenantID, c.PermissionPolicy{Rules: originalRules}); err != nil {
 			return err
 		}
-		return validatePolicy(ctx, tx, subject.user.TenantID, c.PermissionPolicy{Rules: resolved.Rules})
+		return s.validatePolicy(ctx, tx, subject.user.TenantID, c.PermissionPolicy{Rules: resolved.Rules})
 	}); err != nil {
 		return resolved, true, contextUnavailable()
 	}

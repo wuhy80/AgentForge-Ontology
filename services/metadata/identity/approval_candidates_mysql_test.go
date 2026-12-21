@@ -8,11 +8,17 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func TestMySQLApprovalCandidateSelectors(t *testing.T) {
-	f := newGroupFixture(t)
+func TestMySQLApprovalCandidateSelectors(t *testing.T) { testApprovalCandidateSelectors(t, "mysql") }
+
+func TestPostgreSQLApprovalCandidateSelectors(t *testing.T) {
+	testApprovalCandidateSelectors(t, "postgresql")
+}
+
+func testApprovalCandidateSelectors(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	users := f.seedUsers(22)
 	roles := f.seedRoles(1)
-	if _, err := f.db.Exec("UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?", `["`+roles[0]+`"]`, f.tenant, users[0].ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?"), `["`+roles[0]+`"]`, f.tenant, users[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	group := f.createGroup(c.UserGroupInput{Name: "审批组", Enabled: true, RoleIDs: roles, UserIDs: []string{users[1].ID, users[2].ID}})

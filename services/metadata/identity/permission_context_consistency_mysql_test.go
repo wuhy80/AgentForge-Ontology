@@ -13,10 +13,18 @@ import (
 )
 
 func TestMySQLPermissionContextRechecksCollectedValuesAndSourceBindings(t *testing.T) {
-	f := newGroupFixture(t)
+	testPermissionContextRechecksCollectedValuesAndSourceBindings(t, "mysql")
+}
+
+func TestPostgreSQLPermissionContextRechecksCollectedValuesAndSourceBindings(t *testing.T) {
+	testPermissionContextRechecksCollectedValuesAndSourceBindings(t, "postgresql")
+}
+
+func testPermissionContextRechecksCollectedValuesAndSourceBindings(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	t.Cleanup(func() {
 		for _, table := range []string{"af_identity_user_group_members", "af_identity_user_groups", "af_identity_sessions", "af_identity_audit", "af_identity_users", "af_identity_roles", "af_identity_tenants", "af_meta_definitions"} {
-			if _, err := f.db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.tenant); err != nil {
+			if _, err := f.db.Exec(fixtureSQL(f.db, "DELETE FROM "+table+" WHERE tenant_id=?"), f.tenant); err != nil {
 				t.Error("cleanup context consistency tenant")
 			}
 		}
@@ -24,13 +32,13 @@ func TestMySQLPermissionContextRechecksCollectedValuesAndSourceBindings(t *testi
 	roleID := f.seedRoles(1)[0]
 	worker := f.seedUsers(1)[0]
 	roleJSON, _ := json.Marshal([]string{roleID})
-	if _, err := f.db.Exec("UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?", roleJSON, f.tenant, worker.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?"), roleJSON, f.tenant, worker.ID); err != nil {
 		t.Fatal("assign context consistency role")
 	}
 	seed := func(properties []c.Property, indexes []c.Index) c.Definition {
 		d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: "上下文一致性-" + c.NewID(), Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: properties, Indexes: indexes}}
 		raw, _ := json.Marshal(d)
-		if _, err := f.db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", d.ID, f.tenant, d.CategoryID, d.GroupID, d.Kind, d.Name, []byte(d.Name), string(raw), strings.Repeat("a", 64)); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')"), d.ID, f.tenant, d.CategoryID, d.GroupID, d.Kind, d.Name, []byte(d.Name), string(raw), strings.Repeat("a", 64)); err != nil {
 			t.Fatal("seed context consistency schema")
 		}
 		return d
@@ -41,7 +49,7 @@ func TestMySQLPermissionContextRechecksCollectedValuesAndSourceBindings(t *testi
 	source := seed([]c.Property{{ID: userKey, Name: "用户", DataType: "uuid"}, {ID: sourceDept, Name: "部门", DataType: "string"}, {ID: sourceLimit, Name: "额度", DataType: "int64"}}, []c.Index{{ID: c.NewID(), Name: "唯一用户", Unique: true, FieldIDs: []string{userKey}}})
 	sourceRaw, _ := json.Marshal(source)
 	setSource := func(raw []byte) {
-		if _, err := f.db.Exec("UPDATE af_meta_definitions SET current_json=? WHERE tenant_id=? AND id=?", string(raw), f.tenant, source.ID); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_meta_definitions SET current_json=? WHERE tenant_id=? AND id=?"), string(raw), f.tenant, source.ID); err != nil {
 			t.Fatal("update context source definition")
 		}
 	}

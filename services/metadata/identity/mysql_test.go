@@ -15,28 +15,22 @@ import (
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
-	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
-// This opt-in integration uses isolated tenants and explicit migrations, never
-// deletes existing users or policies, and never prints credentials or a DSN.
+// Both backends use fresh tenants and the same HTTP and authorization checks.
 func TestMySQLIdentityLifecycle(t *testing.T) {
-	dsn := os.Getenv("IDENTITY_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set IDENTITY_TEST_DSN for the isolated MySQL identity contract")
-	}
+	testIdentityLifecycle(t, "mysql")
+}
+
+func TestPostgreSQLIdentityLifecycle(t *testing.T) {
+	testIdentityLifecycle(t, "postgresql")
+}
+
+func testIdentityLifecycle(t *testing.T, driver string) {
+	engine := identityTestEngine(t, driver)
+	db := engine.DB()
 	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal("open test database")
-	}
-	defer engine.Close()
-	migrations := append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)
-	if err := storage.Migrate(ctx, engine.DB(), "metadata", migrations); err != nil {
-		t.Fatal(err)
-	}
 	var opa *platform.OPAAuthorizer
 	if endpoint := os.Getenv("IDENTITY_TEST_OPA_URL"); endpoint != "" {
 		opa = &platform.OPAAuthorizer{URL: endpoint}
@@ -57,21 +51,21 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 		defer server.Close()
 		opa = &platform.OPAAuthorizer{URL: server.URL}
 	}
-	store := identity.NewStore(engine.DB(), opa, "http://localhost:5173")
+	store := identity.NewDatabaseStore(engine, opa, "http://localhost:5173")
 	api := store.NewHandler()
 	tenant, otherTenant := "identity-"+contracts.NewID(), "identity-"+contracts.NewID()
 	const originalPassword = "OriginalIdentity!2026"
 	if err := store.Bootstrap(ctx, tenant, "admin", originalPassword); err != nil {
-		t.Fatal(err)
+		t.Fatal("bootstrap administrator")
 	}
 	if err := store.Bootstrap(ctx, tenant, "different-admin", "DoNotReplace!2026"); err != nil {
-		t.Fatal(err)
+		t.Fatal("repeat bootstrap with another username")
 	}
 	if err := store.Bootstrap(ctx, tenant, "admin", "DoNotReplace!2026"); err != nil {
-		t.Fatal(err)
+		t.Fatal("repeat bootstrap with another password")
 	}
 	if err := store.Bootstrap(ctx, otherTenant, "admin", originalPassword); err != nil {
-		t.Fatal(err)
+		t.Fatal("bootstrap other tenant")
 	}
 	type browser struct {
 		cookie  *http.Cookie
@@ -100,7 +94,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	check := func(w *httptest.ResponseRecorder, status int) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("HTTP %d, want %d: %s", w.Code, status, w.Body.String())
+			t.Fatalf("HTTP %d, want %d", w.Code, status)
 		}
 	}
 	decode := func(w *httptest.ResponseRecorder, target any) {
@@ -144,7 +138,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 		t.Fatal("unconfigured preview origin accepted")
 	}
 	if err := store.ConfigureAdditionalOrigins(previewCheck.Origin); err != nil {
-		t.Fatal(err)
+		t.Fatal("configure preview origin")
 	}
 	if _, err := store.CheckSession(ctx, previewCheck); err != nil {
 		t.Fatal("configured preview origin rejected the existing browser session")
@@ -159,7 +153,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(admin.cookie.Value))
 	var storedHash string
-	if err := engine.DB().QueryRow("SELECT token_hash FROM af_identity_sessions WHERE tenant_id=? AND user_id=?", tenant, admin.session.User.ID).Scan(&storedHash); err != nil || storedHash != hex.EncodeToString(sum[:]) || storedHash == admin.cookie.Value {
+	if err := db.QueryRow(fixtureSQL(db, "SELECT token_hash FROM af_identity_sessions WHERE tenant_id=? AND user_id=?"), tenant, admin.session.User.ID).Scan(&storedHash); err != nil || storedHash != hex.EncodeToString(sum[:]) || storedHash == admin.cookie.Value {
 		t.Fatal("session is not stored as an opaque digest")
 	}
 	// A tenant administrator with no roles can manage identities but receives
@@ -197,7 +191,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	schemaID, fieldID := contracts.NewID(), contracts.NewID()
 	definition := contracts.Definition{ID: schemaID, TenantID: tenant, CategoryID: contracts.NewID(), GroupID: contracts.NewID(), Kind: contracts.KindSchema, Name: "设备", Schema: &contracts.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []contracts.Property{{ID: fieldID, Name: "设备数量", DataType: "int64"}}}}
 	raw, _ := json.Marshal(definition)
-	if _, err := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", schemaID, tenant, definition.CategoryID, definition.GroupID, "schema", "设备", []byte("设备"), string(raw), strings.Repeat("a", 64)); err != nil {
+	if _, err := db.Exec(fixtureSQL(db, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')"), schemaID, tenant, definition.CategoryID, definition.GroupID, "schema", "设备", []byte("设备"), string(raw), strings.Repeat("a", 64)); err != nil {
 		t.Fatal("create isolated schema fixture")
 	}
 	w = request("GET", "/metadata/admin/policy", &admin, "", nil)
@@ -243,7 +237,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	}
 	decision, err = store.Authorize(ctx, principal, query)
 	if err != nil || !decision.Allow || len(decision.ReadFields) != 1 || decision.RowFilter == nil {
-		t.Fatalf("current authorization not enforced: allow=%v err=%v", decision.Allow, err)
+		t.Fatal("current authorization not enforced")
 	}
 	// A role change revokes every existing session; disabling is immediate.
 	create.RoleIDs = []string{}
@@ -277,7 +271,11 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	}
 	check(request("GET", "/metadata/auth/session", &secondManager, "", nil), 401)
 	check(request("GET", "/metadata/auth/session", &managerBrowser, "", nil), 401)
-	managerBrowser = browser{cookie: w.Result().Cookies()[0], session: changed}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("missing rotated session cookie")
+	}
+	managerBrowser = browser{cookie: cookies[0], session: changed}
 	check(request("GET", "/metadata/auth/session", &managerBrowser, "", nil), 200)
 	check(request("POST", "/metadata/auth/logout", &managerBrowser, "", nil), 204)
 	check(request("GET", "/metadata/auth/session", &managerBrowser, "", nil), 401)
@@ -301,7 +299,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	}
 	// Audit is an explicitly recent view and stays available past its page size.
 	for i := 0; i < 205; i++ {
-		if _, err := engine.DB().Exec("INSERT INTO af_identity_audit (id,tenant_id,actor_id,operation,target_id) VALUES (?,?,?,'test.fixture','fixture')", contracts.NewID(), tenant, admin.session.User.ID); err != nil {
+		if _, err := db.Exec(fixtureSQL(db, "INSERT INTO af_identity_audit (id,tenant_id,actor_id,operation,target_id) VALUES (?,?,?,'test.fixture','fixture')"), contracts.NewID(), tenant, admin.session.User.ID); err != nil {
 			t.Fatal("insert owned audit fixture")
 		}
 	}
@@ -322,7 +320,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 	t.Run("concurrent administrator removal retains one effective administrator", func(t *testing.T) {
 		adminTenant := "identity-admin-" + contracts.NewID()
 		if err := store.Bootstrap(ctx, adminTenant, "first", originalPassword); err != nil {
-			t.Fatal(err)
+			t.Fatal("bootstrap concurrent administrator fixture")
 		}
 		first := login(adminTenant, "first", originalPassword)
 		secondInput := contracts.UserInput{Username: "second", DisplayName: "第二管理员", Password: originalPassword, Enabled: true, Administrator: true, RoleIDs: []string{}}
@@ -359,7 +357,7 @@ func TestMySQLIdentityLifecycle(t *testing.T) {
 			t.Fatalf("concurrent removals should serialize, got %v", codes)
 		}
 		var remaining int
-		if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_identity_users WHERE tenant_id=? AND enabled=true AND administrator=true", adminTenant).Scan(&remaining); err != nil || remaining != 1 {
+		if err := db.QueryRow(fixtureSQL(db, "SELECT COUNT(*) FROM af_identity_users WHERE tenant_id=? AND enabled=true AND administrator=true"), adminTenant).Scan(&remaining); err != nil || remaining != 1 {
 			t.Fatal("concurrent removal lost the final administrator")
 		}
 	})

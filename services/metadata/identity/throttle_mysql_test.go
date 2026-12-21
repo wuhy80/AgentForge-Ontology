@@ -39,7 +39,41 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 	if err := storage.Migrate(ctx, db, "metadata", Migrations); err != nil {
 		t.Fatal("explicit identity migrations failed")
 	}
-	first, second := NewStore(db, nil, "https://login.test"), NewStore(db, nil, "https://login.test")
+	checkSharedLoginBudget(t, func() *Store { return NewStore(db, nil, "https://login.test") })
+}
+
+func TestPostgreSQLSharedLoginBudget(t *testing.T) {
+	dsn := os.Getenv("IDENTITY_POSTGRES_THROTTLE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set IDENTITY_POSTGRES_THROTTLE_TEST_DSN for an empty disposable PostgreSQL database")
+	}
+	registry := storage.NewRegistry()
+	if err := postgresql.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 6, MaxIdle: 2})
+	if err != nil {
+		t.Fatal("open test database")
+	}
+	defer engine.Close()
+	var disposable bool
+	if err := engine.DB().QueryRowContext(ctx, "SELECT starts_with(current_database(), 'security_throttle') AND NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='public')").Scan(&disposable); err != nil || !disposable {
+		t.Fatal("shared login budget test requires an empty security_throttle database")
+	}
+	if err := postgresql.MigrateWithSetup(ctx, engine, "metadata", PostgreSQLMigrations, func(tx *sql.Tx, applied map[string]bool) error {
+		return InitializePostgreSQL(ctx, tx, applied)
+	}); err != nil {
+		t.Fatal("explicit identity migrations failed")
+	}
+	checkSharedLoginBudget(t, func() *Store { return NewDatabaseStore(engine, nil, "https://login.test") })
+}
+
+func checkSharedLoginBudget(t *testing.T, open func() *Store) {
+	t.Helper()
+	ctx := t.Context()
+	first, second := open(), open()
+	db := first.DB
 	tenant := "login-" + c.NewID()
 	if err := first.Bootstrap(ctx, tenant, "ReviewUser", "LoginBudgetReview!2026"); err != nil {
 		t.Fatal("bootstrap isolated account")
@@ -47,7 +81,7 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 	input := c.LoginRequest{Tenant: tenant, Username: " reviewuser ", Password: "incorrect"}
 	r := httptest.NewRequest("POST", "https://login.test/metadata/auth/login", nil)
 	r.RemoteAddr = "198.51.100.1:20000"
-	current := checkConcurrentBudget(t, ctx, first, second, NewStore(db, nil, "https://login.test"), r, input)
+	current := checkConcurrentBudget(t, ctx, first, second, open(), r, input)
 	var secret []byte
 	if err := db.QueryRowContext(ctx, "SELECT secret FROM af_identity_login_budget_key WHERE id=1").Scan(&secret); err != nil {
 		t.Fatal("read isolated shared key")
@@ -82,7 +116,7 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 			t.Fatal("bad password and invented account did not use the same login failure response")
 		}
 	}
-	for _, store := range []*Store{first, second, NewStore(db, nil, "https://login.test")} {
+	for _, store := range []*Store{first, second, open()} {
 		response := publicLogin(store, "ReviewUser")
 		if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") != "900" {
 			t.Fatal("public login bypassed normalized shared failure budget across Stores")
@@ -93,6 +127,13 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 	digits := "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)"
 	number := "a.n+10*b.n+100*c.n+1000*d.n+10000*e.n"
 	fill := fmt.Sprintf("INSERT INTO af_identity_login_budgets (bucket_id,key_hash,attempt_count,expires_at) SELECT %d+%s,REPEAT('x',32),5,UNIX_TIMESTAMP()+900 FROM %s a CROSS JOIN %s b CROSS JOIN %s c CROSS JOIN %s d CROSS JOIN %s e WHERE %s<%d ON DUPLICATE KEY UPDATE attempt_count=5,expires_at=UNIX_TIMESTAMP()+900", loginBucketsPerClass, number, digits, digits, digits, digits, digits, number, loginBucketsPerClass)
+	if first.postgres {
+		fill = fmt.Sprintf(`INSERT INTO af_identity_login_budgets (bucket_id,key_hash,attempt_count,expires_at)
+			SELECT n,repeat('x',32)::bytea,5,floor(extract(epoch FROM statement_timestamp()))::bigint+900
+			FROM generate_series(%d,%d) n
+			ON CONFLICT (bucket_id) DO UPDATE SET attempt_count=5,expires_at=excluded.expires_at`,
+			loginBucketsPerClass, 2*loginBucketsPerClass-1)
+	}
 	if _, err := db.ExecContext(ctx, fill); err != nil {
 		t.Fatal("fill disposable invented-account partition")
 	}
@@ -103,16 +144,16 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 		t.Fatal("invented-name spray blocked a known account")
 	}
 	var inventedRows, allRows int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*),SUM(bucket_id>=?) FROM af_identity_login_budgets", loginBucketsPerClass).Scan(&allRows, &inventedRows); err != nil || inventedRows != loginBucketsPerClass || allRows > 2*loginBucketsPerClass {
+	if err := db.QueryRowContext(ctx, first.bind("SELECT COUNT(*),SUM(CASE WHEN bucket_id>=? THEN 1 ELSE 0 END) FROM af_identity_login_budgets"), loginBucketsPerClass).Scan(&allRows, &inventedRows); err != nil || inventedRows != loginBucketsPerClass || allRows > 2*loginBucketsPerClass {
 		t.Fatal("persistent state exceeded its fixed partition budget")
 	}
-	if _, err := db.ExecContext(ctx, "INSERT INTO af_identity_login_budgets (bucket_id,key_hash,attempt_count,expires_at) VALUES (131072,REPEAT('x',32),0,0)"); err == nil {
+	if _, err := db.ExecContext(ctx, first.bind("INSERT INTO af_identity_login_budgets (bucket_id,key_hash,attempt_count,expires_at) VALUES (131072,?,0,0)"), make([]byte, 32)); err == nil {
 		t.Fatal("database did not enforce the bucket bound")
 	}
 	if _, err := db.ExecContext(ctx, "DELETE FROM af_identity_login_budget_key WHERE id=1"); err != nil {
 		t.Fatal("remove isolated protection key")
 	}
-	_, err = second.loginBudget(ctx, r, input)
+	_, err := second.loginBudget(ctx, r, input)
 	var access *platform.AccessError
 	if !errors.As(err, &access) || access.Status != 503 || !strings.Contains(access.Code, "protection") {
 		t.Fatal("missing shared state fell back to local admission")
@@ -178,31 +219,4 @@ func checkConcurrentBudget(t *testing.T, ctx context.Context, first, second, reo
 	}
 
 	return current
-}
-
-func TestPostgreSQLSharedLoginBudget(t *testing.T) {
-	dsn := os.Getenv("IDENTITY_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set IDENTITY_POSTGRES_TEST_DSN for an isolated, migrated PostgreSQL database")
-	}
-	registry := storage.NewRegistry()
-	if err := postgresql.Register(registry); err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 6, MaxIdle: 2})
-	if err != nil {
-		t.Fatal("open test database")
-	}
-	defer engine.Close()
-	origin := "https://login.test"
-	open := func() *Store { return NewDatabaseStore(engine, nil, origin) }
-	first := open()
-	tenant := "limit-" + c.NewID()
-	if err := first.Bootstrap(ctx, tenant, "BudgetUser", c.NewID()); err != nil {
-		t.Fatal("bootstrap test tenant")
-	}
-	input := c.LoginRequest{Tenant: tenant, Username: " budgetuser "}
-	r := httptest.NewRequest(http.MethodPost, origin+"/metadata/auth/login", nil)
-	checkConcurrentBudget(t, ctx, first, open(), open(), r, input)
 }

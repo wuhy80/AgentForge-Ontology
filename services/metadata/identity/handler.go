@@ -26,9 +26,6 @@ func (s *Store) NewHandler() http.Handler {
 	mux.HandleFunc("GET /metadata/auth/session", wrap(s.sessionHTTP))
 	mux.HandleFunc("POST /metadata/auth/logout", wrap(s.logoutHTTP))
 	mux.HandleFunc("PUT /metadata/auth/password", wrap(s.passwordHTTP))
-	if s.postgres {
-		return mux
-	}
 	s.registerExternalRoutes(mux, wrap)
 	mux.HandleFunc("GET /metadata/admin/users", wrap(s.listUsers))
 	mux.HandleFunc("GET /metadata/admin/mention-accounts", wrap(s.mentionAccounts))
@@ -74,7 +71,8 @@ func WriteError(w http.ResponseWriter, err error) {
 		writeJSON(w, 404, contracts.Error{Code: "not_found", Message: "未找到当前租户的记录"})
 		return
 	}
-	if strings.Contains(err.Error(), "Error 1062") {
+	var state interface{ SQLState() string }
+	if strings.Contains(err.Error(), "Error 1062") || errors.As(err, &state) && state.SQLState() == "23505" {
 		writeJSON(w, 409, contracts.Error{Code: "name_conflict", Message: "名称已经存在"})
 		return
 	}

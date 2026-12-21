@@ -19,32 +19,34 @@ func (s *Store) ResolveApprovalCandidates(ctx context.Context, input c.ApprovalC
 		return out, problem(422, "invalid_approval_selector", "审批选择器不合法")
 	}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=? FOR SHARE", input.TenantID).Scan(&out.State); err != nil {
+		if err := tx.QueryRowContext(ctx, s.bind("SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=? FOR SHARE"), input.TenantID).Scan(&out.State); err != nil {
 			if err == sql.ErrNoRows {
 				return problem(404, "approval_selector_unavailable", "审批选择器不可用")
 			}
 			return err
 		}
 		var found string
-		query := "SELECT id FROM af_identity_user_groups WHERE tenant_id=? AND id=? AND enabled=1"
+		query := "SELECT id FROM af_identity_user_groups WHERE tenant_id=? AND id=? AND enabled=TRUE"
 		id := input.UserGroupID
 		if input.RoleID != "" {
 			query = "SELECT id FROM af_identity_roles WHERE tenant_id=? AND id=?"
 			id = input.RoleID
 		}
-		if err := tx.QueryRowContext(ctx, query, input.TenantID, id).Scan(&found); err != nil {
+		if err := tx.QueryRowContext(ctx, s.bind(query), input.TenantID, id).Scan(&found); err != nil {
 			if err == sql.ErrNoRows {
 				return problem(404, "approval_selector_unavailable", "审批选择器不可用")
 			}
 			return err
 		}
-		filter := "EXISTS (SELECT 1 FROM af_identity_user_group_members m JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id AND g.enabled=1 WHERE m.tenant_id=u.tenant_id AND m.user_id=u.id AND m.group_id=?)"
+		filter := "EXISTS (SELECT 1 FROM af_identity_user_group_members m JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id AND g.enabled=TRUE WHERE m.tenant_id=u.tenant_id AND m.user_id=u.id AND m.group_id=?)"
 		args := []any{input.TenantID, input.ExcludeUserID, input.UserGroupID}
 		if input.RoleID != "" {
-			filter = "(JSON_CONTAINS(u.role_ids,JSON_QUOTE(?)) OR EXISTS (SELECT 1 FROM af_identity_user_group_members m JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id AND g.enabled=1 WHERE m.tenant_id=u.tenant_id AND m.user_id=u.id AND JSON_CONTAINS(g.role_ids,JSON_QUOTE(?))))"
+			direct := s.pick("JSON_CONTAINS(u.role_ids,JSON_QUOTE(?))", "u.role_ids::jsonb @> jsonb_build_array(?::text)")
+			indirect := s.pick("JSON_CONTAINS(g.role_ids,JSON_QUOTE(?))", "g.role_ids::jsonb @> jsonb_build_array(?::text)")
+			filter = "(" + direct + " OR EXISTS (SELECT 1 FROM af_identity_user_group_members m JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id AND g.enabled=TRUE WHERE m.tenant_id=u.tenant_id AND m.user_id=u.id AND " + indirect + "))"
 			args = []any{input.TenantID, input.ExcludeUserID, input.RoleID, input.RoleID}
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT u.id FROM af_identity_users u WHERE u.tenant_id=? AND u.id<>? AND u.enabled=1 AND "+filter+" ORDER BY u.id LIMIT 21", args...)
+		rows, err := tx.QueryContext(ctx, s.bind("SELECT u.id FROM af_identity_users u WHERE u.tenant_id=? AND u.id<>? AND u.enabled=TRUE AND "+filter+" ORDER BY u.id LIMIT 21"), args...)
 		if err != nil {
 			return err
 		}
@@ -66,11 +68,11 @@ func (s *Store) ResolveApprovalCandidates(ctx context.Context, input c.ApprovalC
 		}
 		if input.RoleID != "" {
 			for _, id := range out.UserIDs {
-				user, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", input.TenantID, id))
+				user, err := scanUser(tx.QueryRowContext(ctx, s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), input.TenantID, id))
 				if err != nil {
 					return err
 				}
-				roles, err := effectiveRoleIDs(ctx, tx, user)
+				roles, err := s.effectiveRoleIDs(ctx, tx, user)
 				if err != nil {
 					return err
 				}

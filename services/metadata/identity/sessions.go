@@ -68,22 +68,13 @@ func (s *Store) CheckSession(ctx context.Context, check contracts.SessionCheck) 
 			return session, &platform.AccessError{Status: 401, Code: "unauthenticated", Message: "任务会话无效"}
 		}
 	} else if check.AccessToken != "" {
-		if s.postgres {
-			return session, problem(http.StatusUnauthorized, "invalid_token", "外部连接凭据无效")
-		}
 		return s.checkAccess(ctx, check)
 	} else if len(check.Token) == 64 {
 		fingerprint = tokenHash(check.Token)
 	} else {
 		return session, &platform.AccessError{Status: 401, Code: "unauthenticated", Message: "请重新登录"}
 	}
-	// Read the session, user and groups from one snapshot. PostgreSQL
-	// defaults to READ COMMITTED, unlike the MySQL identity store.
-	var snapshot *sql.TxOptions
-	if s.postgres {
-		snapshot = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	}
-	err := s.transactionWithOptions(ctx, snapshot, func(tx *sql.Tx) error {
+	err := s.readSnapshot(ctx, func(tx *sql.Tx) error {
 		var tenant, userID, csrf string
 		err := tx.QueryRowContext(ctx, s.bind("SELECT tenant_id,user_id,csrf_token,expires_at FROM af_identity_sessions WHERE token_hash=?"), fingerprint).Scan(&tenant, &userID, &csrf, &session.ExpiresAt)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && session.ExpiresAt <= time.Now().Unix() {

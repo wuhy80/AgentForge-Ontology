@@ -161,6 +161,16 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.transactionWithOptions(ctx, nil, fn)
 }
 
+// Keep related account and role reads on a single snapshot even on
+// PostgreSQL, where the default isolation level is READ COMMITTED.
+func (s *Store) readSnapshot(ctx context.Context, fn func(*sql.Tx) error) error {
+	var options *sql.TxOptions
+	if s.postgres {
+		options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	return s.transactionWithOptions(ctx, options, fn)
+}
+
 func (s *Store) transactionWithOptions(ctx context.Context, options *sql.TxOptions, fn func(*sql.Tx) error) error {
 	tx, err := s.DB.BeginTx(ctx, options)
 	if err != nil {
@@ -190,11 +200,6 @@ func (s *Store) changeState(ctx context.Context, tx *sql.Tx, tenant string) erro
 func (s *Store) audit(ctx context.Context, tx *sql.Tx, tenant, actor, operation, target string) error {
 	_, err := tx.ExecContext(ctx, s.bind("INSERT INTO af_identity_audit (id,tenant_id,actor_id,operation,target_id) VALUES (?,?,?,?,?)"), contracts.NewID(), tenant, actor, operation, target)
 	return err
-}
-
-// MySQL-only policy and group repositories still use this entry point.
-func roleIDs(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]string, error) {
-	return (databaseDialect{}).roleIDs(ctx, tx, tenant, ids)
 }
 
 func (s databaseDialect) roleIDs(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]string, error) {
@@ -276,20 +281,17 @@ func (s *Store) Bootstrap(ctx context.Context, tenant, username, password string
 }
 
 func (s *Store) Authorize(ctx context.Context, p contracts.Principal, req contracts.AuthorizationRequest) (contracts.Decision, error) {
-	if s.postgres {
-		return contracts.Decision{}, problem(503, "authorization_unavailable", "当前存储尚未启用业务授权")
-	}
 	var runtime contracts.RuntimePolicy
 	var subject permissionSubject
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		policy, err := scanPolicy(tx.QueryRowContext(ctx, "SELECT "+policyColumns+" FROM af_identity_tenants WHERE tenant_id=? FOR SHARE", p.TenantID))
+		policy, err := scanPolicy(tx.QueryRowContext(ctx, s.bind("SELECT "+policyColumns+" FROM af_identity_tenants WHERE tenant_id=? FOR SHARE"), p.TenantID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(401, "unauthenticated", "用户不可用")
 		}
 		if err != nil {
 			return err
 		}
-		user, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", p.TenantID, p.Subject))
+		user, err := scanUser(tx.QueryRowContext(ctx, s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), p.TenantID, p.Subject))
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(401, "unauthenticated", "用户不可用")
 		}
@@ -299,7 +301,7 @@ func (s *Store) Authorize(ctx context.Context, p contracts.Principal, req contra
 		if !user.Enabled {
 			return problem(401, "unauthenticated", "用户不可用")
 		}
-		ids, err := effectiveRoleIDs(ctx, tx, user)
+		ids, err := s.effectiveRoleIDs(ctx, tx, user)
 		if err != nil {
 			return err
 		}
@@ -314,7 +316,7 @@ func (s *Store) Authorize(ctx context.Context, p contracts.Principal, req contra
 				runtime.Rules = append(runtime.Rules, rule)
 			}
 		}
-		subject, err = permissionSubjectFor(ctx, tx, user, ids, &runtime, req)
+		subject, err = s.permissionSubjectFor(ctx, tx, user, ids, &runtime, req)
 		if err != nil {
 			return err
 		}

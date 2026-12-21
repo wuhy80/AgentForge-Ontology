@@ -10,8 +10,7 @@ import (
 
 type databaseDialect struct{ postgres bool }
 
-// NewDatabaseStore selects the dialect from the verified engine. For now the
-// PostgreSQL handler only serves browser sessions, not business authorization.
+// NewDatabaseStore selects the dialect from the verified engine.
 func NewDatabaseStore(engine *storage.Engine, opa *platform.OPAAuthorizer, origin string) *Store {
 	s := NewStore(engine.DB(), opa, origin)
 	s.postgres = engine.Capabilities().Driver == "postgresql"

@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[账号与会话](performance#identity-sessions)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
+**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -1508,7 +1508,45 @@ PostgreSQL 第二条变更等待表锁时取消，第一条变更和迁移记录
 
 共享限流用例在同一进程使用两个独立的身份存储实例，同时申请 12 个登录名额。两库均放行 5 个、限制 7 个，释放一个名额后只允许再申请一次。旧窗口的释放操作不会改变新窗口计数。MySQL 还单独核对了 65,536 个不存在账号的限流桶和缺失配置的处理，两库用例范围不同。
 
-表中为测试用时，包含准备与断言。总计还包括未单列的校验、授权上下文和策略测试。MySQL 授权依赖使用模拟 OPA。PostgreSQL 仅验证浏览器会话与共享限流，尚未开放 Metadata 服务启动、账号管理或业务授权。不能把整包耗时当作登录延迟。
+表中为测试用时，包含准备与断言。总计还包括未单列的校验、授权上下文和策略测试。MySQL 授权依赖使用模拟 OPA。这三轮在 PostgreSQL 上仅覆盖浏览器会话与共享限流。后续补测见[账号管理与策略](performance#identity-admin)。整包耗时包含准备和断言，无法用来估算单次登录延迟。
+
+## 账号管理与策略双库复验 {#identity-admin}
+
+2026-12-21，在本机 Docker 的 MySQL 26.7.0 和 PostgreSQL 17.11 上通过 Go HTTP 测试请求直接调用身份模块。每个数据库容器限 1 CPU、768 MiB 内存。每库分别建立身份、限流、注册配额三个临时库。
+
+- 首轮使用模拟授权服务，50 个顶层用例和 25 个子用例通过，整包耗时 40.673 秒。
+- 复测接入本机 OPA 1.21.2，增加 PostgreSQL 注册配额、限流桶容量及缺失配置检查。51 个顶层用例和 25 个子用例通过，整包耗时 42.357 秒。两轮均零跳过。
+
+| 项目 | 首轮 MySQL（秒） | 首轮 PostgreSQL（秒） | 复测 MySQL（秒） | 复测 PostgreSQL（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 浏览器会话 | 0.830 | 0.730 | 0.850 | 0.730 |
+| 共享登录限流 | 1.960 | 0.120 | 1.930 | 1.330 |
+| 账号与管理员变更 | 3.590 | 2.210 | 3.550 | 2.210 |
+| 用户组生命周期 | 1.720 | 1.230 | 1.710 | 1.240 |
+| 用户组配额 | 4.410 | 1.820 | 4.330 | 1.800 |
+| 用户组并发修改 | 1.740 | 0.650 | 1.730 | 0.650 |
+| 用户组目录边界 | 5.190 | 2.000 | 5.130 | 2.000 |
+| 丢弃策略草稿与审计回滚 | 0.360 | 0.290 | 0.380 | 0.280 |
+| 字段退役期间保存策略 | 0.250 | 0.170 | 0.250 | 0.180 |
+| 继承族变更期间保存策略 | 0.390 | 0.260 | 0.390 | 0.270 |
+| 调用策略与撤权 | 0.630 | 0.440 | 0.630 | 0.420 |
+| 关系策略与端点隔离 | 0.700 | 0.460 | 0.690 | 0.470 |
+| 权限上下文解析与脱敏 | 0.860 | 0.540 | 0.820 | 0.540 |
+| 上下文取值和来源复核 | 0.780 | 0.490 | 0.770 | 0.460 |
+| 审批候选人 | 0.460 | 0.270 | 0.460 | 0.260 |
+| 账号目录 | 0.260 | 0.200 | 0.250 | 0.210 |
+| 共同组成员目录 | 0.370 | 0.280 | 0.370 | 0.280 |
+| 提及对象校验 | 0.220 | 0.170 | 0.220 | 0.170 |
+| 外部连接与 OAuth | 0.630 | 0.450 | 0.640 | 0.460 |
+| 注册配额与过期清理 | 2.360 | 未运行 | 2.320 | 0.810 |
+
+**怎样看这张表**  每行是一个测试的总用时，包含数据准备、业务操作和核对。整包还包括两库共用的校验用例。首轮与复测的授权服务、覆盖范围均有变化，不宜据此比较数据库吞吐或推算生产延迟。
+
+**注册配额**  注册上限是 1,024 个客户端。只剩一个名额时，两个数据库各有 4 个独立存储实例同时申请，均得到 1 次成功和 3 次 HTTP 429。额外加入 1,025 条过期记录后，两次申请分别清到 1,025 和 1,024 条。即使申请被拒，已完成的清理也会保留。
+
+**登录保护与策略变更**  两库复测均验证 65,536 个未知账号限流桶填满后，已有账号仍能使用自己的限额。保护配置缺失时返回 HTTP 503。模拟审计写入失败后，策略草稿仍保留，重试成功且只新增一条丢弃记录。
+
+本次覆盖身份模块。Metadata 主程序在 PostgreSQL 下仍只允许显式迁移，尚未完成服务级联调。
 
 ## 执行服务双库验证 {#execution-storage}
 

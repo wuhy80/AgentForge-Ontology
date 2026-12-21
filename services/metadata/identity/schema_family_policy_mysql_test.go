@@ -19,17 +19,25 @@ func familyPolicyDigest(d c.Definition) string {
 // Real identity HTTP, CSRF/session validation and policy validation run against
 // isolated MySQL. The family manifest represents Metadata's durable intent.
 func TestMySQLPolicyRejectsInFlightFamilyAlteration(t *testing.T) {
-	f := newGroupFixture(t)
+	testPolicyRejectsInFlightFamilyAlteration(t, "mysql")
+}
+
+func TestPostgreSQLPolicyRejectsInFlightFamilyAlteration(t *testing.T) {
+	testPolicyRejectsInFlightFamilyAlteration(t, "postgresql")
+}
+
+func testPolicyRejectsInFlightFamilyAlteration(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	t.Cleanup(func() {
 		for _, table := range []string{"af_meta_schema_family_publications", "af_meta_tenant_guards", "af_meta_publications", "af_meta_definitions", "af_identity_sessions", "af_identity_audit", "af_identity_roles", "af_identity_users", "af_identity_tenants"} {
-			if _, err := f.db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.tenant); err != nil {
+			if _, err := f.db.Exec(fixtureSQL(f.db, "DELETE FROM "+table+" WHERE tenant_id=?"), f.tenant); err != nil {
 				t.Error(err)
 			}
 		}
 	})
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := f.db.Exec(query, args...); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, query), args...); err != nil {
 			t.Fatal(err)
 		}
 	}

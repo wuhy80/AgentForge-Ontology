@@ -77,8 +77,8 @@ func normalizeScopes(input []string) ([]string, error) {
 	return out, nil
 }
 
-func accessRoleHash(ctx context.Context, tx *sql.Tx, user c.User) (string, error) {
-	roles, err := effectiveRoleIDs(ctx, tx, user)
+func (s *Store) accessRoleHash(ctx context.Context, tx *sql.Tx, user c.User) (string, error) {
+	roles, err := s.effectiveRoleIDs(ctx, tx, user)
 	if err != nil {
 		return "", err
 	}
@@ -92,24 +92,24 @@ func (s *Store) checkAccess(ctx context.Context, check c.SessionCheck) (c.Sessio
 	if check.Token != "" || !platform.ValidAccessToken(check.AccessToken) || !allowed || s.MCPResource == "" || check.Resource != "" && check.Resource != s.MCPResource || check.Path == "/mcp" && check.Resource != s.MCPResource {
 		return result, problem(401, "invalid_token", "外部连接凭据或目标资源无效")
 	}
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.readSnapshot(ctx, func(tx *sql.Tx) error {
 		var tenant, userID, resource, userETag, roleHash, scopes string
 		var revoked int64
-		err := tx.QueryRowContext(ctx, "SELECT id,tenant_id,user_id,resource,user_etag,role_hash,scopes,expires_at,revoked_at FROM af_identity_access_connections WHERE token_hash=?", tokenHash(check.AccessToken)).Scan(&result.AccessTokenID, &tenant, &userID, &resource, &userETag, &roleHash, &scopes, &result.ExpiresAt, &revoked)
+		err := tx.QueryRowContext(ctx, s.bind("SELECT id,tenant_id,user_id,resource,user_etag,role_hash,scopes,expires_at,revoked_at FROM af_identity_access_connections WHERE token_hash=?"), tokenHash(check.AccessToken)).Scan(&result.AccessTokenID, &tenant, &userID, &resource, &userETag, &roleHash, &scopes, &result.ExpiresAt, &revoked)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (revoked != 0 || result.ExpiresAt <= time.Now().Unix() || resource != s.MCPResource) {
 			return problem(401, "invalid_token", "外部连接已失效，请重新授权")
 		}
 		if err != nil {
 			return err
 		}
-		user, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", tenant, userID))
+		user, err := scanUser(tx.QueryRowContext(ctx, s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), tenant, userID))
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.Enabled || user.ETag != userETag) {
 			return problem(401, "invalid_token", "账号已改变，请重新授权连接")
 		}
 		if err != nil {
 			return err
 		}
-		currentRoles, err := accessRoleHash(ctx, tx, user)
+		currentRoles, err := s.accessRoleHash(ctx, tx, user)
 		if err != nil {
 			return err
 		}
@@ -149,7 +149,7 @@ func (s *Store) listConnections(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	result := []c.AccessConnection{}
-	rows, err := s.DB.QueryContext(r.Context(), "SELECT "+connectionColumns+" FROM af_identity_access_connections WHERE tenant_id=? AND user_id=? ORDER BY created_at DESC,id LIMIT 101", session.User.TenantID, session.User.ID)
+	rows, err := s.DB.QueryContext(r.Context(), s.bind("SELECT "+connectionColumns+" FROM af_identity_access_connections WHERE tenant_id=? AND user_id=? ORDER BY created_at DESC,id LIMIT 101"), session.User.TenantID, session.User.ID)
 	if err != nil {
 		return err
 	}
@@ -181,23 +181,23 @@ func (s *Store) issueConnection(ctx context.Context, tx *sql.Tx, user c.User, na
 		return out, problem(503, "external_auth_unavailable", "外部连接尚未配置")
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_identity_access_connections WHERE tenant_id=? AND user_id=?", user.TenantID, user.ID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind("SELECT COUNT(*) FROM af_identity_access_connections WHERE tenant_id=? AND user_id=?"), user.TenantID, user.ID).Scan(&count); err != nil {
 		return out, err
 	}
 	// Expired and revoked rows are bounded history, pruned only as part of an
 	// explicit credential mutation, never at service startup or normal queries.
 	if count >= maxConnections {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM af_identity_access_connections WHERE tenant_id=? AND user_id=? AND (revoked_at>0 OR expires_at<=?)", user.TenantID, user.ID, time.Now().Unix()); err != nil {
+		if _, err := tx.ExecContext(ctx, s.bind("DELETE FROM af_identity_access_connections WHERE tenant_id=? AND user_id=? AND (revoked_at>0 OR expires_at<=?)"), user.TenantID, user.ID, time.Now().Unix()); err != nil {
 			return out, err
 		}
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_identity_access_connections WHERE tenant_id=? AND user_id=?", user.TenantID, user.ID).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, s.bind("SELECT COUNT(*) FROM af_identity_access_connections WHERE tenant_id=? AND user_id=?"), user.TenantID, user.ID).Scan(&count); err != nil {
 			return out, err
 		}
 		if count >= maxConnections {
 			return out, problem(422, "connection_budget", "最多保留100个有效连接，请先撤销旧连接")
 		}
 	}
-	roleHash, err := accessRoleHash(ctx, tx, user)
+	roleHash, err := s.accessRoleHash(ctx, tx, user)
 	if err != nil {
 		return out, err
 	}
@@ -208,7 +208,7 @@ func (s *Store) issueConnection(ctx context.Context, tx *sql.Tx, user c.User, na
 	out.AccessToken = "mcp_" + raw
 	now := time.Now().Unix()
 	out.Connection = c.AccessConnection{ID: c.NewID(), Name: name, Scopes: scopes, CreatedAt: now, ExpiresAt: now + seconds, Kind: kind, ClientID: clientID}
-	_, err = tx.ExecContext(ctx, "INSERT INTO af_identity_access_connections (id,tenant_id,user_id,name,token_hash,scopes,resource,kind,client_id,user_etag,role_hash,created_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)", out.Connection.ID, user.TenantID, user.ID, name, tokenHash(out.AccessToken), marshal(scopes), s.MCPResource, kind, clientID, user.ETag, roleHash, now, out.Connection.ExpiresAt)
+	_, err = tx.ExecContext(ctx, s.bind("INSERT INTO af_identity_access_connections (id,tenant_id,user_id,name,token_hash,scopes,resource,kind,client_id,user_etag,role_hash,created_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)"), out.Connection.ID, user.TenantID, user.ID, name, tokenHash(out.AccessToken), marshal(scopes), s.MCPResource, kind, clientID, user.ETag, roleHash, now, out.Connection.ExpiresAt)
 	if err != nil {
 		return c.AccessConnectionCreated{}, err
 	}
@@ -252,7 +252,7 @@ func (s *Store) createConnection(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Store) revokeConnection(w http.ResponseWriter, r *http.Request) error {
 	err := s.mutation(r, false, func(tx *sql.Tx, user c.User) error {
-		result, err := tx.ExecContext(r.Context(), "UPDATE af_identity_access_connections SET revoked_at=? WHERE id=? AND tenant_id=? AND user_id=?", time.Now().Unix(), r.PathValue("id"), user.TenantID, user.ID)
+		result, err := tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_access_connections SET revoked_at=? WHERE id=? AND tenant_id=? AND user_id=?"), time.Now().Unix(), r.PathValue("id"), user.TenantID, user.ID)
 		if err != nil {
 			return err
 		}
@@ -262,7 +262,7 @@ func (s *Store) revokeConnection(w http.ResponseWriter, r *http.Request) error {
 		}
 		if n == 0 {
 			var exists int
-			if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_identity_access_connections WHERE id=? AND tenant_id=? AND user_id=?", r.PathValue("id"), user.TenantID, user.ID).Scan(&exists); err != nil {
+			if err := tx.QueryRowContext(r.Context(), s.bind("SELECT COUNT(*) FROM af_identity_access_connections WHERE id=? AND tenant_id=? AND user_id=?"), r.PathValue("id"), user.TenantID, user.ID).Scan(&exists); err != nil {
 				return err
 			}
 			if exists == 0 {
@@ -330,10 +330,12 @@ func (s *Store) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRowContext(r.Context(), "SELECT id FROM af_identity_oauth_registration_guard WHERE id=1 FOR UPDATE").Scan(&guard); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "DELETE FROM af_identity_oauth_clients WHERE expires_at<=? LIMIT 1024", now); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind(s.pick("DELETE FROM af_identity_oauth_clients WHERE expires_at<=? LIMIT 1024",
+			"DELETE FROM af_identity_oauth_clients WHERE id IN (SELECT id FROM af_identity_oauth_clients WHERE expires_at<=? ORDER BY expires_at,id LIMIT 1024 FOR UPDATE)")), now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "DELETE FROM af_identity_oauth_codes WHERE expires_at<=? LIMIT 1024", now); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind(s.pick("DELETE FROM af_identity_oauth_codes WHERE expires_at<=? LIMIT 1024",
+			"DELETE FROM af_identity_oauth_codes WHERE code_hash IN (SELECT code_hash FROM af_identity_oauth_codes WHERE expires_at<=? ORDER BY expires_at,code_hash LIMIT 1024 FOR UPDATE)")), now); err != nil {
 			return err
 		}
 		var count int
@@ -346,7 +348,7 @@ func (s *Store) oauthRegister(w http.ResponseWriter, r *http.Request) {
 			full = true
 			return nil
 		}
-		_, err := tx.ExecContext(r.Context(), "INSERT INTO af_identity_oauth_clients (id,name,redirect_uris,created_at,expires_at) VALUES (?,?,?,?,?)", id, in.Name, marshal(in.RedirectURIs), now, exp)
+		_, err := tx.ExecContext(r.Context(), s.bind("INSERT INTO af_identity_oauth_clients (id,name,redirect_uris,created_at,expires_at) VALUES (?,?,?,?,?)"), id, in.Name, marshal(in.RedirectURIs), now, exp)
 		return err
 	}); err != nil {
 		oauthError(w, 503, "server_error")
@@ -365,7 +367,7 @@ func (s *Store) oauthClient(ctx context.Context, id, redirect string) (bool, err
 	}
 	var raw string
 	var exp int64
-	err := s.DB.QueryRowContext(ctx, "SELECT redirect_uris,expires_at FROM af_identity_oauth_clients WHERE id=?", id).Scan(&raw, &exp)
+	err := s.DB.QueryRowContext(ctx, s.bind("SELECT redirect_uris,expires_at FROM af_identity_oauth_clients WHERE id=?"), id).Scan(&raw, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -443,7 +445,7 @@ func (s *Store) validateOAuthInput(ctx context.Context, in c.OAuthAuthorizationI
 	}
 	var name, raw string
 	var exp int64
-	if err = s.DB.QueryRowContext(ctx, "SELECT name,redirect_uris,expires_at FROM af_identity_oauth_clients WHERE id=?", in.ClientID).Scan(&name, &raw, &exp); err != nil || exp <= time.Now().Unix() {
+	if err = s.DB.QueryRowContext(ctx, s.bind("SELECT name,redirect_uris,expires_at FROM af_identity_oauth_clients WHERE id=?"), in.ClientID).Scan(&name, &raw, &exp); err != nil || exp <= time.Now().Unix() {
 		return c.OAuthClientSummary{}, nil, problem(400, "invalid_client", "OAuth客户端无效")
 	}
 	var redirects []string
@@ -492,21 +494,22 @@ func (s *Store) oauthConsent(w http.ResponseWriter, r *http.Request) error {
 	}
 	now := time.Now().Unix()
 	if err = s.mutation(r, false, func(tx *sql.Tx, user c.User) error {
-		if _, e := tx.ExecContext(r.Context(), "DELETE FROM af_identity_oauth_codes WHERE tenant_id=? AND user_id=? AND expires_at<=? LIMIT 1024", user.TenantID, user.ID, now); e != nil {
+		if _, e := tx.ExecContext(r.Context(), s.bind(s.pick("DELETE FROM af_identity_oauth_codes WHERE tenant_id=? AND user_id=? AND expires_at<=? LIMIT 1024",
+			"DELETE FROM af_identity_oauth_codes WHERE code_hash IN (SELECT code_hash FROM af_identity_oauth_codes WHERE tenant_id=? AND user_id=? AND expires_at<=? ORDER BY expires_at,code_hash LIMIT 1024 FOR UPDATE)")), user.TenantID, user.ID, now); e != nil {
 			return e
 		}
 		var pending int
-		if e := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_identity_oauth_codes WHERE tenant_id=? AND user_id=? AND expires_at>? AND consumed_at=0", user.TenantID, user.ID, now).Scan(&pending); e != nil {
+		if e := tx.QueryRowContext(r.Context(), s.bind("SELECT COUNT(*) FROM af_identity_oauth_codes WHERE tenant_id=? AND user_id=? AND expires_at>? AND consumed_at=0"), user.TenantID, user.ID, now).Scan(&pending); e != nil {
 			return e
 		}
 		if pending >= 100 {
 			return problem(429, "oauth_code_capacity", "待交换授权码过多，请稍后重试")
 		}
-		roleHash, e := accessRoleHash(r.Context(), tx, user)
+		roleHash, e := s.accessRoleHash(r.Context(), tx, user)
 		if e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(r.Context(), "INSERT INTO af_identity_oauth_codes (code_hash,tenant_id,user_id,user_etag,role_hash,client_id,redirect_uri,code_challenge,scopes,resource,expires_at,consumed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)", tokenHash(code), user.TenantID, user.ID, user.ETag, roleHash, client.ClientID, in.RedirectURI, in.CodeChallenge, marshal(scopes), s.MCPResource, now+300)
+		_, e = tx.ExecContext(r.Context(), s.bind("INSERT INTO af_identity_oauth_codes (code_hash,tenant_id,user_id,user_etag,role_hash,client_id,redirect_uri,code_challenge,scopes,resource,expires_at,consumed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)"), tokenHash(code), user.TenantID, user.ID, user.ETag, roleHash, client.ClientID, in.RedirectURI, in.CodeChallenge, marshal(scopes), s.MCPResource, now+300)
 		return e
 	}); err != nil {
 		return err
@@ -566,21 +569,21 @@ func (s *Store) oauthToken(w http.ResponseWriter, r *http.Request) {
 	var issuedScopes []string
 	var exp, consumed int64
 	err := s.transaction(r.Context(), func(tx *sql.Tx) error {
-		row := tx.QueryRowContext(r.Context(), "SELECT tenant_id,user_id,user_etag,role_hash,client_id,redirect_uri,code_challenge,scopes,resource,expires_at,consumed_at FROM af_identity_oauth_codes WHERE code_hash=? FOR UPDATE", tokenHash(code))
+		row := tx.QueryRowContext(r.Context(), s.bind("SELECT tenant_id,user_id,user_etag,role_hash,client_id,redirect_uri,code_challenge,scopes,resource,expires_at,consumed_at FROM af_identity_oauth_codes WHERE code_hash=? FOR UPDATE"), tokenHash(code))
 		if e := row.Scan(&tenant, &userID, &userETag, &roleHash, &clientID, &redirect, &challenge, &scopes, &resource, &exp, &consumed); e != nil {
 			return e
 		}
 		if consumed != 0 || exp <= time.Now().Unix() || clientID != r.Form.Get("client_id") || redirect != r.Form.Get("redirect_uri") || resource != r.Form.Get("resource") || !pkce(challenge, r.Form.Get("code_verifier")) {
 			return problem(400, "invalid_grant", "授权码无效或已使用")
 		}
-		if _, e := tx.ExecContext(r.Context(), "UPDATE af_identity_oauth_codes SET consumed_at=? WHERE code_hash=? AND consumed_at=0", time.Now().Unix(), tokenHash(code)); e != nil {
+		if _, e := tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_oauth_codes SET consumed_at=? WHERE code_hash=? AND consumed_at=0"), time.Now().Unix(), tokenHash(code)); e != nil {
 			return e
 		}
-		user, e := scanUser(tx.QueryRowContext(r.Context(), "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", tenant, userID))
+		user, e := scanUser(tx.QueryRowContext(r.Context(), s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), tenant, userID))
 		if e != nil || !user.Enabled || user.ETag != userETag {
 			return problem(400, "invalid_grant", "账号已改变，请重新授权")
 		}
-		current, e := accessRoleHash(r.Context(), tx, user)
+		current, e := s.accessRoleHash(r.Context(), tx, user)
 		if e != nil || current != roleHash {
 			return problem(400, "invalid_grant", "权限已改变，请重新授权")
 		}
@@ -620,7 +623,7 @@ func (s *Store) oauthRevoke(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		return
 	}
-	if _, err := s.DB.ExecContext(r.Context(), "UPDATE af_identity_access_connections SET revoked_at=? WHERE token_hash=?", time.Now().Unix(), tokenHash(token)); err != nil {
+	if _, err := s.DB.ExecContext(r.Context(), s.bind("UPDATE af_identity_access_connections SET revoked_at=? WHERE token_hash=?"), time.Now().Unix(), tokenHash(token)); err != nil {
 		oauthError(w, 503, "server_error")
 		return
 	}

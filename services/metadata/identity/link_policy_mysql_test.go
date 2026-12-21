@@ -10,10 +10,18 @@ import (
 )
 
 func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testing.T) {
-	f := newGroupFixture(t)
+	testLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t, "mysql")
+}
+
+func TestPostgreSQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testing.T) {
+	testLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t, "postgresql")
+}
+
+func testLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	defer func() {
 		for _, table := range []string{"af_identity_user_group_members", "af_identity_user_groups", "af_identity_sessions", "af_identity_audit", "af_identity_users", "af_identity_roles", "af_identity_tenants", "af_meta_definitions"} {
-			if _, err := f.db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.tenant); err != nil {
+			if _, err := f.db.Exec(fixtureSQL(f.db, "DELETE FROM "+table+" WHERE tenant_id=?"), f.tenant); err != nil {
 				t.Errorf("clean isolated Link policy tenant: %v", err)
 			}
 		}
@@ -21,7 +29,7 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 	roleID := f.seedRoles(1)[0]
 	worker := f.seedUsers(1)[0]
 	roles, _ := json.Marshal([]string{roleID})
-	if _, err := f.db.Exec("UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?", string(roles), f.tenant, worker.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?"), string(roles), f.tenant, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 	worker.RoleIDs = []string{roleID}
@@ -33,7 +41,7 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 			d.Schema = &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "名称", DataType: "string"}}}
 		}
 		raw, _ := json.Marshal(d)
-		if _, err := f.db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,?)", d.ID, tenant, d.CategoryID, d.GroupID, kind, d.Name, []byte(d.Name), string(raw), strings.Repeat("a", 64), status); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,?)"), d.ID, tenant, d.CategoryID, d.GroupID, kind, d.Name, []byte(d.Name), string(raw), strings.Repeat("a", 64), status); err != nil {
 			t.Fatal("seed isolated Link policy definition")
 		}
 		return d
@@ -42,7 +50,7 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 	schema := seed(c.KindSchema, f.tenant, "active")
 	draftLink := seed(c.KindLink, f.tenant, "draft")
 	foreign := seed(c.KindLink, "foreign-"+c.NewID(), "active")
-	defer f.db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", foreign.TenantID, foreign.ID)
+	defer f.db.Exec(fixtureSQL(f.db, "DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?"), foreign.TenantID, foreign.ID)
 	policy := f.policy()
 	for _, operation := range []string{"link.query", "link.create", "link.delete"} {
 		query := c.AuthorizationRequest{Operation: operation, ResourceID: link.ID, Kind: c.KindLink}
@@ -76,11 +84,11 @@ func TestMySQLLinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints(t *testi
 	w := f.request("PUT", "/metadata/admin/policy", &f.admin, policy.ETag, candidate)
 	f.check(w, 200)
 	draft := groupDecode[c.PolicyRecord](t, w)
-	if _, err := f.db.Exec("UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?", f.tenant, link.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?"), f.tenant, link.ID); err != nil {
 		t.Fatal(err)
 	}
 	f.check(f.request("POST", "/metadata/admin/policy/publish", &f.admin, draft.ETag, nil), 422)
-	if _, err := f.db.Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", f.tenant, link.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?"), f.tenant, link.ID); err != nil {
 		t.Fatal(err)
 	}
 	f.check(f.request("POST", "/metadata/admin/policy/publish", &f.admin, draft.ETag, nil), 200)

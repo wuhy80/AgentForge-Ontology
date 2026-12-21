@@ -49,9 +49,24 @@ class DataDrillTest(unittest.TestCase):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
                                      "POSTGRES_STORAGE_TEST_DSN": "existing",
                                      "ONTOLOGY_TEST_KNOWLEDGE_API_KEY": "old", "PGHOST": "old",
-                                     "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
+                                     "IDENTITY_TEST_OPA_URL": "old", "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
             env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})
             self.assertEqual(env, {"MYSQL_TEST_DSN": "new", "GOWORK": "off", "GOMAXPROCS": "2"})
+
+    def test_identity_requires_both_backends_and_nested_cases(self):
+        for name in ("RegistrationSharedCapacityAndExpiry", "UserGroupDirectoryBudgets/memberships",
+                     "IdentityLifecycle/concurrent_administrator_removal_retains_one_effective_administrator"):
+            self.assertIn(name, drill.IDENTITY_CASES)
+        with patch.object(drill, "require_local"), patch.object(drill, "Database"), \
+                patch.object(drill, "start_opa", return_value="http://127.0.0.1:1"), \
+                patch.object(drill.subprocess, "run") as run, redirect_stdout(StringIO()):
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            with self.assertRaises(RuntimeError) as result:
+                drill.identity_suite()
+            for prefix in ("TestMySQL", "TestPostgreSQL"):
+                self.assertIn(prefix+"RegistrationSharedCapacityAndExpiry", str(result.exception))
+                self.assertIn(prefix+"UserGroupDirectoryBudgets/groups", str(result.exception))
 
     def test_storage_suite_requires_interruption_recovery(self):
         required = drill.POSTGRES_STORAGE

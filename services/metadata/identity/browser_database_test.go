@@ -132,15 +132,10 @@ func testBrowserSessions(t *testing.T, driver, dsnEnv string) {
 
 	first := login(tenant, original)
 	other := login(otherTenant, otherPassword)
-	if driver == "postgresql" {
-		request("GET", "/metadata/admin/users", first, nil, 404)
-		request("GET", "/metadata/auth/connections", first, nil, 404)
-		if _, err := store.CheckSession(ctx, contracts.SessionCheck{AccessToken: "unsupported", Method: "GET"}); err == nil {
-			t.Fatal("unsupported external token accepted")
-		}
-		if decision, err := store.Authorize(ctx, contracts.Principal{TenantID: tenant, Subject: first.session.User.ID}, contracts.AuthorizationRequest{Operation: "definition.read"}); err == nil || decision.Allow {
-			t.Fatal("unavailable business authorization was not rejected")
-		}
+	request("GET", "/metadata/admin/users", first, nil, 200)
+	request("GET", "/metadata/admin/users", browser{}, nil, 401)
+	if _, err := store.CheckSession(ctx, contracts.SessionCheck{AccessToken: "unsupported", Method: "GET"}); err == nil {
+		t.Fatal("invalid external token accepted")
 	}
 	if first.session.User.ID == other.session.User.ID || first.session.User.RoleIDs[0] == other.session.User.RoleIDs[0] {
 		t.Fatal("administrators or roles shared across tenants")

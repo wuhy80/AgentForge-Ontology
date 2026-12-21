@@ -9,8 +9,14 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func TestMySQLMentionAccountDirectory(t *testing.T) {
-	f := newGroupFixture(t)
+func TestMySQLMentionAccountDirectory(t *testing.T) { testMentionAccountDirectory(t, "mysql") }
+
+func TestPostgreSQLMentionAccountDirectory(t *testing.T) {
+	testMentionAccountDirectory(t, "postgresql")
+}
+
+func testMentionAccountDirectory(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	users := f.seedUsers(2)
 	path := "/metadata/admin/mention-accounts?prefix=" + url.QueryEscape(users[0].DisplayName)
 	f.check(f.request("GET", path, nil, "", nil), 401)
@@ -37,8 +43,12 @@ func TestMySQLMentionAccountDirectory(t *testing.T) {
 	}
 }
 
-func TestMySQLSharedMentionAccounts(t *testing.T) {
-	f := newGroupFixture(t)
+func TestMySQLSharedMentionAccounts(t *testing.T) { testSharedMentionAccounts(t, "mysql") }
+
+func TestPostgreSQLSharedMentionAccounts(t *testing.T) { testSharedMentionAccounts(t, "postgresql") }
+
+func testSharedMentionAccounts(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	users := f.seedUsers(3)
 	group := f.createGroup(contracts.UserGroupInput{Name: "Mention", Enabled: true, UserIDs: []string{users[0].ID, users[1].ID}})
 	person := f.login(users[0].Username)
@@ -68,8 +78,14 @@ func TestMySQLSharedMentionAccounts(t *testing.T) {
 	}
 }
 
-func TestMySQLMentionTargetValidation(t *testing.T) {
-	f := newGroupFixture(t)
+func TestMySQLMentionTargetValidation(t *testing.T) { testMentionTargetValidation(t, "mysql") }
+
+func TestPostgreSQLMentionTargetValidation(t *testing.T) {
+	testMentionTargetValidation(t, "postgresql")
+}
+
+func testMentionTargetValidation(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	users := f.seedUsers(3)
 	group := f.createGroup(contracts.UserGroupInput{Name: "Mention validation", Enabled: true, UserIDs: []string{users[0].ID, users[1].ID}})
 	ctx := context.Background()

@@ -14,6 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MYSQL = "mysql:26.7.0"
 POSTGRES = "postgres:17-alpine"
+OPA = "openpolicyagent/opa:1.21.2-static"
 
 # Require each backend-specific subtest too. Go may pass the parent when all
 # of its children skipped because a fixture variable was missing.
@@ -169,7 +170,7 @@ def fixtures(cleanup, capacity):
 
 def isolated_environment(settings):
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().endswith("DSN") and not k.upper().startswith(("ONTOLOGY_", "PG", "MYSQL_", "GOFLAGS"))}
+           if not k.upper().endswith("DSN") and not k.upper().startswith(("ONTOLOGY_", "PG", "MYSQL_", "GOFLAGS", "IDENTITY_TEST_"))}
     return {**env, "GOWORK": "off", "GOMAXPROCS": "2", **settings}
 
 
@@ -325,12 +326,61 @@ def metadata_suite():
             raise RuntimeError("Metadata migration tests failed")
 
 
+def start_opa(cleanup):
+    cid = docker("run", "-d", "--pull=never", "--memory=128m", "-p", "127.0.0.1::8181",
+                 "--mount", f"type=bind,source={ROOT/'deploy'/'opa'},target=/policy,readonly",
+                 OPA, "run", "--server", "--addr=0.0.0.0:8181",
+                 "/policy/ontology.rego", "/policy/data.example.json")
+    if not re.fullmatch("[0-9a-f]{64}", cid):
+        raise RuntimeError("missing owned OPA container ID")
+    cleanup.callback(docker, "rm", "-f", "-v", cid)
+    address = docker("port", cid, "8181/tcp")
+    if not re.fullmatch(r"127\.0\.0\.1:\d+", address):
+        raise RuntimeError("unexpected OPA binding")
+    return "http://"+address
+
+
+IDENTITY_CASES = """
+ApprovalCandidateSelectors
+BrowserSessions
+CallablePoliciesBindTypeTenantAndRecheckRevocation
+DiscardPolicyDraft
+ExternalConnectionsAndOAuth
+IdentityLifecycle
+IdentityLifecycle/concurrent_administrator_removal_retains_one_effective_administrator
+LinkPoliciesBindCurrentTenantAndStaySeparateFromEndpoints
+MentionAccountDirectory
+MentionTargetValidation
+PermissionContextRechecksCollectedValuesAndSourceBindings
+PermissionContextRechecksCollectedValuesAndSourceBindings/different_fields_cannot_combine_old_and_new_row_evidence
+PermissionContextRechecksCollectedValuesAndSourceBindings/digest_only
+PermissionContextRechecksCollectedValuesAndSourceBindings/equivalent_scalar_references_share_both_reads_without_changing_saved_policy
+PermissionContextRechecksCollectedValuesAndSourceBindings/last_collected_operand_is_also_rechecked
+PermissionContextRechecksCollectedValuesAndSourceBindings/lookup_fails
+PermissionContextRechecksCollectedValuesAndSourceBindings/source_type
+PermissionContextRechecksCollectedValuesAndSourceBindings/unique_selector
+PermissionContextRechecksCollectedValuesAndSourceBindings/value_only
+PermissionContextValidationResolutionAndRedaction
+PolicyRejectsInFlightFamilyAlteration
+PolicySaveRejectsInFlightFieldRetirement
+RegistrationSharedCapacityAndExpiry
+SharedLoginBudget
+SharedMentionAccounts
+UserGroupBudgets
+UserGroupConcurrentUpdates
+UserGroupDirectoryBudgets
+UserGroupDirectoryBudgets/groups
+UserGroupDirectoryBudgets/memberships
+UserGroupLifecycle
+""".split()
+
+
 def identity_suite():
-    require_local([MYSQL, POSTGRES])
+    require_local([MYSQL, POSTGRES, OPA])
     with ExitStack() as cleanup:
         pg = Database(cleanup, POSTGRES)
         mysql = Database(cleanup, MYSQL)
-        pg.setup(["identity"])
+        pg.setup(["identity", "throttle", "registration_identity"])
         mysql.setup(["identity", "throttle", "registration_identity"])
         for settings in ({"ONTOLOGY_METADATA_DB_DRIVER": "postgresql",
                           "ONTOLOGY_METADATA_POSTGRES_DSN": pg.dsn("identity")},
@@ -339,14 +389,15 @@ def identity_suite():
                                     env=isolated_environment(settings), cwd=ROOT, capture_output=True, timeout=120)
             if result.returncode:
                 raise RuntimeError("explicit identity database setup failed")
-        required = ["TestMySQLBrowserSessions", "TestPostgreSQLBrowserSessions", "TestMySQLIdentityLifecycle",
-                    "TestMySQLSharedLoginBudget", "TestPostgreSQLSharedLoginBudget",
-                    "TestMySQLUserGroupLifecycle", "TestMySQLRegistrationSharedCapacityAndExpiry",
-                    "TestMySQLExternalConnectionsAndOAuth"]
+        required = ["Test"+driver+name for driver in ("MySQL", "PostgreSQL") for name in IDENTITY_CASES]
+        opa_url = start_opa(cleanup)
         env = isolated_environment({"IDENTITY_TEST_DSN": mysql.dsn("identity"),
                                     "IDENTITY_BROWSER_MYSQL_TEST_DSN": mysql.dsn("identity"),
                                     "IDENTITY_THROTTLE_TEST_DSN": mysql.dsn("throttle"),
                                     "IDENTITY_QUOTA_TEST_DSN": mysql.dsn("registration_identity"),
+                                    "IDENTITY_TEST_OPA_URL": opa_url,
+                                    "IDENTITY_POSTGRES_THROTTLE_TEST_DSN": pg.dsn("throttle"),
+                                    "IDENTITY_POSTGRES_QUOTA_TEST_DSN": pg.dsn("registration_identity"),
                                     "IDENTITY_POSTGRES_TEST_DSN": pg.dsn("identity")})
         result = subprocess.run(["go", "-C", "services/metadata", "test", "-json", "-count=1", "-timeout=3m",
                                  "./identity"],
@@ -357,9 +408,8 @@ def identity_suite():
 
 
 def execution_suite(go_image, http_driver="both"):
-    opa = "openpolicyagent/opa:1.21.2-static"
     python_image, node_image = "python:3.12-alpine", "node:22-alpine"
-    require_local([MYSQL, POSTGRES, opa, python_image, node_image, go_image])
+    require_local([MYSQL, POSTGRES, OPA, python_image, node_image, go_image])
     with ExitStack() as cleanup:
         temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
         binary = str(temp / ("execution.exe" if os.name == "nt" else "execution"))
@@ -405,16 +455,7 @@ def execution_suite(go_image, http_driver="both"):
         run_group("services/execution", {"EXECUTION_TEST_DSN": mysql.dsn("module"),
                                         "EXECUTION_POSTGRES_TEST_DSN": pg.dsn("module")},
                   ["-run", "^("+"|".join(cases)+")$"], cases)
-        cid = docker("run", "-d", "--pull=never", "--memory=128m", "-p", "127.0.0.1::8181",
-                     "--mount", f"type=bind,source={ROOT/'deploy'/'opa'},target=/policy,readonly",
-                     opa, "run", "--server", "--addr=0.0.0.0:8181",
-                     "/policy/ontology.rego", "/policy/data.example.json")
-        if not re.fullmatch("[0-9a-f]{64}", cid):
-            raise RuntimeError("missing owned OPA container ID")
-        cleanup.callback(docker, "rm", "-f", "-v", cid)
-        address = docker("port", cid, "8181/tcp")
-        if not re.fullmatch(r"127\.0\.0\.1:\d+", address):
-            raise RuntimeError("unexpected OPA binding")
+        opa_url = start_opa(cleanup)
         parts = ["CallableFieldMigration", "ScheduleLifecycle", "LifecycleCompute",
                  "CalendarSchedule", "DelegatedSchedule", "RecordMutationCompute", "SplitExecutionProcesses"]
         for prefix, suffix, key, db in (
@@ -428,7 +469,7 @@ def execution_suite(go_image, http_driver="both"):
                 "ONTOLOGY_TEST_METADATA_DSN": mysql.dsn("metadata"+suffix),
                 "ONTOLOGY_TEST_DATA_DSN": mysql.dsn("data"+suffix),
                 key: db.dsn("execution"),
-                "ONTOLOGY_TEST_OPA_URL": "http://"+address,
+                "ONTOLOGY_TEST_OPA_URL": opa_url,
                 "ONTOLOGY_PYTHON_IMAGE": python_image, "ONTOLOGY_JAVASCRIPT_IMAGE": node_image,
                 "ONTOLOGY_GO_IMAGE": go_image, "ONTOLOGY_TEST_EXECUTION_BINARY": binary,
                 "EXECUTION_TEST_DOCKER": "1", "ONTOLOGY_TEST_WORKER_CAPACITY": "1",

@@ -36,12 +36,12 @@ func scanUserGroup(row scanner) (contracts.UserGroup, error) {
 	return result, nil
 }
 
-func userGroup(ctx context.Context, tx *sql.Tx, tenant, id string) (contracts.UserGroup, error) {
-	result, err := scanUserGroup(tx.QueryRowContext(ctx, "SELECT "+userGroupColumns+" FROM af_identity_user_groups WHERE tenant_id=? AND id=?", tenant, id))
+func (s *Store) userGroup(ctx context.Context, tx *sql.Tx, tenant, id string) (contracts.UserGroup, error) {
+	result, err := scanUserGroup(tx.QueryRowContext(ctx, s.bind("SELECT "+userGroupColumns+" FROM af_identity_user_groups WHERE tenant_id=? AND id=?"), tenant, id))
 	if err != nil {
 		return result, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT user_id FROM af_identity_user_group_members WHERE tenant_id=? AND group_id=? ORDER BY user_id LIMIT 257", tenant, id)
+	rows, err := tx.QueryContext(ctx, s.bind("SELECT user_id FROM af_identity_user_group_members WHERE tenant_id=? AND group_id=? ORDER BY user_id LIMIT 257"), tenant, id)
 	if err != nil {
 		return result, err
 	}
@@ -62,7 +62,7 @@ func userGroup(ctx context.Context, tx *sql.Tx, tenant, id string) (contracts.Us
 func (s *Store) listUserGroups(w http.ResponseWriter, r *http.Request) error {
 	result := []contracts.UserGroup{}
 	err := s.adminRead(r, func(tx *sql.Tx, actor contracts.User) error {
-		rows, err := tx.QueryContext(r.Context(), "SELECT "+userGroupColumns+" FROM af_identity_user_groups WHERE tenant_id=? ORDER BY id LIMIT 2001", actor.TenantID)
+		rows, err := tx.QueryContext(r.Context(), s.bind("SELECT "+userGroupColumns+" FROM af_identity_user_groups WHERE tenant_id=? ORDER BY id LIMIT 2001"), actor.TenantID)
 		if err != nil {
 			return err
 		}
@@ -85,7 +85,7 @@ func (s *Store) listUserGroups(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		members, err := tx.QueryContext(r.Context(), "SELECT group_id,user_id FROM af_identity_user_group_members WHERE tenant_id=? ORDER BY group_id,user_id LIMIT 20001", actor.TenantID)
+		members, err := tx.QueryContext(r.Context(), s.bind("SELECT group_id,user_id FROM af_identity_user_group_members WHERE tenant_id=? ORDER BY group_id,user_id LIMIT 20001"), actor.TenantID)
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func (s *Store) getUserGroup(w http.ResponseWriter, r *http.Request) error {
 	var result contracts.UserGroup
 	err := s.adminRead(r, func(tx *sql.Tx, actor contracts.User) error {
 		var err error
-		result, err = userGroup(r.Context(), tx, actor.TenantID, r.PathValue("id"))
+		result, err = s.userGroup(r.Context(), tx, actor.TenantID, r.PathValue("id"))
 		return err
 	})
 	if err != nil {
@@ -161,7 +161,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 		old := contracts.UserGroup{ID: contracts.NewID(), UserIDs: []string{}, RoleIDs: []string{}}
 		if !create {
 			var err error
-			old, err = userGroup(r.Context(), tx, actor.TenantID, r.PathValue("id"))
+			old, err = s.userGroup(r.Context(), tx, actor.TenantID, r.PathValue("id"))
 			if err != nil {
 				return err
 			}
@@ -173,7 +173,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 		if err != nil {
 			return err
 		}
-		users, err := groupUsers(r.Context(), tx, actor.TenantID, members)
+		users, err := s.groupUsers(r.Context(), tx, actor.TenantID, members)
 		if err != nil {
 			return err
 		}
@@ -183,32 +183,32 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 		}
 		result = contracts.UserGroup{ID: old.ID, Name: name, Description: strings.TrimSpace(input.Description), Enabled: input.Enabled, RoleIDs: roles, UserIDs: members, ETag: etag}
 		if create {
-			_, err = tx.ExecContext(r.Context(), "INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,?,?,?)", result.ID, actor.TenantID, name, key, result.Description, result.Enabled, marshal(roles), etag)
+			_, err = tx.ExecContext(r.Context(), s.bind("INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,?,?,?)"), result.ID, actor.TenantID, name, key, result.Description, result.Enabled, marshal(roles), etag)
 		} else {
-			_, err = tx.ExecContext(r.Context(), "UPDATE af_identity_user_groups SET name=?,name_key=?,description=?,enabled=?,role_ids=?,etag=? WHERE tenant_id=? AND id=?", name, key, result.Description, result.Enabled, marshal(roles), etag, actor.TenantID, result.ID)
+			_, err = tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_user_groups SET name=?,name_key=?,description=?,enabled=?,role_ids=?,etag=? WHERE tenant_id=? AND id=?"), name, key, result.Description, result.Enabled, marshal(roles), etag, actor.TenantID, result.ID)
 		}
 		if err != nil {
 			return err
 		}
 		accessChanged := create || old.Enabled != result.Enabled || !reflect.DeepEqual(old.RoleIDs, result.RoleIDs) || !reflect.DeepEqual(old.UserIDs, result.UserIDs)
 		if create || !reflect.DeepEqual(old.UserIDs, result.UserIDs) {
-			if _, err := tx.ExecContext(r.Context(), "DELETE FROM af_identity_user_group_members WHERE tenant_id=? AND group_id=?", actor.TenantID, result.ID); err != nil {
+			if _, err := tx.ExecContext(r.Context(), s.bind("DELETE FROM af_identity_user_group_members WHERE tenant_id=? AND group_id=?"), actor.TenantID, result.ID); err != nil {
 				return err
 			}
 			for _, id := range members {
-				if _, err := tx.ExecContext(r.Context(), "INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES (?,?,?)", actor.TenantID, result.ID, id); err != nil {
+				if _, err := tx.ExecContext(r.Context(), s.bind("INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES (?,?,?)"), actor.TenantID, result.ID, id); err != nil {
 					return err
 				}
 			}
 		}
 		var groupCount, membershipCount int
-		if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_identity_user_groups WHERE tenant_id=?", actor.TenantID).Scan(&groupCount); err != nil {
+		if err := tx.QueryRowContext(r.Context(), s.bind("SELECT COUNT(*) FROM af_identity_user_groups WHERE tenant_id=?"), actor.TenantID).Scan(&groupCount); err != nil {
 			return err
 		}
 		if groupCount > maxList {
 			return problem(422, "directory_budget", "用户组目录最多2000条")
 		}
-		if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_identity_user_group_members WHERE tenant_id=?", actor.TenantID).Scan(&membershipCount); err != nil {
+		if err := tx.QueryRowContext(r.Context(), s.bind("SELECT COUNT(*) FROM af_identity_user_group_members WHERE tenant_id=?"), actor.TenantID).Scan(&membershipCount); err != nil {
 			return err
 		}
 		if membershipCount > maxDirectoryMemberships {
@@ -217,7 +217,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 		// Validate the proposed whole membership under the tenant write lock.
 		// A rejection rolls back the group, state, audit and session deletions.
 		for _, user := range users {
-			if _, err := effectiveRoleIDs(r.Context(), tx, user); err != nil {
+			if _, err := s.effectiveRoleIDs(r.Context(), tx, user); err != nil {
 				return err
 			}
 		}
@@ -239,7 +239,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 				for _, id := range ids {
 					args = append(args, id)
 				}
-				if _, err := tx.ExecContext(r.Context(), "DELETE FROM af_identity_sessions WHERE tenant_id=? AND user_id IN ("+placeholders(len(ids))+")", args...); err != nil {
+				if _, err := tx.ExecContext(r.Context(), s.bind("DELETE FROM af_identity_sessions WHERE tenant_id=? AND user_id IN ("+placeholders(len(ids))+")"), args...); err != nil {
 					return err
 				}
 			}
@@ -281,7 +281,7 @@ func uniqueIDs(ids []string, max int, code, message string) ([]string, error) {
 
 func placeholders(count int) string { return strings.TrimRight(strings.Repeat("?,", count), ",") }
 
-func groupUsers(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]contracts.User, error) {
+func (s *Store) groupUsers(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]contracts.User, error) {
 	result := []contracts.User{}
 	if len(ids) == 0 {
 		return result, nil
@@ -290,7 +290,7 @@ func groupUsers(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id IN ("+placeholders(len(ids))+") ORDER BY id", args...)
+	rows, err := tx.QueryContext(ctx, s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id IN ("+placeholders(len(ids))+") ORDER BY id"), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +314,7 @@ func groupUsers(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([
 // effectiveRoleIDs is shared by real authorization and policy simulation. Its
 // caller holds the tenant's read or write lock for a consistent membership view.
 // User.RoleIDs always remains the directly assigned roles in public responses.
-func effectiveRoleIDs(ctx context.Context, tx *sql.Tx, user contracts.User) ([]string, error) {
+func (s *Store) effectiveRoleIDs(ctx context.Context, tx *sql.Tx, user contracts.User) ([]string, error) {
 	if len(user.RoleIDs) > 64 {
 		return nil, problem(422, "role_budget", "用户直接角色超过64个")
 	}
@@ -322,7 +322,7 @@ func effectiveRoleIDs(ctx context.Context, tx *sql.Tx, user contracts.User) ([]s
 	for _, id := range user.RoleIDs {
 		unique[id] = true
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT g.id,g.enabled,g.role_ids FROM af_identity_user_group_members m LEFT JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id WHERE m.tenant_id=? AND m.user_id=? ORDER BY m.group_id LIMIT 65", user.TenantID, user.ID)
+	rows, err := tx.QueryContext(ctx, s.bind("SELECT g.id,g.enabled,g.role_ids FROM af_identity_user_group_members m LEFT JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id WHERE m.tenant_id=? AND m.user_id=? ORDER BY m.group_id LIMIT 65"), user.TenantID, user.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -371,5 +371,5 @@ func effectiveRoleIDs(ctx context.Context, tx *sql.Tx, user contracts.User) ([]s
 	for id := range unique {
 		ids = append(ids, id)
 	}
-	return roleIDs(ctx, tx, user.TenantID, ids)
+	return s.roleIDs(ctx, tx, user.TenantID, ids)
 }

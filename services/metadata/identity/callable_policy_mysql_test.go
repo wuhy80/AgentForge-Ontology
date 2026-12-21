@@ -10,8 +10,12 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func TestMySQLDiscardPolicyDraft(t *testing.T) {
-	f := newGroupFixture(t)
+func TestMySQLDiscardPolicyDraft(t *testing.T) { testDiscardPolicyDraft(t, "mysql") }
+
+func TestPostgreSQLDiscardPolicyDraft(t *testing.T) { testDiscardPolicyDraft(t, "postgresql") }
+
+func testDiscardPolicyDraft(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	member := f.login(f.seedUsers(1)[0].Username)
 	const policyPath = "/metadata/admin/policy"
 	const path = policyPath + "/draft"
@@ -29,17 +33,25 @@ func TestMySQLDiscardPolicyDraft(t *testing.T) {
 	f.check(f.request("DELETE", path, &f.admin, current.ETag, nil), 412)
 	f.check(f.request("GET", "/metadata/auth/session", &member, "", nil), 200)
 	trigger := "policy_discard_" + strings.ReplaceAll(c.NewID(), "-", "")
-	if _, err := f.db.Exec("CREATE TRIGGER " + trigger + " BEFORE INSERT ON af_identity_audit FOR EACH ROW " +
+	create := "CREATE TRIGGER " + trigger + " BEFORE INSERT ON af_identity_audit FOR EACH ROW " +
 		"BEGIN IF NEW.operation='policy.discard_draft' AND NEW.tenant_id='" + f.tenant +
-		"' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'; END IF; END"); err != nil {
+		"' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture audit failure'; END IF; END"
+	drop := "DROP TRIGGER IF EXISTS " + trigger
+	if driver == "postgresql" {
+		// Force the same audit write to fail, scoped to this generated tenant.
+		create = "ALTER TABLE af_identity_audit ADD CONSTRAINT " + trigger +
+			" CHECK (operation<>'policy.discard_draft' OR tenant_id<>'" + f.tenant + "') NOT VALID"
+		drop = "ALTER TABLE af_identity_audit DROP CONSTRAINT IF EXISTS " + trigger
+	}
+	if _, err := f.db.Exec(create); err != nil {
 		t.Fatal(err)
 	}
-	defer f.db.Exec("DROP TRIGGER IF EXISTS " + trigger)
+	defer f.db.Exec(drop)
 	f.check(f.request("DELETE", path, &f.admin, draft.ETag, nil), 503)
 	if !reflect.DeepEqual(f.policy(), draft) {
 		t.Fatal("failed discard changed the draft or current policy")
 	}
-	if _, err := f.db.Exec("DROP TRIGGER " + trigger); err != nil {
+	if _, err := f.db.Exec(drop); err != nil {
 		t.Fatal(err)
 	}
 	response := f.request("DELETE", path, &f.admin, draft.ETag, nil)
@@ -54,16 +66,24 @@ func TestMySQLDiscardPolicyDraft(t *testing.T) {
 	f.check(f.request("DELETE", path, &f.admin, after.ETag, nil), 404)
 	f.check(f.request("GET", "/metadata/auth/session", &member, "", nil), 200)
 	var events int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=? AND actor_id=? AND target_id=? AND operation='policy.discard_draft'", f.tenant, f.admin.session.User.ID, f.tenant).Scan(&events); err != nil || events != 1 {
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=? AND actor_id=? AND target_id=? AND operation='policy.discard_draft'"), f.tenant, f.admin.session.User.ID, f.tenant).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("discard audit count %d, err %v", events, err)
 	}
 }
 
 func TestMySQLPolicySaveRejectsInFlightFieldRetirement(t *testing.T) {
-	f := newGroupFixture(t)
+	testPolicySaveRejectsInFlightFieldRetirement(t, "mysql")
+}
+
+func TestPostgreSQLPolicySaveRejectsInFlightFieldRetirement(t *testing.T) {
+	testPolicySaveRejectsInFlightFieldRetirement(t, "postgresql")
+}
+
+func testPolicySaveRejectsInFlightFieldRetirement(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	t.Cleanup(func() {
 		for _, table := range []string{"af_meta_tenant_guards", "af_meta_publications", "af_meta_definitions"} {
-			if _, err := f.db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.tenant); err != nil {
+			if _, err := f.db.Exec(fixtureSQL(f.db, "DELETE FROM "+table+" WHERE tenant_id=?"), f.tenant); err != nil {
 				t.Error(err)
 			}
 		}
@@ -77,7 +97,7 @@ func TestMySQLPolicySaveRejectsInFlightFieldRetirement(t *testing.T) {
 	candidate, _ := json.Marshal(d)
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := f.db.Exec(query, args...); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, query), args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -99,10 +119,18 @@ func TestMySQLPolicySaveRejectsInFlightFieldRetirement(t *testing.T) {
 }
 
 func TestMySQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
-	f := newGroupFixture(t)
+	testCallablePoliciesBindTypeTenantAndRecheckRevocation(t, "mysql")
+}
+
+func TestPostgreSQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
+	testCallablePoliciesBindTypeTenantAndRecheckRevocation(t, "postgresql")
+}
+
+func testCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	defer func() {
 		for _, table := range []string{"af_identity_user_group_members", "af_identity_user_groups", "af_identity_sessions", "af_identity_audit", "af_identity_users", "af_identity_roles", "af_identity_tenants", "af_meta_definitions"} {
-			if _, err := f.db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", f.tenant); err != nil {
+			if _, err := f.db.Exec(fixtureSQL(f.db, "DELETE FROM "+table+" WHERE tenant_id=?"), f.tenant); err != nil {
 				t.Error(err)
 			}
 		}
@@ -110,7 +138,7 @@ func TestMySQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
 	roleID := f.seedRoles(1)[0]
 	worker := f.seedUsers(1)[0]
 	roles, _ := json.Marshal([]string{roleID})
-	if _, err := f.db.Exec("UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?", string(roles), f.tenant, worker.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_identity_users SET role_ids=? WHERE tenant_id=? AND id=?"), string(roles), f.tenant, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 	seed := func(kind c.Kind, tenant, status string) c.Definition {
@@ -121,7 +149,7 @@ func TestMySQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
 			d.Action = &c.Callable{SideEffects: "none"}
 		}
 		raw, _ := json.Marshal(d)
-		if _, err := f.db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,?)", d.ID, tenant, d.CategoryID, d.GroupID, kind, d.Name, []byte(d.Name), string(raw), strings.Repeat("a", 64), status); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,?)"), d.ID, tenant, d.CategoryID, d.GroupID, kind, d.Name, []byte(d.Name), string(raw), strings.Repeat("a", 64), status); err != nil {
 			t.Fatal(err)
 		}
 		return d
@@ -130,11 +158,11 @@ func TestMySQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
 	action := seed(c.KindAction, f.tenant, "active")
 	draftFunction := seed(c.KindFunction, f.tenant, "draft")
 	validDraft := seed(c.KindFunction, f.tenant, "draft")
-	if _, err := f.db.Exec("UPDATE af_meta_definitions SET draft_json=current_json,draft_digest=current_digest,current_json=NULL,current_digest='' WHERE tenant_id=? AND id=?", f.tenant, validDraft.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_meta_definitions SET draft_json=current_json,draft_digest=current_digest,current_json=NULL,current_digest='' WHERE tenant_id=? AND id=?"), f.tenant, validDraft.ID); err != nil {
 		t.Fatal(err)
 	}
 	foreign := seed(c.KindFunction, "foreign-"+c.NewID(), "active")
-	defer f.db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", foreign.TenantID, foreign.ID)
+	defer f.db.Exec(fixtureSQL(f.db, "DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?"), foreign.TenantID, foreign.ID)
 	functionRequest := c.AuthorizationRequest{Operation: "function.invoke", ResourceID: function.ID, Kind: c.KindFunction}
 	actionRequest := c.AuthorizationRequest{Operation: "action.invoke", ResourceID: action.ID, Kind: c.KindAction}
 	f.expectDecision(worker, functionRequest, false)
@@ -153,11 +181,11 @@ func TestMySQLCallablePoliciesBindTypeTenantAndRecheckRevocation(t *testing.T) {
 	w := f.request("PUT", "/metadata/admin/policy", &f.admin, policy.ETag, candidate)
 	f.check(w, 200)
 	draft := groupDecode[c.PolicyRecord](t, w)
-	if _, err := f.db.Exec("UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?", f.tenant, function.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?"), f.tenant, function.ID); err != nil {
 		t.Fatal(err)
 	}
 	f.check(f.request("POST", "/metadata/admin/policy/publish", &f.admin, draft.ETag, nil), 422)
-	if _, err := f.db.Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", f.tenant, function.ID); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?"), f.tenant, function.ID); err != nil {
 		t.Fatal(err)
 	}
 	f.check(f.request("POST", "/metadata/admin/policy/publish", &f.admin, draft.ETag, nil), 200)

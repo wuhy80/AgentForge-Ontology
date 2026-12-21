@@ -16,8 +16,8 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
-func policyRecord(ctx context.Context, tx *sql.Tx, tenant string) (contracts.PolicyRecord, error) {
-	record, err := scanPolicy(tx.QueryRowContext(ctx, "SELECT "+policyColumns+" FROM af_identity_tenants WHERE tenant_id=?", tenant))
+func (s *Store) policyRecord(ctx context.Context, tx *sql.Tx, tenant string) (contracts.PolicyRecord, error) {
+	record, err := scanPolicy(tx.QueryRowContext(ctx, s.bind("SELECT "+policyColumns+" FROM af_identity_tenants WHERE tenant_id=?"), tenant))
 	record.CanDiscardDraft = record.Draft != nil
 	return record, err
 }
@@ -25,21 +25,21 @@ func policyRecord(ctx context.Context, tx *sql.Tx, tenant string) (contracts.Pol
 // HasCallablePolicyReference shares the lifecycle transaction so a policy save
 // or publish cannot race the final check. Policy mutations lock the tenant row.
 func (s *Store) HasCallablePolicyReference(ctx context.Context, tx *sql.Tx, tenant, id string, kind contracts.Kind, lock bool) (bool, error) {
-	return hasDefinitionPolicyReference(ctx, tx, tenant, id, kind, lock, false)
+	return s.hasDefinitionPolicyReference(ctx, tx, tenant, id, kind, lock, false)
 }
 
 // HasDeletionPolicyReference also checks grants that retain management access
 // while a definition is disabled.
 func (s *Store) HasDeletionPolicyReference(ctx context.Context, tx *sql.Tx, tenant, id string, kind contracts.Kind, lock bool) (bool, error) {
-	return hasDefinitionPolicyReference(ctx, tx, tenant, id, kind, lock, true)
+	return s.hasDefinitionPolicyReference(ctx, tx, tenant, id, kind, lock, true)
 }
 
-func hasDefinitionPolicyReference(ctx context.Context, tx *sql.Tx, tenant, id string, kind contracts.Kind, lock, includeManagement bool) (bool, error) {
+func (s *Store) hasDefinitionPolicyReference(ctx context.Context, tx *sql.Tx, tenant, id string, kind contracts.Kind, lock, includeManagement bool) (bool, error) {
 	query := "SELECT " + policyColumns + " FROM af_identity_tenants WHERE tenant_id=?"
 	if lock {
 		query += " FOR UPDATE"
 	}
-	policy, err := scanPolicy(tx.QueryRowContext(ctx, query, tenant))
+	policy, err := scanPolicy(tx.QueryRowContext(ctx, s.bind(query), tenant))
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -83,7 +83,7 @@ func (s *Store) getPolicy(w http.ResponseWriter, r *http.Request) error {
 	var result contracts.PolicyRecord
 	err := s.adminRead(r, func(tx *sql.Tx, actor contracts.User) error {
 		var err error
-		result, err = policyRecord(r.Context(), tx, actor.TenantID)
+		result, err = s.policyRecord(r.Context(), tx, actor.TenantID)
 		return err
 	})
 	if err != nil {
@@ -106,30 +106,30 @@ func (s *Store) savePolicy(w http.ResponseWriter, r *http.Request) error {
 	}
 	var result contracts.PolicyRecord
 	err := s.policyMutation(r, func(tx *sql.Tx, actor contracts.User) error {
-		old, err := policyRecord(r.Context(), tx, actor.TenantID)
+		old, err := s.policyRecord(r.Context(), tx, actor.TenantID)
 		if err != nil {
 			return err
 		}
 		if err := match(r, old.ETag); err != nil {
 			return err
 		}
-		if err := validatePolicy(r.Context(), tx, actor.TenantID, input); err != nil {
+		if err := s.validatePolicy(r.Context(), tx, actor.TenantID, input); err != nil {
 			return err
 		}
-		if err := checkPendingFieldRetirement(r.Context(), tx, actor.TenantID, input); err != nil {
+		if err := s.checkPendingFieldRetirement(r.Context(), tx, actor.TenantID, input); err != nil {
 			return err
 		}
 		etag, err := randomToken()
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET draft_policy=?,policy_etag=? WHERE tenant_id=?", marshal(input), etag, actor.TenantID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_tenants SET draft_policy=?,policy_etag=? WHERE tenant_id=?"), marshal(input), etag, actor.TenantID); err != nil {
 			return err
 		}
 		if err := s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.save_draft", actor.TenantID); err != nil {
 			return err
 		}
-		result, err = policyRecord(r.Context(), tx, actor.TenantID)
+		result, err = s.policyRecord(r.Context(), tx, actor.TenantID)
 		return err
 	})
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *Store) savePolicy(w http.ResponseWriter, r *http.Request) error {
 func (s *Store) discardPolicyDraft(w http.ResponseWriter, r *http.Request) error {
 	var result contracts.PolicyRecord
 	err := s.mutation(r, true, func(tx *sql.Tx, actor contracts.User) error {
-		old, err := policyRecord(r.Context(), tx, actor.TenantID)
+		old, err := s.policyRecord(r.Context(), tx, actor.TenantID)
 		if err != nil {
 			return err
 		}
@@ -157,7 +157,7 @@ func (s *Store) discardPolicyDraft(w http.ResponseWriter, r *http.Request) error
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET draft_policy=NULL,policy_etag=? WHERE tenant_id=?", etag, actor.TenantID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_tenants SET draft_policy=NULL,policy_etag=? WHERE tenant_id=?"), etag, actor.TenantID); err != nil {
 			return err
 		}
 		if err := s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.discard_draft", actor.TenantID); err != nil {
@@ -178,7 +178,7 @@ func (s *Store) discardPolicyDraft(w http.ResponseWriter, r *http.Request) error
 func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 	var result contracts.PolicyRecord
 	err := s.policyMutation(r, func(tx *sql.Tx, actor contracts.User) error {
-		old, err := policyRecord(r.Context(), tx, actor.TenantID)
+		old, err := s.policyRecord(r.Context(), tx, actor.TenantID)
 		if err != nil {
 			return err
 		}
@@ -189,23 +189,23 @@ func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 			result = old
 			return nil
 		}
-		if err := validatePolicy(r.Context(), tx, actor.TenantID, *old.Draft); err != nil {
+		if err := s.validatePolicy(r.Context(), tx, actor.TenantID, *old.Draft); err != nil {
 			return err
 		}
-		if err := checkPendingFieldRetirement(r.Context(), tx, actor.TenantID, *old.Draft); err != nil {
+		if err := s.checkPendingFieldRetirement(r.Context(), tx, actor.TenantID, *old.Draft); err != nil {
 			return err
 		}
 		etag, err := randomToken()
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET current_policy=?,draft_policy=NULL,policy_etag=?,authorization_state=? WHERE tenant_id=?", marshal(*old.Draft), etag, etag, actor.TenantID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_tenants SET current_policy=?,draft_policy=NULL,policy_etag=?,authorization_state=? WHERE tenant_id=?"), marshal(*old.Draft), etag, etag, actor.TenantID); err != nil {
 			return err
 		}
 		if err := s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.publish", actor.TenantID); err != nil {
 			return err
 		}
-		result, err = policyRecord(r.Context(), tx, actor.TenantID)
+		result, err = s.policyRecord(r.Context(), tx, actor.TenantID)
 		return err
 	})
 	if err != nil {
@@ -220,7 +220,11 @@ func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 // or permission check. Wait for its definition guard before locking identity
 // or opening the read snapshot used to validate the policy's resources.
 func (s *Store) policyMutation(r *http.Request, fn func(*sql.Tx, contracts.User) error) error {
-	return s.mutationAfter(r, true, tenantguard.Lock, fn)
+	lock := tenantguard.Lock
+	if s.postgres {
+		lock = tenantguard.LockPostgreSQL
+	}
+	return s.mutationAfter(r, true, lock, fn)
 }
 
 func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
@@ -232,12 +236,12 @@ func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
 	var principal contracts.Principal
 	var subject permissionSubject
 	err := s.mutation(r, true, func(tx *sql.Tx, actor contracts.User) error {
-		user, err := scanUser(tx.QueryRowContext(r.Context(), "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", actor.TenantID, input.UserID))
+		user, err := scanUser(tx.QueryRowContext(r.Context(), s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), actor.TenantID, input.UserID))
 		if err != nil {
 			return err
 		}
 		principal = contracts.Principal{TenantID: actor.TenantID, Subject: user.ID, ExpiresAt: time.Now().Add(time.Minute).Unix()}
-		policy, err := policyRecord(r.Context(), tx, actor.TenantID)
+		policy, err := s.policyRecord(r.Context(), tx, actor.TenantID)
 		if err != nil {
 			return err
 		}
@@ -248,12 +252,12 @@ func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
 			}
 			candidate = *policy.Draft
 		}
-		if err := validatePolicy(r.Context(), tx, actor.TenantID, candidate); err != nil {
+		if err := s.validatePolicy(r.Context(), tx, actor.TenantID, candidate); err != nil {
 			return err
 		}
 		runtime = contracts.RuntimePolicy{State: policy.State, Rules: []contracts.PermissionRule{}}
 		if user.Enabled {
-			ids, err := effectiveRoleIDs(r.Context(), tx, user)
+			ids, err := s.effectiveRoleIDs(r.Context(), tx, user)
 			if err != nil {
 				return err
 			}
@@ -266,7 +270,7 @@ func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
 					runtime.Rules = append(runtime.Rules, rule)
 				}
 			}
-			subject, err = permissionSubjectFor(r.Context(), tx, user, ids, &runtime, input.Request)
+			subject, err = s.permissionSubjectFor(r.Context(), tx, user, ids, &runtime, input.Request)
 			if err != nil {
 				return err
 			}
@@ -296,7 +300,7 @@ func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contracts.PermissionPolicy) error {
+func (s *Store) validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contracts.PermissionPolicy) error {
 	if err := platform.ValidatePermissionPolicy(policy); err != nil {
 		return err
 	}
@@ -304,7 +308,7 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 	schemas := map[string]*contracts.Schema{}
 	for _, rule := range policy.Rules {
 		if !roles[rule.RoleID] {
-			if _, err := roleIDs(ctx, tx, tenant, []string{rule.RoleID}); err != nil {
+			if _, err := s.roleIDs(ctx, tx, tenant, []string{rule.RoleID}); err != nil {
 				return err
 			}
 			roles[rule.RoleID] = true
@@ -323,7 +327,7 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 			if strings.HasPrefix(rule.Operation, "link.") || rule.Operation == "function.invoke" || rule.Operation == "action.invoke" {
 				if strings.HasPrefix(rule.Operation, "link.") && (rule.LinkPropertyScope || !wildcardFields(rule.ReadFields) || !wildcardFields(rule.WriteFields)) {
 					var raw string
-					err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='link' AND status='active' AND current_json IS NOT NULL", tenant, rule.ResourceID).Scan(&raw)
+					err := tx.QueryRowContext(ctx, s.bind("SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='link' AND status='active' AND current_json IS NOT NULL"), tenant, rule.ResourceID).Scan(&raw)
 					if err == sql.ErrNoRows {
 						return problem(422, "invalid_policy_resource", "属性授权需要同租户的已生效关系")
 					}
@@ -358,7 +362,7 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 				if kind == "function" || kind == "action" {
 					present = "((status='active' AND current_json IS NOT NULL) OR (status IN ('draft','active') AND draft_json IS NOT NULL))"
 				}
-				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind=? AND "+present, tenant, rule.ResourceID, kind).Scan(&count); err != nil {
+				if err := tx.QueryRowContext(ctx, s.bind("SELECT COUNT(*) FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind=? AND "+present), tenant, rule.ResourceID, kind).Scan(&count); err != nil {
 					return err
 				}
 				if count != 1 {
@@ -375,7 +379,7 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 			if table == "af_meta_definitions" {
 				query += " AND status<>'deleted'"
 			}
-			if err := tx.QueryRowContext(ctx, query, tenant, rule.ResourceID).Scan(&count); err != nil {
+			if err := tx.QueryRowContext(ctx, s.bind(query), tenant, rule.ResourceID).Scan(&count); err != nil {
 				return err
 			}
 			if count != 1 {
@@ -389,7 +393,7 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 		schema, exists := schemas[rule.ResourceID]
 		if !exists {
 			var raw string
-			if err := tx.QueryRowContext(ctx, "SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND status='active' AND current_json IS NOT NULL", tenant, rule.ResourceID).Scan(&raw); err != nil {
+			if err := tx.QueryRowContext(ctx, s.bind("SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='schema' AND status='active' AND current_json IS NOT NULL"), tenant, rule.ResourceID).Scan(&raw); err != nil {
 				if err == sql.ErrNoRows {
 					return problem(422, "invalid_policy_resource", "数据授权必须绑定当前租户已生效的对象模型")
 				}
@@ -422,7 +426,7 @@ func validatePolicy(ctx context.Context, tx *sql.Tx, tenant string, policy contr
 			if err := validateCondition(expression, fields); err != nil {
 				return err
 			}
-			if err := validateObjectReferences(ctx, tx, tenant, expression, fields); err != nil {
+			if err := s.validateObjectReferences(ctx, tx, tenant, expression, fields); err != nil {
 				return err
 			}
 		}

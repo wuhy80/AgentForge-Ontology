@@ -15,7 +15,7 @@ func (s *Store) FieldPolicyReferences(ctx context.Context, tx *sql.Tx, tenant, s
 	if lock {
 		query += " FOR UPDATE"
 	}
-	policy, err := scanPolicy(tx.QueryRowContext(ctx, query, tenant))
+	policy, err := scanPolicy(tx.QueryRowContext(ctx, s.bind(query), tenant))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -72,14 +72,14 @@ func collectPolicyFields(policy c.PermissionPolicy, schemaID string, fields, fou
 
 // Policy mutations hold the same identity tenant row used by the publication
 // precheck. After that check commits, the durable publication is visible here.
-func checkPendingFieldRetirement(ctx context.Context, tx *sql.Tx, tenant string, policy c.PermissionPolicy) error {
+func (s *Store) checkPendingFieldRetirement(ctx context.Context, tx *sql.Tx, tenant string, policy c.PermissionPolicy) error {
 	var operation, current, candidate string
-	err := tx.QueryRowContext(ctx, `SELECT p.id,d.current_json,p.candidate_json
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT p.id,d.current_json,p.candidate_json
  FROM af_meta_tenant_guards g
  JOIN af_meta_publications p ON p.tenant_id=g.tenant_id AND p.id=g.publication_id
  JOIN af_meta_definitions d ON d.tenant_id=p.tenant_id AND d.id=p.definition_id
  WHERE g.tenant_id=? AND d.kind='schema' AND d.current_json IS NOT NULL
- AND p.status IN ('preparing','prepare_failed')`, tenant).Scan(&operation, &current, &candidate)
+ AND p.status IN ('preparing','prepare_failed')`), tenant).Scan(&operation, &current, &candidate)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -87,13 +87,13 @@ func checkPendingFieldRetirement(ctx context.Context, tx *sql.Tx, tenant string,
 		return err
 	}
 	var manifestSize int
-	err = tx.QueryRowContext(ctx, "SELECT OCTET_LENGTH(manifest_json) FROM af_meta_schema_family_publications WHERE tenant_id=? AND operation_id=?", tenant, operation).Scan(&manifestSize)
+	err = tx.QueryRowContext(ctx, s.bind("SELECT OCTET_LENGTH(manifest_json) FROM af_meta_schema_family_publications WHERE tenant_id=? AND operation_id=?"), tenant, operation).Scan(&manifestSize)
 	if err == nil {
 		if manifestSize < 1 || manifestSize > c.MaxDataRequestBytes {
 			return problem(503, "policy_impact_unavailable", "无法确认正在发布的继承族字段")
 		}
 		var raw string
-		if err = tx.QueryRowContext(ctx, "SELECT manifest_json FROM af_meta_schema_family_publications WHERE tenant_id=? AND operation_id=?", tenant, operation).Scan(&raw); err != nil {
+		if err = tx.QueryRowContext(ctx, s.bind("SELECT manifest_json FROM af_meta_schema_family_publications WHERE tenant_id=? AND operation_id=?"), tenant, operation).Scan(&raw); err != nil {
 			return err
 		}
 		var manifest c.SchemaFamilyMigration

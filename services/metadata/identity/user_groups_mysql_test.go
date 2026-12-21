@@ -16,8 +16,6 @@ import (
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
-	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
@@ -37,21 +35,9 @@ type groupFixture struct {
 	admin  groupBrowser
 }
 
-func newGroupFixture(t *testing.T) *groupFixture {
+func newGroupFixtureDB(t *testing.T, driver string) *groupFixture {
 	t.Helper()
-	dsn := os.Getenv("IDENTITY_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set IDENTITY_TEST_DSN for isolated MySQL user-group contracts")
-	}
-	engine, err := storage.Open(context.Background(), storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal("open user-group test database")
-	}
-	t.Cleanup(func() { engine.Close() })
-	migrations := append(append([]storage.Migration{}, metadata.Migrations...), identity.Migrations...)
-	if err := storage.Migrate(context.Background(), engine.DB(), "metadata", migrations); err != nil {
-		t.Fatal(err)
-	}
+	engine := identityTestEngine(t, driver)
 	endpoint := os.Getenv("IDENTITY_TEST_OPA_URL")
 	if endpoint == "" {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,10 +57,10 @@ func newGroupFixture(t *testing.T) *groupFixture {
 		endpoint = server.URL
 	}
 	f := &groupFixture{t: t, db: engine.DB(), tenant: "groups-" + contracts.NewID()}
-	f.store = identity.NewStore(f.db, &platform.OPAAuthorizer{URL: endpoint}, "http://localhost:5173")
+	f.store = identity.NewDatabaseStore(engine, &platform.OPAAuthorizer{URL: endpoint}, "http://localhost:5173")
 	f.api = f.store.NewHandler()
 	if err := f.store.Bootstrap(context.Background(), f.tenant, "admin", groupTestPassword); err != nil {
-		t.Fatal(err)
+		t.Fatal("bootstrap group administrator")
 	}
 	f.admin = f.login("admin")
 	return f
@@ -87,7 +73,7 @@ func (f *groupFixture) request(method, path string, browser *groupBrowser, etag 
 		var err error
 		raw, err = json.Marshal(body)
 		if err != nil {
-			f.t.Fatal(err)
+			f.t.Fatal("encode group request")
 		}
 	}
 	r := httptest.NewRequest(method, path, bytes.NewReader(raw))
@@ -108,7 +94,7 @@ func (f *groupFixture) request(method, path string, browser *groupBrowser, etag 
 func (f *groupFixture) check(w *httptest.ResponseRecorder, status int) {
 	f.t.Helper()
 	if w.Code != status {
-		f.t.Fatalf("HTTP %d, want %d: %s", w.Code, status, w.Body.String())
+		f.t.Fatalf("HTTP %d, want %d", w.Code, status)
 	}
 }
 
@@ -158,12 +144,12 @@ func (f *groupFixture) snapshot() string {
 	f.t.Helper()
 	var state string
 	var groups, members, sessions, audits int
-	if err := f.db.QueryRow("SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=?", f.tenant).Scan(&state); err != nil {
-		f.t.Fatal(err)
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=?"), f.tenant).Scan(&state); err != nil {
+		f.t.Fatal("read tenant authorization state")
 	}
 	for table, count := range map[string]*int{"af_identity_user_groups": &groups, "af_identity_user_group_members": &members, "af_identity_sessions": &sessions, "af_identity_audit": &audits} {
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE tenant_id=?", f.tenant).Scan(count); err != nil {
-			f.t.Fatal(err)
+		if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM "+table+" WHERE tenant_id=?"), f.tenant).Scan(count); err != nil {
+			f.t.Fatal("count tenant records")
 		}
 	}
 	return fmt.Sprintf("%s/%d/%d/%d/%d", state, groups, members, sessions, audits)
@@ -177,7 +163,7 @@ func (f *groupFixture) seedRoles(count int) []string {
 	for i := range ids {
 		ids[i] = contracts.NewID()
 		name := "角色-" + ids[i]
-		if _, err := f.db.Exec("INSERT INTO af_identity_roles (id,tenant_id,name,name_key,description,etag) VALUES (?,?,?,?,?,?)", ids[i], f.tenant, name, []byte(name), "", strings.Repeat("a", 64)); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_roles (id,tenant_id,name,name_key,description,etag) VALUES (?,?,?,?,?,?)"), ids[i], f.tenant, name, []byte(name), "", strings.Repeat("a", 64)); err != nil {
 			f.t.Fatal("seed isolated group roles")
 		}
 	}
@@ -187,15 +173,15 @@ func (f *groupFixture) seedRoles(count int) []string {
 func (f *groupFixture) seedUsers(count int) []contracts.User {
 	f.t.Helper()
 	var hash string
-	if err := f.db.QueryRow("SELECT password_hash FROM af_identity_users WHERE tenant_id=? AND id=?", f.tenant, f.admin.session.User.ID).Scan(&hash); err != nil {
-		f.t.Fatal(err)
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT password_hash FROM af_identity_users WHERE tenant_id=? AND id=?"), f.tenant, f.admin.session.User.ID).Scan(&hash); err != nil {
+		f.t.Fatal("read fixture administrator password hash")
 	}
 	users := make([]contracts.User, count)
 	for i := range users {
 		id := contracts.NewID()
 		name := "user-" + id
 		users[i] = contracts.User{ID: id, TenantID: f.tenant, Username: name, DisplayName: name, Enabled: true, RoleIDs: []string{}, ETag: strings.Repeat("a", 64)}
-		if _, err := f.db.Exec("INSERT INTO af_identity_users (id,tenant_id,username,username_key,display_name,password_hash,enabled,administrator,role_ids,etag) VALUES (?,?,?,?,?,?,true,false,?,?)", id, f.tenant, name, []byte(name), name, hash, "[]", users[i].ETag); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_users (id,tenant_id,username,username_key,display_name,password_hash,enabled,administrator,role_ids,etag) VALUES (?,?,?,?,?,?,true,false,?,?)"), id, f.tenant, name, []byte(name), name, hash, "[]", users[i].ETag); err != nil {
 			f.t.Fatal("seed isolated group users")
 		}
 	}
@@ -213,7 +199,7 @@ func (f *groupFixture) expectDecision(user contracts.User, query contracts.Autho
 	f.t.Helper()
 	decision, err := f.store.Authorize(context.Background(), contracts.Principal{TenantID: f.tenant, Subject: user.ID}, query)
 	if err != nil || decision.Allow != allow {
-		f.t.Fatalf("group authorization allow=%t, want %t; err=%v", decision.Allow, allow, err)
+		f.t.Fatalf("group authorization failed or disagreed with expected allow=%t", allow)
 	}
 	w := f.request("POST", "/metadata/admin/simulate", &f.admin, "", contracts.SimulationRequest{UserID: user.ID, Request: query})
 	f.check(w, 200)
@@ -223,13 +209,21 @@ func (f *groupFixture) expectDecision(user contracts.User, query contracts.Autho
 }
 
 func TestMySQLUserGroupLifecycle(t *testing.T) {
-	f := newGroupFixture(t)
-	other := newGroupFixture(t)
+	testUserGroupLifecycle(t, "mysql")
+}
+
+func TestPostgreSQLUserGroupLifecycle(t *testing.T) {
+	testUserGroupLifecycle(t, "postgresql")
+}
+
+func testUserGroupLifecycle(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
+	other := newGroupFixtureDB(t, driver)
 	roles := f.seedRoles(4)
 	users := f.seedUsers(3)
 	worker, disabled, replacement := users[0], users[1], users[2]
-	if _, err := f.db.Exec("UPDATE af_identity_users SET enabled=false WHERE tenant_id=? AND id=?", f.tenant, disabled.ID); err != nil {
-		t.Fatal(err)
+	if _, err := f.db.Exec(fixtureSQL(f.db, "UPDATE af_identity_users SET enabled=false WHERE tenant_id=? AND id=?"), f.tenant, disabled.ID); err != nil {
+		t.Fatal("disable isolated group member")
 	}
 	workerBrowser := f.login(worker.Username)
 	workerOtherSession := f.login(worker.Username)
@@ -237,7 +231,7 @@ func TestMySQLUserGroupLifecycle(t *testing.T) {
 	schemaID, firstField, secondField := contracts.NewID(), contracts.NewID(), contracts.NewID()
 	definition := contracts.Definition{ID: schemaID, TenantID: f.tenant, CategoryID: contracts.NewID(), GroupID: contracts.NewID(), Kind: contracts.KindSchema, Name: "组权限模型", Schema: &contracts.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []contracts.Property{{ID: firstField, Name: "字段一", DataType: "string"}, {ID: secondField, Name: "字段二", DataType: "string"}}}}
 	raw, _ := json.Marshal(definition)
-	if _, err := f.db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", schemaID, f.tenant, definition.CategoryID, definition.GroupID, "schema", definition.Name, []byte(definition.Name), string(raw), strings.Repeat("a", 64)); err != nil {
+	if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')"), schemaID, f.tenant, definition.CategoryID, definition.GroupID, "schema", definition.Name, []byte(definition.Name), string(raw), strings.Repeat("a", 64)); err != nil {
 		t.Fatal("seed isolated group permission schema")
 	}
 	policy := f.policy()
@@ -380,7 +374,15 @@ func TestMySQLUserGroupLifecycle(t *testing.T) {
 }
 
 func TestMySQLUserGroupBudgets(t *testing.T) {
-	f := newGroupFixture(t)
+	testUserGroupBudgets(t, "mysql")
+}
+
+func TestPostgreSQLUserGroupBudgets(t *testing.T) {
+	testUserGroupBudgets(t, "postgresql")
+}
+
+func testUserGroupBudgets(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	roles := f.seedRoles(65)
 	users := f.seedUsers(257)
 	ids := make([]string, len(users))
@@ -404,7 +406,7 @@ func TestMySQLUserGroupBudgets(t *testing.T) {
 	current := f.login(user.Username)
 	decision, err := f.store.Authorize(context.Background(), contracts.Principal{TenantID: f.tenant, Subject: user.ID}, contracts.AuthorizationRequest{Operation: "instance.read", ResourceID: "anything"})
 	if err != nil || decision.Allow {
-		t.Fatalf("64 distinct effective roles failed or granted unconfigured access: %v", err)
+		t.Fatal("64 distinct effective roles failed or granted unconfigured access")
 	}
 	before = f.snapshot()
 	input := groupInput(group)
@@ -436,7 +438,15 @@ func TestMySQLUserGroupBudgets(t *testing.T) {
 }
 
 func TestMySQLUserGroupConcurrentUpdates(t *testing.T) {
-	f := newGroupFixture(t)
+	testUserGroupConcurrentUpdates(t, "mysql")
+}
+
+func TestPostgreSQLUserGroupConcurrentUpdates(t *testing.T) {
+	testUserGroupConcurrentUpdates(t, "postgresql")
+}
+
+func testUserGroupConcurrentUpdates(t *testing.T, driver string) {
+	f := newGroupFixtureDB(t, driver)
 	user := f.seedUsers(1)[0]
 	roles := f.seedRoles(65)
 	group := f.createGroup(contracts.UserGroupInput{Name: "并发ETag", Enabled: true, UserIDs: []string{user.ID}})
@@ -467,8 +477,8 @@ func TestMySQLUserGroupConcurrentUpdates(t *testing.T) {
 	first := f.createGroup(contracts.UserGroupInput{Name: "并发角色预算A", Enabled: true, UserIDs: []string{user.ID}})
 	second := f.createGroup(contracts.UserGroupInput{Name: "并发角色预算B", Enabled: true, UserIDs: []string{user.ID}})
 	var auditsBefore int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?", f.tenant).Scan(&auditsBefore); err != nil {
-		t.Fatal(err)
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?"), f.tenant).Scan(&auditsBefore); err != nil {
+		t.Fatal("count audits before role race")
 	}
 	codes = make(chan int, 2)
 	for i, next := range []contracts.UserGroup{first, second} {
@@ -491,25 +501,25 @@ func TestMySQLUserGroupConcurrentUpdates(t *testing.T) {
 		t.Fatalf("effective role race returned %v", results)
 	}
 	var auditsAfter int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?", f.tenant).Scan(&auditsAfter); err != nil || auditsAfter != auditsBefore+1 {
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?"), f.tenant).Scan(&auditsAfter); err != nil || auditsAfter != auditsBefore+1 {
 		t.Fatal("concurrent budget rejection committed audit")
 	}
 	if _, err := f.store.Authorize(context.Background(), contracts.Principal{TenantID: f.tenant, Subject: user.ID}, contracts.AuthorizationRequest{Operation: "instance.read", ResourceID: "anything"}); err != nil {
-		t.Fatalf("concurrent groups exceeded effective role budget: %v", err)
+		t.Fatal("concurrent groups exceeded effective role budget")
 	}
 	limited := f.seedUsers(1)[0]
 	for i := 0; i < 63; i++ {
 		id := contracts.NewID()
 		name := "并发成员预算-" + id
-		if _, err := f.db.Exec("INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)", id, f.tenant, name, []byte(name), "", "[]", strings.Repeat("a", 64)); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)"), id, f.tenant, name, []byte(name), "", "[]", strings.Repeat("a", 64)); err != nil {
 			t.Fatal("seed isolated membership race group")
 		}
-		if _, err := f.db.Exec("INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES (?,?,?)", f.tenant, id, limited.ID); err != nil {
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES (?,?,?)"), f.tenant, id, limited.ID); err != nil {
 			t.Fatal("seed isolated membership race member")
 		}
 	}
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?", f.tenant).Scan(&auditsBefore); err != nil {
-		t.Fatal(err)
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?"), f.tenant).Scan(&auditsBefore); err != nil {
+		t.Fatal("count audits before membership race")
 	}
 	codes = make(chan int, 2)
 	for i := 0; i < 2; i++ {
@@ -530,32 +540,40 @@ func TestMySQLUserGroupConcurrentUpdates(t *testing.T) {
 	if len(results) != 2 || results[0] != 201 || results[1] != 422 {
 		t.Fatalf("membership race returned %v", results)
 	}
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?", f.tenant).Scan(&auditsAfter); err != nil || auditsAfter != auditsBefore+1 {
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM af_identity_audit WHERE tenant_id=?"), f.tenant).Scan(&auditsAfter); err != nil || auditsAfter != auditsBefore+1 {
 		t.Fatal("concurrent membership rejection committed audit")
 	}
 	var memberships int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM af_identity_user_group_members WHERE tenant_id=? AND user_id=?", f.tenant, limited.ID).Scan(&memberships); err != nil || memberships != 64 {
+	if err := f.db.QueryRow(fixtureSQL(f.db, "SELECT COUNT(*) FROM af_identity_user_group_members WHERE tenant_id=? AND user_id=?"), f.tenant, limited.ID).Scan(&memberships); err != nil || memberships != 64 {
 		t.Fatal("concurrent groups exceeded membership budget")
 	}
 }
 
 func TestMySQLUserGroupDirectoryBudgets(t *testing.T) {
+	testUserGroupDirectoryBudgets(t, "mysql")
+}
+
+func TestPostgreSQLUserGroupDirectoryBudgets(t *testing.T) {
+	testUserGroupDirectoryBudgets(t, "postgresql")
+}
+
+func testUserGroupDirectoryBudgets(t *testing.T, driver string) {
 	t.Run("groups", func(t *testing.T) {
-		f := newGroupFixture(t)
+		f := newGroupFixtureDB(t, driver)
 		tx, err := f.db.Begin()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal("begin group directory fixture")
 		}
 		defer tx.Rollback()
 		for i := 0; i < 1999; i++ {
 			id := contracts.NewID()
 			name := "目录组-" + id
-			if _, err := tx.Exec("INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)", id, f.tenant, name, []byte(name), "", "[]", strings.Repeat("a", 64)); err != nil {
+			if _, err := tx.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)"), id, f.tenant, name, []byte(name), "", "[]", strings.Repeat("a", 64)); err != nil {
 				t.Fatal("seed isolated group directory")
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
+			t.Fatal("commit group directory fixture")
 		}
 		f.createGroup(contracts.UserGroupInput{Name: "第2000组"})
 		before := f.snapshot()
@@ -571,24 +589,24 @@ func TestMySQLUserGroupDirectoryBudgets(t *testing.T) {
 			t.Fatal("group directory boundary silently truncated")
 		}
 		id := contracts.NewID()
-		if _, err := f.db.Exec("INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)", id, f.tenant, "读取超预算", []byte("读取超预算"), "", "[]", strings.Repeat("a", 64)); err != nil {
-			t.Fatal(err)
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)"), id, f.tenant, "读取超预算", []byte("读取超预算"), "", "[]", strings.Repeat("a", 64)); err != nil {
+			t.Fatal("seed over-budget group")
 		}
 		f.check(f.request("GET", "/metadata/admin/user-groups", &f.admin, "", nil), 422)
 	})
 	t.Run("memberships", func(t *testing.T) {
-		f := newGroupFixture(t)
+		f := newGroupFixtureDB(t, driver)
 		users := f.seedUsers(320)
 		tx, err := f.db.Begin()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal("begin membership directory fixture")
 		}
 		defer tx.Rollback()
 		var first contracts.UserGroup
 		for i := 0; i < 80; i++ {
 			id := contracts.NewID()
 			name := "成员目录组-" + id
-			if _, err := tx.Exec("INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)", id, f.tenant, name, []byte(name), "", "[]", strings.Repeat("a", 64)); err != nil {
+			if _, err := tx.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_groups (id,tenant_id,name,name_key,description,enabled,role_ids,etag) VALUES (?,?,?,?,?,false,?,?)"), id, f.tenant, name, []byte(name), "", "[]", strings.Repeat("a", 64)); err != nil {
 				t.Fatal("seed isolated membership directory")
 			}
 			group := contracts.UserGroup{ID: id, Name: name, RoleIDs: []string{}, UserIDs: []string{}, ETag: strings.Repeat("a", 64)}
@@ -600,7 +618,7 @@ func TestMySQLUserGroupDirectoryBudgets(t *testing.T) {
 				values = append(values, "(?,?,?)")
 				args = append(args, f.tenant, id, member)
 			}
-			if _, err := tx.Exec("INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES "+strings.Join(values, ","), args...); err != nil {
+			if _, err := tx.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES "+strings.Join(values, ",")), args...); err != nil {
 				t.Fatal("seed isolated directory members")
 			}
 			if i == 0 {
@@ -608,7 +626,7 @@ func TestMySQLUserGroupDirectoryBudgets(t *testing.T) {
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
+			t.Fatal("commit membership directory fixture")
 		}
 		before := f.snapshot()
 		input := groupInput(first)
@@ -628,8 +646,8 @@ func TestMySQLUserGroupDirectoryBudgets(t *testing.T) {
 		if count != 20000 {
 			t.Fatal("directory membership boundary silently truncated")
 		}
-		if _, err := f.db.Exec("INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES (?,?,?)", f.tenant, first.ID, users[250].ID); err != nil {
-			t.Fatal(err)
+		if _, err := f.db.Exec(fixtureSQL(f.db, "INSERT INTO af_identity_user_group_members (tenant_id,group_id,user_id) VALUES (?,?,?)"), f.tenant, first.ID, users[250].ID); err != nil {
+			t.Fatal("seed over-budget membership")
 		}
 		f.check(f.request("GET", "/metadata/admin/user-groups", &f.admin, "", nil), 422)
 	})
