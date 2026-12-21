@@ -1,11 +1,9 @@
 package identity
 
 import (
-	"strconv"
-	"strings"
-
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/sqlbind"
 )
 
 type databaseDialect struct{ postgres bool }
@@ -29,15 +27,5 @@ func (s databaseDialect) bind(query string) string {
 	if !s.postgres {
 		return query
 	}
-	var out strings.Builder
-	for i := 1; ; i++ {
-		before, rest, ok := strings.Cut(query, "?")
-		out.WriteString(before)
-		if !ok {
-			return out.String()
-		}
-		out.WriteByte('$')
-		out.WriteString(strconv.Itoa(i))
-		query = rest
-	}
+	return sqlbind.PostgreSQL(query)
 }

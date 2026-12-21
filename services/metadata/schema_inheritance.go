@@ -66,7 +66,7 @@ func validateCompiledInheritance(d c.Definition) error {
 
 // The caller holds the tenant write guard. Inherited properties are compiled
 // before ordinary field/formula/index validation sees the complete schema.
-func (h *handler) canonicalInheritedDefinition(ctx context.Context, tx *sql.Tx, p c.Principal, d *c.Definition, assignIDs bool) error {
+func (h *handler) canonicalInheritedDefinition(ctx context.Context, tx *metadataTx, p c.Principal, d *c.Definition, assignIDs bool) error {
 	if d.Schema == nil {
 		return canonicalDefinition(d, assignIDs)
 	}
@@ -139,7 +139,7 @@ func (h *handler) canonicalInheritedDefinition(ctx context.Context, tx *sql.Tx, 
 		root := reversed[len(reversed)-1].ID
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_meta_definitions WHERE tenant_id=? AND kind='schema' AND status<>'deleted' AND id<>? AND
- (id=? OR JSON_CONTAINS(current_json,JSON_QUOTE(?),'$.schema.ancestorIds') OR JSON_CONTAINS(draft_json,JSON_QUOTE(?),'$.schema.ancestorIds'))`, d.TenantID, d.ID, root, root, root).Scan(&count); err != nil {
+ (id=? OR `+tx.currentOrDraftDescendant()+`)`, d.TenantID, d.ID, root, root, root).Scan(&count); err != nil {
 			return err
 		}
 		if count >= c.MaxSchemaFamily {
@@ -164,7 +164,7 @@ func (h *handler) canonicalInheritedDefinition(ctx context.Context, tx *sql.Tx, 
 
 // Until coordinated family migrations exist, never publish one member's new
 // inherited structure while descendants still carry the old effective model.
-func guardSchemaInheritanceUpdate(ctx context.Context, tx *sql.Tx, old, next c.Definition) error {
+func guardSchemaInheritanceUpdate(ctx context.Context, tx *metadataTx, old, next c.Definition) error {
 	if old.Schema == nil || next.Schema == nil {
 		return nil
 	}
@@ -177,7 +177,7 @@ func guardSchemaInheritanceUpdate(ctx context.Context, tx *sql.Tx, old, next c.D
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_meta_definitions WHERE tenant_id=? AND kind='schema' AND status<>'deleted' AND id<>? AND
- (JSON_CONTAINS(current_json,JSON_QUOTE(?),'$.schema.ancestorIds') OR JSON_CONTAINS(draft_json,JSON_QUOTE(?),'$.schema.ancestorIds'))`, old.TenantID, old.ID, old.ID, old.ID).Scan(&count); err != nil {
+ (`+tx.currentOrDraftDescendant()+`)`, old.TenantID, old.ID, old.ID, old.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
@@ -224,7 +224,7 @@ func (h *handler) schemaFamilyHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := c.SchemaFamily{RootID: id, Definitions: []c.CurrentDefinition{root}}
-	rows, err := tx.QueryContext(ctx, `SELECT current_json,current_digest,status FROM af_meta_definitions WHERE tenant_id=? AND id<>? AND kind='schema' AND status='active' AND current_json IS NOT NULL AND JSON_CONTAINS(current_json,JSON_QUOTE(?),'$.schema.ancestorIds') ORDER BY id LIMIT ?`, tenant, id, id, c.MaxSchemaFamily)
+	rows, err := tx.QueryContext(ctx, `SELECT current_json,current_digest,status FROM af_meta_definitions WHERE tenant_id=? AND id<>? AND kind='schema' AND status='active' AND current_json IS NOT NULL AND `+tx.currentDescendant()+` ORDER BY id LIMIT ?`, tenant, id, id, c.MaxSchemaFamily)
 	if err != nil {
 		writeProblem(w, err)
 		return
@@ -267,4 +267,16 @@ func (h *handler) schemaFamilyHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+// A pending draft can still hold an ancestor reference. Family mutations
+// must include it even when that link is absent from the current snapshot.
+func (q metadataSQL) currentDescendant() string {
+	return q.pick(`JSON_CONTAINS(current_json,JSON_QUOTE(?),'$.schema.ancestorIds')`,
+		`(current_json::jsonb #> '{schema,ancestorIds}') @> jsonb_build_array(?::text)`)
+}
+
+func (q metadataSQL) currentOrDraftDescendant() string {
+	return q.currentDescendant() + " OR " + q.pick(`JSON_CONTAINS(draft_json,JSON_QUOTE(?),'$.schema.ancestorIds')`,
+		`(draft_json::jsonb #> '{schema,ancestorIds}') @> jsonb_build_array(?::text)`)
 }

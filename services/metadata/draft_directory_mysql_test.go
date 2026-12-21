@@ -5,30 +5,27 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 // This opt-in test uses fresh tenant and object identities; it never deletes
 // existing records or takes ownership of another test's definitions.
 func TestMySQLDraftDirectoryViewsAndEditAuthorization(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN to verify draft discovery and authorization on real MySQL")
-	}
-	engine, err := storage.Open(context.Background(), storage.Config{Driver: "mysql", DSN: dsn})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(context.Background(), engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
+	testDraftDirectoryViewsAndEditAuthorization(t, "mysql")
+}
+
+func TestPostgreSQLDraftDirectoryViewsAndEditAuthorization(t *testing.T) {
+	testDraftDirectoryViewsAndEditAuthorization(t, "postgresql")
+}
+
+func testDraftDirectoryViewsAndEditAuthorization(t *testing.T, driver string) {
+	t.Helper()
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	tenant := "draft-directory-" + contracts.NewID()
 	hiddenID := ""
 	authorizer := authorizerFunc(func(_ context.Context, principal contracts.Principal, req contracts.AuthorizationRequest) (contracts.Decision, error) {
@@ -60,11 +57,11 @@ func TestMySQLDraftDirectoryViewsAndEditAuthorization(t *testing.T) {
 	decode := func(w *httptest.ResponseRecorder, status int, out any) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("HTTP %d, want %d: %s", w.Code, status, w.Body.String())
+			t.Fatalf("HTTP %d, want %d", w.Code, status)
 		}
 		if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
-				t.Fatal(err)
+				t.Fatalf("decode response: %T", err)
 			}
 		}
 	}
@@ -83,8 +80,8 @@ func TestMySQLDraftDirectoryViewsAndEditAuthorization(t *testing.T) {
 	// Seed only this test's current state; the production publish protocol is
 	// independently covered by lifecycle and cross-service integration tests.
 	raw, _ := json.Marshal(active.Definition)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=?,draft_json=NULL,draft_digest='',status='active' WHERE tenant_id=? AND id=?", string(raw), active.ETag, tenant, active.Definition.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=?,draft_json=NULL,draft_digest='',status='active' WHERE tenant_id=? AND id=?", string(raw), active.ETag, tenant, active.Definition.ID); err != nil {
+		t.Fatalf("update definition fixture: %T", err)
 	}
 	active.Definition.Name = "未生效改名"
 	var revised contracts.CurrentDefinition
@@ -98,11 +95,11 @@ func TestMySQLDraftDirectoryViewsAndEditAuthorization(t *testing.T) {
 	var current, drafts directory
 	decode(request("GET", "/metadata/definitions", "admin", tenant, "", nil), 200, &current)
 	if len(current.Data) != 1 || current.Data[0].Definition.Name != "当前名称" || current.Data[0].ETag != active.ETag || current.Data[0].Status != "active" {
-		t.Fatalf("current directory mixed in draft contents: %+v", current)
+		t.Fatal("current directory mixed in draft contents")
 	}
 	decode(request("GET", "/metadata/definitions?view=draft", "editor", tenant, "", nil), 200, &drafts)
 	if len(drafts.Data) != 2 {
-		t.Fatalf("draft directory omitted unpublished or edited definition: %+v", drafts)
+		t.Fatal("draft directory omitted unpublished or edited definition")
 	}
 	for _, d := range drafts.Data {
 		if d.Status != "draft" || d.Definition.Name == "当前名称" {
@@ -120,7 +117,7 @@ func TestMySQLDraftDirectoryViewsAndEditAuthorization(t *testing.T) {
 	w := request("GET", "/metadata/definitions?view=draft&limit=1", "restricted", tenant, "", nil)
 	decode(w, 200, &visible)
 	if len(visible.Data) != 1 || visible.Data[0].Definition.ID != unpublished.Definition.ID || visible.HasMore || visible.NextCursor != "" || strings.Contains(w.Body.String(), hiddenID) {
-		t.Fatalf("hidden draft leaked through directory or continuation: %s", w.Body.String())
+		t.Fatal("hidden draft leaked through directory or continuation")
 	}
 	var other directory
 	decode(request("GET", "/metadata/definitions?view=draft", "admin", tenant+"-other", "", nil), 200, &other)

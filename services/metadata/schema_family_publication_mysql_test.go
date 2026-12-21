@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -15,39 +14,35 @@ import (
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
-// This test uses real Metadata MySQL transactions and request-bound Data
-// acknowledgements. Concrete table DDL is tested separately by Data/integration.
 func TestMySQLSchemaFamilyPublication(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("METADATA_TEST_DSN required")
-	}
-	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 12, MaxIdle: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err = storage.Migrate(ctx, engine.DB(), "metadata", append(append([]storage.Migration{}, Migrations...), identity.Migrations...)); err != nil {
-		t.Fatal(err)
-	}
+	testSchemaFamilyPublication(t, "mysql")
+}
+
+func TestPostgreSQLSchemaFamilyPublication(t *testing.T) {
+	testSchemaFamilyPublication(t, "postgresql")
+}
+
+// Metadata uses real transactions and request-bound Data acknowledgements.
+// Concrete table DDL is tested separately by Data/integration.
+func testSchemaFamilyPublication(t *testing.T, driver string) {
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	tenant := "family-" + c.NewID()
 	defer func() {
 		for _, table := range []string{"af_meta_schema_family_publications", "af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards", "af_identity_sessions", "af_identity_audit", "af_identity_roles", "af_identity_users", "af_identity_tenants"} {
-			if _, e := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); e != nil {
-				t.Error(e)
+			if _, e := db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); e != nil {
+				t.Errorf("clean up family fixtures: %T", e)
 			}
 		}
 	}()
 	category, group := c.NewID(), c.NewID()
 	category2, group2 := c.NewID(), c.NewID()
 	for _, entry := range []struct{ id, kind, parent, name string }{{category, "category", "", "根目录"}, {group, "group", category, "根分组"}, {category2, "category", "", "派生目录"}, {group2, "group", category2, "派生分组"}} {
-		if _, err = engine.DB().Exec("INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,?,?,?,?)", entry.id, tenant, entry.kind, entry.parent, entry.name, []byte(entry.name)); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,?,?,?,?)", entry.id, tenant, entry.kind, entry.parent, entry.name, []byte(entry.name)); err != nil {
+			t.Fatalf("insert family organization: %T", err)
 		}
 	}
 	rootID, childID, grandID := "10"+c.NewID()[2:], "20"+c.NewID()[2:], "30"+c.NewID()[2:]
@@ -59,19 +54,19 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 	root.Schema.Properties = append(root.Schema.Properties, c.Property{ID: computed, Name: "计算合计", DataType: "decimal", Precision: 22, Scale: 0, Nullable: true, ReadOnly: true, Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "add", Args: []c.CalculationField{{FieldID: left}, {FieldID: right}}}}})
 	root.Schema.Indexes = []c.Index{{ID: indexID, Name: "公共字段索引", FieldIDs: []string{root.Schema.Properties[0].ID}}}
 	child := c.Definition{ID: childID, TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindSchema, Name: "保密后代", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", BaseSchemaRef: &c.SchemaReference{ID: root.ID}, Properties: []c.Property{{ID: c.NewID(), Name: "子类字段", DataType: "string", Nullable: true}}}}
-	child, err = c.CompileSchemaInheritance(child, &root)
+	child, err := c.CompileSchemaInheritance(child, &root)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("compile child inheritance: %T", err)
 	}
 	grand := c.Definition{ID: grandID, TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindSchema, Name: "孙类", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", BaseSchemaRef: &c.SchemaReference{ID: child.ID}, Properties: []c.Property{{ID: c.NewID(), Name: "孙类字段", DataType: "string", Nullable: true}}}}
 	grand, err = c.CompileSchemaInheritance(grand, &child)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("compile grandchild inheritance: %T", err)
 	}
 	for _, d := range []c.Definition{root, child, grand} {
 		raw, _ := json.Marshal(d)
-		if _, err = engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", d.ID, tenant, d.CategoryID, d.GroupID, d.Kind, d.Name, []byte(d.Name), string(raw), digestDefinition(d)); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", d.ID, tenant, d.CategoryID, d.GroupID, d.Kind, d.Name, []byte(d.Name), string(raw), digestDefinition(d)); err != nil {
+			t.Fatalf("insert family definition: %T", err)
 		}
 	}
 	dataMode, denySubject, hiddenReference, denyPatch, filterPatch, denyRead, filterRead := "", "", "", "", "", "", ""
@@ -104,10 +99,10 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		}
 		var m c.SchemaFamilyMigration
 		if e := json.NewDecoder(r.Body).Decode(&m); e != nil {
-			t.Error(e)
+			t.Errorf("decode submitted manifest: %T", e)
 		}
 		if e := c.ValidateSchemaFamilyMigration(m); e != nil {
-			t.Errorf("invalid submitted manifest: %v", e)
+			t.Errorf("invalid submitted manifest: %T", e)
 		}
 		status := "preview"
 		switch r.URL.Path {
@@ -131,7 +126,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 				return
 			}
 		default:
-			t.Error("unexpected path: " + r.URL.Path)
+			t.Error("unexpected Data request path")
 			w.WriteHeader(404)
 			return
 		}
@@ -149,7 +144,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		writeJSON(w, 200, out)
 	}))
 	defer data.Close()
-	app := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), CallablePolicyReferences: identity.NewStore(engine.DB(), nil, ""), Authorizer: authorizerFunc(func(_ context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
+	app := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), CallablePolicyReferences: identity.NewDatabaseStore(engine, nil, ""), Authorizer: authorizerFunc(func(_ context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		denied := p.Subject == denySubject && req.ResourceID == childID && req.Operation == "definition.edit" || req.ResourceID == hiddenReference && (req.Operation == "definition.read" || req.Operation == "definition.edit")
@@ -188,11 +183,11 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 	check := func(w *httptest.ResponseRecorder, status int, out any) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("status %d want %d: %s", w.Code, status, w.Body)
+			t.Fatalf("HTTP %d want %d", w.Code, status)
 		}
 		if out != nil {
 			if e := json.Unmarshal(w.Body.Bytes(), out); e != nil {
-				t.Fatal(e)
+				t.Fatalf("decode family response: %T", e)
 			}
 		}
 	}
@@ -216,7 +211,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		var out c.SchemaFamilyPreview
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 200, &out)
 		if len(out.Members) != 3 || out.Members[1].Name != "保密后代" {
-			t.Fatalf("incomplete preview %+v", out)
+			t.Fatal("incomplete preview")
 		}
 		return out
 	}
@@ -225,8 +220,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 	}
 	guard := func() string {
 		var active string
-		if e := engine.DB().QueryRow("SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=?", tenant).Scan(&active); e != nil {
-			t.Fatal(e)
+		if e := db.QueryRow("SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=?", tenant).Scan(&active); e != nil {
+			t.Fatalf("read publication guard: %T", e)
 		}
 		return active
 	}
@@ -235,7 +230,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			Publication c.SchemaFamilyPublication `json:"publication"`
 		}
 		if e := json.Unmarshal(w.Body.Bytes(), &out); e != nil {
-			t.Fatal(e)
+			t.Fatalf("decode publication: %T", e)
 		}
 		return out.Publication
 	}
@@ -253,7 +248,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		check(publish(draft, plan), 200, &out)
 		prepares, activations := counts()
 		if out.Status != "succeeded" || guard() != "" || prepares != 1 || activations != 1 {
-			t.Fatalf("bad completion %+v", out)
+			t.Fatal("bad completion")
 		}
 		for _, id := range []string{rootID, childID, grandID} {
 			got := current(id)
@@ -276,8 +271,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			t.Fatal("completed replay ran Data again")
 		}
 		var events int
-		if e := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND (id=? OR event_type='definition.activated')", tenant, out.ID).Scan(&events); e != nil || events != 4 {
-			t.Fatalf("duplicate or missing family audit: %d %v", events, e)
+		if e := db.QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND (id=? OR event_type='definition.activated')", tenant, out.ID).Scan(&events); e != nil || events != 4 {
+			t.Fatalf("duplicate or missing family audit: %d (query error: %T)", events, e)
 		}
 		check(requestAs("author", "another-tenant", "GET", "/metadata/schema-family-publications/"+out.ID, "", nil), 404, nil)
 	})
@@ -291,23 +286,23 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			t.Fatal("hidden member leaked")
 		}
 		setDeny("")
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=current_json,draft_digest=current_digest WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET draft_json=current_json,draft_digest=current_digest WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
+			t.Fatalf("set child draft: %T", e)
 		}
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 409, nil)
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='',status='disabled' WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='',status='disabled' WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
+			t.Fatalf("disable child: %T", e)
 		}
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 409, nil)
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, childID); e != nil {
+			t.Fatalf("enable child: %T", e)
 		}
 		plan := preview(draft)
 		altered := current(childID).Definition
 		altered.Description = "external current changed"
 		raw, _ := json.Marshal(altered)
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(altered), tenant, childID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(altered), tenant, childID); e != nil {
+			t.Fatalf("change child definition: %T", e)
 		}
 		check(publish(draft, plan), 409, nil)
 		check(publish(draft, preview(draft)), 200, nil)
@@ -317,16 +312,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		draft, oldChild, oldGrand := addDraft("追加三"), current(childID), current(grandID)
 		oldRoot := current(rootID)
 		plan := preview(draft)
-		trigger := "family_fail_" + strings.ReplaceAll(c.NewID(), "-", "")
-		if _, e := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' AND NEW.event_type='definition.activated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='family audit fault'; END IF; END", trigger, tenant, grandID)); e != nil {
-			t.Fatal(e)
-		}
-		dropped := false
-		defer func() {
-			if !dropped {
-				_, _ = engine.DB().Exec("DROP TRIGGER `" + trigger + "`")
-			}
-		}()
+		restoreAudit := failDefinitionAudit(t, db, tenant, grandID, "definition.activated")
 		w := publish(draft, plan)
 		check(w, 503, nil)
 		out := publication(w)
@@ -339,10 +325,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			}
 		}
 		check(request("POST", "/metadata/definitions/"+rootID+"/publish", draft.ETag, nil), 409, nil)
-		if _, e := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); e != nil {
-			t.Fatal(e)
-		}
-		dropped = true
+		restoreAudit()
 		check(request("POST", "/metadata/schema-family-publications/"+out.ID+"/resume", plan.ETag, nil), 200, nil)
 		if guard() != "" {
 			t.Fatal("recovery did not release guard")
@@ -442,8 +425,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			}
 		}
 		var events int
-		if e := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND id=?", tenant, first.ID).Scan(&events); e != nil || events != 1 {
-			t.Fatalf("concurrent audit: %d %v", events, e)
+		if e := db.QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND id=?", tenant, first.ID).Scan(&events); e != nil || events != 1 {
+			t.Fatalf("concurrent audit: %d (query error: %T)", events, e)
 		}
 	})
 
@@ -461,8 +444,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		changed := oldRoot.Definition
 		changed.Description = "ancestor changed after preview"
 		raw, _ := json.Marshal(changed)
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(changed), tenant, rootID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(changed), tenant, rootID); e != nil {
+			t.Fatalf("change external ancestor: %T", e)
 		}
 		check(request("POST", "/metadata/definitions/"+childID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 409, nil)
 		check(request("POST", "/metadata/definitions/"+childID+"/family-preview", draft.ETag, nil), 200, &plan)
@@ -495,7 +478,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", conflicting.ETag, candidate), 200, &draft)
 		plan := preview(draft)
 		if plan.ChangeKind != c.SchemaFamilyMetadataV1 || plan.ETag != preview(draft).ETag {
-			t.Fatalf("metadata kind/hash not preserved: %+v", plan)
+			t.Fatal("metadata kind/hash not preserved")
 		}
 		for _, member := range plan.Members {
 			if len(member.Statements) != 0 {
@@ -503,16 +486,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			}
 		}
 
-		trigger := "family_meta_" + strings.ReplaceAll(c.NewID(), "-", "")
-		if _, e := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' AND NEW.event_type='definition.activated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='metadata audit fault'; END IF; END", trigger, tenant, grandID)); e != nil {
-			t.Fatal(e)
-		}
-		dropped := false
-		defer func() {
-			if !dropped {
-				_, _ = engine.DB().Exec("DROP TRIGGER `" + trigger + "`")
-			}
-		}()
+		restoreAudit := failDefinitionAudit(t, db, tenant, grandID, "definition.activated")
 		failed := publish(draft, plan)
 		check(failed, 503, nil)
 		interrupted := publication(failed)
@@ -525,10 +499,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 				t.Fatal("metadata audit failure partially committed")
 			}
 		}
-		if _, e := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); e != nil {
-			t.Fatal(e)
-		}
-		dropped = true
+		restoreAudit()
 		setMode("activation")
 		path := "/metadata/schema-family-publications/" + interrupted.ID
 		check(request("POST", path+"/resume", plan.ETag, nil), 503, nil)
@@ -592,13 +563,19 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 			if isDraft {
 				currentPolicy, draftPolicy = `{"rules":[]}`, string(raw)
 			}
-			if _, e := engine.DB().Exec("INSERT INTO af_identity_tenants (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE current_policy=VALUES(current_policy),draft_policy=VALUES(draft_policy)", tenant, strings.Repeat("a", 64), currentPolicy, draftPolicy, strings.Repeat("b", 64)); e != nil {
-				t.Fatal(e)
+			upsert := "INSERT INTO af_identity_tenants (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,?,?,?,?) "
+			if driver == "postgresql" {
+				upsert += "ON CONFLICT (tenant_id) DO UPDATE SET current_policy=EXCLUDED.current_policy,draft_policy=EXCLUDED.draft_policy"
+			} else {
+				upsert += "ON DUPLICATE KEY UPDATE current_policy=VALUES(current_policy),draft_policy=VALUES(draft_policy)"
+			}
+			if _, e := db.Exec(upsert, tenant, strings.Repeat("a", 64), currentPolicy, draftPolicy, strings.Repeat("b", 64)); e != nil {
+				t.Fatalf("write policy fixture: %T", e)
 			}
 		}
 		plan := preview(draft)
 		if plan.ChangeKind != c.SchemaFamilyAlterationV1 {
-			t.Fatalf("wrong widening plan: %+v", plan)
+			t.Fatal("wrong widening plan")
 		}
 		setPolicy(policyRaw, false)
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
@@ -617,8 +594,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		hiddenReference = hidden.ID
 		stateMu.Unlock()
 		hiddenRaw, _ := json.Marshal(hidden)
-		if _, e := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", hidden.ID, tenant, hidden.CategoryID, hidden.GroupID, hidden.Kind, hidden.Name, []byte(hidden.Name), string(hiddenRaw), digestDefinition(hidden)); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", hidden.ID, tenant, hidden.CategoryID, hidden.GroupID, hidden.Kind, hidden.Name, []byte(hidden.Name), string(hiddenRaw), digestDefinition(hidden)); e != nil {
+			t.Fatalf("insert hidden reference: %T", e)
 		}
 		check(request("GET", "/metadata/definitions/"+hidden.ID, "", nil), 404, nil)
 		blocked := request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil)
@@ -626,12 +603,12 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		if strings.Contains(blocked.Body.String(), hidden.ID) || strings.Contains(blocked.Body.String(), hidden.Name) {
 			t.Fatal("field impact leaked hidden reference")
 		}
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=NULL,current_digest='',draft_json=?,draft_digest=?,status='draft' WHERE tenant_id=? AND id=?", string(hiddenRaw), digestDefinition(hidden), tenant, hidden.ID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET current_json=NULL,current_digest='',draft_json=?,draft_digest=?,status='draft' WHERE tenant_id=? AND id=?", string(hiddenRaw), digestDefinition(hidden), tenant, hidden.ID); e != nil {
+			t.Fatalf("set hidden draft: %T", e)
 		}
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
-		if _, e := engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, hidden.ID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, hidden.ID); e != nil {
+			t.Fatalf("delete hidden reference: %T", e)
 		}
 
 		// A reference added directly after registration must also be found at
@@ -668,8 +645,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		// A real identity Authorize acquires the tenant policy FOR SHARE on a
 		// second connection. A write-lock impact check must follow it, never
 		// precede it inside the still-open Metadata transaction.
-		if _, e := engine.DB().Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); e != nil {
+			t.Fatalf("remove policy fixture: %T", e)
 		}
 		opa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var input struct {
@@ -680,18 +657,18 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 				} `json:"input"`
 			}
 			if e := json.NewDecoder(r.Body).Decode(&input); e != nil {
-				t.Error(e)
+				t.Errorf("decode authorization request: %T", e)
 			}
 			writeJSON(w, 200, map[string]any{"result": input.Input.Runtime.Grant})
 		}))
 		defer opa.Close()
-		accounts := identity.NewStore(engine.DB(), &platform.OPAAuthorizer{URL: opa.URL}, "http://localhost:5173")
+		accounts := identity.NewDatabaseStore(engine, &platform.OPAAuthorizer{URL: opa.URL}, "http://localhost:5173")
 		if e := accounts.Bootstrap(context.Background(), tenant, "admin", "FamilyAlterationFixture!2026"); e != nil {
-			t.Fatal(e)
+			t.Fatalf("bootstrap policy fixture: %T", e)
 		}
 		var adminID string
-		if e := engine.DB().QueryRow("SELECT id FROM af_identity_users WHERE tenant_id=? AND username='admin'", tenant).Scan(&adminID); e != nil {
-			t.Fatal(e)
+		if e := db.QueryRow("SELECT id FROM af_identity_users WHERE tenant_id=? AND username='admin'", tenant).Scan(&adminID); e != nil {
+			t.Fatalf("read administrator ID: %T", e)
 		}
 		realApp := NewHandler(Config{Engine: engine, ServiceToken: strings.Repeat("f", 32), DataURL: data.URL, HTTPClient: data.Client(), CallablePolicyReferences: accounts, Authorizer: accounts})
 		actualRequest := func(method, path, etag string, input any) *httptest.ResponseRecorder {
@@ -713,7 +690,7 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		var publication c.SchemaFamilyPublication
 		check(actualRequest("POST", "/metadata/definitions/"+rootID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}), 200, &publication)
 		if publication.Status != "succeeded" || publication.ChangeKind != c.SchemaFamilyAlterationV1 {
-			t.Fatal("real identity publish failed", publication)
+			t.Fatal("real identity publish failed")
 		}
 	})
 
@@ -841,16 +818,16 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		var draft c.CurrentDefinition
 		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
 		var retainedPolicy string
-		if e := engine.DB().QueryRow("SELECT current_policy FROM af_identity_tenants WHERE tenant_id=?", tenant).Scan(&retainedPolicy); e != nil {
-			t.Fatal(e)
+		if e := db.QueryRow("SELECT current_policy FROM af_identity_tenants WHERE tenant_id=?", tenant).Scan(&retainedPolicy); e != nil {
+			t.Fatalf("read retained policy: %T", e)
 		}
 		blockedPolicy, _ := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{{ID: c.NewID(), RoleID: c.NewID(), Operation: "instance.read", Effect: "allow", ResourceID: grandID, ReadFields: []string{removedID}}}})
-		if _, e := engine.DB().Exec("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", string(blockedPolicy), tenant); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", string(blockedPolicy), tenant); e != nil {
+			t.Fatalf("install blocking policy: %T", e)
 		}
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
-		if _, e := engine.DB().Exec("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", retainedPolicy, tenant); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", retainedPolicy, tenant); e != nil {
+			t.Fatalf("restore retained policy: %T", e)
 		}
 		retirement := preview(draft)
 		if retirement.ChangeKind != c.SchemaFamilyRetirementV1 {
@@ -886,12 +863,12 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		check(request("PUT", "/metadata/definitions/"+rootID+"/draft", old.ETag, candidate), 200, &draft)
 		dependent := c.Definition{ID: c.NewID(), TenantID: tenant, CategoryID: category2, GroupID: group2, Kind: c.KindFunction, Name: "孙类退役读取占用", Function: &c.Callable{SideEffects: "none", RecordRead: &c.ActionRecordRead{SchemaID: grandID, FieldIDs: []string{removedID}}}}
 		dependentRaw, _ := json.Marshal(dependent)
-		if _, e := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", dependent.ID, tenant, dependent.CategoryID, dependent.GroupID, dependent.Kind, dependent.Name, []byte(dependent.Name), string(dependentRaw), digestDefinition(dependent)); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", dependent.ID, tenant, dependent.CategoryID, dependent.GroupID, dependent.Kind, dependent.Name, []byte(dependent.Name), string(dependentRaw), digestDefinition(dependent)); e != nil {
+			t.Fatalf("insert dependent definition: %T", e)
 		}
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", draft.ETag, nil), 422, nil)
-		if _, e := engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, dependent.ID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, dependent.ID); e != nil {
+			t.Fatalf("delete dependent definition: %T", e)
 		}
 		stateMu.Lock()
 		denyPatch = grandID
@@ -928,19 +905,14 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		denyPatch = ""
 		stateMu.Unlock()
 		setMode("")
-		trigger := "family_drop_" + strings.ReplaceAll(c.NewID(), "-", "")
-		if _, e := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' AND NEW.event_type='definition.activated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='removal audit fault'; END IF; END", trigger, tenant, grandID)); e != nil {
-			t.Fatal(e)
-		}
+		restoreAudit := failDefinitionAudit(t, db, tenant, grandID, "definition.activated")
 		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 503, nil)
 		for _, id := range []string{rootID, childID, grandID} {
 			if len(c.EffectiveDroppedFieldIDs(current(id).Definition.Schema)) != 0 {
 				t.Fatal("failed audit partially switched tombstones")
 			}
 		}
-		if _, e := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); e != nil {
-			t.Fatal(e)
-		}
+		restoreAudit()
 		check(request("POST", "/metadata/schema-family-publications/"+op.ID+"/resume", plan.ETag, nil), 200, nil)
 		for _, id := range []string{rootID, childID, grandID} {
 			got := current(id)
@@ -974,8 +946,8 @@ func TestMySQLSchemaFamilyPublication(t *testing.T) {
 		conflictID := childLocal[len(childLocal)-1].ID
 		legacyConflict.Schema.DroppedFieldIDs = append(legacyConflict.Schema.DroppedFieldIDs, conflictID)
 		raw, _ := json.Marshal(legacyConflict)
-		if _, e := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(legacyConflict), tenant, rootID); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(raw), digestDefinition(legacyConflict), tenant, rootID); e != nil {
+			t.Fatalf("write legacy conflict: %T", e)
 		}
 		legacyChild := current(childID)
 		check(request("PUT", "/metadata/definitions/"+childID+"/draft", legacyChild.ETag, legacyChild.Definition), 422, nil)

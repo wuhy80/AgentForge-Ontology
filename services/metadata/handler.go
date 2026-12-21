@@ -16,7 +16,6 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/helpdocs"
-	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
 type Config struct {
@@ -35,7 +34,7 @@ type Config struct {
 
 type handler struct {
 	cfg    Config
-	db     *sql.DB
+	db     *metadataDB
 	client *http.Client
 }
 type internalReaderKey struct{}
@@ -49,7 +48,7 @@ func (e *apiError) Error() string                    { return e.code + ": " + e.
 func problem(status int, code, message string) error { return &apiError{status, code, message} }
 
 func NewHandler(cfg Config) http.Handler {
-	h := &handler{cfg: cfg, db: cfg.Engine.DB(), client: cfg.HTTPClient}
+	h := &handler{cfg: cfg, db: databaseFor(cfg.Engine), client: cfg.HTTPClient}
 	if h.client == nil {
 		h.client = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -61,7 +60,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if err := h.db.PingContext(ctx); err != nil {
+		if err := h.cfg.Engine.DB().PingContext(ctx); err != nil {
 			writeProblem(w, problem(503, "not_ready", "存储不可用"))
 			return
 		}
@@ -195,7 +194,7 @@ func writeProblem(w http.ResponseWriter, err error) {
 		return
 	}
 	// SQL details can include values and physical names and must not escape.
-	if strings.Contains(err.Error(), "Error 1062") {
+	if strings.Contains(err.Error(), "Error 1062") || hasSQLState(err, "23505") {
 		writeJSON(w, 409, contracts.Error{Code: "name_conflict", Message: "名称或标识已存在"})
 		return
 	}
@@ -224,9 +223,9 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, p contrac
 	return nil
 }
 
-func (h *handler) withTenantTx(ctx context.Context, tenant, publicationID string, fn func(*sql.Tx) error) error {
-	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := tenantguard.Lock(ctx, tx, tenant); err != nil {
+func (h *handler) withTenantTx(ctx context.Context, tenant, publicationID string, fn func(*metadataTx) error) error {
+	return h.db.WithTx(ctx, func(tx *metadataTx) error {
+		if err := tx.lockTenant(ctx, tenant); err != nil {
 			return err
 		}
 		var active string
@@ -267,7 +266,7 @@ func (h *handler) createOrganization(w http.ResponseWriter, r *http.Request, p c
 	if kind == "category" && org.CategoryID != "" || kind == "group" && org.CategoryID == "" {
 		return problem(400, "invalid_organization", "分类与分组归属不合法")
 	}
-	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *metadataTx) error {
 		if kind == "group" {
 			var id string
 			if err := tx.QueryRowContext(r.Context(), "SELECT id FROM af_meta_organizations WHERE tenant_id=? AND id=? AND kind='category'", p.TenantID, org.CategoryID).Scan(&id); err != nil {
@@ -348,7 +347,7 @@ func (h *handler) listOrganizations(w http.ResponseWriter, r *http.Request, p co
 	return nil
 }
 
-func validateOrg(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
+func validateOrg(ctx context.Context, tx *metadataTx, d contracts.Definition) error {
 	var parent string
 	if err := tx.QueryRowContext(ctx, "SELECT parent_id FROM af_meta_organizations WHERE tenant_id=? AND id=? AND kind='group'", d.TenantID, d.GroupID).Scan(&parent); err != nil {
 		return err
@@ -400,7 +399,7 @@ func (h *handler) createDefinition(w http.ResponseWriter, r *http.Request, p con
 	d.TenantID = p.TenantID
 	var digest, key string
 	var raw []byte
-	err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *metadataTx) error {
 		if err := h.canonicalInheritedDefinition(r.Context(), tx, p, &d, true); err != nil {
 			return err
 		}
@@ -523,7 +522,7 @@ func (h *handler) saveDraft(w http.ResponseWriter, r *http.Request, p contracts.
 	}
 	var digest string
 	var raw []byte
-	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *metadataTx) error {
 		if err := h.canonicalInheritedDefinition(r.Context(), tx, p, &d, true); err != nil {
 			return err
 		}

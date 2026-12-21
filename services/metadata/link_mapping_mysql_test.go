@@ -6,37 +6,33 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 // The real Metadata DB exercises one-time binding, dependency validation and
 // immutable publication. Data is a request-bound stub; no Link DDL is claimed.
 func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN for isolated Link mapping lifecycle")
-	}
-	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn})
-	if err != nil {
-		t.Fatal("open isolated Metadata database")
-	}
-	defer engine.Close()
-	if err := storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
+	testLinkMappingLifecycleAndIsolation(t, "mysql")
+}
+
+func TestPostgreSQLLinkMappingLifecycleAndIsolation(t *testing.T) {
+	testLinkMappingLifecycleAndIsolation(t, "postgresql")
+}
+
+func testLinkMappingLifecycleAndIsolation(t *testing.T, driver string) {
+	t.Helper()
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	tenant, otherTenant := "link-mapping-"+c.NewID(), "link-mapping-"+c.NewID()
 	defer func() {
 		for _, table := range []string{"af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
-			if _, err := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id IN (?,?)", tenant, otherTenant); err != nil {
-				t.Errorf("clean isolated Link tenant: %v", err)
+			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?,?)", tenant, otherTenant); err != nil {
+				t.Errorf("clean isolated Link tenant: %T", err)
 			}
 		}
 	}()
@@ -50,7 +46,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		if r.URL.Path == "/internal/publications/prepare" {
 			var req c.PrepareRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
+				t.Errorf("decode coordination request: %T", err)
 			}
 			if req.Definition.Link != nil && req.Definition.Link.StorageBinding != nil {
 				mappedPrepares.Add(1)
@@ -64,11 +60,11 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		if r.URL.Path == "/internal/publications/activate" {
 			var req c.ActivateRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
+				t.Errorf("decode coordination request: %T", err)
 			}
 			var raw string
-			if err := engine.DB().QueryRow("SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=?", r.Header.Get("X-Tenant-ID"), req.DefinitionID).Scan(&raw); err != nil {
-				t.Error(err)
+			if err := db.QueryRow("SELECT current_json FROM af_meta_definitions WHERE tenant_id=? AND id=?", r.Header.Get("X-Tenant-ID"), req.DefinitionID).Scan(&raw); err != nil {
+				t.Errorf("read fixture state: %T", err)
 			}
 			var current c.Definition
 			_ = json.Unmarshal([]byte(raw), &current)
@@ -102,11 +98,11 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	decode := func(w *httptest.ResponseRecorder, status int, out any) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("HTTP %d want %d: %s", w.Code, status, w.Body.String())
+			t.Fatalf("HTTP %d, want %d", w.Code, status)
 		}
 		if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
-				t.Fatal(err)
+				t.Fatalf("decode response: %T", err)
 			}
 		}
 	}
@@ -136,6 +132,27 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		}
 		return record
 	}
+	t.Run("delete only empty directories", func(t *testing.T) {
+		var emptyCategory, emptyGroup c.Organization
+		response := request("POST", "/metadata/categories", tenant, "", map[string]string{"name": "Removable"})
+		if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &emptyCategory) != nil {
+			t.Fatal("create category")
+		}
+		response = request("POST", "/metadata/groups", tenant, "", map[string]string{"name": "Empty", "categoryId": emptyCategory.ID})
+		if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &emptyGroup) != nil {
+			t.Fatal("create group")
+		}
+		categoryPath := "/metadata/categories/" + emptyCategory.ID + "?previousName=Removable"
+		groupPath := "/metadata/groups/" + emptyGroup.ID + "?previousName=Empty"
+		for _, step := range []struct {
+			tenant, path string
+			status       int
+		}{{tenant, categoryPath, 409}, {otherTenant, groupPath, 404}, {tenant, groupPath, 204}, {tenant, categoryPath, 204}} {
+			if r := request("DELETE", step.path, step.tenant, "", nil); r.Code != step.status {
+				t.Fatalf("delete directory got %d want %d", r.Code, step.status)
+			}
+		}
+	})
 	source := schema(tenant, category.ID, group.ID, "笔记", true)
 	var destination c.Organization
 	decode(request("POST", "/metadata/groups", tenant, "", map[string]string{"name": "待整理", "categoryId": category.ID}), 201, &destination)
@@ -147,12 +164,12 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	decode(request("PUT", renamePath, tenant, "", rename), 200, nil)
 	decode(request("PUT", renamePath, tenant, "", map[string]string{"name": "其他名称", "previousName": destination.Name}), 409, nil)
 	if renamed.ID != destination.ID || renamed.CategoryID != category.ID || renamed.Name != "已整理" {
-		t.Fatalf("rename changed directory identity: %+v", renamed)
+		t.Fatal("rename changed directory identity")
 	}
 	renameCategory := map[string]string{"name": "关系管理", "previousName": category.Name}
 	decode(request("PUT", "/metadata/categories/"+category.ID, tenant, "", renameCategory), 200, &renamed)
 	if renamed.ID != category.ID || renamed.Name != "关系管理" {
-		t.Fatalf("category rename changed directory identity: %+v", renamed)
+		t.Fatal("category rename changed directory identity")
 	}
 	move := source.Definition
 	move.GroupID = otherGroup.ID
@@ -161,6 +178,13 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	move.GroupID = destination.ID
 	var moved c.CurrentDefinition
 	decode(request("PUT", sourcePath+"/draft", tenant, source.ETag, move), 200, &moved)
+	t.Run("draft move protects destination group", func(t *testing.T) {
+		var result c.Error
+		response := request("DELETE", renamePath+"?previousName=已整理", tenant, "", nil)
+		if response.Code != 409 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Code != "organization_not_empty" {
+			t.Fatal("group used only by draft was not protected")
+		}
+	})
 	var published c.CurrentDefinition
 	decode(request("GET", sourcePath, tenant, "", nil), 200, &published)
 	if published.Definition.GroupID != group.ID {
@@ -169,7 +193,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	publish(tenant, moved)
 	decode(request("GET", sourcePath, tenant, "", nil), 200, &published)
 	if published.Definition.GroupID != destination.ID || published.Definition.ID != source.Definition.ID {
-		t.Fatalf("published move changed definition identity: %+v", published)
+		t.Fatal("published move changed definition identity")
 	}
 	target := schema(tenant, category.ID, group.ID, "标签", true)
 	draftEndpoint := schema(tenant, category.ID, group.ID, "未发布", false)
@@ -186,7 +210,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	var current c.CurrentDefinition
 	decode(request("POST", "/metadata/definitions", tenant, "", d), 201, &current)
 	publish(tenant, current)
-	// Exercise the actual MySQL direction-discovery route: DISTINCT combined
+	// Exercise the database-backed direction-discovery route: DISTINCT combined
 	// with ORDER BY an unselected ID must not turn the directory into HTTP 500.
 	createLink := func(tenantID, categoryID, groupID, name, sourceID, targetID string, active bool) c.CurrentDefinition {
 		t.Helper()
@@ -236,27 +260,27 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	}
 	items := directory(source.Definition.ID, tenant, "link-author", http.StatusOK)
 	if len(items) != 3 {
-		t.Fatalf("source directory must contain one outgoing and both self directions, got %+v", items)
+		t.Fatalf("source directory must contain one outgoing and both self directions, got %d", len(items))
 	}
 	seen := map[string]bool{}
 	for i, item := range items {
 		key := item.LinkRef.ID + ":" + item.Direction
 		if seen[key] || (i > 0 && items[i-1].LinkRef.ID > item.LinkRef.ID) {
-			t.Fatalf("directory duplicated or reordered a Link: %+v", items)
+			t.Fatal("directory duplicated or reordered a Link")
 		}
 		seen[key] = true
 		if item.StorageMode != "managed" {
 			t.Fatal("directory lost logical Link storage mode")
 		}
 		if item.SourceSchemaID != source.Definition.ID {
-			t.Fatalf("navigation origin differs from requested Schema: %+v", item)
+			t.Fatal("navigation origin differs from requested Schema")
 		}
 		if item.LinkRef.ID == current.Definition.ID {
 			if item.Direction != "out" || item.Name != current.Definition.Link.ForwardName || item.TargetSchemaID != target.Definition.ID || item.Cardinality != "1:N" {
-				t.Fatalf("invalid outgoing navigation: %+v", item)
+				t.Fatal("invalid outgoing navigation")
 			}
 		} else if item.LinkRef.ID != self.Definition.ID || item.TargetSchemaID != source.Definition.ID {
-			t.Fatalf("draft, unrelated or foreign Link leaked into directory: %+v", item)
+			t.Fatal("draft, unrelated or foreign Link leaked into directory")
 		}
 	}
 	if !seen[self.Definition.ID+":out"] || !seen[self.Definition.ID+":in"] {
@@ -267,7 +291,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		if item.LinkRef.ID == current.Definition.ID {
 			foundReverse = true
 			if item.Direction != "in" || item.Name != current.Definition.Link.ReverseName || item.TargetSchemaID != source.Definition.ID || item.Cardinality != "N:1" {
-				t.Fatalf("invalid reverse navigation: %+v", item)
+				t.Fatal("invalid reverse navigation")
 			}
 		}
 	}
@@ -277,7 +301,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	for _, hidden := range []string{current.Definition.ID, target.Definition.ID} {
 		deniedID = hidden
 		if items := directory(source.Definition.ID, tenant, "restricted", http.StatusOK); len(items) != 2 || items[0].LinkRef.ID != self.Definition.ID || items[1].LinkRef.ID != self.Definition.ID {
-			t.Fatalf("unreadable Link or opposite endpoint leaked: %+v", items)
+			t.Fatal("unreadable Link or opposite endpoint leaked")
 		}
 	}
 	deniedID = source.Definition.ID
@@ -286,7 +310,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	directory(foreign.Definition.ID, tenant, "link-author", http.StatusNotFound)
 	directory(draftEndpoint.Definition.ID, tenant, "link-author", http.StatusNotFound)
 	if items := directory(foreign.Definition.ID, otherTenant, "link-author", http.StatusOK); len(items) != 2 || items[0].LinkRef.ID != foreignLink.Definition.ID || items[1].LinkRef.ID != foreignLink.Definition.ID {
-		t.Fatalf("foreign tenant directory was not isolated: %+v", items)
+		t.Fatal("foreign tenant directory was not isolated")
 	}
 	bound := cloneLinkDefinition(current.Definition)
 	bound.Link.StorageBinding = &c.LinkStorageBinding{Mode: "managed"}
@@ -298,12 +322,12 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	if unchanged.Definition.Link.StorageBinding != nil {
 		t.Fatal("draft binding leaked into current")
 	}
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?", tenant, target.Definition.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?", tenant, target.Definition.ID); err != nil {
+		t.Fatalf("update definition fixture: %T", err)
 	}
 	decode(request("POST", "/metadata/definitions/"+bound.ID+"/publish", tenant, draft.ETag, nil), 422, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, target.Definition.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, target.Definition.ID); err != nil {
+		t.Fatalf("update definition fixture: %T", err)
 	}
 	publish(tenant, draft)
 	if mappedPrepares.Load() != 1 || mappedActivations.Load() != 1 {
@@ -345,7 +369,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		var failure c.Error
 		decode(request("POST", path+route, tenant, required.ETag, nil), 422, &failure)
 		if failure.Code != "composition_without_root" {
-			t.Fatalf("draft or ordinary Link counted as a root: %+v", failure)
+			t.Fatal("draft or ordinary Link counted as a root")
 		}
 	}
 	publish(tenant, root)
@@ -362,14 +386,14 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 	}
 	decode(request("POST", path+"/publish", tenant, required.ETag, nil), 422, &rejected)
 	if preview != want || rejected.Error != want || rejected.Publication.Status != "rejected" || rejected.Publication.Error != want.Message {
-		t.Fatalf("unsafe or missing orphan rejection: %+v, %+v", preview, rejected)
+		t.Fatal("unsafe or missing orphan rejection")
 	}
 	rejectOrphans.Store(false)
 	publish(tenant, required)
 	var directions []string
 	for _, item := range directory(target.Definition.ID, tenant, "link-author", http.StatusOK) {
 		if item.CascadeDeleteParts != (item.LinkRef.ID == part.ID) {
-			t.Fatalf("cascade setting differs from the published Link: %+v", item)
+			t.Fatal("cascade setting differs from the published Link")
 		}
 		if item.RequiredOwner {
 			if item.LinkRef.ID != part.ID {
@@ -379,7 +403,7 @@ func TestMySQLLinkMappingLifecycleAndIsolation(t *testing.T) {
 		}
 	}
 	if strings.Join(directions, ",") != "out,in" {
-		t.Fatalf("missing required ownership in directory: %v", directions)
+		t.Fatal("missing required ownership in directory")
 	}
 	decode(request("POST", "/metadata/definitions/"+root.Definition.ID+"/disable", tenant, root.ETag, nil), 422, &preview)
 	if preview.Code != "composition_without_root" {

@@ -20,7 +20,7 @@ type deletionPolicyReferences interface {
 func (h *handler) discardDraft(w http.ResponseWriter, r *http.Request, p c.Principal) error {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
-	err := h.withTenantTx(ctx, p.TenantID, "", func(tx *sql.Tx) error {
+	err := h.withTenantTx(ctx, p.TenantID, "", func(tx *metadataTx) error {
 		row, err := scanDefinition(tx.QueryRowContext(ctx, "SELECT "+definitionColumns+
 			" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, r.PathValue("id")))
 		if err != nil {
@@ -42,8 +42,12 @@ func (h *handler) discardDraft(w http.ResponseWriter, r *http.Request, p c.Princ
 		if _, err := tx.ExecContext(ctx, "UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='' WHERE tenant_id=? AND id=?", p.TenantID, id); err != nil {
 			return err
 		}
+		payload, err := json.Marshal(map[string]string{"actor": p.Subject, "kind": string(row.d.Kind), "digest": row.draftDigest})
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO af_meta_outbox (id,tenant_id,event_type,object_id,payload)
- VALUES (?,?,'definition.draft_discarded',?,JSON_OBJECT('actor',?,'kind',?,'digest',?))`, c.NewID(), p.TenantID, id, p.Subject, row.d.Kind, row.draftDigest)
+ VALUES (?,?,'definition.draft_discarded',?,?)`, c.NewID(), p.TenantID, id, string(payload))
 		return err
 	})
 	if err != nil {
@@ -62,7 +66,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, p c.Principal) error {
 		ctx := r.Context()
 		w.Header().Set("Cache-Control", "no-store")
-		check := func(tx *sql.Tx) error {
+		check := func(tx *metadataTx) error {
 			statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
 			if !preview {
 				statement += " FOR UPDATE"
@@ -153,7 +157,7 @@ func (h *handler) deleteDefinition(preview bool) endpoint {
 			if !ok {
 				return problem(503, "policy_impact_unavailable", "无法复核定义相关策略")
 			}
-			referenced, err := policies.HasDeletionPolicyReference(ctx, tx, p.TenantID, id, row.d.Kind, !preview)
+			referenced, err := policies.HasDeletionPolicyReference(ctx, tx.tx, p.TenantID, id, row.d.Kind, !preview)
 			if err != nil {
 				return err
 			}

@@ -2,18 +2,17 @@ package metadata
 
 import (
 	"context"
-	"database/sql"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func checkReparentTargetFamilyBudget(ctx context.Context, tx *sql.Tx, tenant string, target c.Definition, moving []definitionRow) error {
+func checkReparentTargetFamilyBudget(ctx context.Context, tx *metadataTx, tenant string, target c.Definition, moving []definitionRow) error {
 	top := target.ID
 	if len(target.Schema.AncestorIDs) > 0 {
 		top = target.Schema.AncestorIDs[0]
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM af_meta_definitions WHERE tenant_id=? AND kind='schema' AND status<>'deleted' AND
- (id=? OR JSON_CONTAINS(current_json,JSON_QUOTE(?),'$.schema.ancestorIds') OR JSON_CONTAINS(draft_json,JSON_QUOTE(?),'$.schema.ancestorIds')) LIMIT ?`, tenant, top, top, top, c.MaxSchemaFamily+1)
+ (id=? OR `+tx.currentOrDraftDescendant()+`) LIMIT ?`, tenant, top, top, top, c.MaxSchemaFamily+1)
 	if err != nil {
 		return err
 	}

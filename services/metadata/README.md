@@ -8,6 +8,14 @@
 
 [身份模块](identity/README.md#postgresql-浏览器会话验证)已单独完成 PostgreSQL 浏览器会话、账号管理、业务授权和外部连接验证。该迁移路径不复制已有定义、用户或会话。PostgreSQL 尚未开放普通启动、`-bootstrap-admin` 或业务读写，组合使用迁移和管理员初始化参数也会拒绝。
 
+## 定义与发布双库测试
+
+`NewHandler` 根据已验证的 Engine 使用 MySQL 或 PostgreSQL。连接池和事务共用相同的参数绑定规则，传入身份模块的策略检查复用当前事务。目录删除同时检查当前目录和草稿去向。继承族发现包含当前与草稿的祖先关系，组合归属检查只采纳当前启用的托管组合关系。保存查询引用的枚举被锁定时返回 HTTP 409 和 `enum_admission_busy`，释放锁后可重试。
+
+[复验步骤](../../docs/开发指南.md#metadata-控制表迁移复验)涵盖两库的定义与发布处理器。离线存储搬迁工具仍仅支持 MySQL。参见[两轮分项数据](../../docs/帮助/performance.md#metadata-definitions)。
+
+## Schema 与继承
+
 单继承首批通过 `baseSchemaRef` 和 `abstract` 声明，保存及发布时产生带 `inheritedFrom`、`ancestorIds` 的完整有效快照；客户端仅编辑本地声明，不能覆盖派生字段。`GET /internal/schemas/{id}/family` 仅供有效服务身份及明确租户调用，返回当前生效根和后代，不向公开网关开放，也不授予业务查询权限。结构约束和当前迁移阻断见[Schema](../../docs/模块/Schema.md#单继承首批实施)与[定义生效与迁移](../../docs/发布与迁移.md#单继承的首批发布边界)。
 
 本模块实现组织管理、五类定义草稿与当前态、名称解析、方向发现、与 Data 协作的持久发布操作，以及本地账号、会话和权限管理。身份及管理接口协议见 [identity](identity/README.md)，公共权限规则以[权限设计](../../docs/权限/权限设计.md)为主要说明；架构、组织及定义生效分别见[总体架构](../../docs/总体架构.md)、[组织与隔离](../../docs/组织与隔离.md)及[发布与迁移](../../docs/发布与迁移.md)。

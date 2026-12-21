@@ -2,7 +2,6 @@ package metadata
 
 import (
 	"context"
-	"database/sql"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -28,7 +27,7 @@ func validateOwnerRoots(parts map[string][]string, required map[string]bool) err
 
 // Under the tenant publication guard, replace the current declaration by its
 // candidate (or remove it on disable). Never infer roots from a user's catalog.
-func checkCompositionRoots(ctx context.Context, tx *sql.Tx, d c.Definition, active bool) error {
+func checkCompositionRoots(ctx context.Context, tx *metadataTx, d c.Definition, active bool) error {
 	l := d.Link
 	if l == nil || !l.Composition || active && !l.RequiredOwner {
 		// Adding an optional path cannot remove a root.
@@ -49,7 +48,7 @@ func checkCompositionRoots(ctx context.Context, tx *sql.Tx, d c.Definition, acti
 	if active {
 		add(l.SourceSchemaID, l.TargetSchemaID, l.RequiredOwner)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT
+	rows, err := tx.QueryContext(ctx, tx.pick(`SELECT
  JSON_UNQUOTE(JSON_EXTRACT(current_json,'$.link.sourceSchemaId')),
  JSON_UNQUOTE(JSON_EXTRACT(current_json,'$.link.targetSchemaId')),
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(current_json,'$.link.requiredOwner'))='true',0)
@@ -57,7 +56,14 @@ func checkCompositionRoots(ctx context.Context, tx *sql.Tx, d c.Definition, acti
  WHERE tenant_id=? AND id<>? AND kind='link' AND status='active'
  AND JSON_UNQUOTE(JSON_EXTRACT(current_json,'$.link.composition'))='true'
  AND JSON_UNQUOTE(JSON_EXTRACT(current_json,'$.link.storageBinding.mode'))='managed'
- LIMIT ?`, d.TenantID, d.ID, maxRules-count+1)
+ LIMIT ?`, `SELECT current_json::jsonb #>> '{link,sourceSchemaId}',
+ current_json::jsonb #>> '{link,targetSchemaId}',
+ COALESCE(current_json::jsonb #>> '{link,requiredOwner}'='true',false)
+ FROM af_meta_definitions
+ WHERE tenant_id=? AND id<>? AND kind='link' AND status='active'
+ AND current_json::jsonb #>> '{link,composition}'='true'
+ AND current_json::jsonb #>> '{link,storageBinding,mode}'='managed'
+ LIMIT ?`), d.TenantID, d.ID, maxRules-count+1)
 	if err != nil {
 		return err
 	}

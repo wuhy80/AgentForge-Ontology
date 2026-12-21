@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
-	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
 type schemaFamilyPublication struct {
@@ -139,10 +138,10 @@ func localFamilyDefinition(d c.Definition) c.Definition {
 
 // Called with the tenant guard held. Current and draft descendants must both
 // participate in discovery: an unpublished or disabled child is not invisible.
-func (h *handler) buildSchemaFamily(ctx context.Context, tx *sql.Tx, p c.Principal, id string, r *http.Request) (schemaFamilyPublication, error) {
+func (h *handler) buildSchemaFamily(ctx context.Context, tx *metadataTx, p c.Principal, id string, r *http.Request) (schemaFamilyPublication, error) {
 	f := schemaFamilyPublication{actor: p.Subject}
 	var count, size int64
-	const predicate = `tenant_id=? AND kind='schema' AND status<>'deleted' AND (id=? OR JSON_CONTAINS(current_json,JSON_QUOTE(?),'$.schema.ancestorIds') OR JSON_CONTAINS(draft_json,JSON_QUOTE(?),'$.schema.ancestorIds'))`
+	predicate := `tenant_id=? AND kind='schema' AND status<>'deleted' AND (id=? OR ` + tx.currentOrDraftDescendant() + `)`
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(OCTET_LENGTH(current_json)),0)+COALESCE(SUM(OCTET_LENGTH(draft_json)),0) FROM af_meta_definitions WHERE "+predicate, p.TenantID, id, id, id).Scan(&count, &size); err != nil {
 		return f, err
 	}
@@ -492,7 +491,7 @@ func (h *handler) previewSchemaFamily(w http.ResponseWriter, r *http.Request, p 
 		return err
 	}
 	var f schemaFamilyPublication
-	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *metadataTx) error {
 		var e error
 		f, e = h.buildSchemaFamily(r.Context(), tx, p, id, r)
 		return e
@@ -509,7 +508,7 @@ func (h *handler) previewSchemaFamily(w http.ResponseWriter, r *http.Request, p 
 		return problem(503, "schema_family_preview_unavailable", "无法完成继承族迁移预览，未执行迁移")
 	}
 	// Re-read under the same serial boundary after the remote physical preview.
-	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	err = h.withTenantTx(r.Context(), p.TenantID, "", func(tx *metadataTx) error {
 		latest, e := h.buildSchemaFamily(r.Context(), tx, p, id, r)
 		if e != nil {
 			return e
@@ -529,8 +528,8 @@ func (h *handler) previewSchemaFamily(w http.ResponseWriter, r *http.Request, p 
 
 func (h *handler) beginSchemaFamily(ctx context.Context, p c.Principal, id string, plan string, r *http.Request) (schemaFamilyPublication, error) {
 	var f schemaFamilyPublication
-	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := tenantguard.Lock(ctx, tx, p.TenantID); err != nil {
+	err := h.db.WithTx(ctx, func(tx *metadataTx) error {
+		if err := tx.lockTenant(ctx, p.TenantID); err != nil {
 			return err
 		}
 		var active string
@@ -607,7 +606,7 @@ func (h *handler) beginSchemaFamily(ctx context.Context, p c.Principal, id strin
 	return f, err
 }
 
-func (h *handler) verifyFamilyCurrents(ctx context.Context, tx *sql.Tx, f *schemaFamilyPublication, target bool) error {
+func (h *handler) verifyFamilyCurrents(ctx context.Context, tx *metadataTx, f *schemaFamilyPublication, target bool) error {
 	for _, m := range f.manifest.Members {
 		row, err := scanDefinition(tx.QueryRowContext(ctx, "SELECT "+definitionColumns+" FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", f.pub.p.TenantID, m.Definition.ID))
 		if err != nil {
@@ -635,7 +634,7 @@ func (h *handler) verifyFamilyCurrents(ctx context.Context, tx *sql.Tx, f *schem
 }
 
 func (h *handler) commitSchemaFamily(ctx context.Context, p c.Principal, f *schemaFamilyPublication) error {
-	return h.withPublicationTx(ctx, &f.pub, func(tx *sql.Tx, stored *publicationRow) error {
+	return h.withPublicationTx(ctx, &f.pub, func(tx *metadataTx, stored *publicationRow) error {
 		if stored.p.Status == "committed" || stored.p.Status == "activation_pending" {
 			return nil
 		}
@@ -805,7 +804,7 @@ func (h *handler) runSchemaFamily(w http.ResponseWriter, r *http.Request, p c.Pr
 				writeJSON(w, 503, map[string]any{"publication": familyPublicResult(f), "error": c.Error{Code: "schema_family_activation_pending", Message: f.pub.p.Error}})
 				return nil
 			}
-		} else if err = h.withPublicationTx(r.Context(), &f.pub, func(tx *sql.Tx, stored *publicationRow) error {
+		} else if err = h.withPublicationTx(r.Context(), &f.pub, func(tx *metadataTx, stored *publicationRow) error {
 			if _, err := tx.ExecContext(r.Context(), "UPDATE af_meta_publications SET status='succeeded',error_text='' WHERE tenant_id=? AND id=?", p.TenantID, f.pub.p.ID); err != nil {
 				return err
 			}
@@ -871,7 +870,7 @@ func (h *handler) resumeSchemaFamilyPublication(w http.ResponseWriter, r *http.R
 
 // Keep the family marker separate from ordinary publications so the ordinary
 // prepare/activate coordinator cannot reopen just its root.
-func isFamilyPublication(ctx context.Context, tx *sql.Tx, tenant, id string) (bool, error) {
+func isFamilyPublication(ctx context.Context, tx *metadataTx, tenant, id string) (bool, error) {
 	var count int
 	err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_meta_schema_family_publications WHERE tenant_id=? AND operation_id=?", tenant, id).Scan(&count)
 	return count != 0, err

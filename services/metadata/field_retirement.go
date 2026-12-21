@@ -11,7 +11,7 @@ type fieldPolicyReferences interface {
 	FieldPolicyReferences(context.Context, *sql.Tx, string, string, map[string]bool, bool) (map[string]bool, error)
 }
 
-func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, current sql.NullString, next c.Definition) ([]c.FieldRetirementImpact, error) {
+func (h *handler) metadataFieldRetirement(ctx context.Context, tx *metadataTx, current sql.NullString, next c.Definition) ([]c.FieldRetirementImpact, error) {
 	if next.Schema == nil || !current.Valid {
 		return nil, nil
 	}
@@ -39,7 +39,7 @@ func (h *handler) metadataFieldRetirement(ctx context.Context, tx *sql.Tx, curre
 
 // The family caller supplies one bounded tenant snapshot with every candidate
 // current overlaid. Policy reads share the same transaction and lock boundary.
-func (h *handler) metadataFieldRetirementSnapshot(ctx context.Context, tx *sql.Tx, old, next c.Definition, definitions []impactDefinition, lock bool) ([]c.FieldRetirementImpact, error) {
+func (h *handler) metadataFieldRetirementSnapshot(ctx context.Context, tx *metadataTx, old, next c.Definition, definitions []impactDefinition, lock bool) ([]c.FieldRetirementImpact, error) {
 	retiring := make(map[string]bool)
 	affected := c.AffectedSchemaFields(old.Schema, next.Schema)
 	for _, field := range affected {
@@ -52,7 +52,7 @@ func (h *handler) metadataFieldRetirementSnapshot(ctx context.Context, tx *sql.T
 	if !ok {
 		return nil, problem(503, "policy_impact_unavailable", "无法复核字段相关策略")
 	}
-	policyFields, err := policies.FieldPolicyReferences(ctx, tx, next.TenantID, next.ID, retiring, lock)
+	policyFields, err := policies.FieldPolicyReferences(ctx, tx.tx, next.TenantID, next.ID, retiring, lock)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (h *handler) metadataFieldRetirementSnapshot(ctx context.Context, tx *sql.T
 	return result, nil
 }
 
-func (h *handler) metadataSchemaFamilyImpact(ctx context.Context, tx *sql.Tx, f *schemaFamilyPublication, lock bool) error {
+func (h *handler) metadataSchemaFamilyImpact(ctx context.Context, tx *metadataTx, f *schemaFamilyPublication, lock bool) error {
 	if f.manifest.ChangeKind != c.SchemaFamilyAlterationV1 && f.manifest.ChangeKind != c.SchemaFamilyRetirementV1 && f.manifest.ChangeKind != c.SchemaFamilyRemovalV1 {
 		return nil
 	}

@@ -68,6 +68,16 @@ class DataDrillTest(unittest.TestCase):
                 self.assertIn(prefix+"RegistrationSharedCapacityAndExpiry", str(result.exception))
                 self.assertIn(prefix+"UserGroupDirectoryBudgets/groups", str(result.exception))
 
+    def test_metadata_requirements_include_failure_recovery_and_locks(self):
+        self.assertEqual(len(drill.METADATA_CASES), len(set(drill.METADATA_CASES)))
+        for case in ("SchemaReparentAuthorityAndOriginalRecovery",
+                     "SchemaFamilyPublication/audit_failure_rolls_back_every_member",
+                     "SchemaFamilyPublication/concurrent_retries_keep_one_intent_and_audit",
+                     "LinkMappingLifecycleAndIsolation/draft_move_protects_destination_group",
+                     "PythonPublicationAndActionBinding/enum_admission_rejects_locked_rows"):
+            self.assertIn(case, drill.METADATA_CASES)
+            self.assertIn(case.split("/")[0], drill.METADATA_CASES)
+
     def test_storage_suite_requires_interruption_recovery(self):
         required = drill.POSTGRES_STORAGE
         interrupted = "TestPostgreSQLMigrations/cancel_blocked_ddl_and_resume"

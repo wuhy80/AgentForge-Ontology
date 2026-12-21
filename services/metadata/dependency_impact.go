@@ -123,7 +123,7 @@ func (h *handler) impactSnapshot(ctx context.Context, tenant string) ([]impactDe
 	return result, tx.Commit()
 }
 
-func readImpactSnapshot(ctx context.Context, tx *sql.Tx, tenant string) ([]impactDefinition, error) {
+func readImpactSnapshot(ctx context.Context, tx *metadataTx, tenant string) ([]impactDefinition, error) {
 	var count int
 	var bytes, maxJSON int64
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(current_size+draft_size),0),COALESCE(MAX(GREATEST(current_size,draft_size)),0)

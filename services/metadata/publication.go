@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
-	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/tenantguard"
 )
 
 type publicationRow struct {
@@ -114,7 +113,7 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Pr
 		}
 		return nil
 	}
-	err = h.withPublicationTx(r.Context(), &pub, func(tx *sql.Tx, stored *publicationRow) error {
+	err = h.withPublicationTx(r.Context(), &pub, func(tx *metadataTx, stored *publicationRow) error {
 		if _, err := tx.ExecContext(r.Context(), "UPDATE af_meta_publications SET status='succeeded',error_text='' WHERE tenant_id=? AND id=?", p.TenantID, pub.p.ID); err != nil {
 			return err
 		}
@@ -134,8 +133,8 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, p contracts.Pr
 func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, id string, r *http.Request) (publicationRow, error) {
 	tenant := p.TenantID
 	var pub publicationRow
-	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := tenantguard.Lock(ctx, tx, tenant); err != nil {
+	err := h.db.WithTx(ctx, func(tx *metadataTx) error {
+		if err := tx.lockTenant(ctx, tenant); err != nil {
 			return err
 		}
 		var active string
@@ -270,7 +269,7 @@ func (h *handler) beginPublication(ctx context.Context, p contracts.Principal, i
 	return pub, err
 }
 
-func completedPublication(ctx context.Context, tx *sql.Tx, tenant, id, digest string) (publicationRow, error) {
+func completedPublication(ctx context.Context, tx *metadataTx, tenant, id, digest string) (publicationRow, error) {
 	return scanPublication(tx.QueryRowContext(ctx, "SELECT "+publicationColumns+" FROM af_meta_publications WHERE tenant_id=? AND definition_id=? AND candidate_digest=? AND status='succeeded' ORDER BY (SELECT created_at FROM af_meta_outbox WHERE af_meta_outbox.id=af_meta_publications.id) DESC,id DESC LIMIT 1", tenant, id, digest))
 }
 
@@ -354,7 +353,7 @@ func (h *handler) authorizeSchemaBackfillSources(ctx context.Context, p contract
 	return nil
 }
 
-func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition, previous *contracts.Callable) error {
+func validateReferences(ctx context.Context, tx *metadataTx, d contracts.Definition, previous *contracts.Callable) error {
 	if err := validateEnumReferences(ctx, tx, d); err != nil {
 		return err
 	}
@@ -528,9 +527,9 @@ func validateReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition,
 // withPublicationTx serializes phase changes against the durable tenant guard.
 // An already completed operation is safe to replay even if a later operation
 // now owns that guard; a stale retry must never mutate the newer operation.
-func (h *handler) withPublicationTx(ctx context.Context, pub *publicationRow, fn func(*sql.Tx, *publicationRow) error) error {
+func (h *handler) withPublicationTx(ctx context.Context, pub *publicationRow, fn func(*metadataTx, *publicationRow) error) error {
 	var stored publicationRow
-	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+	err := h.db.WithTx(ctx, func(tx *metadataTx) error {
 		var active string
 		if err := tx.QueryRowContext(ctx, "SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=? FOR UPDATE", pub.p.TenantID).Scan(&active); err != nil {
 			return err
@@ -555,7 +554,7 @@ func (h *handler) withPublicationTx(ctx context.Context, pub *publicationRow, fn
 }
 
 func (h *handler) commitPublication(ctx context.Context, pub *publicationRow) error {
-	return h.withPublicationTx(ctx, pub, func(tx *sql.Tx, stored *publicationRow) error {
+	return h.withPublicationTx(ctx, pub, func(tx *metadataTx, stored *publicationRow) error {
 		if stored.p.Status == "committed" || stored.p.Status == "activation_pending" {
 			return nil
 		}
@@ -594,7 +593,7 @@ func (h *handler) commitPublication(ctx context.Context, pub *publicationRow) er
 }
 
 func (h *handler) savePublicationFailure(ctx context.Context, pub *publicationRow, release bool) error {
-	return h.withPublicationTx(ctx, pub, func(tx *sql.Tx, stored *publicationRow) error {
+	return h.withPublicationTx(ctx, pub, func(tx *metadataTx, stored *publicationRow) error {
 		// Another retry may have advanced the same operation while this
 		// network call was in flight. Failures cannot move it backwards.
 		if pub.p.Status == "activation_pending" {
@@ -699,7 +698,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request, p contracts.Pr
 	if row.draft.Valid && d.ID != row.d.ID {
 		return problem(409, "draft_identity_mismatch", "草稿标识与定义记录不一致，请按定义标识重新保存草稿")
 	}
-	if err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *sql.Tx) error {
+	if err := h.withTenantTx(r.Context(), p.TenantID, "", func(tx *metadataTx) error {
 		if err := h.canonicalInheritedDefinition(r.Context(), tx, p, &d, false); err != nil {
 			return err
 		}

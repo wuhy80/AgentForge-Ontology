@@ -114,7 +114,7 @@ func validateDataWriteTarget(d, target c.Definition, item c.DataWriteCapability,
 	return nil
 }
 
-func validateDataWriteReferences(ctx context.Context, tx *sql.Tx, d c.Definition, current sql.NullString) error {
+func validateDataWriteReferences(ctx context.Context, tx *metadataTx, d c.Definition, current sql.NullString) error {
 	var previous *c.Callable
 	if current.Valid && callableBody(d) != nil {
 		old, err := parseDefinition(current)

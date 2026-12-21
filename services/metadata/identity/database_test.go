@@ -3,7 +3,6 @@ package identity_test
 import (
 	"database/sql"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/sqlbind"
 )
 
 // The Docker suite explicitly migrates PostgreSQL before running the package.
@@ -51,15 +51,5 @@ func fixtureSQL(db *sql.DB, q string) string {
 		return q
 	}
 	q = strings.ReplaceAll(q, "ON DUPLICATE KEY UPDATE publication_id=VALUES(publication_id)", "ON CONFLICT (tenant_id) DO UPDATE SET publication_id=EXCLUDED.publication_id")
-	var out strings.Builder
-	for i := 1; ; i++ {
-		before, after, more := strings.Cut(q, "?")
-		out.WriteString(before)
-		if !more {
-			return out.String()
-		}
-		out.WriteByte('$')
-		out.WriteString(strconv.Itoa(i))
-		q = after
-	}
+	return sqlbind.PostgreSQL(q)
 }

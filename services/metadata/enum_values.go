@@ -8,7 +8,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func enumReference(ctx context.Context, tx *sql.Tx, tenant, id string) (c.CurrentDefinition, error) {
+func enumReference(ctx context.Context, tx *metadataTx, tenant, id string) (c.CurrentDefinition, error) {
 	var current c.CurrentDefinition
 	var raw sql.NullString
 	if err := tx.QueryRowContext(ctx, "SELECT current_json,current_digest,status FROM af_meta_definitions WHERE tenant_id=? AND id=? AND kind='enum' AND status='active'", tenant, id).Scan(&raw, &current.ETag, &current.Status); err != nil {
@@ -22,7 +22,7 @@ func enumReference(ctx context.Context, tx *sql.Tx, tenant, id string) (c.Curren
 	return current, err
 }
 
-func resolveEnumReferences(ctx context.Context, tx *sql.Tx, definition c.Definition) (c.Definition, error) {
+func resolveEnumReferences(ctx context.Context, tx *metadataTx, definition c.Definition) (c.Definition, error) {
 	// Detached copy: response-only options must never enter a saved definition.
 	encoded, _ := json.Marshal(definition)
 	var resolved c.Definition
@@ -53,7 +53,7 @@ func (h *handler) definitionEnumMetadata(ctx context.Context, definition c.Defin
 	return resolved, tx.Commit()
 }
 
-func validateEnumReferences(ctx context.Context, tx *sql.Tx, definition c.Definition) error {
+func validateEnumReferences(ctx context.Context, tx *metadataTx, definition c.Definition) error {
 	resolved, err := resolveEnumReferences(ctx, tx, definition)
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func compatibleEnumUpdate(old, next c.Definition) bool {
 	return true
 }
 
-func validateEnumDependents(ctx context.Context, tx *sql.Tx, candidate c.Definition) error {
+func validateEnumDependents(ctx context.Context, tx *metadataTx, candidate c.Definition) error {
 	if candidate.Kind != c.KindEnum {
 		return nil
 	}

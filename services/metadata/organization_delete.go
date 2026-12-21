@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"database/sql"
 	"net/http"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -17,7 +16,7 @@ func (h *handler) deleteOrganization(kind string) endpoint {
 		if err != nil {
 			return err
 		}
-		err = h.withTenantTx(ctx, p.TenantID, "", func(tx *sql.Tx) error {
+		err = h.withTenantTx(ctx, p.TenantID, "", func(tx *metadataTx) error {
 			var name string
 			if err := tx.QueryRowContext(ctx, "SELECT name FROM af_meta_organizations WHERE tenant_id=? AND id=? AND kind=?",
 				p.TenantID, id, kind).Scan(&name); err != nil {
@@ -30,11 +29,11 @@ func (h *handler) deleteOrganization(kind string) endpoint {
 				return err
 			}
 			query := `SELECT EXISTS(SELECT 1 FROM af_meta_definitions
- WHERE tenant_id=? AND (group_id=? OR JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.groupId'))=?))`
+ WHERE tenant_id=? AND (group_id=? OR ` + tx.pick(`JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.groupId'))`, `draft_json::jsonb ->> 'groupId'`) + `=?))`
 			args := []any{p.TenantID, id, id}
 			if kind == "category" {
 				query = `SELECT EXISTS(SELECT 1 FROM af_meta_definitions
- WHERE tenant_id=? AND (category_id=? OR JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.categoryId'))=?))
+ WHERE tenant_id=? AND (category_id=? OR ` + tx.pick(`JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.categoryId'))`, `draft_json::jsonb ->> 'categoryId'`) + `=?))
  OR EXISTS(SELECT 1 FROM af_meta_organizations WHERE tenant_id=? AND parent_id=?)`
 				args = append(args, p.TenantID, id)
 			}

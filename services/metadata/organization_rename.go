@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"database/sql"
 	"net/http"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -29,7 +28,7 @@ func (h *handler) renameOrganization(kind string) endpoint {
 			return err
 		}
 		org := contracts.Organization{ID: r.PathValue("id"), TenantID: p.TenantID}
-		err = h.withTenantTx(ctx, p.TenantID, "", func(tx *sql.Tx) error {
+		err = h.withTenantTx(ctx, p.TenantID, "", func(tx *metadataTx) error {
 			if err := tx.QueryRowContext(ctx, "SELECT parent_id,name FROM af_meta_organizations WHERE tenant_id=? AND id=? AND kind=?",
 				p.TenantID, org.ID, kind).Scan(&org.CategoryID, &org.Name); err != nil {
 				return err

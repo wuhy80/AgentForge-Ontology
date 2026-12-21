@@ -6,38 +6,33 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 // Uses fresh tenant/object identities and cleans only those tenants. The real
-// MySQL Metadata lifecycle is exercised over HTTP; Data acknowledgements are
+// Metadata lifecycle is exercised over HTTP; Data acknowledgements are
 // isolated stubs because an Action target change never executes source DDL.
 func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN for Action target lifecycle on real MySQL")
-	}
-	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
+	testActionTargetsLifecycleAndIsolation(t, "mysql")
+}
+
+func TestPostgreSQLActionTargetsLifecycleAndIsolation(t *testing.T) {
+	testActionTargetsLifecycleAndIsolation(t, "postgresql")
+}
+
+func testActionTargetsLifecycleAndIsolation(t *testing.T, driver string) {
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	tenant, otherTenant := "action-targets-"+contracts.NewID(), "action-targets-"+contracts.NewID()
 	defer func() {
 		for _, table := range []string{"af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
-			if _, err := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id IN (?,?)", tenant, otherTenant); err != nil {
-				t.Errorf("clean isolated test tenant: %v", err)
+			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?,?)", tenant, otherTenant); err != nil {
+				t.Errorf("clean isolated test tenants in %s", table)
 			}
 		}
 	}()
@@ -46,7 +41,7 @@ func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
 		case "/internal/publications/prepare":
 			var req contracts.PrepareRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
+				t.Error("decode publication prepare request")
 			}
 			writeJSON(w, 200, contracts.PrepareResult{OperationID: req.OperationID, Status: "prepared"})
 		case "/internal/publications/activate":
@@ -77,11 +72,11 @@ func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
 	decode := func(w *httptest.ResponseRecorder, status int, out any) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("HTTP %d, want %d: %s", w.Code, status, w.Body.String())
+			t.Fatalf("HTTP %d, want %d", w.Code, status)
 		}
 		if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
-				t.Fatal(err)
+				t.Fatal("decode Metadata response")
 			}
 		}
 	}
@@ -99,7 +94,7 @@ func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
 		var pub contracts.Publication
 		decode(request("POST", "/metadata/definitions/"+record.Definition.ID+"/publish", tenantID, record.ETag, nil), 200, &pub)
 		if pub.Status != "succeeded" {
-			t.Fatalf("publication incomplete: %+v", pub)
+			t.Fatal("publication incomplete")
 		}
 	}
 	createSchema := func(tenantID, categoryID, groupID, name string, active bool) contracts.CurrentDefinition {
@@ -116,7 +111,7 @@ func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
 			decode(request("GET", "/metadata/definitions/"+out.Definition.ID, tenantID, "", nil), 200, &published)
 			schema := published.Definition.Schema
 			if schema == nil || schema.PanoramaLayer != "L1" || len(schema.Tags) != 2 || schema.Tags[0] != "生产" || schema.Tags[1] != "设备" {
-				t.Fatalf("Schema panorama metadata missing after publication: %+v", schema)
+				t.Fatal("Schema panorama metadata missing after publication")
 			}
 		}
 		return out
@@ -139,8 +134,8 @@ func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
 	decode(request("POST", "/metadata/definitions", tenant, "", makeAction(first.Definition.ID)), 201, &current)
 	publish(tenant, current)
 	var dependencyCount int
-	if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_dependencies WHERE tenant_id=? AND source_id=? AND target_id=?", tenant, current.Definition.ID, first.Definition.ID).Scan(&dependencyCount); err != nil || dependencyCount != 1 {
-		t.Fatalf("published target dependency not persisted: count=%d error=%v", dependencyCount, err)
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_meta_dependencies WHERE tenant_id=? AND source_id=? AND target_id=?", tenant, current.Definition.ID, first.Definition.ID).Scan(&dependencyCount); err != nil || dependencyCount != 1 {
+		t.Fatal("published target dependency not persisted")
 	}
 	// A different same-tenant definition kind must not become an Action target.
 	decode(request("POST", "/metadata/definitions", tenant, "", makeAction(current.Definition.ID)), 422, nil)
@@ -156,19 +151,19 @@ func TestMySQLActionTargetsLifecycleAndIsolation(t *testing.T) {
 	}
 	// A target becoming unavailable after draft save must be rechecked before
 	// publication creates a durable intent or changes the current dependency.
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?", tenant, second.Definition.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET status='draft' WHERE tenant_id=? AND id=?", tenant, second.Definition.ID); err != nil {
+		t.Fatal("mark isolated Action target as draft")
 	}
 	decode(request("POST", "/metadata/definitions/"+draft.Definition.ID+"/publish", tenant, draft.ETag, nil), 422, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, second.Definition.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET status='active' WHERE tenant_id=? AND id=?", tenant, second.Definition.ID); err != nil {
+		t.Fatal("restore isolated Action target")
 	}
 	publish(tenant, draft)
 	decode(request("GET", "/metadata/definitions/"+current.Definition.ID, tenant, "", nil), 200, &stillCurrent)
 	if !reflect.DeepEqual(stillCurrent.Definition.Action.TargetSchemaIDs, []string{second.Definition.ID}) {
 		t.Fatal("target-only Action update did not publish")
 	}
-	if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_dependencies WHERE tenant_id=? AND source_id=? AND target_id=?", tenant, current.Definition.ID, first.Definition.ID).Scan(&dependencyCount); err != nil || dependencyCount != 0 {
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_meta_dependencies WHERE tenant_id=? AND source_id=? AND target_id=?", tenant, current.Definition.ID, first.Definition.ID).Scan(&dependencyCount); err != nil || dependencyCount != 0 {
 		t.Fatal("superseded Action target dependency remained active")
 	}
 	// Unbinding is also an explicit draft/publication change, not an implicit

@@ -82,7 +82,7 @@ func validateLinkEndpoints(l *c.Link, source, target c.Definition, tenant string
 
 // Validate both saved drafts and publication candidates against current
 // endpoints. Drafts never expose a relationship to an unavailable tenant.
-func validateLinkReferences(ctx context.Context, tx *sql.Tx, d c.Definition) error {
+func validateLinkReferences(ctx context.Context, tx *metadataTx, d c.Definition) error {
 	if d.Link == nil {
 		return nil
 	}

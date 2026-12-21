@@ -75,7 +75,7 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 		restore := next == "active"
 		var storageStatus string
 		var result c.CurrentDefinition
-		check := func(tx *sql.Tx) error {
+		check := func(tx *metadataTx) error {
 			statement := "SELECT " + definitionColumns + " FROM af_meta_definitions WHERE tenant_id=? AND id=?"
 			if !preview {
 				statement += " FOR UPDATE"
@@ -161,9 +161,11 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 					err = tx.QueryRowContext(ctx, `SELECT
  EXISTS (SELECT 1 FROM af_meta_dependencies WHERE tenant_id=? AND target_id=?) OR
  EXISTS (SELECT 1 FROM af_meta_definitions WHERE tenant_id=? AND kind='action' AND draft_json IS NOT NULL
- AND JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.action.functionId'))=?) OR
+ AND `+tx.pick(`JSON_UNQUOTE(JSON_EXTRACT(draft_json,'$.action.functionId'))`,
+						`draft_json::jsonb #>> '{action,functionId}'`)+`=?) OR
  EXISTS (SELECT 1 FROM af_meta_definitions WHERE tenant_id=? AND kind='schema' AND draft_json IS NOT NULL
- AND JSON_CONTAINS(draft_json, JSON_OBJECT('computeFunctionId', ?), '$.schema.lifecycle.stages'))`,
+ AND `+tx.pick(`JSON_CONTAINS(draft_json, JSON_OBJECT('computeFunctionId', ?), '$.schema.lifecycle.stages')`,
+						`(draft_json::jsonb #> '{schema,lifecycle,stages}') @> jsonb_build_array(jsonb_build_object('computeFunctionId',?::text))`)+`)`,
 						p.TenantID, id, p.TenantID, id, p.TenantID, id).Scan(&referenced)
 					if err != nil {
 						return err
@@ -204,9 +206,13 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 				if restore {
 					event = "definition.restored"
 				}
+				payload, err := json.Marshal(map[string]string{"status": next, "actor": p.Subject, "kind": string(d.Kind), "digest": row.currentDigest})
+				if err != nil {
+					return err
+				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO af_meta_outbox (id,tenant_id,event_type,object_id,payload)
-					VALUES (?,?,?,?,JSON_OBJECT('status',?,'actor',?,'kind',?,'digest',?))`,
-					c.NewID(), p.TenantID, event, id, next, p.Subject, d.Kind, row.currentDigest); err != nil {
+					VALUES (?,?,?,?,?)`,
+					c.NewID(), p.TenantID, event, id, string(payload)); err != nil {
 					return err
 				}
 			}
@@ -246,12 +252,12 @@ func (h *handler) callableLifecycle(operation string, preview bool) endpoint {
 	}
 }
 
-func (h *handler) checkLifecyclePolicy(ctx context.Context, tx *sql.Tx, d c.Definition, lock bool) error {
+func (h *handler) checkLifecyclePolicy(ctx context.Context, tx *metadataTx, d c.Definition, lock bool) error {
 	policies := h.cfg.CallablePolicyReferences
 	if policies == nil {
 		return problem(503, "policy_impact_unavailable", "无法复核定义相关策略")
 	}
-	referenced, err := policies.HasCallablePolicyReference(ctx, tx, d.TenantID, d.ID, d.Kind, lock)
+	referenced, err := policies.HasCallablePolicyReference(ctx, tx.tx, d.TenantID, d.ID, d.Kind, lock)
 	if err != nil {
 		return err
 	}
@@ -261,7 +267,7 @@ func (h *handler) checkLifecyclePolicy(ctx context.Context, tx *sql.Tx, d c.Defi
 	return nil
 }
 
-func (h *handler) checkManagedStorageLifecycle(ctx context.Context, tx *sql.Tx, d c.Definition, digest, route string, restore, preview bool) (string, error) {
+func (h *handler) checkManagedStorageLifecycle(ctx context.Context, tx *metadataTx, d c.Definition, digest, route string, restore, preview bool) (string, error) {
 	if !restore {
 		if err := checkDefinitionReferences(ctx, tx, d.TenantID, d.ID); err != nil {
 			return "", err
@@ -339,7 +345,7 @@ func (h *handler) checkManagedStorage(ctx context.Context, d c.Definition, route
 	return status[0], nil
 }
 
-func checkDefinitionReferences(ctx context.Context, tx *sql.Tx, tenant, id string) error {
+func checkDefinitionReferences(ctx context.Context, tx *metadataTx, tenant, id string) error {
 	definitions, err := readImpactSnapshot(ctx, tx, tenant)
 	if err != nil {
 		return err

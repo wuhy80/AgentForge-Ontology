@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 type publicationTestBlock struct {
@@ -55,21 +53,19 @@ func (b *publicationTestBlock) hold(id string) bool {
 	return b.failFirst
 }
 
-// METADATA_TEST_DSN opts into a real MySQL test database. No existing rows are
-// deleted: each run uses fresh tenants and server-generated object identities.
+// Each run uses a fresh tenant and server-generated object identities.
 func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN to exercise the real MySQL metadata contract")
-	}
-	engine, err := storage.Open(context.Background(), storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(context.Background(), engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
+	testLifecycleAndPublicationRecovery(t, "mysql")
+}
+
+func TestPostgreSQLLifecycleAndPublicationRecovery(t *testing.T) {
+	testLifecycleAndPublicationRecovery(t, "postgresql")
+}
+
+func testLifecycleAndPublicationRecovery(t *testing.T, driver string) {
+	t.Helper()
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	var prepareFailure, activateFailure atomic.Bool
 	var prepares, activations atomic.Int32
 	var publicationIDs sync.Map
@@ -83,7 +79,7 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 			prepares.Add(1)
 			var request contracts.PrepareRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
+				t.Errorf("decode coordination request: %T", err)
 			}
 			if previous, loaded := publicationIDs.LoadOrStore(request.OperationID, request.Digest); loaded && previous != request.Digest {
 				t.Error("retry changed publication intent")
@@ -101,7 +97,7 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 			activations.Add(1)
 			var request contracts.ActivateRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
+				t.Errorf("decode coordination request: %T", err)
 			}
 			if activateBlock.Load().hold(request.OperationID) {
 				w.WriteHeader(503)
@@ -115,7 +111,7 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		case "/internal/publications/preview":
 			var request contracts.PrepareRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
+				t.Errorf("decode coordination request: %T", err)
 			}
 			writeJSON(w, 200, contracts.PrepareResult{OperationID: request.OperationID, Status: "preview", Statements: []string{"CREATE TABLE <managed mapping>"}})
 		default:
@@ -148,14 +144,14 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		t.Helper()
 		var value contracts.CurrentDefinition
 		if err := json.Unmarshal(w.Body.Bytes(), &value); err != nil {
-			t.Fatalf("decode current: %v: %s", err, w.Body.String())
+			t.Fatalf("decode current: %T", err)
 		}
 		return value
 	}
 	check := func(w *httptest.ResponseRecorder, status int) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("HTTP %d, want %d: %s", w.Code, status, w.Body.String())
+			t.Fatalf("HTTP %d, want %d", w.Code, status)
 		}
 	}
 	w := request("POST", "/metadata/categories", tenant, "", map[string]string{"name": "生产管理"})
@@ -182,8 +178,8 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		t.Fatal("preview started publication")
 	}
 	var activePublication string
-	if err := engine.DB().QueryRow("SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=?", tenant).Scan(&activePublication); err != nil {
-		t.Fatal(err)
+	if err := db.QueryRow("SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=?", tenant).Scan(&activePublication); err != nil {
+		t.Fatalf("read fixture state: %T", err)
 	}
 	if activePublication != "" {
 		t.Fatal("preview occupied the tenant publication guard")
@@ -208,8 +204,8 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		t.Fatal("activation recovery redundantly reran prepare")
 	}
 	var events int
-	if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=?", tenant, id).Scan(&events); err != nil {
-		t.Fatal(err)
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=?", tenant, id).Scan(&events); err != nil {
+		t.Fatalf("read fixture state: %T", err)
 	}
 	if events != 1 {
 		t.Fatalf("publication emitted %d events", events)
@@ -240,7 +236,7 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		check(w, 200)
 		var pub contracts.Publication
 		if err := json.Unmarshal(w.Body.Bytes(), &pub); err != nil || pub.Status != "succeeded" || pub.ID == "" {
-			t.Fatalf("invalid completed publication: %s", w.Body.String())
+			t.Fatal("invalid completed publication")
 		}
 		return pub
 	}
@@ -258,7 +254,7 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		w = request("GET", "/metadata/definitions/"+id, tenant, "", nil)
 		check(w, 200)
 		if got := decodeCurrent(w); got.Definition.Name != name || got.ETag != renamed.ETag {
-			t.Fatalf("historical digest did not replace current: %s", w.Body.String())
+			t.Fatal("historical digest did not replace current")
 		}
 		check(request("GET", "/metadata/definitions/"+id+"/draft", tenant, "", nil), 404)
 		check(request("GET", "/metadata/resolve?category=生产管理&name="+name, tenant, "", nil), 200)
@@ -328,8 +324,8 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 			t.Fatal("parallel retry created another publication")
 		}
 	}
-	if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=?", tenant, id).Scan(&events); err != nil {
-		t.Fatal(err)
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=?", tenant, id).Scan(&events); err != nil {
+		t.Fatalf("read fixture state: %T", err)
 	}
 	if events != 8 {
 		t.Fatalf("content transitions and concurrent retries emitted %d events, want 8", events)
@@ -362,9 +358,9 @@ func TestMySQLLifecycleAndPublicationRecovery(t *testing.T) {
 		NextCursor string                        `json:"nextCursor"`
 	}
 	if err := json.Unmarshal(visiblePage.Body.Bytes(), &listed); err != nil {
-		t.Fatal(err)
+		t.Fatalf("decode response: %T", err)
 	}
 	if len(listed.Data) != 1 || listed.Data[0].Definition.ID != additionalDraft.Definition.ID || listed.HasMore || listed.NextCursor != "" || strings.Contains(visiblePage.Body.String(), id) {
-		t.Fatalf("hidden definition affected visible pagination: %s", visiblePage.Body.String())
+		t.Fatal("hidden definition affected visible pagination")
 	}
 }

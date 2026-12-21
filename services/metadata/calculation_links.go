@@ -8,7 +8,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func validateCalculationLinks(ctx context.Context, tx *sql.Tx, root c.Definition, refs map[string]c.Definition) error {
+func validateCalculationLinks(ctx context.Context, tx *metadataTx, root c.Definition, refs map[string]c.Definition) error {
 	models := map[string]c.Definition{root.ID: root}
 	load := func(id string) (c.Definition, error) {
 		if model, found := models[id]; found {

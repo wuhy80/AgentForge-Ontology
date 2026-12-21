@@ -3,41 +3,36 @@ package metadata
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
-// Metadata runs against real MySQL; Data acknowledgements are request-bound
-// stubs, so this test does not claim concrete inherited-table validation.
 func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("METADATA_TEST_DSN required for inheritance metadata verification")
-	}
+	testSchemaInheritancePublicationAndFamily(t, "mysql")
+}
+
+func TestPostgreSQLSchemaInheritancePublicationAndFamily(t *testing.T) {
+	testSchemaInheritancePublicationAndFamily(t, "postgresql")
+}
+
+// Metadata uses the selected database. Data acknowledgements are request-bound
+// stubs, so this test does not claim concrete inherited-table validation.
+func testSchemaInheritancePublicationAndFamily(t *testing.T, driver string) {
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 8, MaxIdle: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err = storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
 	tenant := "inheritance-" + c.NewID()
 	other := "inheritance-other-" + c.NewID()
 	defer func() {
 		for _, table := range []string{"af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
-			if _, e := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id IN (?,?)", tenant, other); e != nil {
-				t.Error(e)
+			if _, e := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?,?)", tenant, other); e != nil {
+				t.Errorf("clean up inheritance fixtures: %T", e)
 			}
 		}
 	}()
@@ -46,7 +41,7 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 		if r.URL.Path == "/internal/publications/prepare" || r.URL.Path == "/internal/publications/preview" {
 			var input c.PrepareRequest
 			if e := json.NewDecoder(r.Body).Decode(&input); e != nil {
-				t.Error(e)
+				t.Errorf("decode prepare request: %T", e)
 			}
 			if input.Definition.Schema != nil && input.Definition.Schema.BaseSchemaRef != nil && len(input.Definition.Schema.Properties) < 2 {
 				t.Error("Data received unexpanded child definition")
@@ -68,7 +63,7 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 	denied := ""
 	h := &handler{cfg: Config{Engine: engine, DataURL: dataServer.URL, ServiceToken: serviceKey, Authorizer: authorizerFunc(func(_ context.Context, p c.Principal, request c.AuthorizationRequest) (c.Decision, error) {
 		return c.Decision{Allow: !(p.Subject == "restricted" && request.Operation == "definition.read" && request.ResourceID == denied)}, nil
-	})}, db: engine.DB(), client: dataServer.Client()}
+	})}, db: db, client: dataServer.Client()}
 	app := NewHandler(h.cfg)
 	request := func(method, path, scope, etag string, body any) *httptest.ResponseRecorder {
 		var payload []byte
@@ -87,11 +82,11 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 	decode := func(w *httptest.ResponseRecorder, status int, out any) {
 		t.Helper()
 		if w.Code != status {
-			t.Fatalf("HTTP %d want %d: %s", w.Code, status, w.Body)
+			t.Fatalf("HTTP %d want %d", w.Code, status)
 		}
 		if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
-				t.Fatal(err)
+				t.Fatalf("decode inheritance response: %T", err)
 			}
 		}
 	}
@@ -113,7 +108,7 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 	var child c.CurrentDefinition
 	decode(request("POST", "/metadata/definitions", tenant, "", input), 201, &child)
 	if child.Definition.Schema.Abstract || len(child.Definition.Schema.Properties) != 2 || child.Definition.Schema.Properties[0].InheritedFrom != base.Definition.ID || child.Definition.Schema.Properties[0].ID != rootField || child.Definition.Schema.Indexes[0].InheritedFrom != base.Definition.ID {
-		t.Fatalf("lost inheritance identity: %+v", child.Definition.Schema)
+		t.Fatal("lost inheritance identity")
 	}
 	family := func(scope string, status int) c.SchemaFamily {
 		r := httptest.NewRequest("GET", "/internal/schemas/"+base.Definition.ID+"/family", nil)
@@ -161,8 +156,8 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 	cycle.Schema.AncestorIDs = nil
 	decode(request("PUT", "/metadata/definitions/"+child.Definition.ID+"/draft", tenant, child.ETag, cycle), 422, nil)
 	var dependent int
-	if e := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_dependencies WHERE tenant_id=? AND source_id=? AND target_id=?", tenant, child.Definition.ID, base.Definition.ID).Scan(&dependent); e != nil || dependent != 1 {
-		t.Fatal("base dependency missing", e)
+	if e := db.QueryRow("SELECT COUNT(*) FROM af_meta_dependencies WHERE tenant_id=? AND source_id=? AND target_id=?", tenant, child.Definition.ID, base.Definition.ID).Scan(&dependent); e != nil || dependent != 1 {
+		t.Fatal("base dependency missing")
 	}
 	// A new base field cannot publish while a child retains old effective fields.
 	parentEdit := cloneLinkDefinition(base.Definition)
@@ -174,11 +169,11 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 		var failure c.Error
 		decode(w, 422, &failure)
 		if failure.Code != "inheritance_migration_required" {
-			t.Fatalf("missing family migration guard: %+v", failure)
+			t.Fatal("missing family migration guard")
 		}
 	}
 	decode(request("DELETE", "/metadata/definitions/"+base.Definition.ID+"/draft", tenant, parentDraft.ETag, nil), 204, nil)
-	if err := h.withTenantTx(ctx, tenant, "", func(tx *sql.Tx) error {
+	if err := h.withTenantTx(ctx, tenant, "", func(tx *metadataTx) error {
 		external := cloneLinkDefinition(base.Definition)
 		external.Schema.StorageBinding = &c.StorageBinding{DataSourceID: c.NewID(), Table: "relocated"}
 		return guardSchemaInheritanceUpdate(ctx, tx, base.Definition, external)
@@ -186,7 +181,7 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 		t.Fatal("standalone storage relocation ignored descendants")
 	}
 	// Current and draft base references both participate in dependency checks.
-	if err := h.withTenantTx(ctx, tenant, "", func(tx *sql.Tx) error { return checkDefinitionReferences(ctx, tx, tenant, base.Definition.ID) }); err == nil {
+	if err := h.withTenantTx(ctx, tenant, "", func(tx *metadataTx) error { return checkDefinitionReferences(ctx, tx, tenant, base.Definition.ID) }); err == nil {
 		t.Fatal("base lifecycle ignored its child")
 	}
 	input = cloneLinkDefinition(child.Definition)
@@ -211,8 +206,8 @@ func TestMySQLSchemaInheritancePublicationAndFamily(t *testing.T) {
 		item.ID = c.NewID()
 		item.Name = "预算草稿" + item.ID
 		encoded, _ := json.Marshal(item)
-		if _, err := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,draft_json,draft_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'draft')", item.ID, tenant, childCat.ID, childGroup.ID, c.KindSchema, item.Name, []byte(item.Name), string(encoded), digestDefinition(item)); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,draft_json,draft_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'draft')", item.ID, tenant, childCat.ID, childGroup.ID, c.KindSchema, item.Name, []byte(item.Name), string(encoded), digestDefinition(item)); err != nil {
+			t.Fatalf("insert family budget draft: %T", err)
 		}
 	}
 	input.Name = "超限子类"

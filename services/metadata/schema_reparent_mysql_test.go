@@ -7,42 +7,37 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
-	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
 func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("METADATA_TEST_DSN required")
-	}
+	testSchemaReparentAuthorityAndOriginalRecovery(t, "mysql")
+}
+
+func TestPostgreSQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
+	testSchemaReparentAuthorityAndOriginalRecovery(t, "postgresql")
+}
+
+func testSchemaReparentAuthorityAndOriginalRecovery(t *testing.T, driver string) {
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 12, MaxIdle: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err = storage.Migrate(ctx, engine.DB(), "metadata", append(append([]storage.Migration{}, Migrations...), identity.Migrations...)); err != nil {
-		t.Fatal(err)
-	}
 	tenant, category, group := "reparent-"+c.NewID(), c.NewID(), c.NewID()
 	defer func() {
 		for _, table := range []string{"af_meta_schema_family_publications", "af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards"} {
-			if _, e := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); e != nil {
-				t.Error(e)
+			if _, e := db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); e != nil {
+				t.Errorf("clean up reparent fixtures: %T", e)
 			}
 		}
 	}()
 	for _, entry := range []struct{ id, kind, parent, name string }{{category, "category", "", "换父目录"}, {group, "group", category, "换父分组"}} {
-		if _, err := engine.DB().Exec("INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,?,?,?,?)", entry.id, tenant, entry.kind, entry.parent, entry.name, []byte(entry.name)); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,?,?,?,?)", entry.id, tenant, entry.kind, entry.parent, entry.name, []byte(entry.name)); err != nil {
+			t.Fatalf("insert reparent organization: %T", err)
 		}
 	}
 	definition := func(name string, parent *c.Definition) c.Definition {
@@ -52,11 +47,11 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 			var err error
 			d, err = c.CompileSchemaInheritance(d, parent)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("compile reparent inheritance: %T", err)
 			}
 		}
 		if err := canonicalDefinition(&d, false); err != nil {
-			t.Fatal(err)
+			t.Fatalf("canonicalize reparent definition: %T", err)
 		}
 		return d
 	}
@@ -69,8 +64,8 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 	grand := definition("移动孙", &child)
 	insert := func(d c.Definition) {
 		raw, _ := json.Marshal(d)
-		if _, e := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", d.ID, tenant, category, group, d.Kind, d.Name, []byte(d.Name), string(raw), digestDefinition(d)); e != nil {
-			t.Fatal(e)
+		if _, e := db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", d.ID, tenant, category, group, d.Kind, d.Name, []byte(d.Name), string(raw), digestDefinition(d)); e != nil {
+			t.Fatalf("insert reparent definition: %T", e)
 		}
 	}
 	for _, d := range []c.Definition{oldParent, newParent, root, child, grand} {
@@ -124,7 +119,7 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
 		if w.Code != status {
-			t.Fatalf("%s %s: %d want %d: %s", method, path, w.Code, status, w.Body)
+			t.Fatalf("HTTP %d want %d", w.Code, status)
 		}
 		if out != nil && json.Unmarshal(w.Body.Bytes(), out) != nil {
 			t.Fatal("invalid reparent response")
@@ -163,12 +158,12 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 	deny = ""
 	mu.Unlock()
 	parentRaw, _ := json.Marshal(newParent)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=?,draft_digest=? WHERE tenant_id=? AND id=?", string(parentRaw), digestDefinition(newParent), tenant, newParent.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET draft_json=?,draft_digest=? WHERE tenant_id=? AND id=?", string(parentRaw), digestDefinition(newParent), tenant, newParent.ID); err != nil {
+		t.Fatalf("set parent draft: %T", err)
 	}
 	request("POST", path+"/family-preview", draft.ETag, nil, 409, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='' WHERE tenant_id=? AND id=?", tenant, newParent.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='' WHERE tenant_id=? AND id=?", tenant, newParent.ID); err != nil {
+		t.Fatalf("clear parent draft: %T", err)
 	}
 	var budgetMembers []string
 	for i := 0; i < 29; i++ {
@@ -178,17 +173,17 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 	}
 	request("POST", path+"/family-preview", draft.ETag, nil, 422, nil)
 	for _, id := range budgetMembers {
-		if _, err := engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, id); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=? AND id=?", tenant, id); err != nil {
+			t.Fatalf("delete budget member: %T", err)
 		}
 	}
 	grandRaw, _ := json.Marshal(grand)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=?,draft_digest=? WHERE tenant_id=? AND id=?", string(grandRaw), digestDefinition(grand), tenant, grand.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET draft_json=?,draft_digest=? WHERE tenant_id=? AND id=?", string(grandRaw), digestDefinition(grand), tenant, grand.ID); err != nil {
+		t.Fatalf("set grandchild draft: %T", err)
 	}
 	request("POST", path+"/family-preview", draft.ETag, nil, 409, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='' WHERE tenant_id=? AND id=?", tenant, grand.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET draft_json=NULL,draft_digest='' WHERE tenant_id=? AND id=?", tenant, grand.ID); err != nil {
+		t.Fatalf("clear grandchild draft: %T", err)
 	}
 	var plan c.SchemaFamilyPreview
 	request("POST", path+"/family-preview", draft.ETag, nil, 200, &plan)
@@ -198,8 +193,8 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 	changedParent := cloneLinkDefinition(newParent)
 	changedParent.Name = "新父改名"
 	changedRaw, _ := json.Marshal(changedParent)
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(changedRaw), digestDefinition(changedParent), tenant, newParent.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET current_json=?,current_digest=? WHERE tenant_id=? AND id=?", string(changedRaw), digestDefinition(changedParent), tenant, newParent.ID); err != nil {
+		t.Fatalf("update parent definition: %T", err)
 	}
 	request("POST", path+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag}, 409, nil)
 	request("POST", path+"/family-preview", draft.ETag, nil, 200, &plan)
@@ -227,20 +222,14 @@ func TestMySQLSchemaReparentAuthorityAndOriginalRecovery(t *testing.T) {
 	mu.Lock()
 	deny = ""
 	mu.Unlock()
-	trigger := "reparent_audit_" + strings.ReplaceAll(c.NewID(), "-", "")
-	if _, err := engine.DB().Exec(fmt.Sprintf("CREATE TRIGGER `%s` BEFORE INSERT ON af_meta_outbox FOR EACH ROW BEGIN IF NEW.tenant_id='%s' AND NEW.object_id='%s' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reparent audit fault'; END IF; END", trigger, tenant, grand.ID)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = engine.DB().Exec("DROP TRIGGER IF EXISTS `" + trigger + "`") })
+	restoreAudit := failDefinitionAudit(t, db, tenant, grand.ID, "")
 	request("POST", resume, plan.ETag, nil, 503, nil)
 	for _, original := range []c.Definition{root, child, grand} {
 		if current(original.ID).ETag != digestDefinition(original) {
 			t.Fatal("audit failure partially switched a moving subtree")
 		}
 	}
-	if _, err := engine.DB().Exec("DROP TRIGGER `" + trigger + "`"); err != nil {
-		t.Fatal(err)
-	}
+	restoreAudit()
 	request("POST", resume, plan.ETag, nil, 200, nil)
 	request("POST", resume, plan.ETag, nil, 200, nil)
 	for _, id := range []string{root.ID, child.ID, grand.ID} {

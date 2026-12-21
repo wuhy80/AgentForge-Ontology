@@ -2,7 +2,6 @@ package metadata
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 
 	"github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -29,7 +28,7 @@ func validateCallableBinding(action contracts.Definition, function contracts.Def
 
 // A Function's display parameter names are the Python dictionary keys. Bound
 // current Actions must continue to match when an implementation is republished.
-func validateDependentActions(ctx context.Context, tx *sql.Tx, function contracts.Definition) error {
+func validateDependentActions(ctx context.Context, tx *metadataTx, function contracts.Definition) error {
 	if function.Function == nil {
 		return nil
 	}

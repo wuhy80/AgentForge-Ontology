@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -36,7 +35,7 @@ func (h *handler) savedQueryEnumsHTTP(w http.ResponseWriter, r *http.Request) {
 		wanted[id] = true
 		args = append(args, id)
 	}
-	err := h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
+	err := h.db.WithTx(r.Context(), func(tx *metadataTx) error {
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(input.EnumIDs)), ",")
 		rows, err := tx.QueryContext(r.Context(), `SELECT id FROM af_meta_definitions
 			WHERE tenant_id=? AND id IN (`+placeholders+`) AND kind='enum' AND status='active' FOR SHARE NOWAIT`, args...)
@@ -61,7 +60,7 @@ func (h *handler) savedQueryEnumsHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var conflict *mysql.MySQLError
-		if errors.As(err, &conflict) && conflict.Number == 3572 {
+		if errors.As(err, &conflict) && conflict.Number == 3572 || hasSQLState(err, "55P03") {
 			err = problem(409, "enum_admission_busy", "枚举正在变更，请稍后重试")
 		}
 		writeProblem(w, err)

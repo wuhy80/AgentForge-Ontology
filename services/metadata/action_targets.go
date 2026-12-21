@@ -11,7 +11,7 @@ import (
 // Drafts may contain unfinished callable signatures, but a declared target
 // or read must already identify a current Schema in the same tenant. Publishing
 // rechecks the complete dependency graph under the same tenant guard.
-func validateActionTargetReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
+func validateActionTargetReferences(ctx context.Context, tx *metadataTx, d contracts.Definition) error {
 	call := callableBody(d)
 	if call == nil {
 		return nil
@@ -47,7 +47,7 @@ func validateActionTargetReferences(ctx context.Context, tx *sql.Tx, d contracts
 
 // Draft binding and Function lifecycle changes share the tenant write guard.
 // Signature validation remains part of publication.
-func validateActionFunctionReference(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
+func validateActionFunctionReference(ctx context.Context, tx *metadataTx, d contracts.Definition) error {
 	if d.Action == nil || d.Action.FunctionID == "" {
 		return nil
 	}

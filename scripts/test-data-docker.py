@@ -271,6 +271,57 @@ def selection(suite):
     return required, "-skip" if excluded else "-run", "^(" + "|".join(roots) + ")$"
 
 
+METADATA_CASES = """
+ActionTargetsLifecycleAndIsolation
+BusinessDirectoryUsesCurrentBusinessIdentity
+CalculationPathEndpointsAndIntermediateEnums
+CalculationPathEndpointsAndIntermediateEnums/context-link
+CalculationPathEndpointsAndIntermediateEnums/cross-tenant-link
+CalculationPathEndpointsAndIntermediateEnums/final-field
+CalculationPathEndpointsAndIntermediateEnums/intermediate-enum
+CalculationPathEndpointsAndIntermediateEnums/intermediate-field
+CalculationPathEndpointsAndIntermediateEnums/mapped-link
+CalculationPathEndpointsAndIntermediateEnums/wrong-direction
+CalculationPathEndpointsAndIntermediateEnums/wrong-neighbor
+ConditionalCalculationResolvesNeighborEnums
+DataQualityResolvesCurrentEnumRules
+DefinitionDependencyImpact
+DefinitionDependencyImpact/bytes
+DefinitionDependencyImpact/definitions
+DefinitionDependencyImpact/edges
+DefinitionDependencyImpact/output
+DefinitionDependencyImpact/single-json
+DraftDirectoryViewsAndEditAuthorization
+EnumDefaultsDependentsAndDetachedMetadata
+LifecycleAndPublicationRecovery
+LinkMappingLifecycleAndIsolation
+LinkMappingLifecycleAndIsolation/delete_only_empty_directories
+LinkMappingLifecycleAndIsolation/draft_move_protects_destination_group
+PythonPublicationAndActionBinding
+PythonPublicationAndActionBinding/action_admission_waits_for_lifecycle_row
+PythonPublicationAndActionBinding/enum_admission_rejects_locked_rows
+PythonPublicationAndActionBinding/function_admission_waits_for_lifecycle_row
+SchemaFamilyPublication
+SchemaFamilyPublication/abstract_conversion_preserves_descendant_choices_and_requires_separate_family_publication
+SchemaFamilyPublication/activation_acknowledgement_loss
+SchemaFamilyPublication/alteration_rechecks_all-member_hidden_references_and_policies
+SchemaFamilyPublication/audit_failure_rolls_back_every_member
+SchemaFamilyPublication/concurrent_retries_keep_one_intent_and_audit
+SchemaFamilyPublication/copy_instructions_are_per_member_and_require_every_source_read_permission
+SchemaFamilyPublication/hidden_draft_disabled_and_stale_context
+SchemaFamilyPublication/incomplete_receipt_keeps_original_manifest
+SchemaFamilyPublication/known_rejection_releases_intent
+SchemaFamilyPublication/metadata_names_operands_and_original-operation_recovery
+SchemaFamilyPublication/middle-root_includes_external_ancestor_context
+SchemaFamilyPublication/preview_and_whole-family_commit
+SchemaFamilyPublication/real_identity_authorization_does_not_self-deadlock_on_policy_impact
+SchemaFamilyPublication/retirement_then_removal_reserves_inherited_identity_permanently
+SchemaFamilyPublication/revocation_before_commit_requires_authorized_recovery
+SchemaInheritancePublicationAndFamily
+SchemaReparentAuthorityAndOriginalRecovery
+""".split()
+
+
 def metadata_suite():
     require_local([MYSQL, POSTGRES])
     with ExitStack() as cleanup:
@@ -317,13 +368,16 @@ def metadata_suite():
                     *[constraints+"/"+s for s in ("organization_names", "definition_names", "publication_intent_reuse",
                                                  "usernames", "role_names", "login_budget_buckets_and_binary_widths")],
                     initialization+"/af_identity_login_budget_key", initialization+"/af_identity_oauth_registration_guard"]
-        result = subprocess.run(["go", "-C", "services/metadata", "test", "-json", "-count=1", "-timeout=2m",
-                                 "-run", "^TestPostgreSQLMetadata", "."], cwd=ROOT,
-                                env=isolated_environment({"METADATA_POSTGRES_TEST_DSN": pg.dsn("module")}),
-                                capture_output=True, encoding="utf-8", timeout=180)
+        required.append("TestMySQLDefaultStorageRelocationAtomicityAndEvidence")
+        required.extend("Test"+driver+name for driver in ("MySQL", "PostgreSQL") for name in METADATA_CASES)
+        env = isolated_environment({"METADATA_POSTGRES_TEST_DSN": pg.dsn("module"),
+                                    "METADATA_TEST_DSN": mysql.dsn("metadata"),
+                                    "METADATA_POSTGRES_RUNTIME_TEST_DSN": pg.dsn("metadata")})
+        result = subprocess.run(["go", "-C", "services/metadata", "test", "-json", "-count=1", "-timeout=3m", "."],
+                                cwd=ROOT, env=env, capture_output=True, encoding="utf-8", timeout=240)
         verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
         if result.returncode:
-            raise RuntimeError("Metadata migration tests failed")
+            raise RuntimeError("Metadata tests failed")
 
 
 def start_opa(cleanup):

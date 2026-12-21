@@ -39,7 +39,7 @@ func readStorageRelocation(ctx context.Context, engine *storage.Engine, items []
 	if err != nil {
 		return err
 	}
-	tx, err := engine.DB().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, err := databaseFor(engine).BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func CommitDefaultStorageRelocation(ctx context.Context, engine *storage.Engine,
 	if err != nil {
 		return err
 	}
-	return engine.WithTx(ctx, func(tx *sql.Tx) error {
+	return databaseFor(engine).WithTx(ctx, func(tx *metadataTx) error {
 		committed, err := inspectStorageRelocation(ctx, tx, ordered, true)
 		if err != nil || committed {
 			return err
@@ -168,7 +168,7 @@ func canonicalStorageRelocation(items []c.StorageRelocation) ([]c.StorageRelocat
 	return ordered, nil
 }
 
-func inspectStorageRelocation(ctx context.Context, tx *sql.Tx, items []c.StorageRelocation, lock bool) (bool, error) {
+func inspectStorageRelocation(ctx context.Context, tx *metadataTx, items []c.StorageRelocation, lock bool) (bool, error) {
 	tenant := items[0].Definition.TenantID
 	suffix := ""
 	if lock {
@@ -236,7 +236,7 @@ func inspectStorageRelocation(ctx context.Context, tx *sql.Tx, items []c.Storage
 	return newCount == len(items), nil
 }
 
-func relocationPublicationEvidence(ctx context.Context, tx *sql.Tx, item c.StorageRelocation, committed bool) error {
+func relocationPublicationEvidence(ctx context.Context, tx *metadataTx, item c.StorageRelocation, committed bool) error {
 	pub, err := scanPublication(tx.QueryRowContext(ctx, "SELECT "+publicationColumns+" FROM af_meta_publications WHERE id=?", item.OperationID))
 	if !committed {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -266,7 +266,7 @@ func relocationPublicationEvidence(ctx context.Context, tx *sql.Tx, item c.Stora
 	return nil
 }
 
-func validateRelocationLinks(ctx context.Context, tx *sql.Tx, items []c.StorageRelocation) error {
+func validateRelocationLinks(ctx context.Context, tx *metadataTx, items []c.StorageRelocation) error {
 	marks, ids := make([]string, len(items)), make([]any, len(items))
 	for i, item := range items {
 		marks[i], ids[i] = "?", item.Definition.ID

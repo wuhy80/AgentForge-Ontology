@@ -4,31 +4,27 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"os"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 func TestMySQLCalculationPathEndpointsAndIntermediateEnums(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN for isolated calculation path verification")
-	}
+	testCalculationPathEndpointsAndIntermediateEnums(t, "mysql")
+}
+
+func TestPostgreSQLCalculationPathEndpointsAndIntermediateEnums(t *testing.T) {
+	testCalculationPathEndpointsAndIntermediateEnums(t, "postgresql")
+}
+
+func testCalculationPathEndpointsAndIntermediateEnums(t *testing.T, driver string) {
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	ctx := context.Background()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
 	tenant := "calculation-path-" + c.NewID()
 	defer func() {
-		if _, err := engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=?", tenant); err != nil {
-			t.Error(err)
+		if _, err := db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=?", tenant); err != nil {
+			t.Error("clean isolated definition fixtures")
 		}
 	}()
 	enum := c.Definition{ID: c.NewID(), TenantID: tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindEnum, Name: "中间状态", Enum: &c.Enum{Values: []c.EnumValue{{Code: "old", Label: "历史", Deprecated: true}}}}
@@ -41,9 +37,9 @@ func TestMySQLCalculationPathEndpointsAndIntermediateEnums(t *testing.T) {
 	final := model("终点对象", []c.Property{{ID: "amount", Name: "金额", DataType: "decimal", Precision: 21, Scale: 3}})
 	for _, definition := range []c.Definition{enum, middle, final} {
 		encoded, _ := json.Marshal(definition)
-		if _, err := engine.DB().Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')",
-			definition.ID, tenant, definition.CategoryID, definition.GroupID, definition.Kind, definition.Name, definition.Name, string(encoded), digestDefinition(definition)); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,?,?,?,?,?,?,'active')",
+			definition.ID, tenant, definition.CategoryID, definition.GroupID, definition.Kind, definition.Name, []byte(definition.Name), string(encoded), digestDefinition(definition)); err != nil {
+			t.Fatal("insert isolated calculation path fixture")
 		}
 	}
 	link := func(source, target string) c.Definition {
@@ -58,9 +54,9 @@ func TestMySQLCalculationPathEndpointsAndIntermediateEnums(t *testing.T) {
 	validate := func(relation c.CalculationRelation) error {
 		t.Helper()
 		root.Schema.Properties = []c.Property{{Calculation: &c.Calculation{Strategy: "virtual", Expression: c.CalculationExpression{Op: "sum", Relation: &relation}}}}
-		tx, err := engine.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal("begin read-only path transaction")
 		}
 		defer tx.Rollback()
 		return validateCalculationLinks(ctx, tx, root, refs)
@@ -69,17 +65,17 @@ func TestMySQLCalculationPathEndpointsAndIntermediateEnums(t *testing.T) {
 		encoded, _ := json.Marshal(original)
 		var copy c.CalculationRelation
 		if err := json.Unmarshal(encoded, &copy); err != nil {
-			t.Fatal(err)
+			t.Fatal("clone calculation path")
 		}
 		return copy
 	}
 	if err := validate(clone()); err != nil {
-		t.Fatal("valid path with intermediate historic enum rejected", err)
+		t.Fatal("valid path with intermediate historic enum rejected")
 	}
 	four := clone()
 	four.Path = append(four.Path, c.CalculationRelationStep{LinkID: second.ID, Direction: "out", NeighborSchemaID: middle.ID}, four.Path[1])
 	if err := validate(four); err != nil {
-		t.Fatal("four-hop finite cyclic path rejected", err)
+		t.Fatal("four-hop finite cyclic path rejected")
 	}
 	for _, name := range []string{"wrong-direction", "wrong-neighbor", "intermediate-enum", "intermediate-field", "final-field", "cross-tenant-link", "context-link", "mapped-link"} {
 		t.Run(name, func(t *testing.T) {
@@ -116,8 +112,8 @@ func TestMySQLCalculationPathEndpointsAndIntermediateEnums(t *testing.T) {
 			}
 		})
 	}
-	if _, err := engine.DB().Exec("UPDATE af_meta_definitions SET status='disabled' WHERE tenant_id=? AND id=?", tenant, middle.ID); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_definitions SET status='disabled' WHERE tenant_id=? AND id=?", tenant, middle.ID); err != nil {
+		t.Fatal("disable isolated intermediate model")
 	}
 	if err := validate(clone()); err == nil {
 		t.Fatal("disabled intermediate model accepted")

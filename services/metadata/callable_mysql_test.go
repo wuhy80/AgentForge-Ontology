@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,28 +13,26 @@ import (
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/identity"
 )
 
 func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN for isolated Python publication lifecycle")
-	}
-	engine, err := storage.Open(context.Background(), storage.Config{Driver: "mysql", DSN: dsn})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	if err := storage.Migrate(context.Background(), engine.DB(), "metadata", append(append([]storage.Migration{}, Migrations...), identity.Migrations...)); err != nil {
-		t.Fatal(err)
-	}
+	testPythonPublicationAndActionBinding(t, "mysql")
+}
+
+func TestPostgreSQLPythonPublicationAndActionBinding(t *testing.T) {
+	testPythonPublicationAndActionBinding(t, "postgresql")
+}
+
+func testPythonPublicationAndActionBinding(t *testing.T, driver string) {
+	t.Helper()
+	engine := metadataTestEngine(t, driver)
+	db := databaseFor(engine)
 	tenant := "python-publication-" + c.NewID()
 	defer func() {
 		for _, table := range []string{"af_meta_dependencies", "af_meta_outbox", "af_meta_publications", "af_meta_definitions", "af_meta_organizations", "af_meta_tenant_guards", "af_identity_tenants"} {
-			if _, err := engine.DB().Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); err != nil {
-				t.Error(err)
+			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id=?", tenant); err != nil {
+				t.Errorf("clean up tenant fixture: %T", err)
 			}
 		}
 	}()
@@ -134,7 +131,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		}
 	}))
 	defer data.Close()
-	config := Config{Engine: engine, DataURL: data.URL, ExecutionURL: data.URL, ServiceToken: strings.Repeat("p", 32), CallablePolicyReferences: identity.NewStore(engine.DB(), nil, ""), Authorizer: authorizerFunc(func(context.Context, c.Principal, c.AuthorizationRequest) (c.Decision, error) {
+	config := Config{Engine: engine, DataURL: data.URL, ExecutionURL: data.URL, ServiceToken: strings.Repeat("p", 32), CallablePolicyReferences: identity.NewDatabaseStore(engine, nil, ""), Authorizer: authorizerFunc(func(context.Context, c.Principal, c.AuthorizationRequest) (c.Decision, error) {
 		return c.Decision{Allow: true}, nil
 	})}
 	api := NewHandler(config)
@@ -152,11 +149,11 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, r)
 		if w.Code != status {
-			t.Fatalf("%s %s: HTTP %d want %d: %s", method, path, w.Code, status, w.Body.String())
+			t.Fatalf("%s: HTTP %d want %d", method, w.Code, status)
 		}
 		if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
-				t.Fatal(err)
+				t.Fatalf("decode response: %T", err)
 			}
 		}
 	}
@@ -198,61 +195,53 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	executionImpact.Store(0)
 	request("GET", discardPath+"/draft", "", nil, 200, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
+		t.Fatalf("update publication guard: %T", err)
 	}
 	var deletionError c.Error
 	request("GET", discardPath+"/delete-preview", discard.ETag, nil, 409, &deletionError)
 	if deletionError.Code != "publication_in_progress" {
-		t.Fatalf("unexpected publication blocker: %+v", deletionError)
+		t.Fatal("unexpected publication blocker")
 	}
-	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
+		t.Fatalf("update publication guard: %T", err)
 	}
 	latePolicy, err := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{{Operation: "definition.read", ResourceID: discard.Definition.ID}}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode policy fixture: %T", err)
 	}
-	if _, err := engine.DB().Exec(`INSERT INTO af_identity_tenants
+	if _, err := db.Exec(`INSERT INTO af_identity_tenants
  (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,'state','{"rules":[]}',?,'etag')`, tenant, string(latePolicy)); err != nil {
-		t.Fatal(err)
+		t.Fatalf("write policy fixture: %T", err)
 	}
 	request("DELETE", discardPath, discard.ETag, nil, 409, &deletionError)
 	if deletionError.Code != "definition_policy_in_use" {
-		t.Fatalf("unexpected policy blocker: %+v", deletionError)
+		t.Fatal("unexpected policy blocker")
 	}
 	request("GET", discardPath+"/draft", "", nil, 200, nil)
-	if _, err := engine.DB().Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); err != nil {
+		t.Fatalf("clean up tenant fixture: %T", err)
 	}
 	request("DELETE", discardPath, "stale", nil, 412, nil)
 	// Inject a failure after the deletion has cleared the draft in its transaction.
-	trigger := "deletion_audit_" + strings.ReplaceAll(c.NewID(), "-", "")
-	if _, err := engine.DB().Exec("CREATE TRIGGER " + trigger + " BEFORE INSERT ON af_meta_outbox FOR EACH ROW " +
-		"BEGIN IF NEW.event_type='definition.deleted' AND NEW.object_id='" + discard.Definition.ID +
-		"' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture deletion audit failure'; END IF; END"); err != nil {
-		t.Fatal(err)
-	}
-	defer engine.DB().Exec("DROP TRIGGER IF EXISTS " + trigger)
+	allowDeletionAudit := failDefinitionAudit(t, db, tenant, discard.Definition.ID, "definition.deleted")
 	request("DELETE", discardPath, discard.ETag, nil, 500, nil)
 	var auditRollbackDraft c.CurrentDefinition
 	request("GET", discardPath+"/draft", "", nil, 200, &auditRollbackDraft)
 	if auditRollbackDraft.ETag != discard.ETag {
-		t.Fatalf("audit failure changed draft ETag: %s", auditRollbackDraft.ETag)
+		t.Fatal("audit failure changed draft ETag")
 	}
-	if _, err := engine.DB().Exec("DROP TRIGGER " + trigger); err != nil {
-		t.Fatal(err)
-	}
+	allowDeletionAudit()
 	request("DELETE", discardPath, discard.ETag, nil, 204, nil)
 	request("DELETE", discardPath, discard.ETag, nil, 204, nil)
 	request("GET", discardPath+"/draft", "", nil, 404, nil)
 	request("GET", discardPath+"/delete-preview", discard.ETag, nil, 404, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
+		t.Fatalf("update publication guard: %T", err)
 	}
 	request("GET", discardPath+"/delete-preview", discard.ETag, nil, 404, nil)
-	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
+		t.Fatalf("update publication guard: %T", err)
 	}
 	request("PUT", discardPath+"/draft", discard.ETag, discard.Definition, 404, nil)
 	reuseName := discard.Definition
@@ -260,17 +249,17 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	var reservedName c.Error
 	request("POST", "/metadata/definitions", "", reuseName, 409, &reservedName)
 	if reservedName.Code != "name_conflict" {
-		t.Fatalf("deleted draft did not reserve its name: %+v", reservedName)
+		t.Fatal("deleted draft did not reserve its name")
 	}
 	var audit []byte
 	var deletedEvents int
-	if err := engine.DB().QueryRow("SELECT COUNT(*), MAX(payload) FROM af_meta_outbox WHERE tenant_id=? AND event_type='definition.deleted' AND object_id=?", tenant, discard.Definition.ID).Scan(&deletedEvents, &audit); err != nil || deletedEvents != 1 {
-		t.Fatalf("want one deletion audit event, got %d: %v", deletedEvents, err)
+	if err := db.QueryRow("SELECT COUNT(*), MAX(payload) FROM af_meta_outbox WHERE tenant_id=? AND event_type='definition.deleted' AND object_id=?", tenant, discard.Definition.ID).Scan(&deletedEvents, &audit); err != nil || deletedEvents != 1 {
+		t.Fatalf("want one deletion audit event, got %d (error %T)", deletedEvents, err)
 	}
 	var auditFields map[string]string
 	if err := json.Unmarshal(audit, &auditFields); err != nil || len(auditFields) != 3 ||
 		auditFields["actor"] != "author" || auditFields["kind"] != string(discard.Definition.Kind) || auditFields["digest"] != discard.ETag {
-		t.Fatalf("unexpected deletion audit fields: %+v, error: %v", auditFields, err)
+		t.Fatal("unexpected deletion audit fields")
 	}
 	function := create(executableFunction())
 	publish(function, 200)
@@ -279,33 +268,25 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	modifiedFunction.Name += "草稿"
 	var modifiedDraft c.CurrentDefinition
 	request("PUT", functionPath+"/draft", function.ETag, modifiedFunction, 200, &modifiedDraft)
-	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_tenant_guards SET publication_id=? WHERE tenant_id=?", c.NewID(), tenant); err != nil {
+		t.Fatalf("update publication guard: %T", err)
 	}
 	var discardError c.Error
 	request("DELETE", functionPath+"/draft", modifiedDraft.ETag, nil, 409, &discardError)
 	if discardError.Code != "publication_in_progress" {
 		t.Fatalf("unexpected discard blocker: %s", discardError.Code)
 	}
-	if _, err := engine.DB().Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_meta_tenant_guards SET publication_id='' WHERE tenant_id=?", tenant); err != nil {
+		t.Fatalf("update publication guard: %T", err)
 	}
-	discardTrigger := "discard_audit_" + strings.ReplaceAll(c.NewID(), "-", "")
-	if _, err := engine.DB().Exec("CREATE TRIGGER " + discardTrigger + " BEFORE INSERT ON af_meta_outbox FOR EACH ROW " +
-		"BEGIN IF NEW.event_type='definition.draft_discarded' AND NEW.object_id='" + function.Definition.ID +
-		"' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture discard audit failure'; END IF; END"); err != nil {
-		t.Fatal(err)
-	}
-	defer engine.DB().Exec("DROP TRIGGER IF EXISTS " + discardTrigger)
+	allowDiscardAudit := failDefinitionAudit(t, db, tenant, function.Definition.ID, "definition.draft_discarded")
 	request("DELETE", functionPath+"/draft", modifiedDraft.ETag, nil, 500, nil)
 	var survivingDraft c.CurrentDefinition
 	request("GET", functionPath+"/draft", "", nil, 200, &survivingDraft)
 	if survivingDraft.ETag != modifiedDraft.ETag || survivingDraft.Definition.Name != modifiedFunction.Name {
 		t.Fatal("failed audit insert did not roll back the draft removal")
 	}
-	if _, err := engine.DB().Exec("DROP TRIGGER " + discardTrigger); err != nil {
-		t.Fatal(err)
-	}
+	allowDiscardAudit()
 	request("DELETE", functionPath+"/draft", modifiedDraft.ETag, nil, 204, nil)
 	computeDefinition := executableFunction()
 	computeDefinition.Name = "阶段计算函数"
@@ -354,7 +335,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	var mappingFailure c.Error
 	request("GET", schemaPath+"/disable-preview", lifecycleSchema.ETag, nil, 409, &mappingFailure)
 	if mappingFailure.Code != "mapping_unavailable" || mappingFailure.Message != "定义存储未就绪或已改变" {
-		t.Fatalf("unexpected mapping failure: %+v", mappingFailure)
+		t.Fatal("unexpected mapping failure")
 	}
 	storageUnavailable.Store(false)
 	sourceID := c.NewID()
@@ -422,7 +403,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	request("DELETE", unboundPath, unbound.ETag, nil, 204, nil)
 	schemaPolicy, err := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{{Operation: "instance.read", ResourceID: lifecycleSchema.Definition.ID}}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode policy fixture: %T", err)
 	}
 	reference := &c.Expression{Op: "and", Args: []c.Expression{
 		{Op: "eq", Field: "source-field", ValueRef: &c.PermissionValueRef{
@@ -434,36 +415,47 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		t.Helper()
 		body, err := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{rule}})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("encode policy fixture: %T", err)
 		}
 		return string(body)
 	}
 	rowReference := policyWithReference(c.PermissionRule{Operation: "instance.read", ResourceID: otherResource, RowFilter: reference})
 	newRowReference := policyWithReference(c.PermissionRule{Operation: "instance.patch", ResourceID: otherResource, NewRowFilter: reference})
-	for _, policy := range []struct{ current, draft any }{
+	setPolicy := func(current string, draft any) {
+		t.Helper()
+		query := `INSERT INTO af_identity_tenants (tenant_id,authorization_state,current_policy,draft_policy,policy_etag)
+			VALUES (?,'state',?,?,'etag') `
+		if driver == "postgresql" {
+			query += "ON CONFLICT (tenant_id) DO UPDATE SET current_policy=EXCLUDED.current_policy,draft_policy=EXCLUDED.draft_policy"
+		} else {
+			query += "ON DUPLICATE KEY UPDATE current_policy=VALUES(current_policy),draft_policy=VALUES(draft_policy)"
+		}
+		if _, err := db.Exec(query, tenant, current, draft); err != nil {
+			t.Fatalf("store policy fixture: %T", err)
+		}
+	}
+	for _, policy := range []struct {
+		current string
+		draft   any
+	}{
 		{string(schemaPolicy), nil},
 		{`{"rules":[]}`, string(schemaPolicy)},
 		{rowReference, nil},
 		{`{"rules":[]}`, newRowReference},
 	} {
-		if _, err := engine.DB().Exec(`INSERT INTO af_identity_tenants
- (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,'state',?,?,'etag')
- ON DUPLICATE KEY UPDATE current_policy=VALUES(current_policy),draft_policy=VALUES(draft_policy)`,
-			tenant, policy.current, policy.draft); err != nil {
-			t.Fatal(err)
-		}
+		setPolicy(policy.current, policy.draft)
 		var failure c.Error
 		request("GET", schemaPath+"/disable-preview", lifecycleSchema.ETag, nil, 409, &failure)
 		if failure.Code != "definition_policy_in_use" {
-			t.Fatalf("unexpected Schema policy blocker: %+v", failure)
+			t.Fatal("unexpected Schema policy blocker")
 		}
 		request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 409, &failure)
 		if failure.Code != "definition_policy_in_use" || storagePaused.Load() {
-			t.Fatalf("Schema policy did not block storage pause: %+v", failure)
+			t.Fatal("Schema policy did not block storage pause")
 		}
 	}
-	if _, err := engine.DB().Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("DELETE FROM af_identity_tenants WHERE tenant_id=?", tenant); err != nil {
+		t.Fatalf("clean up tenant fixture: %T", err)
 	}
 	loseStorageResponse.Store(true)
 	request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 503, nil)
@@ -473,7 +465,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 200, &schemaState)
 	if schemaState.Status != "disabled" || schemaState.Definition.ID != lifecycleSchema.Definition.ID {
-		t.Fatalf("unexpected disabled Schema: %+v", schemaState)
+		t.Fatal("unexpected disabled Schema")
 	}
 	loseStorageResponse.Store(true)
 	request("POST", schemaPath+"/restore", lifecycleSchema.ETag, nil, 503, nil)
@@ -483,11 +475,11 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	request("POST", schemaPath+"/restore", lifecycleSchema.ETag, nil, 200, &schemaState)
 	if schemaState.Status != "active" {
-		t.Fatalf("unexpected restored Schema: %+v", schemaState)
+		t.Fatal("unexpected restored Schema")
 	}
 	var events int
-	if err := engine.DB().QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=? AND event_type IN ('definition.disabled','definition.restored')", tenant, lifecycleSchema.Definition.ID).Scan(&events); err != nil || events != 2 {
-		t.Fatalf("lifecycle retry produced %d events, want 2: %v", events, err)
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_meta_outbox WHERE tenant_id=? AND object_id=? AND event_type IN ('definition.disabled','definition.restored')", tenant, lifecycleSchema.Definition.ID).Scan(&events); err != nil || events != 2 {
+		t.Fatalf("lifecycle retry produced %d events, want 2 (error %T)", events, err)
 	}
 	disposable := validSchema()
 	disposable.Name = "disposable-schema"
@@ -501,7 +493,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	request("DELETE", disposablePath, disposableSchema.ETag, nil, 409, &deletionBlocker)
 	request("GET", disposablePath, "", nil, 200, &schemaState)
 	if deletionBlocker.Code != "definition_retained_records" || schemaState.Status != disabledDefinition {
-		t.Fatalf("unexpected blocked deletion: %+v, status=%s", deletionBlocker, schemaState.Status)
+		t.Fatal("unexpected blocked deletion")
 	}
 	blockDelete.Store(false)
 	request("DELETE", disposablePath, disposableSchema.ETag, nil, 204, nil)
@@ -509,7 +501,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	deletableEnum := create(c.Definition{Kind: c.KindEnum, Name: "待删除枚举", Enum: &c.Enum{Values: []c.EnumValue{{Code: "on", Label: "有效"}}}})
 	publish(deletableEnum, 200)
 	enumDeletePath := "/metadata/definitions/" + deletableEnum.Definition.ID
-	checkEnum := func(scope string, status int) {
+	checkEnum := func(t *testing.T, scope string, status int) string {
 		t.Helper()
 		body, _ := json.Marshal(c.SavedQueryEnumAdmission{EnumIDs: []string{deletableEnum.Definition.ID}})
 		r := httptest.NewRequest("POST", "/internal/metadata/saved-query-enums", bytes.NewReader(body))
@@ -520,10 +512,38 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("internal Enum check: got %d want %d", w.Code, status)
 		}
+		if status == http.StatusNoContent {
+			return ""
+		}
+		var result c.Error
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal("invalid enum admission error")
+		}
+		return result.Code
 	}
 	request("POST", "/internal/metadata/saved-query-enums", "", c.SavedQueryEnumAdmission{EnumIDs: []string{deletableEnum.Definition.ID}}, 401, nil)
-	checkEnum(tenant, 204)
-	checkEnum(tenant+"-other", 409)
+	checkEnum(t, tenant, 204)
+	checkEnum(t, tenant+"-other", 409)
+	t.Run("enum admission rejects locked rows", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal("begin admission fixture")
+		}
+		defer tx.Rollback()
+		var locked string
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM af_meta_definitions WHERE tenant_id=? AND id=? FOR UPDATE", tenant, deletableEnum.Definition.ID).Scan(&locked); err != nil {
+			t.Fatal("lock enum for publication")
+		}
+		if code := checkEnum(t, tenant, 409); code != "enum_admission_busy" {
+			t.Fatal("lock conflict reported as missing enum")
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal("release enum lock")
+		}
+		checkEnum(t, tenant, 204)
+	})
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, nil)
 	const clearImpact = `{"referenced":false,"enumAdmissionChecked":true}`
 	invalidImpact := []string{clearImpact + " {}", clearImpact + strings.Repeat(" ", 1025-len(clearImpact))}
@@ -531,7 +551,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		savedQueryReply.Store(body)
 		request("GET", enumDeletePath+"/disable-preview", deletableEnum.ETag, nil, 503, nil)
 		request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 503, nil)
-		checkEnum(tenant, 204)
+		checkEnum(t, tenant, 204)
 	}
 	savedQueryReply.Store("")
 	legacySavedQueryImpact.Store(true)
@@ -539,7 +559,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 503, nil)
 	legacySavedQueryImpact.Store(false)
 	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 200, nil)
-	checkEnum(tenant, 409)
+	checkEnum(t, tenant, 409)
 	for _, body := range invalidImpact {
 		savedQueryReply.Store(body)
 		request("GET", enumDeletePath+"/delete-preview", deletableEnum.ETag, nil, 503, nil)
@@ -554,32 +574,32 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	var restoredDeletion c.Error
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, &restoredDeletion)
 	if restoredDeletion.Code != "unsupported_delete_state" {
-		t.Fatalf("stale deletion preview bypassed current state check: %+v", restoredDeletion)
+		t.Fatal("stale deletion preview bypassed current state check")
 	}
 	var restoredEnum c.CurrentDefinition
 	request("GET", enumDeletePath, "", nil, 200, &restoredEnum)
 	if restoredEnum.Status != "active" || restoredEnum.ETag != deletableEnum.ETag {
-		t.Fatalf("rejected deletion changed restored Enum: %+v", restoredEnum)
+		t.Fatal("rejected deletion changed restored Enum")
 	}
 	request("POST", enumDeletePath+"/disable", deletableEnum.ETag, nil, 200, nil)
 	setEnumPublicationStatus := func(status string) {
 		t.Helper()
-		if _, err := engine.DB().Exec("UPDATE af_meta_publications SET status=? WHERE tenant_id=? AND definition_id=?", status, tenant, deletableEnum.Definition.ID); err != nil {
-			t.Fatal(err)
+		if _, err := db.Exec("UPDATE af_meta_publications SET status=? WHERE tenant_id=? AND definition_id=?", status, tenant, deletableEnum.Definition.ID); err != nil {
+			t.Fatalf("update publication status: %T", err)
 		}
 	}
 	setEnumPublicationStatus("committed")
 	var unfinishedPublication c.Error
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, &unfinishedPublication)
 	if unfinishedPublication.Code != "definition_publication_exists" {
-		t.Fatalf("unexpected publication blocker: %+v", unfinishedPublication)
+		t.Fatal("unexpected publication blocker")
 	}
 	setEnumPublicationStatus("succeeded")
 	savedQueryReference.Store(true)
 	var enumDeleteError c.Error
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 409, &enumDeleteError)
 	if enumDeleteError.Code != "definition_saved_query_in_use" {
-		t.Fatalf("unexpected Enum deletion blocker: %+v", enumDeleteError)
+		t.Fatal("unexpected Enum deletion blocker")
 	}
 	savedQueryReference.Store(false)
 	request("DELETE", enumDeletePath, deletableEnum.ETag, nil, 204, nil)
@@ -674,13 +694,13 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		t.Run(string(definition.Kind)+" admission waits for lifecycle row", func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			tx, err := engine.DB().BeginTx(ctx, nil)
+			tx, err := db.BeginTx(ctx, nil)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("begin lifecycle transaction: %T", err)
 			}
 			defer tx.Rollback()
 			if _, err := tx.ExecContext(ctx, "UPDATE af_meta_definitions SET status='disabled' WHERE tenant_id=? AND id=?", tenant, item.Definition.ID); err != nil {
-				t.Fatal(err)
+				t.Fatalf("disable definition in transaction: %T", err)
 			}
 			response := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
@@ -698,7 +718,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 			case <-time.After(100 * time.Millisecond):
 			}
 			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
+				t.Fatalf("commit lifecycle transaction: %T", err)
 			}
 			select {
 			case w := <-response:
@@ -732,16 +752,16 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	for _, target := range []struct{ path, etag string }{{schemaPath, lifecycleSchema.ETag}, {enumPath, enum.ETag}} {
 		request("GET", target.path+"/disable-preview", target.etag, nil, 422, &blocked)
 		if blocked.Code != "saved_query_impact_budget" || blocked.Message == "internal details" {
-			t.Fatalf("unexpected preview failure: %+v", blocked)
+			t.Fatal("unexpected preview failure")
 		}
 		request("POST", target.path+"/disable", target.etag, nil, 422, &blocked)
 		if blocked.Code != "saved_query_impact_budget" {
-			t.Fatalf("unexpected disable failure: %+v", blocked)
+			t.Fatal("unexpected disable failure")
 		}
 		var state c.CurrentDefinition
 		request("GET", target.path, "", nil, 200, &state)
 		if state.Status != "active" {
-			t.Fatalf("failed disable changed state: %+v", state)
+			t.Fatal("failed disable changed state")
 		}
 	}
 	impactOverBudget.Store(false)
@@ -755,7 +775,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	var readError c.Error
 	request("POST", "/metadata/definitions", "", reader, 422, &readError)
 	if readError.Code != "invalid_record_read" {
-		t.Fatalf("unexpected draft read error: %+v", readError)
+		t.Fatal("unexpected draft read error")
 	}
 	reader.Action.RecordRead.FieldIDs = []string{lifecycleSchema.Definition.Schema.Properties[0].ID}
 	readDraft := create(reader)
@@ -769,7 +789,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	fnDraft := create(c.Definition{Kind: c.KindFunction, CategoryID: category.ID, GroupID: group.ID, Name: "读取生命周期函数", Function: &fnReader})
 	request("POST", schemaPath+"/disable", lifecycleSchema.ETag, nil, 409, &readError)
 	if readError.Code != "definition_in_use" {
-		t.Fatalf("saved read draft did not block disable: %+v", readError)
+		t.Fatal("saved read draft did not block disable")
 	}
 	retirement := lifecycleSchema.Definition
 	retiringSchema := *retirement.Schema
@@ -783,12 +803,12 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		t.Helper()
 		request("POST", schemaPath+"/publish", retireDraft.ETag, nil, 422, &readError)
 		if readError.Code != "field_retirement_blocked" {
-			t.Fatalf("unexpected retirement error: %+v", readError)
+			t.Fatal("unexpected retirement error")
 		}
 		request("POST", schemaPath+"/preview", "", nil, 200, &retirementPreview)
 		impact := retirementPreview.FieldRetirement
 		if len(impact) != 1 || impact[0].FieldID != retiringSchema.Properties[0].ID || !impact[0].ActionRecordRead || !impact[0].FunctionRecordRead {
-			t.Fatalf("unexpected callable retirement impact: %+v", impact)
+			t.Fatal("unexpected callable retirement impact")
 		}
 	}
 	assertRetirementBlocked()
@@ -796,7 +816,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	reader.Action.RecordRead.FieldIDs = []string{"missing"}
 	request("PUT", "/metadata/definitions/"+reader.ID+"/draft", readDraft.ETag, reader, 422, &readError)
 	if readError.Code != "invalid_record_read" {
-		t.Fatalf("unexpected draft update read error: %+v", readError)
+		t.Fatal("unexpected draft update read error")
 	}
 	publish(readDraft, 200)
 	publish(fnDraft, 200)
@@ -807,28 +827,33 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	assertRetirementBlocked()
 	policyField := c.PermissionRule{Operation: "instance.read", ResourceID: retirement.ID, ReadFields: []string{retiringSchema.Properties[0].ID}}
 	policyJSON, _ := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{policyField}})
-	if _, err := engine.DB().Exec(`INSERT INTO af_identity_tenants
- (tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,'state','{"rules":[]}',?,'etag')
- ON DUPLICATE KEY UPDATE draft_policy=VALUES(draft_policy)`, tenant, string(policyJSON)); err != nil {
-		t.Fatal(err)
+	draftPolicy := `INSERT INTO af_identity_tenants
+		(tenant_id,authorization_state,current_policy,draft_policy,policy_etag) VALUES (?,'state','{"rules":[]}',?,'etag') `
+	if driver == "postgresql" {
+		draftPolicy += "ON CONFLICT (tenant_id) DO UPDATE SET draft_policy=EXCLUDED.draft_policy"
+	} else {
+		draftPolicy += "ON DUPLICATE KEY UPDATE draft_policy=VALUES(draft_policy)"
+	}
+	if _, err := db.Exec(draftPolicy, tenant, string(policyJSON)); err != nil {
+		t.Fatalf("write policy fixture: %T", err)
 	}
 	assertRetirementBlocked()
 	if !retirementPreview.FieldRetirement[0].PermissionPolicy {
-		t.Fatalf("policy impact missing: %+v", retirementPreview)
+		t.Fatal("policy impact missing")
 	}
-	if _, err := engine.DB().Exec("UPDATE af_identity_tenants SET draft_policy=NULL WHERE tenant_id=?", tenant); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec("UPDATE af_identity_tenants SET draft_policy=NULL WHERE tenant_id=?", tenant); err != nil {
+		t.Fatalf("write policy fixture: %T", err)
 	}
 	savedQueryReference.Store(true)
 	request("POST", enumPath+"/disable", enum.ETag, nil, 409, &blocked)
 	if blocked.Code != "definition_saved_query_in_use" {
-		t.Fatalf("saved query did not block enum disable: %+v", blocked)
+		t.Fatal("saved query did not block enum disable")
 	}
 	savedQueryReference.Store(false)
 	var enumState c.CurrentDefinition
 	request("POST", enumPath+"/disable", enum.ETag, nil, 200, &enumState)
 	if enumState.Status != disabledDefinition || enumState.Definition.ID != enum.Definition.ID {
-		t.Fatalf("enum did not retain identity: %+v", enumState)
+		t.Fatal("enum did not retain identity")
 	}
 	enumUser := executableFunction()
 	enumUser.ID, enumUser.TenantID = "", ""
@@ -837,38 +862,38 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	enumUser.CategoryID, enumUser.GroupID = category.ID, group.ID
 	request("POST", "/metadata/definitions", "", enumUser, 422, &blocked)
 	if blocked.Code != "invalid_enum_reference" {
-		t.Fatalf("disabled enum accepted as a new reference: %+v", blocked)
+		t.Fatal("disabled enum accepted as a new reference")
 	}
 	request("POST", enumPath+"/restore", enum.ETag, nil, 200, &enumState)
 	if enumState.Status != "active" {
-		t.Fatalf("enum did not restore: %+v", enumState)
+		t.Fatal("enum did not restore")
 	}
 	enumUserDraft := create(enumUser)
 	request("POST", enumPath+"/disable", enum.ETag, nil, 409, &blocked)
 	if blocked.Code != "definition_in_use" {
-		t.Fatalf("draft did not block enum disable: %+v", blocked)
+		t.Fatal("draft did not block enum disable")
 	}
 	publish(enumUserDraft, 200)
 	request("GET", enumPath+"/disable-preview", enum.ETag, nil, 409, &blocked)
 	if blocked.Code != "definition_in_use" {
-		t.Fatalf("current definition did not block enum disable: %+v", blocked)
+		t.Fatal("current definition did not block enum disable")
 	}
 	var capabilities map[string]any
 	request("GET", "/metadata/capabilities", "", nil, 200, &capabilities)
 	if capabilities["unpublishedDraftDelete"] != true || capabilities["delete"] != false {
-		t.Fatalf("unexpected deletion capabilities: %+v", capabilities)
+		t.Fatal("unexpected deletion capabilities")
 	}
 	withoutPolicy := config
 	withoutPolicy.CallablePolicyReferences = nil
 	api = NewHandler(withoutPolicy)
 	request("GET", "/metadata/capabilities", "", nil, 200, &capabilities)
 	if capabilities["unpublishedDraftDelete"] != false {
-		t.Fatalf("unconfigured deletion advertised: %+v", capabilities)
+		t.Fatal("unconfigured deletion advertised")
 	}
 	for _, op := range []struct{ method, suffix string }{{"GET", "/disable-preview"}, {"POST", "/disable"}} {
 		request(op.method, functionPath+op.suffix, function.ETag, nil, 503, &blocked)
 		if blocked.Code != "policy_impact_unavailable" {
-			t.Fatalf("unexpected policy availability error: %+v", blocked)
+			t.Fatal("unexpected policy availability error")
 		}
 	}
 	api = NewHandler(config)
@@ -886,18 +911,18 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	request("POST", functionPath+"/disable", function.ETag, nil, 200, nil)
 	request("POST", "/metadata/definitions", "", actionDefinition, 422, &blocked)
 	if blocked.Code != "invalid_dependency" {
-		t.Fatalf("new draft accepted or disclosed a disabled Function: %+v", blocked)
+		t.Fatal("new draft accepted or disclosed a disabled Function")
 	}
 	edit := actionDefinition
 	edit.ID = draftAction.Definition.ID
 	request("PUT", draftPath, draftAction.ETag, edit, 422, &blocked)
 	if blocked.Code != "invalid_dependency" {
-		t.Fatalf("draft update accepted or disclosed a disabled Function: %+v", blocked)
+		t.Fatal("draft update accepted or disclosed a disabled Function")
 	}
 	var retainedDraft c.CurrentDefinition
 	request("GET", draftPath, "", nil, 200, &retainedDraft)
 	if retainedDraft.ETag != draftAction.ETag || retainedDraft.Definition.Action.FunctionID != "" {
-		t.Fatalf("rejected edit changed the draft: %+v", retainedDraft)
+		t.Fatal("rejected edit changed the draft")
 	}
 	request("POST", functionPath+"/restore", function.ETag, nil, 200, nil)
 	action := create(actionDefinition)
@@ -919,17 +944,9 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	request("GET", inlinePath+"/disable-preview", inline.ETag, nil, 200, &preview)
 	request("GET", inlinePath, "", nil, 200, &lifecycle)
 	if preview.DefinitionID != inline.Definition.ID || preview.TargetStatus != disabledDefinition || lifecycle.Status != "active" {
-		t.Fatalf("disable preview changed current state: preview=%+v state=%s", preview, lifecycle.Status)
+		t.Fatal("disable preview changed current state")
 	}
 	policy, _ := json.Marshal(c.PermissionPolicy{Rules: []c.PermissionRule{{Operation: "action.invoke", ResourceID: inline.Definition.ID}}})
-	setPolicy := func(current string, draft any) {
-		t.Helper()
-		_, err := engine.DB().Exec(`INSERT INTO af_identity_tenants (tenant_id,authorization_state,current_policy,draft_policy,policy_etag)
- VALUES (?,'state',?,?,'etag') ON DUPLICATE KEY UPDATE current_policy=VALUES(current_policy),draft_policy=VALUES(draft_policy)`, tenant, current, draft)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	const emptyPolicy = `{"rules":[]}`
 	for _, policies := range []struct {
 		current string
@@ -939,14 +956,14 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 		var failure c.Error
 		request("GET", inlinePath+"/disable-preview", inline.ETag, nil, 409, &failure)
 		if failure.Code != "definition_policy_in_use" {
-			t.Fatalf("unexpected blocker: %+v", failure)
+			t.Fatal("unexpected blocker")
 		}
 		request("POST", inlinePath+"/disable", inline.ETag, nil, 409, nil)
 	}
 	setPolicy(emptyPolicy, nil)
 	request("POST", inlinePath+"/disable", inline.ETag, nil, 200, &lifecycle)
 	if lifecycle.Status != disabledDefinition || lifecycle.Definition.ID != inline.Definition.ID {
-		t.Fatalf("disabled callable was not retained: %+v", lifecycle)
+		t.Fatal("disabled callable was not retained")
 	}
 	request("POST", inlinePath+"/disable", inline.ETag, nil, 200, nil)
 	request("GET", inlinePath, "", nil, 200, &lifecycle)
@@ -962,7 +979,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	}
 	request("POST", inlinePath+"/restore", inline.ETag, nil, 200, &lifecycle)
 	if lifecycle.Status != "active" || lifecycle.Definition.ID != inline.Definition.ID {
-		t.Fatalf("restored callable lost its identity: %+v", lifecycle)
+		t.Fatal("restored callable lost its identity")
 	}
 	originalSource := inline.Definition.Action.Runtime.Source
 	inline.Definition.Action.TestCases = []c.CallableTestCase{{ID: "uppercase-sample", Name: "大写样例", Input: map[string]json.RawMessage{inline.Definition.Action.Input[0].ID: json.RawMessage(`"hello"`)}}}
@@ -1021,7 +1038,7 @@ func TestMySQLPythonPublicationAndActionBinding(t *testing.T) {
 	foreign.Action = &c.Callable{FunctionID: c.NewID(), SideEffects: "none"}
 	request("POST", "/metadata/definitions", "", foreign, 422, &blocked)
 	if blocked.Code != "invalid_dependency" {
-		t.Fatalf("unexpected missing Function error: %+v", blocked)
+		t.Fatal("unexpected missing Function error")
 	}
 	// Declared writes must resolve a current same-tenant Schema even in drafts.
 	schemaDefinition := validSchema()

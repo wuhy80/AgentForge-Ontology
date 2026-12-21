@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 type businessSessionCheckerFunc func(context.Context, c.SessionCheck) (c.Session, error)
@@ -56,39 +54,40 @@ func TestBusinessDirectoryRejectsUntrustedAndUnsupportedRequests(t *testing.T) {
 }
 
 func TestMySQLBusinessDirectoryUsesCurrentBusinessIdentity(t *testing.T) {
-	dsn := os.Getenv("METADATA_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set METADATA_TEST_DSN for the isolated business discovery contract")
-	}
+	testBusinessDirectoryUsesCurrentBusinessIdentity(t, "mysql")
+}
+
+func TestPostgreSQLBusinessDirectoryUsesCurrentBusinessIdentity(t *testing.T) {
+	testBusinessDirectoryUsesCurrentBusinessIdentity(t, "postgresql")
+}
+
+func testBusinessDirectoryUsesCurrentBusinessIdentity(t *testing.T, driver string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn, MaxOpen: 1, MaxIdle: 1})
-	if err != nil {
-		t.Fatal("open test DB")
-	}
-	t.Cleanup(func() { _ = engine.Close() })
-	if err = storage.Migrate(ctx, engine.DB(), "metadata", Migrations); err != nil {
-		t.Fatal(err)
-	}
+	engine := metadataTestEngine(t, driver)
+	engine.DB().SetMaxOpenConns(1)
+	engine.DB().SetMaxIdleConns(1)
+	db := databaseFor(engine)
+	var err error
 	tenant, other := "business-directory-"+c.NewID(), "business-directory-other-"+c.NewID()
 	category, otherCategory := c.NewID(), c.NewID()
 	for _, org := range []struct{ id, tenant string }{{category, tenant}, {otherCategory, other}} {
-		_, err = engine.DB().ExecContext(ctx, "INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,'category','','Business',?)", org.id, org.tenant, []byte("business"))
+		_, err = db.ExecContext(ctx, "INSERT INTO af_meta_organizations (id,tenant_id,kind,parent_id,name,name_key) VALUES (?,?,'category','','Business',?)", org.id, org.tenant, []byte("business"))
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
 		for _, id := range []string{tenant, other} {
-			_, _ = engine.DB().Exec("DELETE FROM af_meta_definitions WHERE tenant_id=?", id)
-			_, _ = engine.DB().Exec("DELETE FROM af_meta_organizations WHERE tenant_id=?", id)
+			_, _ = db.Exec("DELETE FROM af_meta_definitions WHERE tenant_id=?", id)
+			_, _ = db.Exec("DELETE FROM af_meta_organizations WHERE tenant_id=?", id)
 		}
 	})
 	visible, hidden, foreign := c.NewID(), c.NewID(), c.NewID()
 	for _, item := range []struct{ id, tenant, category string }{{visible, tenant, category}, {hidden, tenant, category}, {foreign, other, otherCategory}} {
 		d := c.Definition{ID: item.id, TenantID: item.tenant, CategoryID: item.category, Kind: c.KindSchema, Name: item.id, Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: c.NewID(), Name: "Public", DataType: "string", Nullable: true}}}}
 		raw, _ := json.Marshal(d)
-		_, err = engine.DB().ExecContext(ctx, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,'','schema',?,?,?,?,'active')", item.id, item.tenant, item.category, item.id, []byte(item.id), string(raw), strings.Repeat("d", 64))
+		_, err = db.ExecContext(ctx, "INSERT INTO af_meta_definitions (id,tenant_id,category_id,group_id,kind,name,name_key,current_json,current_digest,status) VALUES (?,?,?,'','schema',?,?,?,?,'active')", item.id, item.tenant, item.category, item.id, []byte(item.id), string(raw), strings.Repeat("d", 64))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +104,7 @@ func TestMySQLBusinessDirectoryUsesCurrentBusinessIdentity(t *testing.T) {
 	authorizer := authorizerFunc(func(ctx context.Context, p c.Principal, req c.AuthorizationRequest) (c.Decision, error) {
 		// A one-connection pool catches SQL cursors held across authorization.
 		var one int
-		if err := engine.DB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+		if err := db.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
 			return c.Decision{}, err
 		}
 		if p.Subject != "reader" || p.TenantID != tenant || req.Operation != "instance.query" {

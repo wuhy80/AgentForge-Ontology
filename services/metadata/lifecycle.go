@@ -287,7 +287,7 @@ func validateLifecycleStageFunction(target contracts.Definition, fields []contra
 	return nil
 }
 
-func validateLifecycleFunctionReferences(ctx context.Context, tx *sql.Tx, d contracts.Definition) error {
+func validateLifecycleFunctionReferences(ctx context.Context, tx *metadataTx, d contracts.Definition) error {
 	if d.Schema == nil || d.Schema.Lifecycle == nil {
 		return nil
 	}
