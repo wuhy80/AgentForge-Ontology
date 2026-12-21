@@ -66,7 +66,7 @@ func (s *Store) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	var result contracts.User
 	err = s.mutation(r, true, func(tx *sql.Tx, actor contracts.User) error {
-		ids, err := roleIDs(r.Context(), tx, actor.TenantID, input.RoleIDs)
+		ids, err := s.roleIDs(r.Context(), tx, actor.TenantID, input.RoleIDs)
 		if err != nil {
 			return err
 		}
@@ -78,10 +78,10 @@ func (s *Store) createUser(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.ExecContext(r.Context(), "INSERT INTO af_identity_users (id,tenant_id,username,username_key,display_name,password_hash,enabled,administrator,role_ids,etag) VALUES (?,?,?,?,?,?,?,?,?,?)", result.ID, result.TenantID, result.Username, key, result.DisplayName, hash, result.Enabled, result.Administrator, marshal(ids), etag); err != nil {
 			return err
 		}
-		if err := changeState(r.Context(), tx, actor.TenantID); err != nil {
+		if err := s.changeState(r.Context(), tx, actor.TenantID); err != nil {
 			return err
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, "user.create", result.ID)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, "user.create", result.ID)
 	})
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (s *Store) updateUser(w http.ResponseWriter, r *http.Request) error {
 		if err := match(r, old.ETag); err != nil {
 			return err
 		}
-		ids, err := roleIDs(r.Context(), tx, actor.TenantID, input.RoleIDs)
+		ids, err := s.roleIDs(r.Context(), tx, actor.TenantID, input.RoleIDs)
 		if err != nil {
 			return err
 		}
@@ -153,10 +153,10 @@ func (s *Store) updateUser(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 		}
-		if err := changeState(r.Context(), tx, actor.TenantID); err != nil {
+		if err := s.changeState(r.Context(), tx, actor.TenantID); err != nil {
 			return err
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, "user.update", result.ID)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, "user.update", result.ID)
 	})
 	if err != nil {
 		return err
@@ -252,14 +252,14 @@ func (s *Store) saveRole(w http.ResponseWriter, r *http.Request, create bool) er
 		if err != nil {
 			return err
 		}
-		if err := changeState(r.Context(), tx, actor.TenantID); err != nil {
+		if err := s.changeState(r.Context(), tx, actor.TenantID); err != nil {
 			return err
 		}
 		operation := "role.update"
 		if create {
 			operation = "role.create"
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, operation, id)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, operation, id)
 	})
 	if err != nil {
 		return err

@@ -126,7 +126,7 @@ func (s *Store) savePolicy(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET draft_policy=?,policy_etag=? WHERE tenant_id=?", marshal(input), etag, actor.TenantID); err != nil {
 			return err
 		}
-		if err := audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.save_draft", actor.TenantID); err != nil {
+		if err := s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.save_draft", actor.TenantID); err != nil {
 			return err
 		}
 		result, err = policyRecord(r.Context(), tx, actor.TenantID)
@@ -160,7 +160,7 @@ func (s *Store) discardPolicyDraft(w http.ResponseWriter, r *http.Request) error
 		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET draft_policy=NULL,policy_etag=? WHERE tenant_id=?", etag, actor.TenantID); err != nil {
 			return err
 		}
-		if err := audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.discard_draft", actor.TenantID); err != nil {
+		if err := s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.discard_draft", actor.TenantID); err != nil {
 			return err
 		}
 		result = old
@@ -202,7 +202,7 @@ func (s *Store) publishPolicy(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_tenants SET current_policy=?,draft_policy=NULL,policy_etag=?,authorization_state=? WHERE tenant_id=?", marshal(*old.Draft), etag, etag, actor.TenantID); err != nil {
 			return err
 		}
-		if err := audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.publish", actor.TenantID); err != nil {
+		if err := s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.publish", actor.TenantID); err != nil {
 			return err
 		}
 		result, err = policyRecord(r.Context(), tx, actor.TenantID)
@@ -271,7 +271,7 @@ func (s *Store) simulate(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.simulate", user.ID)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, "policy.simulate", user.ID)
 	})
 	if err != nil {
 		return err

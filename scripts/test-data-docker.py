@@ -325,6 +325,37 @@ def metadata_suite():
             raise RuntimeError("Metadata migration tests failed")
 
 
+def identity_suite():
+    require_local([MYSQL, POSTGRES])
+    with ExitStack() as cleanup:
+        pg = Database(cleanup, POSTGRES)
+        mysql = Database(cleanup, MYSQL)
+        pg.setup(["identity"])
+        mysql.setup(["identity", "throttle", "registration_identity"])
+        for settings in ({"ONTOLOGY_METADATA_DB_DRIVER": "postgresql",
+                          "ONTOLOGY_METADATA_POSTGRES_DSN": pg.dsn("identity")},
+                         {"ONTOLOGY_MYSQL_DSN": mysql.dsn("identity")}):
+            result = subprocess.run(["go", "-C", "services/metadata", "run", "./cmd/server", "-migrate"],
+                                    env=isolated_environment(settings), cwd=ROOT, capture_output=True, timeout=120)
+            if result.returncode:
+                raise RuntimeError("explicit identity database setup failed")
+        required = ["TestMySQLBrowserSessions", "TestPostgreSQLBrowserSessions", "TestMySQLIdentityLifecycle",
+                    "TestMySQLSharedLoginBudget", "TestPostgreSQLSharedLoginBudget",
+                    "TestMySQLUserGroupLifecycle", "TestMySQLRegistrationSharedCapacityAndExpiry",
+                    "TestMySQLExternalConnectionsAndOAuth"]
+        env = isolated_environment({"IDENTITY_TEST_DSN": mysql.dsn("identity"),
+                                    "IDENTITY_BROWSER_MYSQL_TEST_DSN": mysql.dsn("identity"),
+                                    "IDENTITY_THROTTLE_TEST_DSN": mysql.dsn("throttle"),
+                                    "IDENTITY_QUOTA_TEST_DSN": mysql.dsn("registration_identity"),
+                                    "IDENTITY_POSTGRES_TEST_DSN": pg.dsn("identity")})
+        result = subprocess.run(["go", "-C", "services/metadata", "test", "-json", "-count=1", "-timeout=3m",
+                                 "./identity"],
+                                cwd=ROOT, env=env, capture_output=True, encoding="utf-8", timeout=240)
+        verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
+        if result.returncode:
+            raise RuntimeError("identity tests failed")
+
+
 def execution_suite(go_image, http_driver="both"):
     opa = "openpolicyagent/opa:1.21.2-static"
     python_image, node_image = "python:3.12-alpine", "node:22-alpine"
@@ -407,6 +438,8 @@ def execution_suite(go_image, http_driver="both"):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "identity":
+        return identity_suite()
     if suite == "metadata":
         return metadata_suite()
     if suite == "execution":
@@ -437,7 +470,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

@@ -26,6 +26,9 @@ func (s *Store) NewHandler() http.Handler {
 	mux.HandleFunc("GET /metadata/auth/session", wrap(s.sessionHTTP))
 	mux.HandleFunc("POST /metadata/auth/logout", wrap(s.logoutHTTP))
 	mux.HandleFunc("PUT /metadata/auth/password", wrap(s.passwordHTTP))
+	if s.postgres {
+		return mux
+	}
 	s.registerExternalRoutes(mux, wrap)
 	mux.HandleFunc("GET /metadata/admin/users", wrap(s.listUsers))
 	mux.HandleFunc("GET /metadata/admin/mention-accounts", wrap(s.mentionAccounts))
@@ -172,10 +175,10 @@ func (s *Store) sessionHTTP(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Store) logoutHTTP(w http.ResponseWriter, r *http.Request) error {
 	err := s.mutation(r, false, func(tx *sql.Tx, actor contracts.User) error {
-		if _, err := tx.ExecContext(r.Context(), "DELETE FROM af_identity_sessions WHERE token_hash=? AND tenant_id=? AND user_id=?", tokenHash(cookieToken(r)), actor.TenantID, actor.ID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind("DELETE FROM af_identity_sessions WHERE token_hash=? AND tenant_id=? AND user_id=?"), tokenHash(cookieToken(r)), actor.TenantID, actor.ID); err != nil {
 			return err
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, "auth.logout", actor.ID)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, "auth.logout", actor.ID)
 	})
 	if err != nil {
 		return err
@@ -201,7 +204,7 @@ func (s *Store) passwordHTTP(w http.ResponseWriter, r *http.Request) error {
 	var token string
 	err = s.mutation(r, false, func(tx *sql.Tx, actor contracts.User) error {
 		var old string
-		if err := tx.QueryRowContext(r.Context(), "SELECT password_hash FROM af_identity_users WHERE tenant_id=? AND id=?", actor.TenantID, actor.ID).Scan(&old); err != nil {
+		if err := tx.QueryRowContext(r.Context(), s.bind("SELECT password_hash FROM af_identity_users WHERE tenant_id=? AND id=?"), actor.TenantID, actor.ID).Scan(&old); err != nil {
 			return err
 		}
 		if len(input.CurrentPassword) > 72 || bcrypt.CompareHashAndPassword([]byte(old), []byte(input.CurrentPassword)) != nil {
@@ -211,21 +214,21 @@ func (s *Store) passwordHTTP(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "UPDATE af_identity_users SET password_hash=?,etag=? WHERE tenant_id=? AND id=?", hash, etag, actor.TenantID, actor.ID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind("UPDATE af_identity_users SET password_hash=?,etag=? WHERE tenant_id=? AND id=?"), hash, etag, actor.TenantID, actor.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(r.Context(), "DELETE FROM af_identity_sessions WHERE tenant_id=? AND user_id=?", actor.TenantID, actor.ID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), s.bind("DELETE FROM af_identity_sessions WHERE tenant_id=? AND user_id=?"), actor.TenantID, actor.ID); err != nil {
 			return err
 		}
 		actor.ETag = etag
-		session, token, err = createSession(r.Context(), tx, actor)
+		session, token, err = s.createSession(r.Context(), tx, actor)
 		if err != nil {
 			return err
 		}
-		if err := changeState(r.Context(), tx, actor.TenantID); err != nil {
+		if err := s.changeState(r.Context(), tx, actor.TenantID); err != nil {
 			return err
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, "auth.password", actor.ID)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, "auth.password", actor.ID)
 	})
 	if err != nil {
 		return err

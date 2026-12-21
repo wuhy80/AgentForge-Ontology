@@ -68,29 +68,38 @@ func (s *Store) CheckSession(ctx context.Context, check contracts.SessionCheck) 
 			return session, &platform.AccessError{Status: 401, Code: "unauthenticated", Message: "任务会话无效"}
 		}
 	} else if check.AccessToken != "" {
+		if s.postgres {
+			return session, problem(http.StatusUnauthorized, "invalid_token", "外部连接凭据无效")
+		}
 		return s.checkAccess(ctx, check)
 	} else if len(check.Token) == 64 {
 		fingerprint = tokenHash(check.Token)
 	} else {
 		return session, &platform.AccessError{Status: 401, Code: "unauthenticated", Message: "请重新登录"}
 	}
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	// Read the session, user and groups from one snapshot. PostgreSQL
+	// defaults to READ COMMITTED, unlike the MySQL identity store.
+	var snapshot *sql.TxOptions
+	if s.postgres {
+		snapshot = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	err := s.transactionWithOptions(ctx, snapshot, func(tx *sql.Tx) error {
 		var tenant, userID, csrf string
-		err := tx.QueryRowContext(ctx, "SELECT tenant_id,user_id,csrf_token,expires_at FROM af_identity_sessions WHERE token_hash=?", fingerprint).Scan(&tenant, &userID, &csrf, &session.ExpiresAt)
+		err := tx.QueryRowContext(ctx, s.bind("SELECT tenant_id,user_id,csrf_token,expires_at FROM af_identity_sessions WHERE token_hash=?"), fingerprint).Scan(&tenant, &userID, &csrf, &session.ExpiresAt)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && session.ExpiresAt <= time.Now().Unix() {
 			return &platform.AccessError{Status: 401, Code: "unauthenticated", Message: "会话已失效，请重新登录"}
 		}
 		if err != nil {
 			return err
 		}
-		user, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", tenant, userID))
+		user, err := scanUser(tx.QueryRowContext(ctx, s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), tenant, userID))
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !user.Enabled {
 			return &platform.AccessError{Status: 401, Code: "unauthenticated", Message: "账户已停用或不可用"}
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := roleIDs(ctx, tx, tenant, user.RoleIDs); err != nil {
+		if _, err := s.roleIDs(ctx, tx, tenant, user.RoleIDs); err != nil {
 			return err
 		}
 		if unsafeMethod(check.Method) {
@@ -101,9 +110,9 @@ func (s *Store) CheckSession(ctx context.Context, check contracts.SessionCheck) 
 				return &platform.AccessError{Status: 403, Code: "csrf_invalid", Message: "会话校验失败，请重新读取当前会话"}
 			}
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT g.id,g.name FROM af_identity_user_group_members m
+		rows, err := tx.QueryContext(ctx, s.bind(`SELECT g.id,g.name FROM af_identity_user_group_members m
 			JOIN af_identity_user_groups g ON g.tenant_id=m.tenant_id AND g.id=m.group_id AND g.enabled
-			WHERE m.tenant_id=? AND m.user_id=? ORDER BY g.id LIMIT 65`, tenant, userID)
+			WHERE m.tenant_id=? AND m.user_id=? ORDER BY g.id LIMIT 65`), tenant, userID)
 		if err != nil {
 			return err
 		}
@@ -136,14 +145,14 @@ func (s *Store) login(ctx context.Context, input contracts.LoginRequest) (contra
 		return session, "", problem(401, "login_failed", "租户、用户名或密码不正确")
 	}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		if err := lockTenant(ctx, tx, input.Tenant); errors.Is(err, sql.ErrNoRows) {
+		if err := s.lockTenant(ctx, tx, input.Tenant); errors.Is(err, sql.ErrNoRows) {
 			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(input.Password))
 			return problem(401, "login_failed", "租户、用户名或密码不正确")
 		} else if err != nil {
 			return err
 		}
 		var id, hash string
-		err := tx.QueryRowContext(ctx, "SELECT id,password_hash FROM af_identity_users WHERE tenant_id=? AND username_key=?", input.Tenant, key).Scan(&id, &hash)
+		err := tx.QueryRowContext(ctx, s.bind("SELECT id,password_hash FROM af_identity_users WHERE tenant_id=? AND username_key=?"), input.Tenant, key).Scan(&id, &hash)
 		if errors.Is(err, sql.ErrNoRows) {
 			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(input.Password))
 			return problem(401, "login_failed", "租户、用户名或密码不正确")
@@ -154,26 +163,26 @@ func (s *Store) login(ctx context.Context, input contracts.LoginRequest) (contra
 		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(input.Password)) != nil {
 			return problem(401, "login_failed", "租户、用户名或密码不正确")
 		}
-		user, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", input.Tenant, id))
+		user, err := scanUser(tx.QueryRowContext(ctx, s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), input.Tenant, id))
 		if err != nil {
 			return err
 		}
 		if !user.Enabled {
 			return problem(401, "login_failed", "租户、用户名或密码不正确")
 		}
-		if _, err := roleIDs(ctx, tx, user.TenantID, user.RoleIDs); err != nil {
+		if _, err := s.roleIDs(ctx, tx, user.TenantID, user.RoleIDs); err != nil {
 			return err
 		}
-		session, token, err = createSession(ctx, tx, user)
+		session, token, err = s.createSession(ctx, tx, user)
 		if err != nil {
 			return err
 		}
-		return audit(ctx, tx, user.TenantID, user.ID, "auth.login", user.ID)
+		return s.audit(ctx, tx, user.TenantID, user.ID, "auth.login", user.ID)
 	})
 	return session, token, err
 }
 
-func createSession(ctx context.Context, tx *sql.Tx, user contracts.User) (contracts.Session, string, error) {
+func (s *Store) createSession(ctx context.Context, tx *sql.Tx, user contracts.User) (contracts.Session, string, error) {
 	var result contracts.Session
 	token, err := randomToken()
 	if err != nil {
@@ -184,7 +193,7 @@ func createSession(ctx context.Context, tx *sql.Tx, user contracts.User) (contra
 		return result, "", err
 	}
 	result = contracts.Session{User: user, ExpiresAt: time.Now().Add(sessionLifetime).Unix(), CSRFToken: csrf}
-	_, err = tx.ExecContext(ctx, "INSERT INTO af_identity_sessions (token_hash,tenant_id,user_id,csrf_token,expires_at) VALUES (?,?,?,?,?)", tokenHash(token), user.TenantID, user.ID, csrf, result.ExpiresAt)
+	_, err = tx.ExecContext(ctx, s.bind("INSERT INTO af_identity_sessions (token_hash,tenant_id,user_id,csrf_token,expires_at) VALUES (?,?,?,?,?)"), tokenHash(token), user.TenantID, user.ID, csrf, result.ExpiresAt)
 	return result, token, err
 }
 
@@ -236,14 +245,14 @@ func (s *Store) mutationAfter(r *http.Request, administrator bool, beforeTenantL
 				return err
 			}
 		}
-		if err := lockTenant(r.Context(), tx, session.User.TenantID); err != nil {
+		if err := s.lockTenant(r.Context(), tx, session.User.TenantID); err != nil {
 			return err
 		}
 		var exists int
-		if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_identity_sessions WHERE token_hash=? AND tenant_id=? AND user_id=? AND expires_at>?", tokenHash(cookieToken(r)), session.User.TenantID, session.User.ID, time.Now().Unix()).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(r.Context(), s.bind("SELECT COUNT(*) FROM af_identity_sessions WHERE token_hash=? AND tenant_id=? AND user_id=? AND expires_at>?"), tokenHash(cookieToken(r)), session.User.TenantID, session.User.ID, time.Now().Unix()).Scan(&exists); err != nil {
 			return err
 		}
-		actor, err := scanUser(tx.QueryRowContext(r.Context(), "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", session.User.TenantID, session.User.ID))
+		actor, err := scanUser(tx.QueryRowContext(r.Context(), s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), session.User.TenantID, session.User.ID))
 		if err != nil {
 			return err
 		}
@@ -273,15 +282,15 @@ func (s *Store) sessionRead(r *http.Request, fn func(*sql.Tx, contracts.User) er
 	}
 	return s.transaction(r.Context(), func(tx *sql.Tx) error {
 		var state string
-		if err := tx.QueryRowContext(r.Context(), "SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=? FOR SHARE", session.User.TenantID).Scan(&state); err != nil {
+		if err := tx.QueryRowContext(r.Context(), s.bind("SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=? FOR SHARE"), session.User.TenantID).Scan(&state); err != nil {
 			return err
 		}
-		actor, err := scanUser(tx.QueryRowContext(r.Context(), "SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?", session.User.TenantID, session.User.ID))
+		actor, err := scanUser(tx.QueryRowContext(r.Context(), s.bind("SELECT "+userColumns+" FROM af_identity_users WHERE tenant_id=? AND id=?"), session.User.TenantID, session.User.ID))
 		if err != nil {
 			return err
 		}
 		var exists int
-		if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_identity_sessions WHERE token_hash=? AND expires_at>?", tokenHash(cookieToken(r)), time.Now().Unix()).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(r.Context(), s.bind("SELECT COUNT(*) FROM af_identity_sessions WHERE token_hash=? AND expires_at>?"), tokenHash(cookieToken(r)), time.Now().Unix()).Scan(&exists); err != nil {
 			return err
 		}
 		if exists != 1 || !actor.Enabled {

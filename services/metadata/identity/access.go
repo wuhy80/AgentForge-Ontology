@@ -212,7 +212,7 @@ func (s *Store) issueConnection(ctx context.Context, tx *sql.Tx, user c.User, na
 	if err != nil {
 		return c.AccessConnectionCreated{}, err
 	}
-	if err = audit(ctx, tx, user.TenantID, user.ID, "connection.create", out.Connection.ID); err != nil {
+	if err = s.audit(ctx, tx, user.TenantID, user.ID, "connection.create", out.Connection.ID); err != nil {
 		return c.AccessConnectionCreated{}, err
 	}
 	return out, nil
@@ -269,7 +269,7 @@ func (s *Store) revokeConnection(w http.ResponseWriter, r *http.Request) error {
 				return problem(404, "not_found", "未找到当前账号的连接")
 			}
 		}
-		return audit(r.Context(), tx, user.TenantID, user.ID, "connection.revoke", r.PathValue("id"))
+		return s.audit(r.Context(), tx, user.TenantID, user.ID, "connection.revoke", r.PathValue("id"))
 	})
 	if err != nil {
 		return err

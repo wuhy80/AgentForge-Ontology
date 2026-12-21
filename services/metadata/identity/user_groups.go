@@ -169,7 +169,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 				return err
 			}
 		}
-		roles, err := roleIDs(r.Context(), tx, actor.TenantID, input.RoleIDs)
+		roles, err := s.roleIDs(r.Context(), tx, actor.TenantID, input.RoleIDs)
 		if err != nil {
 			return err
 		}
@@ -243,7 +243,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 					return err
 				}
 			}
-			if err := changeState(r.Context(), tx, actor.TenantID); err != nil {
+			if err := s.changeState(r.Context(), tx, actor.TenantID); err != nil {
 				return err
 			}
 		}
@@ -251,7 +251,7 @@ func (s *Store) saveUserGroup(w http.ResponseWriter, r *http.Request, create boo
 		if create {
 			operation = "user_group.create"
 		}
-		return audit(r.Context(), tx, actor.TenantID, actor.ID, operation, result.ID)
+		return s.audit(r.Context(), tx, actor.TenantID, actor.ID, operation, result.ID)
 	})
 	if err != nil {
 		return err

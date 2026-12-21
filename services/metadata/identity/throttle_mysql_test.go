@@ -16,6 +16,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql"
 )
 
 // Requires an explicitly disposable database. This test deliberately fills the
@@ -46,60 +47,7 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 	input := c.LoginRequest{Tenant: tenant, Username: " reviewuser ", Password: "incorrect"}
 	r := httptest.NewRequest("POST", "https://login.test/metadata/auth/login", nil)
 	r.RemoteAddr = "198.51.100.1:20000"
-	var mu sync.Mutex
-	var accepted []loginReservation
-	limited := 0
-	var wg sync.WaitGroup
-	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			store := []*Store{first, second}[i%2]
-			reservation, err := store.loginBudget(ctx, r, input)
-			mu.Lock()
-			defer mu.Unlock()
-			if err == nil {
-				accepted = append(accepted, reservation)
-				return
-			}
-			var access *platform.AccessError
-			if errors.As(err, &access) && access.Status == 429 {
-				limited++
-			} else {
-				t.Error("unexpected shared protection failure")
-			}
-		}(i)
-	}
-	wg.Wait()
-	if len(accepted) != 5 || limited != 7 {
-		t.Fatalf("atomic admission accepted=%d limited=%d", len(accepted), limited)
-	}
-	if _, err := NewStore(db, nil, "https://login.test").loginBudget(ctx, r, input); err == nil {
-		t.Fatal("new Store reset the same identity's failed attempts")
-	}
-	if err := second.releaseLoginBudget(ctx, accepted[0]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := first.loginBudget(ctx, r, input); err != nil {
-		t.Fatal("a successful reservation did not release exactly one slot")
-	}
-	if _, err := first.loginBudget(ctx, r, input); err == nil {
-		t.Fatal("release incorrectly erased previous failures")
-	}
-	if _, err := db.ExecContext(ctx, "UPDATE af_identity_login_budgets SET expires_at=UNIX_TIMESTAMP()-1 WHERE bucket_id=?", accepted[0].bucket); err != nil {
-		t.Fatal("expire isolated budget")
-	}
-	current, err := second.loginBudget(ctx, r, input)
-	if err != nil {
-		t.Fatal("expired budget did not recover using database time")
-	}
-	if err := first.releaseLoginBudget(ctx, accepted[0]); err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	if err := db.QueryRowContext(ctx, "SELECT attempt_count FROM af_identity_login_budgets WHERE bucket_id=?", current.bucket).Scan(&count); err != nil || count != 1 {
-		t.Fatal("old reservation cleared a newer window")
-	}
+	current := checkConcurrentBudget(t, ctx, first, second, NewStore(db, nil, "https://login.test"), r, input)
 	var secret []byte
 	if err := db.QueryRowContext(ctx, "SELECT secret FROM af_identity_login_budget_key WHERE id=1").Scan(&secret); err != nil {
 		t.Fatal("read isolated shared key")
@@ -169,4 +117,92 @@ func TestMySQLSharedLoginBudget(t *testing.T) {
 	if !errors.As(err, &access) || access.Status != 503 || !strings.Contains(access.Code, "protection") {
 		t.Fatal("missing shared state fell back to local admission")
 	}
+}
+
+func checkConcurrentBudget(t *testing.T, ctx context.Context, first, second, reopened *Store, r *http.Request, input c.LoginRequest) loginReservation {
+	t.Helper()
+	db := first.DB
+	var mu sync.Mutex
+	var accepted []loginReservation
+	limited := 0
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			store := []*Store{first, second}[i%2]
+			reservation, err := store.loginBudget(ctx, r, input)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				accepted = append(accepted, reservation)
+				return
+			}
+			var access *platform.AccessError
+			if errors.As(err, &access) && access.Status == 429 {
+				limited++
+			} else {
+				t.Error("unexpected shared protection failure")
+			}
+		}(i)
+	}
+	wg.Wait()
+	if len(accepted) != 5 || limited != 7 {
+		t.Fatalf("atomic admission accepted=%d limited=%d", len(accepted), limited)
+	}
+	if _, err := reopened.loginBudget(ctx, r, input); err == nil {
+		t.Fatal("new Store reset the same identity's failed attempts")
+	}
+	if err := second.releaseLoginBudget(ctx, accepted[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.loginBudget(ctx, r, input); err != nil {
+		t.Fatal("a successful reservation did not release exactly one slot")
+	}
+	if _, err := first.loginBudget(ctx, r, input); err == nil {
+		t.Fatal("release incorrectly erased previous failures")
+	}
+	if _, err := db.ExecContext(ctx, first.bind("UPDATE af_identity_login_budgets SET expires_at="+first.pick("UNIX_TIMESTAMP()", "floor(extract(epoch FROM statement_timestamp()))::bigint")+"-1 WHERE bucket_id=?"), accepted[0].bucket); err != nil {
+		t.Fatal("expire isolated budget")
+	}
+	current, err := second.loginBudget(ctx, r, input)
+	if err != nil {
+		t.Fatal("expired budget did not recover using database time")
+	}
+	if err := first.releaseLoginBudget(ctx, accepted[0]); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, first.bind("SELECT attempt_count FROM af_identity_login_budgets WHERE bucket_id=?"), current.bucket).Scan(&count); err != nil || count != 1 {
+		t.Fatal("old reservation cleared a newer window")
+	}
+
+	return current
+}
+
+func TestPostgreSQLSharedLoginBudget(t *testing.T) {
+	dsn := os.Getenv("IDENTITY_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set IDENTITY_POSTGRES_TEST_DSN for an isolated, migrated PostgreSQL database")
+	}
+	registry := storage.NewRegistry()
+	if err := postgresql.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 6, MaxIdle: 2})
+	if err != nil {
+		t.Fatal("open test database")
+	}
+	defer engine.Close()
+	origin := "https://login.test"
+	open := func() *Store { return NewDatabaseStore(engine, nil, origin) }
+	first := open()
+	tenant := "limit-" + c.NewID()
+	if err := first.Bootstrap(ctx, tenant, "BudgetUser", c.NewID()); err != nil {
+		t.Fatal("bootstrap test tenant")
+	}
+	input := c.LoginRequest{Tenant: tenant, Username: " budgetuser "}
+	r := httptest.NewRequest(http.MethodPost, origin+"/metadata/auth/login", nil)
+	checkConcurrentBudget(t, ctx, first, open(), open(), r, input)
 }

@@ -28,6 +28,7 @@ const sessionLifetime = 8 * time.Hour
 const maxList = 2000
 
 type Store struct {
+	databaseDialect
 	DB                         *sql.DB
 	OPA                        *platform.OPAAuthorizer
 	Origin                     string
@@ -157,7 +158,11 @@ func scanPolicy(row scanner) (contracts.PolicyRecord, error) {
 const policyColumns = "current_policy,draft_policy,policy_etag,authorization_state"
 
 func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	return s.transactionWithOptions(ctx, nil, fn)
+}
+
+func (s *Store) transactionWithOptions(ctx context.Context, options *sql.TxOptions, fn func(*sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, options)
 	if err != nil {
 		return err
 	}
@@ -168,26 +173,31 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-func lockTenant(ctx context.Context, tx *sql.Tx, tenant string) error {
+func (s *Store) lockTenant(ctx context.Context, tx *sql.Tx, tenant string) error {
 	var state string
-	return tx.QueryRowContext(ctx, "SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=? FOR UPDATE", tenant).Scan(&state)
+	return tx.QueryRowContext(ctx, s.bind("SELECT authorization_state FROM af_identity_tenants WHERE tenant_id=? FOR UPDATE"), tenant).Scan(&state)
 }
 
-func changeState(ctx context.Context, tx *sql.Tx, tenant string) error {
+func (s *Store) changeState(ctx context.Context, tx *sql.Tx, tenant string) error {
 	state, err := randomToken()
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE af_identity_tenants SET authorization_state=? WHERE tenant_id=?", state, tenant)
+	_, err = tx.ExecContext(ctx, s.bind("UPDATE af_identity_tenants SET authorization_state=? WHERE tenant_id=?"), state, tenant)
 	return err
 }
 
-func audit(ctx context.Context, tx *sql.Tx, tenant, actor, operation, target string) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO af_identity_audit (id,tenant_id,actor_id,operation,target_id) VALUES (?,?,?,?,?)", contracts.NewID(), tenant, actor, operation, target)
+func (s *Store) audit(ctx context.Context, tx *sql.Tx, tenant, actor, operation, target string) error {
+	_, err := tx.ExecContext(ctx, s.bind("INSERT INTO af_identity_audit (id,tenant_id,actor_id,operation,target_id) VALUES (?,?,?,?,?)"), contracts.NewID(), tenant, actor, operation, target)
 	return err
 }
 
+// MySQL-only policy and group repositories still use this entry point.
 func roleIDs(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]string, error) {
+	return (databaseDialect{}).roleIDs(ctx, tx, tenant, ids)
+}
+
+func (s databaseDialect) roleIDs(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]string, error) {
 	if len(ids) > 64 {
 		return nil, problem(422, "role_budget", "每个用户最多分配64个角色")
 	}
@@ -206,7 +216,7 @@ func roleIDs(ctx context.Context, tx *sql.Tx, tenant string, ids []string) ([]st
 		args = append(args, id)
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_identity_roles WHERE tenant_id=? AND id IN ("+placeholders(len(result))+")", args...).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind("SELECT COUNT(*) FROM af_identity_roles WHERE tenant_id=? AND id IN ("+placeholders(len(result))+")"), args...).Scan(&count); err != nil {
 		return nil, err
 	}
 	if count != len(result) {
@@ -234,38 +244,41 @@ func (s *Store) Bootstrap(ctx context.Context, tenant, username, password string
 		return err
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT IGNORE INTO af_identity_tenants (tenant_id,authorization_state,current_policy,policy_etag) VALUES (?,?,?,?)", tenant, state, `{"rules":[]}`, state); err != nil {
+		if _, err := tx.ExecContext(ctx, s.bind(s.pick("INSERT IGNORE INTO", "INSERT INTO")+" af_identity_tenants (tenant_id,authorization_state,current_policy,policy_etag) VALUES (?,?,?,?)"+s.pick("", " ON CONFLICT (tenant_id) DO NOTHING")), tenant, state, `{"rules":[]}`, state); err != nil {
 			return err
 		}
-		if err := lockTenant(ctx, tx, tenant); err != nil {
+		if err := s.lockTenant(ctx, tx, tenant); err != nil {
 			return err
 		}
 		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM af_identity_users WHERE tenant_id=?", tenant).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, s.bind("SELECT COUNT(*) FROM af_identity_users WHERE tenant_id=?"), tenant).Scan(&count); err != nil {
 			return err
 		}
 		if count != 0 {
 			return nil
 		}
 		roleID, userID := contracts.NewID(), contracts.NewID()
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_identity_roles (id,tenant_id,name,name_key,description,etag) VALUES (?,?,?,?,?,?)", roleID, tenant, "租户管理员", []byte("租户管理员"), "初始业务操作授权；管理员标记仅用于管理用户与策略", state); err != nil {
+		if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO af_identity_roles (id,tenant_id,name,name_key,description,etag) VALUES (?,?,?,?,?,?)"), roleID, tenant, "租户管理员", []byte("租户管理员"), "初始业务操作授权；管理员标记仅用于管理用户与策略", state); err != nil {
 			return err
 		}
 		policy := contracts.PermissionPolicy{Rules: []contracts.PermissionRule{}}
 		for _, operation := range []string{"organization.read", "organization.edit", "definition.read", "definition.edit", "definition.publish", "instance.read", "instance.create", "instance.patch", "instance.delete", "instance.query", "instance.upsert", "instance.upsert.overwrite", "link.query", "link.create", "link.delete", "function.invoke", "action.invoke"} {
 			policy.Rules = append(policy.Rules, contracts.PermissionRule{ID: contracts.NewID(), RoleID: roleID, Effect: "allow", Operation: operation, ResourceID: "*", ReadFields: []string{"*"}, WriteFields: []string{"*"}})
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?", marshal(policy), tenant); err != nil {
+		if _, err := tx.ExecContext(ctx, s.bind("UPDATE af_identity_tenants SET current_policy=? WHERE tenant_id=?"), marshal(policy), tenant); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_identity_users (id,tenant_id,username,username_key,display_name,password_hash,enabled,administrator,role_ids,etag) VALUES (?,?,?,?,?,?,true,true,?,?)", userID, tenant, name, key, name, hash, marshal([]string{roleID}), state); err != nil {
+		if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO af_identity_users (id,tenant_id,username,username_key,display_name,password_hash,enabled,administrator,role_ids,etag) VALUES (?,?,?,?,?,?,true,true,?,?)"), userID, tenant, name, key, name, hash, marshal([]string{roleID}), state); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenant, userID, "identity.bootstrap", userID)
+		return s.audit(ctx, tx, tenant, userID, "identity.bootstrap", userID)
 	})
 }
 
 func (s *Store) Authorize(ctx context.Context, p contracts.Principal, req contracts.AuthorizationRequest) (contracts.Decision, error) {
+	if s.postgres {
+		return contracts.Decision{}, problem(503, "authorization_unavailable", "当前存储尚未启用业务授权")
+	}
 	var runtime contracts.RuntimePolicy
 	var subject permissionSubject
 	err := s.transaction(ctx, func(tx *sql.Tx) error {

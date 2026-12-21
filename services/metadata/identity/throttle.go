@@ -78,7 +78,7 @@ func (s *Store) loginBudget(ctx context.Context, r *http.Request, input contract
 	defer cancel()
 	_, nameKey, _ := normalizedName(input.Username)
 	var known bool
-	if err := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_identity_users WHERE tenant_id=? AND username_key=?)", input.Tenant, nameKey).Scan(&known); err != nil {
+	if err := s.DB.QueryRowContext(ctx, s.bind("SELECT EXISTS(SELECT 1 FROM af_identity_users WHERE tenant_id=? AND username_key=?)"), input.Tenant, nameKey).Scan(&known); err != nil {
 		return unavailable()
 	}
 	var secret []byte
@@ -91,13 +91,20 @@ func (s *Store) loginBudget(ctx context.Context, r *http.Request, input contract
 		return unavailable()
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "INSERT INTO af_identity_login_budgets (bucket_id,key_hash,attempt_count,expires_at) VALUES (?,?,0,0) ON DUPLICATE KEY UPDATE bucket_id=bucket_id", reservation.bucket, reservation.key); err != nil {
+	// Lock the bucket before sampling the statement clock, preserving any
+	// existing owner and window even when two requests race to create it.
+	claim := "INSERT INTO af_identity_login_budgets (bucket_id,key_hash,attempt_count,expires_at) VALUES (?,?,0,0) " +
+		s.pick("ON DUPLICATE KEY UPDATE bucket_id=bucket_id", "ON CONFLICT (bucket_id) DO UPDATE SET bucket_id=EXCLUDED.bucket_id")
+	if _, err := tx.ExecContext(ctx, s.bind(claim), reservation.bucket, reservation.key); err != nil {
 		return unavailable()
 	}
 	var count int
 	var now int64
 	var owner []byte
-	if err := tx.QueryRowContext(ctx, "SELECT attempt_count,expires_at,key_hash,generation,UNIX_TIMESTAMP() FROM af_identity_login_budgets WHERE bucket_id=? FOR UPDATE", reservation.bucket).Scan(&count, &reservation.until, &owner, &reservation.generation, &now); err != nil {
+	read := "SELECT attempt_count,expires_at,key_hash,generation," +
+		s.pick("UNIX_TIMESTAMP()", "floor(extract(epoch FROM statement_timestamp()))::bigint") +
+		" FROM af_identity_login_budgets WHERE bucket_id=? FOR UPDATE"
+	if err := tx.QueryRowContext(ctx, s.bind(read), reservation.bucket).Scan(&count, &reservation.until, &owner, &reservation.generation, &now); err != nil {
 		return unavailable()
 	}
 	if reservation.until <= now {
@@ -110,7 +117,7 @@ func (s *Store) loginBudget(ctx context.Context, r *http.Request, input contract
 	if count >= 5 {
 		return reservation, problem(429, "login_rate_limited", "登录尝试过于频繁，请15分钟后重试")
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE af_identity_login_budgets SET attempt_count=?,expires_at=?,key_hash=?,generation=? WHERE bucket_id=?", count+1, reservation.until, owner, reservation.generation, reservation.bucket); err != nil {
+	if _, err := tx.ExecContext(ctx, s.bind("UPDATE af_identity_login_budgets SET attempt_count=?,expires_at=?,key_hash=?,generation=? WHERE bucket_id=?"), count+1, reservation.until, owner, reservation.generation, reservation.bucket); err != nil {
 		return unavailable()
 	}
 	if err := tx.Commit(); err != nil {
@@ -127,7 +134,7 @@ func (s *Store) releaseLoginBudget(ctx context.Context, reservation loginReserva
 	if s.DB == nil {
 		return problem(503, "login_protection_unavailable", "暂时无法确认登录保护状态，请稍后重试")
 	}
-	_, err := s.DB.ExecContext(ctx, "UPDATE af_identity_login_budgets SET attempt_count=GREATEST(attempt_count,1)-1 WHERE bucket_id=? AND key_hash=? AND expires_at=? AND generation=?", reservation.bucket, reservation.key, reservation.until, reservation.generation)
+	_, err := s.DB.ExecContext(ctx, s.bind("UPDATE af_identity_login_budgets SET attempt_count=GREATEST(attempt_count,1)-1 WHERE bucket_id=? AND key_hash=? AND expires_at=? AND generation=?"), reservation.bucket, reservation.key, reservation.until, reservation.generation)
 	if err != nil {
 		return problem(503, "login_protection_unavailable", "暂时无法确认登录保护状态，请稍后重试")
 	}
