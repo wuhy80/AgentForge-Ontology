@@ -28,7 +28,8 @@ class DataDrillTest(unittest.TestCase):
     def test_suite_selection_separates_capacity_and_models(self):
         required, flag, pattern = drill.selection("regression")
         self.assertEqual(flag, "-skip")
-        self.assertEqual(required, drill.SOURCES + drill.RECOVERY)
+        self.assertEqual(required, drill.SOURCES + drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
+                         drill.DATA_MIGRATION_CASES)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -45,9 +46,26 @@ class DataDrillTest(unittest.TestCase):
                 self.assertRegex(root, selected)
             self.assertIsNone(re.match(selected, root+"Other"))
 
+    def test_registry_matrix_and_quota_cannot_skip(self):
+        required, flag, pattern = drill.selection("data-registry")
+        self.assertEqual(flag, "-run")
+        self.assertEqual(len(required), len(set(required)))
+        for platform, prefix in (("MySQL", "Test"), ("PostgreSQL", "TestPostgreSQL")):
+            for source in ("mysql", "postgresql"):
+                self.assertIn(prefix+"SourceHTTPConnectionAndCatalogRealDrivers/"+source, required)
+            for case in ("concurrent_tenant_quota", "schema_binding", "link_binding"):
+                self.assertIn("Test"+platform+"SourceRegistryLimits/"+case, required)
+            self.assertIn("Test"+platform+"SourceConfigurationLifecycleIsolationAndBoundEndpoint", required)
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            for suite in ("sources", "regression"):
+                self.assertIn(case, drill.selection(suite)[0])
+        self.assertNotRegex("TestPostgreSQLDataCore", pattern)
+        self.assertNotRegex("TestSourceQueryRealDrivers", pattern)
+
     def test_no_inherited_databases_models_or_flags(self):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
-                                     "POSTGRES_STORAGE_TEST_DSN": "existing",
+                                     "POSTGRES_STORAGE_TEST_DSN": "existing", "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": "old",
                                      "ONTOLOGY_TEST_KNOWLEDGE_API_KEY": "old", "PGHOST": "old",
                                      "IDENTITY_TEST_OPA_URL": "old", "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
             env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})

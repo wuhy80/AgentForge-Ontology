@@ -182,13 +182,31 @@ func endpointKey(s c.DataSource) string {
 	return digest([]any{s.Driver, strings.ToLower(strings.TrimSuffix(s.Host, ".")), s.Port, database})
 }
 
+// The registration store uses the platform driver independently of the
+// external database being registered. Only fixed platform SQL reaches here.
+func (h *handler) platformBind(statement string) string {
+	return sourceBind(h.cfg.Engine.Capabilities().Driver, statement)
+}
+
+func (h *handler) lockSourceGuard(ctx context.Context, tx *sql.Tx, key string) error {
+	insert := "INSERT INTO af_data_source_guards (endpoint_key) VALUES (?) ON DUPLICATE KEY UPDATE endpoint_key=endpoint_key"
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		insert = "INSERT INTO af_data_source_guards (endpoint_key) VALUES (?) ON CONFLICT (endpoint_key) DO NOTHING"
+	}
+	if _, err := tx.ExecContext(ctx, h.platformBind(insert), key); err != nil {
+		return err
+	}
+	var guard string
+	return tx.QueryRowContext(ctx, h.platformBind("SELECT endpoint_key FROM af_data_source_guards WHERE endpoint_key=? FOR UPDATE"), key).Scan(&guard)
+}
+
 func (h *handler) loadSource(ctx context.Context, tenant, id string) (c.DataSource, string, error) {
 	var s c.DataSource
 	var body, encrypted string
 	if !uuidPattern.MatchString(id) {
 		return s, "", problem(404, "source_not_found", "当前租户没有此数据源")
 	}
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT config_json,secret_cipher,etag FROM af_data_sources WHERE tenant_id=? AND id=?", tenant, id).Scan(&body, &encrypted, &s.ETag)
+	err := h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind("SELECT config_json,secret_cipher,etag FROM af_data_sources WHERE tenant_id=? AND id=?"), tenant, id).Scan(&body, &encrypted, &s.ETag)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, "", problem(404, "source_not_found", "当前租户没有此数据源")
 	}
@@ -228,7 +246,7 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	rows, err := h.cfg.Engine.DB().QueryContext(r.Context(), "SELECT config_json,etag FROM af_data_sources WHERE tenant_id=? ORDER BY name_key,id LIMIT 101", p.TenantID)
+	rows, err := h.cfg.Engine.DB().QueryContext(r.Context(), h.platformBind("SELECT config_json,etag FROM af_data_sources WHERE tenant_id=? ORDER BY name_key,id LIMIT 101"), p.TenantID)
 	if err != nil {
 		return err
 	}
@@ -326,7 +344,7 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 	// repeats this check under the existing source/tenant guards.
 	if !creating && (endpointKey(old) != endpointKey(s) || old.Database != s.Database || old.TenantIsolation != s.TenantIsolation) {
 		var bound int
-		if err = h.cfg.Engine.DB().QueryRowContext(r.Context(), sourceReferenceCountSQL, p.TenantID, id, id, id).Scan(&bound); err != nil {
+		if err = h.cfg.Engine.DB().QueryRowContext(r.Context(), h.sourceReferenceCountSQL(), p.TenantID, id, id, id).Scan(&bound); err != nil {
 			return err
 		}
 		if bound > 0 {
@@ -352,31 +370,23 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 	key := endpointKey(s)
 	err = h.cfg.Engine.WithTx(r.Context(), func(tx *sql.Tx) error {
 		tenantGuard := digest("data-source-tenant:" + p.TenantID)
-		if _, err := tx.ExecContext(r.Context(), "INSERT INTO af_data_source_guards (endpoint_key) VALUES (?) ON DUPLICATE KEY UPDATE endpoint_key=endpoint_key", tenantGuard); err != nil {
-			return err
-		}
-		var tenantLock string
-		if err := tx.QueryRowContext(r.Context(), "SELECT endpoint_key FROM af_data_source_guards WHERE endpoint_key=? FOR UPDATE", tenantGuard).Scan(&tenantLock); err != nil {
+		if err := h.lockSourceGuard(r.Context(), tx, tenantGuard); err != nil {
 			return err
 		}
 		if !creating {
 			var etag string
-			if err := tx.QueryRowContext(r.Context(), "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, id).Scan(&etag); err != nil {
+			if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE"), p.TenantID, id).Scan(&etag); err != nil {
 				return err
 			}
 			if etag != old.ETag {
 				return problem(412, "precondition_failed", "数据源已改变，请重新读取后核对")
 			}
 		}
-		if _, err := tx.ExecContext(r.Context(), "INSERT INTO af_data_source_guards (endpoint_key) VALUES (?) ON DUPLICATE KEY UPDATE endpoint_key=endpoint_key", key); err != nil {
-			return err
-		}
-		var guard string
-		if err := tx.QueryRowContext(r.Context(), "SELECT endpoint_key FROM af_data_source_guards WHERE endpoint_key=? FOR UPDATE", key).Scan(&guard); err != nil {
+		if err := h.lockSourceGuard(r.Context(), tx, key); err != nil {
 			return err
 		}
 		var conflicts int
-		if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_data_sources WHERE endpoint_key=? AND tenant_id<>? AND (tenant_isolation='dedicated' OR ?='dedicated')", key, p.TenantID, s.TenantIsolation).Scan(&conflicts); err != nil {
+		if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT COUNT(*) FROM af_data_sources WHERE endpoint_key=? AND tenant_id<>? AND (tenant_isolation='dedicated' OR ?='dedicated')"), key, p.TenantID, s.TenantIsolation).Scan(&conflicts); err != nil {
 			return err
 		}
 		if conflicts > 0 {
@@ -384,13 +394,13 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 		}
 		if creating {
 			var count int
-			if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM af_data_sources WHERE tenant_id=?", p.TenantID).Scan(&count); err != nil {
+			if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT COUNT(*) FROM af_data_sources WHERE tenant_id=?"), p.TenantID).Scan(&count); err != nil {
 				return err
 			}
 			if count >= 100 {
 				return problem(422, "budget_exceeded", "每租户最多登记100个数据源")
 			}
-			_, err := tx.ExecContext(r.Context(), "INSERT INTO af_data_sources (tenant_id,id,name,name_key,config_json,secret_cipher,endpoint_key,tenant_isolation,etag) VALUES (?,?,?,?,?,?,?,?,?)", p.TenantID, id, s.Name, nameKey(s.Name), string(body), encrypted, key, s.TenantIsolation, s.ETag)
+			_, err := tx.ExecContext(r.Context(), h.platformBind("INSERT INTO af_data_sources (tenant_id,id,name,name_key,config_json,secret_cipher,endpoint_key,tenant_isolation,etag) VALUES (?,?,?,?,?,?,?,?,?)"), p.TenantID, id, s.Name, []byte(nameKey(s.Name)), string(body), encrypted, key, s.TenantIsolation, s.ETag)
 			return err
 		}
 		// The guard key conservatively folds MySQL database case to catch
@@ -398,14 +408,14 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 		// that two differently cased names identify the same actual database.
 		if endpointKey(old) != key || old.Database != s.Database || old.TenantIsolation != s.TenantIsolation {
 			var bound int
-			if err := tx.QueryRowContext(r.Context(), sourceReferenceCountSQL, p.TenantID, id, id, id).Scan(&bound); err != nil {
+			if err := tx.QueryRowContext(r.Context(), h.sourceReferenceCountSQL(), p.TenantID, id, id, id).Scan(&bound); err != nil {
 				return err
 			}
 			if bound > 0 {
 				return problem(409, "source_in_use", "已绑定模型的数据源不能改变目标数据库或租户隔离方式，请新建数据源并显式迁移")
 			}
 		}
-		result, err := tx.ExecContext(r.Context(), "UPDATE af_data_sources SET name=?,name_key=?,config_json=?,secret_cipher=?,endpoint_key=?,tenant_isolation=?,etag=? WHERE tenant_id=? AND id=? AND etag=?", s.Name, nameKey(s.Name), string(body), encrypted, key, s.TenantIsolation, s.ETag, p.TenantID, id, old.ETag)
+		result, err := tx.ExecContext(r.Context(), h.platformBind("UPDATE af_data_sources SET name=?,name_key=?,config_json=?,secret_cipher=?,endpoint_key=?,tenant_isolation=?,etag=? WHERE tenant_id=? AND id=? AND etag=?"), s.Name, []byte(nameKey(s.Name)), string(body), encrypted, key, s.TenantIsolation, s.ETag, p.TenantID, id, old.ETag)
 		if err != nil {
 			return err
 		}
@@ -419,6 +429,12 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	})
 	if err != nil {
+		if postgresErrorCode(err) == "23505" {
+			return problem(409, "constraint_conflict", "写入与当前唯一约束冲突")
+		}
+		if state := postgresErrorCode(err); state == "40P01" || state == "40001" {
+			return problem(409, "transaction_conflict", "并发操作冲突，请核对后重试")
+		}
 		return err
 	}
 	w.Header().Set("ETag", `"`+s.ETag+`"`)
@@ -511,7 +527,11 @@ func (h *handler) testSource(w http.ResponseWriter, r *http.Request) error {
 	}
 	if saved != nil && input == nil {
 		body, _ := json.Marshal(observed)
-		result, persistErr := h.cfg.Engine.DB().ExecContext(r.Context(), "UPDATE af_data_sources SET config_json=JSON_SET(config_json,'$.compatibility',CAST(? AS JSON)) WHERE tenant_id=? AND id=? AND etag=?", string(body), p.TenantID, saved.ID, saved.ETag)
+		update := "UPDATE af_data_sources SET config_json=JSON_SET(config_json,'$.compatibility',CAST(? AS JSON)) WHERE tenant_id=? AND id=? AND etag=?"
+		if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+			update = "UPDATE af_data_sources SET config_json=jsonb_set(config_json::jsonb,'{compatibility}',?::jsonb)::text WHERE tenant_id=? AND id=? AND etag=?"
+		}
+		result, persistErr := h.cfg.Engine.DB().ExecContext(r.Context(), h.platformBind(update), string(body), p.TenantID, saved.ID, saved.ETag)
 		if persistErr != nil {
 			return persistErr
 		}

@@ -19,27 +19,53 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
+	"github.com/wuhy80/AgentForge-Ontology/libs/storage/postgresql"
 )
 
-func TestMySQLSourceConfigurationLifecycleIsolationAndBoundEndpoint(t *testing.T) {
-	dsn := os.Getenv("MYSQL_TEST_DSN")
-	if dsn == "" {
-		t.Skip("MYSQL_TEST_DSN is not set; real source catalog persistence not run")
+func sourceRegistryTestEngine(t *testing.T, driver string) *storage.Engine {
+	t.Helper()
+	registry := storage.NewRegistry()
+	key := "MYSQL_TEST_DSN"
+	if driver == "postgresql" {
+		if err := postgresql.Register(registry); err != nil {
+			t.Fatal(err)
+		}
+		key = "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: dsn})
+	dsn := os.Getenv(key)
+	if dsn == "" {
+		t.Skip("set " + key + " for an isolated Data source registry")
+	}
+	engine, err := registry.Open(t.Context(), storage.Config{Driver: driver, DSN: dsn, MaxOpen: 8, MaxIdle: 2})
 	if err != nil {
 		t.Fatal("cannot open isolated source configuration test store")
 	}
 	t.Cleanup(func() { engine.Close() })
-	if err = storage.Migrate(ctx, engine.DB(), "data", Migrations); err != nil {
-		t.Fatal(err)
+	if driver == "mysql" {
+		if err = storage.Migrate(t.Context(), engine.DB(), "data", Migrations); err != nil {
+			t.Fatal("source registry migration failed")
+		}
 	}
+	return engine
+}
+
+func TestMySQLSourceConfigurationLifecycleIsolationAndBoundEndpoint(t *testing.T) {
+	testSourceConfigurationLifecycle(t, "mysql")
+}
+
+func TestPostgreSQLSourceConfigurationLifecycleIsolationAndBoundEndpoint(t *testing.T) {
+	testSourceConfigurationLifecycle(t, "postgresql")
+}
+
+func testSourceConfigurationLifecycle(t *testing.T, driver string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	engine := sourceRegistryTestEngine(t, driver)
+	var err error
 	tenant, other := c.NewID(), c.NewID()
 	t.Cleanup(func() {
-		engine.DB().Exec("DELETE FROM af_data_gates WHERE tenant_id IN (?,?)", tenant, other)
-		engine.DB().Exec("DELETE FROM af_data_sources WHERE tenant_id IN (?,?)", tenant, other)
+		engine.DB().Exec(sourceBind(driver, "DELETE FROM af_data_gates WHERE tenant_id IN (?,?)"), tenant, other)
+		engine.DB().Exec(sourceBind(driver, "DELETE FROM af_data_sources WHERE tenant_id IN (?,?)"), tenant, other)
 	})
 	app := NewHandler(Config{SourceNetworkPolicy: testSourceNetworkPolicy(t), Engine: engine, DataSourceKey: strings.Repeat("integration-encryption-key", 2), Authorizer: authorizerFunc(func(context.Context, c.Principal, c.AuthorizationRequest) (c.Decision, error) {
 		return c.Decision{Allow: true, State: "current"}, nil
@@ -86,8 +112,11 @@ func TestMySQLSourceConfigurationLifecycleIsolationAndBoundEndpoint(t *testing.T
 		}
 	}
 	var persisted string
-	if err = engine.DB().QueryRowContext(ctx, "SELECT CONCAT(config_json,secret_cipher) FROM af_data_sources WHERE tenant_id=? AND id=?", tenant, source.ID).Scan(&persisted); err != nil || strings.Contains(persisted, *input.Password) {
+	if err = engine.DB().QueryRowContext(ctx, sourceBind(driver, "SELECT CONCAT(config_json,secret_cipher) FROM af_data_sources WHERE tenant_id=? AND id=?"), tenant, source.ID).Scan(&persisted); err != nil || strings.Contains(persisted, *input.Password) {
 		t.Fatal("plaintext database password was persisted")
+	}
+	if repeated := request(tenant, "POST", "/data/sources", input, "", true); repeated.Code != 409 {
+		t.Fatalf("duplicate source name was not rejected: %d", repeated.Code)
 	}
 	w = request(other, "GET", "/data/sources/"+source.ID, nil, "", true)
 	if w.Code != 404 {
@@ -120,7 +149,7 @@ func TestMySQLSourceConfigurationLifecycleIsolationAndBoundEndpoint(t *testing.T
 	}
 	definition := c.Definition{ID: c.NewID(), TenantID: tenant, Kind: c.KindSchema, Schema: &c.Schema{Properties: []c.Property{{ID: c.NewID(), Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "external_name"}}}}}
 	body, _ := json.Marshal(definition)
-	if _, err = engine.DB().ExecContext(ctx, "INSERT INTO af_data_gates (tenant_id,definition_id,digest,previous_digest,operation_id,status,definition,storage_signature) VALUES (?,?,?,'',?,'ready',?,?)", tenant, definition.ID, strings.Repeat("d", 64), c.NewID(), string(body), strings.Repeat("s", 64)); err != nil {
+	if _, err = engine.DB().ExecContext(ctx, sourceBind(driver, "INSERT INTO af_data_gates (tenant_id,definition_id,digest,previous_digest,operation_id,status,definition,storage_signature) VALUES (?,?,?,'',?,'ready',?,?)"), tenant, definition.ID, strings.Repeat("d", 64), c.NewID(), string(body), strings.Repeat("s", 64)); err != nil {
 		t.Fatal(err)
 	}
 	input.Database += "_other"
@@ -276,22 +305,19 @@ func TestSourceCatalogRealDrivers(t *testing.T) {
 }
 
 func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
-	platformDSN := os.Getenv("MYSQL_TEST_DSN")
-	if platformDSN == "" {
-		t.Skip("MYSQL_TEST_DSN is not set; source HTTP persistence and live connections not run")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	testSourceHTTPConnectionAndCatalog(t, "mysql")
+}
+
+func TestPostgreSQLSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
+	testSourceHTTPConnectionAndCatalog(t, "postgresql")
+}
+
+func testSourceHTTPConnectionAndCatalog(t *testing.T, driver string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: platformDSN})
-	if err != nil {
-		t.Fatal("cannot open isolated source HTTP test store")
-	}
-	t.Cleanup(func() { engine.Close() })
-	if err = storage.Migrate(ctx, engine.DB(), "data", Migrations); err != nil {
-		t.Fatal(err)
-	}
+	engine := sourceRegistryTestEngine(t, driver)
 	tenant := c.NewID()
-	t.Cleanup(func() { engine.DB().Exec("DELETE FROM af_data_sources WHERE tenant_id=?", tenant) })
+	t.Cleanup(func() { engine.DB().Exec(sourceBind(driver, "DELETE FROM af_data_sources WHERE tenant_id=?"), tenant) })
 	requestTenant, sessionMode, sessionCalls := tenant, "", 0
 	requestSourceETag := ""
 	checker := sourceSessionCheckerFunc(func(_ context.Context, _ c.SessionCheck) (c.Session, error) {
@@ -375,7 +401,7 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			defer db.ExecContext(context.Background(), "DROP TABLE "+qualified)
 			w := request("POST", "/data/sources/test", input)
 			if w.Code != 200 {
-				t.Fatalf("unsaved connection test failed: status=%d, body=%s", w.Code, w.Body)
+				t.Fatalf("unsaved connection test failed: status=%d", w.Code)
 			}
 			w = request("POST", "/data/sources", input)
 			if w.Code != 201 {
@@ -388,6 +414,14 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			if json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.ID == "" {
 				t.Fatal("source response not usable")
 			}
+			// A saved connection test must persist a fresh observation via the
+			// platform dialect, without changing the binding identity.
+			previous := saved
+			previous.Compatibility = nil
+			withoutVersion, _ := json.Marshal(previous)
+			if _, err = engine.DB().ExecContext(ctx, sourceBind(driver, "UPDATE af_data_sources SET config_json=? WHERE tenant_id=? AND id=?"), string(withoutVersion), tenant, saved.ID); err != nil {
+				t.Fatal("prepare source observation check")
+			}
 			w = request("POST", "/data/sources/"+saved.ID+"/test", nil)
 			if w.Code != 200 {
 				t.Fatalf("persisted encrypted source connection test failed: status=%d", w.Code)
@@ -395,6 +429,11 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			var result c.DataSourceTestResult
 			if json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Success || result.ServerVersion == "" {
 				t.Fatal("live source did not report a successful connection")
+			}
+			w = request("GET", "/data/sources/"+saved.ID, nil)
+			var reloaded c.DataSource
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reloaded) != nil || reloaded.Compatibility == nil || reloaded.ETag != saved.ETag || reloaded.Compatibility.ServerVersion != result.ServerVersion {
+				t.Fatal("connection observation or registry ETag mismatch")
 			}
 			w = request("GET", "/data/sources/"+saved.ID+"/tables", nil)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), name) {
@@ -416,7 +455,7 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			w = request("GET", "/data/sources/"+saved.ID+"/overview", nil)
 			var overview c.SourceOverview
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &overview) != nil || overview.SourceID != saved.ID || overview.ETag != saved.ETag || overview.ServerVersion == "" || overview.Charset == "" || !overview.Metrics.Connections.Available || !overview.Metrics.StorageBytes.Available || sessionCalls != 2 {
-				t.Fatalf("live overview failed: %d %s", w.Code, w.Body)
+				t.Fatalf("live overview failed: %d", w.Code)
 			}
 			if backend.driver == "mysql" && (!overview.Metrics.QPS.Available || overview.Metrics.QPS.SampleWindowMS < 250 || overview.Metrics.QPS.Scope != "instance") {
 				t.Fatalf("MySQL live QPS sampling wrong: %+v", overview.Metrics.QPS)
@@ -428,7 +467,7 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			// and business rows remain untouched. Execute against our fixture table.
 			saved.TenantIsolation = "dedicated"
 			configBody, _ := json.Marshal(saved)
-			if _, err = engine.DB().ExecContext(ctx, "UPDATE af_data_sources SET config_json=?,tenant_isolation='dedicated' WHERE tenant_id=? AND id=?", string(configBody), tenant, saved.ID); err != nil {
+			if _, err = engine.DB().ExecContext(ctx, sourceBind(driver, "UPDATE af_data_sources SET config_json=?,tenant_isolation='dedicated' WHERE tenant_id=? AND id=?"), string(configBody), tenant, saved.ID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = db.ExecContext(ctx, "INSERT INTO "+qualified+" VALUES(1,'first'),(2,'second'),(3,'third')"); err != nil {
@@ -440,14 +479,14 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			w = request("POST", "/data/sources/"+saved.ID+"/query", query)
 			var queryResult c.SourceQueryResult
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &queryResult) != nil || queryResult.Limit != 1 || len(queryResult.Rows) != 1 || !queryResult.HasMore || sessionCalls != 2 {
-				t.Fatalf("real HTTP query cap failed: %d %s", w.Code, w.Body)
+				t.Fatalf("real HTTP query cap failed: %d", w.Code)
 			}
 			for _, operation := range []string{"analyze", "format"} {
 				sessionCalls = 0
 				w = request("POST", "/data/sources/"+saved.ID+"/sql/"+operation, query)
 				var tool c.SourceSQLToolResult
 				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &tool) != nil || !tool.Valid || tool.Dialect != backend.driver {
-					t.Fatalf("real source SQL tool failed: %d %s", w.Code, w.Body)
+					t.Fatalf("real source SQL tool failed: %d", w.Code)
 				}
 			}
 			for _, change := range []string{"revoke", "logout"} {
@@ -459,7 +498,7 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 					want = 401
 				}
 				if w.Code != want || strings.Contains(w.Body.String(), `"rows"`) {
-					t.Fatalf("query delivered after %s: %d %s", change, w.Code, w.Body)
+					t.Fatalf("query delivered after %s: %d", change, w.Code)
 				}
 			}
 			sessionMode = ""
@@ -467,7 +506,7 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			requestTenant = c.NewID()
 			sessionCalls = 0
 			if w = request("GET", "/data/sources/"+saved.ID+"/overview", nil); w.Code != 404 {
-				t.Fatalf("overview crossed tenant boundary: %d %s", w.Code, w.Body)
+				t.Fatalf("overview crossed tenant boundary: %d", w.Code)
 			}
 			requestTenant = tenant
 			for _, mode := range []string{"revoke", "logout"} {
@@ -479,14 +518,14 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 					want = 401
 				}
 				if w.Code != want || strings.Contains(w.Body.String(), "serverVersion") {
-					t.Fatalf("overview delivered after %s: %d %s", mode, w.Code, w.Body)
+					t.Fatalf("overview delivered after %s: %d", mode, w.Code)
 				}
 			}
 			sessionMode = ""
 			changingChecker := sourceSessionCheckerFunc(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
 				result, err := checker.CheckSession(ctx, check)
 				if sessionCalls == 2 {
-					_, updateErr := engine.DB().ExecContext(ctx, "UPDATE af_data_sources SET etag=? WHERE tenant_id=? AND id=?", digest(c.NewID()), tenant, saved.ID)
+					_, updateErr := engine.DB().ExecContext(ctx, sourceBind(driver, "UPDATE af_data_sources SET etag=? WHERE tenant_id=? AND id=?"), digest(c.NewID()), tenant, saved.ID)
 					if updateErr != nil {
 						t.Fatal(updateErr)
 					}
@@ -500,7 +539,7 @@ func TestSourceHTTPConnectionAndCatalogRealDrivers(t *testing.T) {
 			w = request("GET", "/data/sources/"+saved.ID+"/overview", nil)
 			app = originalApp
 			if w.Code != 412 || strings.Contains(w.Body.String(), "serverVersion") {
-				t.Fatalf("overview delivered after source change: %d %s", w.Code, w.Body)
+				t.Fatalf("overview delivered after source change: %d", w.Code)
 			}
 		})
 	}

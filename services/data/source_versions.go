@@ -19,7 +19,17 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
-const sourceReferenceCountSQL = "SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=? AND (JSON_UNQUOTE(JSON_EXTRACT(definition,'$.schema.storageBinding.dataSourceId'))=? OR JSON_SEARCH(definition,'one',?,NULL,'$.schema.properties[*].mapping.dataSourceId') IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(definition,'$.link.storageBinding.dataSourceId'))=?)"
+// Include main tables, property-only projections and mapped links. Both
+// admission reads (before probing the source and under lock) use this query.
+func (h *handler) sourceReferenceCountSQL() string {
+	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
+		return `SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=$1 AND
+ (definition::jsonb #>> '{schema,storageBinding,dataSourceId}'=$2 OR
+ (definition::jsonb #> '{schema,properties}') @> jsonb_build_array(jsonb_build_object('mapping',jsonb_build_object('dataSourceId',$3::text))) OR
+ definition::jsonb #>> '{link,storageBinding,dataSourceId}'=$4)`
+	}
+	return "SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=? AND (JSON_UNQUOTE(JSON_EXTRACT(definition,'$.schema.storageBinding.dataSourceId'))=? OR JSON_SEARCH(definition,'one',?,NULL,'$.schema.properties[*].mapping.dataSourceId') IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(definition,'$.link.storageBinding.dataSourceId'))=?)"
+}
 
 func sourceVersionError(err error) error {
 	var versionErr *storage.VersionError
