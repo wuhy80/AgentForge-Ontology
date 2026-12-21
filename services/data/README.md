@@ -1,6 +1,12 @@
 # Data 服务
 
-平台存储当前使用 MySQL。无 `storageBinding` 的默认 Schema 保留有类型实体表、受控发布、八种内置写操作和单Schema QuerySpec；显式绑定的数据源增加 `schema_2_db` / `db_2_schema`、MySQL/PostgreSQL 连接目录及按唯一键聚合的跨来源属性投影。PostgreSQL 当前仅作为外部数据源，不表示平台元数据或控制表已适配 PostgreSQL。服务通过 Metadata HTTP 接口核对会话、获取当前授权及读取权威当前定义，不读取 Metadata 私有表。本地账号和会话协议见 [Metadata identity](../metadata/identity/README.md)，公共权限规则见[权限设计](../../docs/权限/权限设计.md)；连接配置见[数据源](../../docs/数据源.md)，建模及映射规则以[Schema](../../docs/模块/Schema.md)为主要说明，查询规则仍见[数据读写](../../docs/数据读写.md)及[DataSet](../../docs/数据查询/DataSet.md)。
+平台存储当前使用 MySQL。无 `storageBinding` 的默认 Schema 保留有类型实体表、受控发布、八种内置写操作和单Schema QuerySpec；显式绑定的数据源增加 `schema_2_db` / `db_2_schema`、MySQL/PostgreSQL 连接目录及按唯一键聚合的跨来源属性投影。Data 支持 PostgreSQL 外部来源，另有独立的[平台空库迁移](#postgresql-平台空库迁移)。服务通过 Metadata HTTP 接口核对会话、获取当前授权及读取权威当前定义，不读取 Metadata 私有表。本地账号和会话协议见 [Metadata identity](../metadata/identity/README.md)，公共权限规则见[权限设计](../../docs/权限/权限设计.md)；连接配置见[数据源](../../docs/数据源.md)，建模及映射规则以[Schema](../../docs/模块/Schema.md)为主要说明，查询规则仍见[数据读写](../../docs/数据读写.md)及[DataSet](../../docs/数据查询/DataSet.md)。
+
+## PostgreSQL 平台空库迁移
+
+默认及 `ONTOLOGY_DATA_DB_DRIVER=mysql` 仍沿用 MySQL。仅在新建的独立 PostgreSQL 17.11 测试库上，设置 `ONTOLOGY_DATA_DB_DRIVER=postgresql` 和 `ONTOLOGY_DATA_POSTGRES_DSN`，在本目录运行 `go run ./cmd/server -migrate`。专用连接配置见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。普通启动、来源写入初始化和地址缺失时均拒绝继续，不回落到 MySQL。
+
+迁移仅准备 34 张平台控制表及相应索引。56 项 PostgreSQL 语句直接建立当前所需结构，独立登记校验和。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。Data 的业务读写、发布和后台任务仍依赖 MySQL 平台库。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-migration)。
 
 ## 运行与迁移
 

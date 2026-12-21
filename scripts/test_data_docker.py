@@ -78,6 +78,27 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(case, drill.METADATA_CASES)
             self.assertIn(case.split("/")[0], drill.METADATA_CASES)
 
+    def test_data_catalogs_reject_index_direction_and_missing_foreign_keys(self):
+        tables = "\n".join(f"af_data_t{i}" for i in range(34))
+        keys = "\n".join(f"af_data_fk{i}" for i in range(7))
+        good = [tables, "af_data_t.id:NO", "af_data_t.flag", "af_data_t:i:id:A", keys]
+        for position, bad in ((0, tables+"\naf_data_extra"), (1, "af_data_t.id:YES"),
+                              (2, "af_data_t.other"), (3, "af_data_t:i:id:D"), (4, "af_data_fk0")):
+            changed = good.copy()
+            changed[position] = bad
+            with patch.object(drill, "Database") as database, redirect_stdout(StringIO()):
+                mysql, pg = database(), database.return_value.pg
+                mysql.sql.side_effect = good
+                pg.sql.side_effect = changed
+                with self.assertRaisesRegex(RuntimeError, "Data catalog"):
+                    drill.compare_data_catalogs(mysql, pg)
+
+    def test_data_migration_requires_binary_and_history_boundaries(self):
+        cases = drill.DATA_MIGRATION_CASES
+        self.assertIn("TestPostgreSQLDataCore/property_file_list_and_binary_boundaries", cases)
+        self.assertIn("TestPostgreSQLDataRecords/unsigned_history_ordinal", cases)
+        self.assertEqual(len(cases), len(set(cases)))
+
     def test_storage_suite_requires_interruption_recovery(self):
         required = drill.POSTGRES_STORAGE
         interrupted = "TestPostgreSQLMigrations/cancel_blocked_ddl_and_resume"

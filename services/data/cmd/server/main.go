@@ -37,6 +37,13 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	switch os.Getenv("ONTOLOGY_DATA_DB_DRIVER") {
+	case "", "mysql":
+	case "postgresql":
+		return migratePostgreSQL(ctx, *migrate, os.Getenv("ONTOLOGY_DATA_POSTGRES_DSN"))
+	default:
+		return fmt.Errorf("不支持的 Data 存储驱动")
+	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	e, err := storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})

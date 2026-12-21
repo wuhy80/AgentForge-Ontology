@@ -111,7 +111,7 @@ class Database:
         if self.mysql:
             command = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h127.0.0.1 -uroot -N -B'
         else:
-            command = 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h127.0.0.1 -U postgres -XAt -v ON_ERROR_STOP=1'
+            command = 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h127.0.0.1 -U postgres -XqAt -v ON_ERROR_STOP=1'
         return docker("exec", "-i", self.id, "sh", "-ec", command, sql=query+"\n")
 
     def setup(self, databases):
@@ -320,6 +320,151 @@ SchemaFamilyPublication/revocation_before_commit_requires_authorized_recovery
 SchemaInheritancePublicationAndFamily
 SchemaReparentAuthorityAndOriginalRecovery
 """.split()
+
+
+def compare_data_catalogs(mysql, pg):
+    # Compare public application structures only. Never print row values,
+    # credentials or the text of a database error on a failed fixture.
+    def compare(label, mysql_query, pg_query):
+        left = sorted(mysql.sql("USE security_data;\n"+mysql_query+";").splitlines())
+        right = sorted(pg.sql("\\connect security_data\n"+pg_query+";").splitlines())
+        if not left or left != right:
+            for line in sorted(set(left) ^ set(right))[:6]:
+                if re.fullmatch(r"af_data_[a-zA-Z0-9_:.,=]+", line):
+                    print("MySQL" if line in left else "PostgreSQL", label, line)
+            raise RuntimeError(f"Data catalog {label} differ ({len(left)} vs {len(right)})")
+        print(f"catalog_{label}={len(left)}", flush=True)
+        return len(left)
+
+    tables = compare("tables",
+                     "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND LEFT(table_name,8)='af_data_'",
+                     "SELECT tablename FROM pg_tables WHERE schemaname='public' AND LEFT(tablename,8)='af_data_'")
+    if tables != 34:
+        raise RuntimeError("unexpected number of Data control tables")
+    columns = "SELECT concat(table_name,'.',column_name,':',is_nullable) FROM information_schema.columns "
+    compare("columns", columns+"WHERE table_schema=DATABASE() AND LEFT(table_name,8)='af_data_'",
+            columns+"WHERE table_schema='public' AND LEFT(table_name,8)='af_data_'")
+    defaults = ("SELECT concat(table_name,'.',column_name) FROM information_schema.columns "
+                "WHERE LEFT(table_name,8)='af_data_' AND column_default IS NOT NULL AND table_schema=")
+    compare("defaults", defaults+"DATABASE()", defaults+"'public'")
+    compare("indexes", """SELECT concat(table_name,':',IF(index_name='PRIMARY','p',IF(non_unique,'i','u')),':',
+            GROUP_CONCAT(concat(column_name,':',collation) ORDER BY seq_in_index SEPARATOR ','))
+            FROM information_schema.statistics WHERE table_schema=DATABASE() AND LEFT(table_name,8)='af_data_'
+            GROUP BY table_name,index_name,non_unique""",
+            """SELECT concat(tab.relname,':',CASE WHEN i.indisprimary THEN 'p' WHEN i.indisunique THEN 'u' ELSE 'i' END,':',
+            string_agg(concat(a.attname,':',CASE WHEN (i.indoption[k.n-1] & 1) = 1 THEN 'D' ELSE 'A' END),',' ORDER BY k.n))
+            FROM pg_index i JOIN pg_class tab ON tab.oid=i.indrelid
+            JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum,n) ON true
+            JOIN pg_attribute a ON a.attrelid=tab.oid AND a.attnum=k.attnum
+            WHERE tab.relnamespace='public'::regnamespace AND LEFT(tab.relname,8)='af_data_'
+            GROUP BY tab.relname,i.indexrelid,i.indisprimary,i.indisunique""")
+    fks = compare("foreign_keys", """SELECT concat(k.table_name,':',k.referenced_table_name,':',
+            IF(r.delete_rule='CASCADE','cascade','restrict'),':',
+            GROUP_CONCAT(concat(k.column_name,'=',k.referenced_column_name) ORDER BY k.ordinal_position SEPARATOR ','))
+            FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r
+            USING (constraint_schema,constraint_name,table_name)
+            WHERE k.table_schema=DATABASE() AND LEFT(k.table_name,8)='af_data_'
+            GROUP BY k.table_name,k.referenced_table_name,k.constraint_name,r.delete_rule""",
+            """SELECT concat(t.relname,':',p.relname,':',CASE c.confdeltype WHEN 'c' THEN 'cascade'
+            WHEN 'r' THEN 'restrict' WHEN 'a' THEN 'restrict' ELSE 'other' END,':',
+            string_agg(concat(a.attname,'=',b.attname),',' ORDER BY k.n))
+            FROM pg_constraint c JOIN pg_class t ON c.conrelid=t.oid JOIN pg_class p ON c.confrelid=p.oid
+            JOIN LATERAL unnest(c.conkey,c.confkey) WITH ORDINALITY k(child,parent,n) ON true
+            JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.child
+            JOIN pg_attribute b ON b.attrelid=p.oid AND b.attnum=k.parent
+            WHERE t.relnamespace='public'::regnamespace AND LEFT(t.relname,8)='af_data_' AND c.contype='f'
+            GROUP BY t.relname,p.relname,c.oid,c.confdeltype""")
+    if fks != 7:
+        raise RuntimeError("unexpected Data foreign key count")
+
+
+DATA_MIGRATION_CASES = """
+TestPostgreSQLDataCore/gate_composition_and_global_operation
+TestPostgreSQLDataCore/outbox_and_migration_defaults
+TestPostgreSQLDataCore/property_file_list_and_binary_boundaries
+TestPostgreSQLDataCore/receipt_scopes_and_byte_limits
+TestPostgreSQLDataCore/source_keys_and_mapping_ownership
+TestPostgreSQLDataRecords/CSV_controls_and_chunks
+TestPostgreSQLDataRecords/composition_ownership
+TestPostgreSQLDataRecords/family_operation_ownership
+TestPostgreSQLDataRecords/saved_queries_and_shared_snapshots
+TestPostgreSQLDataRecords/semantic_vector_identity
+TestPostgreSQLDataRecords/unsigned_history_ordinal
+""".split()
+
+
+def data_migration_suite():
+    require_local([MYSQL, POSTGRES])
+    with ExitStack() as cleanup:
+        temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        binary = str(temp / ("data.exe" if os.name == "nt" else "data"))
+        subprocess.run(["go", "-C", "services/data", "build", "-o", binary, "./cmd/server"],
+                       cwd=ROOT, env=isolated_environment({}), timeout=240, check=True)
+        pg = Database(cleanup, POSTGRES)
+        mysql = Database(cleanup, MYSQL)
+        pg.setup(["data", "rollback"])
+        mysql.setup(["data"])
+        boot = isolated_environment({"ONTOLOGY_DATA_DB_DRIVER": "postgresql",
+                                     "ONTOLOGY_DATA_POSTGRES_DSN": pg.dsn("data"),
+                                     "ONTOLOGY_MYSQL_DSN": mysql.dsn("data")})
+
+        def invoke(env, flags, expected=None):
+            start = time.monotonic()
+            result = subprocess.run([binary, *flags], env=env, capture_output=True, timeout=60)
+            elapsed = time.monotonic()-start
+            if expected is None and result.returncode:
+                raise RuntimeError("explicit Data migration failed")
+            if expected and (not result.returncode or expected.encode() not in result.stderr):
+                raise RuntimeError("Data migration guard was not enforced")
+            return elapsed
+
+        def count(name, query="SELECT count(*) FROM pg_tables WHERE schemaname='public'"):
+            return pg.sql("\\connect security_"+name+"\n"+query+";").splitlines()[-1]
+
+        invoke(boot, [], "仅支持显式迁移")
+        invoke(boot, ["-initialize-mapped-writes", "-tenant", "isolated", "-schema", "test"], "仅支持显式迁移")
+        invoke({**boot, "ONTOLOGY_DATA_POSTGRES_DSN": ""}, ["-migrate"], "须配置")
+        if count("data") != "0":
+            raise RuntimeError("Data startup modified the empty database")
+        # An existing table in the last group must roll back the entire batch.
+        pg.sql("\\connect security_rollback\nCREATE TABLE af_data_composition_owners (fixture integer);")
+        rollback = {**boot, "ONTOLOGY_DATA_POSTGRES_DSN": pg.dsn("rollback")}
+        failed = invoke(rollback, ["-migrate"], "显式迁移失败")
+        if count("rollback") != "1":
+            raise RuntimeError("Data migration left partial state")
+        pg.sql("\\connect security_rollback\nDROP TABLE af_data_composition_owners;")
+        replay = invoke(rollback, ["-migrate"])
+        if count("rollback") != "35":
+            raise RuntimeError("incomplete Data migration after rollback")
+        print(f"rollback_s={failed:.3f} replay_s={replay:.3f}", flush=True)
+        for driver, env in (("postgresql", boot), ("mysql", isolated_environment({
+                "ONTOLOGY_MYSQL_DSN": mysql.dsn("data")}))):
+            for attempt in range(2):
+                elapsed = invoke(env, ["-migrate"])
+                query = "SELECT count(*) FROM af_storage_migrations WHERE service='data' AND status='succeeded'"
+                total = count("data", query) if driver == "postgresql" else mysql.sql("USE security_data;\n"+query+";")
+                if total != ("56" if driver == "postgresql" else "50"):
+                    raise RuntimeError("unexpected Data migration count: "+total)
+                print(f"{driver} run={attempt+1} migrations={total} elapsed_s={elapsed:.3f}", flush=True)
+            if driver == "postgresql" and mysql.sql(
+                    "SELECT count(*) FROM information_schema.tables WHERE table_schema='security_data';") != "0":
+                raise RuntimeError("PostgreSQL Data migration touched MySQL")
+        compare_data_catalogs(mysql, pg)
+        pg.sql("\\connect security_rollback\nUPDATE af_storage_migrations SET checksum=repeat('x',64) "
+               "WHERE service='data' AND migration_id='data_001_gates';")
+        invoke(rollback, ["-migrate"], "迁移记录异常")
+        if count("rollback", "SELECT count(*) FROM af_storage_migrations WHERE service='data' "
+                 "AND migration_id='data_001_gates' AND checksum=repeat('x',64)") != "1":
+            raise RuntimeError("Data migration replaced a mismatched checksum")
+        required = ["TestDataPostgreSQLMigrationList", "TestPostgreSQLDataJournal", "TestPostgreSQLDataCore",
+                    "TestPostgreSQLDataWorkflow", "TestPostgreSQLDataRecords"]
+        env = isolated_environment({"DATA_POSTGRES_MIGRATION_TEST_DSN": pg.dsn("data")})
+        result = subprocess.run(["go", "-C", "services/data", "test", "-json", "-count=1", "-timeout=2m",
+                                 "-run", "^("+"|".join(required)+")$", "."], cwd=ROOT, env=env,
+                                capture_output=True, encoding="utf-8", timeout=180)
+        verify((json.loads(line) for line in result.stdout.splitlines()), required+DATA_MIGRATION_CASES, False)
+        if result.returncode:
+            raise RuntimeError("Data PostgreSQL migration suite failed")
 
 
 def metadata_suite():
@@ -576,6 +721,8 @@ def execution_suite(go_image, http_driver="both"):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "data-migration":
+        return data_migration_suite()
     if suite == "identity":
         return identity_suite()
     if suite == "metadata":
@@ -608,7 +755,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")
