@@ -32,7 +32,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
-                         drill.MANAGED_CASCADE)
+                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -190,6 +190,18 @@ class DataDrillTest(unittest.TestCase):
             self.assertRegex(name.split("/")[0], pattern)
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedComposition", pattern)
+
+    def test_addition_requires_live_postgres_and_recovery(self):
+        required, flag, pattern = drill.selection("data-addition")
+        self.assertEqual(flag, "-run")
+        self.assertIn("TestPostgreSQLManagedAddition", required)
+        for case in ("NewTableRejectsCopy", "DriftAndNameConflict", "GateRollback", "ConcurrentResume"):
+            self.assertIn("TestPostgreSQLManagedAdditionRecovery/"+case, required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLManagedPublication", pattern)
 
     def test_no_inherited_databases_models_or_flags(self):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",

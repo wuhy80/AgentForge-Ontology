@@ -92,6 +92,13 @@ MANAGED_TABLES = ["TestPostgreSQLManaged"+case for case in (
     "Publication", "Publication/constraints", "Catalog/FK_delete_rule", "Catalog/extra_index",
 )]
 
+MANAGED_ADDITIONS = ["TestPostgreSQLManagedAddition", "TestPGAdditionDuplicateQuery", "TestPreflightPGAddition"]
+MANAGED_ADDITIONS += ["TestPostgreSQLAdditionPlan"+case for case in (
+    "Defaults", "Copy", "Indexes", "Virtual", "Rejections")]
+MANAGED_ADDITIONS += ["TestPostgreSQLAdditionPlanRejections/"+case for case in ("retireExisting", "copyAndRetire")]
+MANAGED_ADDITIONS += ["TestPostgreSQLManagedAdditionRecovery"+case for case in (
+    "", "/NewTableRejectsCopy", "/DriftAndNameConflict", "/GateRollback", "/ConcurrentResume")]
+
 MANAGED_READS = ["Test"+driver+"Managed"+case
                  for driver in ("MySQL", "PostgreSQL")
                  for case in ("QueryReads", "QueryReads/detail_and_projection", "QueryReads/predicates",
@@ -422,10 +429,10 @@ def selection(suite):
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
-                "data-cascade": MANAGED_CASCADE,
+                "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
-                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE}.get(suite, SOURCES)
+                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -895,7 +902,7 @@ def run(suite, model_root, go_image, http_driver="both"):
         return storage_suite()
     required, flag, pattern = selection(suite)
     with ExitStack() as cleanup:
-        if suite == "data-managed":
+        if suite in ("data-managed", "data-addition"):
             require_local([POSTGRES])
             pg = Database(cleanup, POSTGRES)
             pg.setup(["registry"])
@@ -922,7 +929,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

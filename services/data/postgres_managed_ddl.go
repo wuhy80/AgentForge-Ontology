@@ -41,7 +41,7 @@ func postgresManagedTable(d c.Definition) (pgManagedTable, error) {
 	case c.KindSchema:
 		s := d.Schema
 		if s == nil || s.StorageBinding != nil || s.Mode != "schema_2_db" || s.StorageLayout != "single" {
-			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 仅支持首次发布平台托管单表")
+			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 仅支持平台托管单表")
 		}
 		if s.Abstract || s.BaseSchemaRef != nil || len(s.AncestorIDs) != 0 || len(s.InheritedDroppedFields) != 0 || len(s.RetainedDeclarations) != 0 {
 			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 暂不支持抽象模型或继承族")
@@ -49,8 +49,8 @@ func postgresManagedTable(d c.Definition) (pgManagedTable, error) {
 		if err := validateSchema(d); err != nil {
 			return pgManagedTable{}, err
 		}
-		if err := c.ValidateSchemaCopies(s, true); err != nil {
-			return pgManagedTable{}, problem(422, "invalid_schema_backfill", err.Error())
+		if len(s.DroppedFieldIDs) != 0 {
+			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 托管表暂不支持删除字段")
 		}
 		return pgInitialSchemaTable(tableName(d.ID), s)
 	case c.KindLink:

@@ -20,6 +20,10 @@
 
 [发布处理器](postgres_publication.go)已通过 PostgreSQL 17.11 新库的首次发布、激活及原操作重试测试。[建表计划](postgres_managed_ddl.go)与[物理目录复核](postgres_managed_catalog.go)共用同一表结构描述。规则见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管表首次发布)。[隔离测试](../../docs/开发指南.md#postgresql-托管表首次发布复验)使用模拟 Metadata 和真实数据库，未开放 PostgreSQL 普通启动。[手册](../../docs/帮助/performance.md#data-managed)记录各轮耗时。
 
+## PostgreSQL 托管单表安全追加
+
+[追加计划](postgres_addition_plan.go)和[存量预检](postgres_addition_preflight.go)用于已发布的托管单表。发布事务和实际边界见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管单表安全追加)。[专项复验](../../docs/开发指南.md#postgresql-托管单表安全追加复验)包含发布记录更新失败和四路并发恢复。见[实测耗时](../../docs/帮助/performance.md#data-addition)。
+
 ## 托管单模型读取双库复验
 
 [单模型读取](../../docs/数据查询/DataSet.md#托管平台双库读取)在 MySQL 26.7.0 和 PostgreSQL 17.11 通过 HTTP 处理器及真实平台业务表验证。覆盖详情、投影、筛选、续页、聚合、保存查询执行及共享快照刷新和撤权。直接装入合成数据，未通过公开写入接口建数。普通启动仍为 MySQL。见[隔离复验](../../docs/开发指南.md#托管单模型读取双库复验)和[手册数据](../../docs/帮助/performance.md#data-reads)。

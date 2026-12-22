@@ -37,41 +37,30 @@ func pgPublicationSignature(d c.Definition) string {
 	return storageSignature(d)
 }
 
-func (g pgPublicationGate) checkRequest(req c.PrepareRequest, signature string, step pgPublicationStep) error {
-	unsupported := problem(422, "unsupported_migration", "PostgreSQL 托管表当前仅支持首次发布及原操作重试")
-	switch step {
-	case pgPreview:
+// A new operation may advance only a ready Schema. Activation and retries
+// must match the original operation, even if they would produce the same DDL.
+func (g pgPublicationGate) checkRequest(req c.PrepareRequest, signature string, step pgPublicationStep) (bool, error) {
+	if step == pgPreview || step == pgPrepare && req.OperationID != g.operation {
 		if g.status != "ready" {
-			return problem(409, "publication_busy", "存在尚未完成的发布，请使用原操作重试")
+			return false, problem(409, "publication_busy", "存在尚未完成的发布，请使用原操作重试")
 		}
-		if signature != g.signature || digest(req.Definition) != g.current {
-			return unsupported
+		if (step == pgPrepare || req.PreviousDigest != "") && req.PreviousDigest != g.current {
+			return false, pgPublicationConflict()
 		}
-		return nil
-	case pgPrepare:
-		if req.OperationID != g.operation {
-			if g.status != "ready" {
-				return problem(409, "publication_busy", "存在尚未完成的发布，请使用原操作重试")
-			}
-			if req.PreviousDigest != g.current {
-				return pgPublicationConflict()
-			}
-			return unsupported
+		if step == pgPreview && digest(req.Definition) == g.current && signature == g.signature {
+			return false, nil
 		}
-		if g.previous != req.PreviousDigest {
-			return pgPublicationConflict()
+		if req.Definition.Kind != c.KindSchema {
+			return false, problem(422, "unsupported_migration", "PostgreSQL 托管关系仅支持首次发布及原操作重试")
 		}
-	case pgActivate:
-		if req.OperationID != g.operation {
-			return pgPublicationConflict()
-		}
-	default:
-		return pgPublicationConflict()
+		return true, nil
 	}
-	if req.Digest != g.current || signature != g.signature || (g.status != "prepared" && g.status != "ready") {
-		return pgPublicationConflict()
+	if step != pgPrepare && step != pgActivate || req.OperationID != g.operation ||
+		step == pgPrepare && g.previous != req.PreviousDigest ||
+		req.Digest != g.current || signature != g.signature || (g.status != "prepared" && g.status != "ready") {
+		return false, pgPublicationConflict()
 	}
-	return nil
+	return false, nil
 }
 
 // A missing gate does not lock a gap under READ COMMITTED. Serialize the
@@ -120,8 +109,8 @@ func (h *handler) pgPublicationEndpoints(ctx context.Context, tx *sql.Tx, d c.De
 	return nil
 }
 
-// This path is limited to initial publication. PostgreSQL commits all DDL,
-// indexes, verification and the prepared gate together. A retry must never
+// PostgreSQL commits the initial or additive DDL, indexes, verification
+// and the prepared gate together. A retry must never
 // adopt a pre-existing table or move an activated gate back to prepared.
 func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest, step pgPublicationStep) (c.PrepareResult, error) {
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
@@ -162,14 +151,26 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 			if step == pgActivate || req.PreviousDigest != "" {
 				return pgPublicationConflict()
 			}
+			if d.Schema != nil {
+				if err := c.ValidateSchemaCopies(d.Schema, true); err != nil {
+					return problem(422, "invalid_schema_backfill", err.Error())
+				}
+			}
 			return pgCreateManaged(ctx, tx, req, spec, signature, preview, &result)
 		}
-		if err := g.checkRequest(req, signature, step); err != nil {
+		upgrade, err := g.checkRequest(req, signature, step)
+		if err != nil {
 			return err
 		}
 		var stored c.Definition
 		if json.Unmarshal([]byte(g.raw), &stored) != nil || stored.ID != d.ID || stored.TenantID != d.TenantID || stored.Kind != d.Kind || digest(stored) != g.current {
 			return problem(500, "mapping_corrupt", "无法核对已保存的发布定义")
+		}
+		if upgrade {
+			if stored.Schema == nil || pgPublicationSignature(stored) != g.signature {
+				return problem(500, "mapping_corrupt", "无法核对原模型的存储签名")
+			}
+			return pgPrepareAddition(ctx, tx, stored, req, spec, signature, preview, &result)
 		}
 		if err := verifyPostgresManagedTable(ctx, tx, spec); err != nil {
 			return err
@@ -201,6 +202,62 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 		return nil
 	})
 	return result, platformWriteError(err)
+}
+
+func pgPrepareAddition(ctx context.Context, tx *sql.Tx, old c.Definition, req c.PrepareRequest, spec pgManagedTable, signature string, preview bool, result *c.PrepareResult) error {
+	d := req.Definition
+	if err := validatePostgresMutation(old); err != nil {
+		return err
+	}
+	if err := validatePostgresMutation(d); err != nil {
+		return err
+	}
+	plan, statements, args, err := pgAdditionPlan(old, d)
+	if err != nil {
+		return err
+	}
+	before, err := postgresManagedTable(old)
+	if err != nil {
+		return err
+	}
+	if err := verifyPostgresManagedTable(ctx, tx, before); err != nil {
+		return err
+	}
+	if err := preflightPGAddition(ctx, tx, old, plan); err != nil {
+		return err
+	}
+	result.Statements = statements
+	if preview {
+		return nil
+	}
+	for i, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt, args[i]...); err != nil {
+			switch postgresErrorCode(err) {
+			case "23505":
+				return problem(422, "migration_unique_conflict", "现有数据与新增唯一索引冲突，请先处理重复值")
+			case "42P07":
+				return problem(409, "unmanaged_table", "索引名称已占用，请核对物理结构")
+			}
+			return err
+		}
+	}
+	if err := verifyPostgresManagedTable(ctx, tx, spec); err != nil {
+		return err
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	// The original gate remains locked until the same transaction commits
+	// both the physical changes and the replacement definition.
+	_, err = tx.ExecContext(ctx, `UPDATE af_data_gates SET digest=$1,previous_digest=$2,operation_id=$3,
+		status='prepared',definition=$4,storage_signature=$5 WHERE tenant_id=$6 AND definition_id=$7`,
+		req.Digest, req.PreviousDigest, req.OperationID, string(body), signature, d.TenantID, d.ID)
+	if err != nil {
+		return err
+	}
+	result.Status = "prepared"
+	return nil
 }
 
 func pgCreateManaged(ctx context.Context, tx *sql.Tx, req c.PrepareRequest, spec pgManagedTable, signature string, preview bool, result *c.PrepareResult) error {

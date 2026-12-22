@@ -306,7 +306,7 @@ func testPGManagedPublication(t *testing.T, composition bool) {
 		next := original.Definition
 		if next.Schema != nil {
 			s := *next.Schema
-			s.Properties = append(slices.Clone(s.Properties), c.Property{ID: c.NewID(), Name: "新增", DataType: "string", Nullable: true})
+			s.Properties = append(slices.Clone(s.Properties), c.Property{ID: c.NewID(), Name: "缺少默认值", DataType: "string"})
 			next.Schema = &s
 		} else {
 			l := *next.Link
