@@ -505,22 +505,22 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	out := c.LinkInstance{ValidFrom: request.ValidFrom, ValidTo: request.ValidTo, Values: request.Values, ID: c.NewID(), LinkID: current.Definition.ID, SourceID: request.SourceID, TargetID: request.TargetID, ContextID: contextID, ETag: c.NewID()}
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
-		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, request.SourceID, sourceDecision.RowFilter, true); err != nil {
+		if _, err := selectManagedInstance(r.Context(), tx, plan.source.Definition, p.TenantID, request.SourceID, sourceDecision.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		if _, err := selectInstance(r.Context(), tx, plan.target.Definition, p.TenantID, request.TargetID, targetDecision.RowFilter, true); err != nil {
+		if _, err := selectManagedInstance(r.Context(), tx, plan.target.Definition, p.TenantID, request.TargetID, targetDecision.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		if err := checkContextTopology(r.Context(), tx, current.Definition, contextID, &topologyEdge{request.SourceID, request.TargetID}, true); err != nil {
+		if err := checkPlatformTopology(r.Context(), tx, current.Definition, contextID, &topologyEdge{request.SourceID, request.TargetID}, true, plan.postgres); err != nil {
 			return err
 		}
-		if err := checkTemporalEdge(r.Context(), tx, p, current.Definition.Link, out); err != nil {
+		if err := checkPlatformTemporalEdge(r.Context(), tx, p, current.Definition.Link, out, plan.postgres); err != nil {
 			return err
 		}
 		if err := claimComposition(r.Context(), tx, current.Definition, out); err != nil {
 			return err
 		}
-		if err := insertManagedEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0); err != nil {
+		if err := insertPlatformEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0, plan.postgres); err != nil {
 			return err
 		}
 		if err := emitLink(mutationContext(r), tx, p, plan, "link.created", out); err != nil {
@@ -654,26 +654,26 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
-		out, err := lockedManagedEdge(r.Context(), tx, p, current.Definition.ID, r.PathValue("edgeId"), contextID)
+		out, err := lockedPlatformEdge(r.Context(), tx, p, current.Definition.ID, r.PathValue("edgeId"), contextID, plan.postgres)
 		if err != nil {
 			return err
 		}
 		if current.Definition.Link.Temporal {
-			if err = readManagedEdgeValidity(r.Context(), tx, p, &out, false); err != nil {
+			if err = readPlatformEdgeValidity(r.Context(), tx, p, &out, false, plan.postgres); err != nil {
 				return err
 			}
 		}
-		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, out.SourceID, sourceDecision.RowFilter, true); err != nil {
+		if _, err := selectManagedInstance(r.Context(), tx, plan.source.Definition, p.TenantID, out.SourceID, sourceDecision.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		if _, err := selectInstance(r.Context(), tx, plan.target.Definition, p.TenantID, out.TargetID, targetDecision.RowFilter, true); err != nil {
+		if _, err := selectManagedInstance(r.Context(), tx, plan.target.Definition, p.TenantID, out.TargetID, targetDecision.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
 		if out.ETag != etag {
 			return problem(412, "precondition_failed", "关系实例已改变，请重新读取")
 		}
 		if replace {
-			out.Values, err = replaceEdgeValues(r.Context(), tx, p, out, current.Definition.Link, readDecision.ReadFields, createDecision.WriteFields, updated.Values)
+			out.Values, err = replaceEdgeValues(r.Context(), tx, p, out, current.Definition.Link, readDecision.ReadFields, createDecision.WriteFields, updated.Values, plan.postgres)
 			if err != nil {
 				return err
 			}
@@ -682,7 +682,11 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(r.Context(), "UPDATE "+quote(linkTableName(out.LinkID))+" SET edge_values=?,etag=? WHERE tenant_id=? AND id=? AND etag=?", string(payload), out.ETag, p.TenantID, out.ID, etag); err != nil {
+			result, err := tx.ExecContext(r.Context(), managedSQL("UPDATE "+quote(linkTableName(out.LinkID))+" SET edge_values=?,etag=? WHERE tenant_id=? AND id=? AND etag=?", plan.postgres), string(payload), out.ETag, p.TenantID, out.ID, etag)
+			if err != nil {
+				return err
+			}
+			if err = mutationAffected(result); err != nil {
 				return err
 			}
 			if err := emitLink(mutationContext(r), tx, p, plan, "link.updated", out); err != nil {
@@ -705,7 +709,11 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			if err := releaseComposition(r.Context(), tx, current.Definition, out); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, etag); err != nil {
+			result, err := tx.ExecContext(r.Context(), managedSQL("DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", plan.postgres), p.TenantID, out.ID, etag)
+			if err != nil {
+				return err
+			}
+			if err = mutationAffected(result); err != nil {
 				return err
 			}
 			if err := emitLink(mutationContext(r), tx, p, plan, "link.deleted", out); err != nil {
@@ -735,7 +743,7 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 func emitLink(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, event string, instance c.LinkInstance) error {
 	instance.Values = nil // Outbox events carry edge identity only.
 	payload, _ := json.Marshal(instance)
-	_, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", c.NewID(), p.TenantID, instance.LinkID, instance.ID, event, string(payload))
+	_, err := tx.ExecContext(ctx, managedSQL("INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", plan.postgres), c.NewID(), p.TenantID, instance.LinkID, instance.ID, event, string(payload))
 	if err != nil {
 		return err
 	}

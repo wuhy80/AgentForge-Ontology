@@ -25,6 +25,12 @@ func checkLinkTopology(ctx context.Context, db interface {
 func checkContextTopology(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, d c.Definition, contextID string, proposed *topologyEdge, locking bool) error {
+	return checkPlatformTopology(ctx, db, d, contextID, proposed, locking, false)
+}
+
+func checkPlatformTopology(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, d c.Definition, contextID string, proposed *topologyEdge, locking, postgres bool) error {
 	if d.Link.Topology == "" {
 		return nil
 	}
@@ -48,7 +54,7 @@ func checkContextTopology(ctx context.Context, db interface {
 	if locking {
 		statement += " FOR SHARE"
 	}
-	rows, err := db.QueryContext(ctx, statement, append(args, maxTopologyEdges+1)...)
+	rows, err := db.QueryContext(ctx, managedSQL(statement, postgres), append(args, maxTopologyEdges+1)...)
 	if err != nil {
 		return err
 	}

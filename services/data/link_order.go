@@ -28,8 +28,9 @@ func orderScopeETag(current c.CurrentDefinition, source string, members []*order
 	return digest([]any{current.Definition.TenantID, current.Definition.ID, current.ETag, source, rows})
 }
 
-func readOrderedMembers(ctx context.Context, tx *sql.Tx, p c.Principal, current c.CurrentDefinition, source string, target c.CurrentDefinition, filter *c.Expression) ([]*orderedMember, bool, error) {
-	compiler := expressionCompiler{schema: target.Definition.Schema, allowed: []string{"*"}, column: func(property c.Property) (string, error) {
+func (plan *linkPlan) readOrderedMembers(ctx context.Context, tx *sql.Tx, p c.Principal, source string, filter *c.Expression) ([]*orderedMember, bool, error) {
+	target := plan.target.Definition
+	compiler := expressionCompiler{schema: target.Schema, allowed: []string{"*"}, column: func(property c.Property) (string, error) {
 		return "t." + quote(columnName(property.ID)), nil
 	}}
 	predicate, args, err := compiler.compile(filter, 0)
@@ -37,12 +38,14 @@ func readOrderedMembers(ctx context.Context, tx *sql.Tx, p c.Principal, current 
 		return nil, false, err
 	}
 	values := "NULL"
-	if len(current.Definition.Link.Properties) > 0 {
+	if len(plan.definition.Link.Properties) > 0 {
 		values = "e.edge_values"
 	}
-	statement := "SELECT e.id,e.target_id,e.etag,e.order_key," + values + ",(" + predicate + ") FROM " + quote(linkTableName(current.Definition.ID)) + " e JOIN " + quote(tableName(target.Definition.ID)) + " t ON t.tenant_id=e.tenant_id AND t.id=e.target_id WHERE e.tenant_id=? AND e.source_id=? ORDER BY e.order_key,e.id LIMIT ? FOR SHARE"
+	// Keep visibility in the projection: hidden members still occupy positions
+	// and prevent edits to an incomplete scope.
+	statement := "SELECT e.id,e.target_id,e.etag,e.order_key," + values + ",(" + predicate + ") FROM " + quote(linkTableName(plan.definition.ID)) + " e JOIN " + quote(tableName(target.ID)) + " t ON t.tenant_id=e.tenant_id AND t.id=e.target_id WHERE e.tenant_id=? AND e.source_id=? ORDER BY e.order_key,e.id LIMIT ? FOR SHARE"
 	args = append(args, p.TenantID, source, c.MaxOrderedLinkMembers+1)
-	rows, err := tx.QueryContext(ctx, statement, args...)
+	rows, err := tx.QueryContext(ctx, managedSQL(statement, plan.postgres), args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -51,7 +54,7 @@ func readOrderedMembers(ctx context.Context, tx *sql.Tx, p c.Principal, current 
 	complete := true
 	var last int64
 	for rows.Next() {
-		m := &orderedMember{edge: c.LinkInstance{LinkID: current.Definition.ID, SourceID: source}}
+		m := &orderedMember{edge: c.LinkInstance{LinkID: plan.definition.ID, SourceID: source}}
 		var value []byte
 		var visible sql.NullBool
 		if err = rows.Scan(&m.edge.ID, &m.edge.TargetID, &m.edge.ETag, &m.position, &value, &visible); err != nil {
@@ -67,7 +70,7 @@ func readOrderedMembers(ctx context.Context, tx *sql.Tx, p c.Principal, current 
 			if err = json.Unmarshal(value, &m.edge.Values); err != nil {
 				return nil, false, err
 			}
-			if err = validateEdgeValues(current.Definition.Link, m.edge.Values); err != nil {
+			if err = validateEdgeValues(plan.definition.Link, m.edge.Values); err != nil {
 				return nil, false, err
 			}
 		}
@@ -100,7 +103,7 @@ func visibleOrderItem(members []*orderedMember, index int, readFields []string) 
 	return out
 }
 
-func placeOrderedMember(ctx context.Context, tx *sql.Tx, p c.Principal, link string, members []*orderedMember, moved *orderedMember, insert bool) error {
+func (plan *linkPlan) placeOrderedMember(ctx context.Context, tx *sql.Tx, p c.Principal, members []*orderedMember, moved *orderedMember, insert bool) error {
 	index := -1
 	for i, member := range members {
 		if member == moved {
@@ -127,15 +130,16 @@ func placeOrderedMember(ctx context.Context, tx *sql.Tx, p c.Principal, link str
 	} else if right > left && right-left > 1 {
 		position = left + (right-left)/2
 	}
-	table := quote(linkTableName(link))
+	table := quote(linkTableName(plan.definition.ID))
 	if position == 0 {
 		// The bounded scope is already locked by the common Link gate.
 		// Negative temporary keys avoid collisions during the local rebalance.
+		update := managedSQL("UPDATE "+table+" SET order_key=? WHERE tenant_id=? AND id=?", plan.postgres)
 		for i, m := range members {
 			if insert && m == moved {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET order_key=? WHERE tenant_id=? AND id=?", -int64(i+1)*orderStep, p.TenantID, m.edge.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, update, -int64(i+1)*orderStep, p.TenantID, m.edge.ID); err != nil {
 				return err
 			}
 		}
@@ -144,7 +148,7 @@ func placeOrderedMember(ctx context.Context, tx *sql.Tx, p c.Principal, link str
 			if insert && m == moved {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET order_key=? WHERE tenant_id=? AND id=?", m.position, p.TenantID, m.edge.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, update, m.position, p.TenantID, m.edge.ID); err != nil {
 				return err
 			}
 		}
@@ -152,9 +156,10 @@ func placeOrderedMember(ctx context.Context, tx *sql.Tx, p c.Principal, link str
 		moved.position = position
 	}
 	if insert {
-		return insertManagedEdge(ctx, tx, p, moved.edge, true, moved.position)
+		return insertPlatformEdge(ctx, tx, p, moved.edge, true, moved.position, plan.postgres)
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE "+table+" SET order_key=?,etag=? WHERE tenant_id=? AND id=?", moved.position, moved.edge.ETag, p.TenantID, moved.edge.ID)
+	update := managedSQL("UPDATE "+table+" SET order_key=?,etag=? WHERE tenant_id=? AND id=?", plan.postgres)
+	_, err := tx.ExecContext(ctx, update, moved.position, moved.edge.ETag, p.TenantID, moved.edge.ID)
 	return err
 }
 
@@ -313,10 +318,10 @@ func (h *handler) linkOrder(w http.ResponseWriter, r *http.Request) {
 	var out c.LinkOrderPage
 	var changed c.LinkOrderResult
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
-		if _, err := selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, input.SourceID, sourceRead.RowFilter, true); err != nil {
+		if _, err := selectManagedInstance(r.Context(), tx, plan.source.Definition, p.TenantID, input.SourceID, sourceRead.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		members, complete, err := readOrderedMembers(r.Context(), tx, p, current, input.SourceID, plan.target, filter)
+		members, complete, err := plan.readOrderedMembers(r.Context(), tx, p, input.SourceID, filter)
 		if err != nil {
 			return err
 		}
@@ -334,7 +339,7 @@ func (h *handler) linkOrder(w http.ResponseWriter, r *http.Request) {
 				if len(members) >= c.MaxOrderedLinkMembers {
 					return problem(422, "link_order_budget", "此顺序范围已达到成员预算")
 				}
-				if _, err = selectInstance(r.Context(), tx, plan.target.Definition, p.TenantID, input.TargetID, filter, true); err != nil {
+				if _, err = selectManagedInstance(r.Context(), tx, plan.target.Definition, p.TenantID, input.TargetID, filter, true, plan.postgres); err != nil {
 					return err
 				}
 				for _, m := range members {
@@ -360,7 +365,7 @@ func (h *handler) linkOrder(w http.ResponseWriter, r *http.Request) {
 			}
 			if modified {
 				moved.edge.ETag = c.NewID()
-				if err = placeOrderedMember(r.Context(), tx, p, current.Definition.ID, desired, moved, inserting); err != nil {
+				if err = plan.placeOrderedMember(r.Context(), tx, p, desired, moved, inserting); err != nil {
 					return err
 				}
 				event := "link.reordered"

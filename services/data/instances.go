@@ -43,7 +43,11 @@ func projectInstance(in c.Instance, allowed []string) c.Instance {
 }
 
 func selectInstance(ctx context.Context, tx *sql.Tx, d c.Definition, tenant, id string, filter *c.Expression, lock bool) (c.Instance, error) {
-	return selectInstanceFields(ctx, tx, d, storedProperties(d.Schema.Properties), tenant, id, filter, lock)
+	return selectManagedInstance(ctx, tx, d, tenant, id, filter, lock, false)
+}
+
+func selectManagedInstance(ctx context.Context, tx *sql.Tx, d c.Definition, tenant, id string, filter *c.Expression, lock, postgres bool) (c.Instance, error) {
+	return selectManagedFields(ctx, tx, d, storedProperties(d.Schema.Properties), tenant, id, filter, lock, postgres)
 }
 
 func selectInstanceFields(ctx context.Context, tx *sql.Tx, d c.Definition, fields []c.Property, tenant, id string, filter *c.Expression, lock bool) (c.Instance, error) {

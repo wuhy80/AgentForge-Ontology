@@ -42,6 +42,14 @@ func newManagedRelationFixture(t *testing.T, driver string, configure func(*c.Li
 	createManagedReadTable(t, engine, f.left)
 	createManagedReadTable(t, engine, f.right)
 	f.createLink(t, f.edge)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stmt := "DELETE FROM af_data_outbox WHERE tenant_id=? AND schema_id=?"
+		if _, err := engine.DB().ExecContext(ctx, managedSQL(stmt, driver == "postgresql"), f.edge.TenantID, f.edge.ID); err != nil {
+			t.Error("clean up link events")
+		}
+	})
 	definitions := map[string]c.Definition{f.left.ID: f.left, f.right.ID: f.right, f.edge.ID: f.edge}
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d, ok := definitions[strings.TrimPrefix(r.URL.Path, "/metadata/definitions/")]
@@ -61,7 +69,7 @@ func newManagedRelationFixture(t *testing.T, driver string, configure func(*c.Li
 		if grant, ok := f.grants[[2]string{req.Operation, req.ResourceID}]; ok {
 			return grant, nil
 		}
-		return c.Decision{Allow: true, ReadFields: []string{"*"}, State: "initial"}, nil
+		return c.Decision{Allow: true, ReadFields: []string{"*"}, WriteFields: []string{"*"}, State: "initial"}, nil
 	})})
 	return f
 }
@@ -154,4 +162,19 @@ func (f *managedRelationFixture) query(t *testing.T, q c.QuerySpec, status int) 
 	var out c.QueryResult
 	f.call(t, "POST", "/data/query", q, status, &out)
 	return out
+}
+
+func (f *managedRelationFixture) events(t *testing.T, event string) int {
+	t.Helper()
+	stmt := "SELECT COUNT(*) FROM af_data_outbox WHERE tenant_id=? AND schema_id=?"
+	args := []any{f.edge.TenantID, f.edge.ID}
+	if event != "" {
+		stmt += " AND event_type=?"
+		args = append(args, event)
+	}
+	var count int
+	if err := f.engine.DB().QueryRowContext(t.Context(), managedSQL(stmt, f.engine.Capabilities().Driver == "postgresql"), args...).Scan(&count); err != nil {
+		t.Fatalf("count link events: %T", err)
+	}
+	return count
 }

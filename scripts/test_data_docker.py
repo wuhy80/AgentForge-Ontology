@@ -30,7 +30,8 @@ class DataDrillTest(unittest.TestCase):
         self.assertEqual(flag, "-skip")
         self.assertEqual(required, drill.SOURCES + drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
-                         drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS)
+                         drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
+                         drill.MANAGED_EDGES)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -125,6 +126,19 @@ class DataDrillTest(unittest.TestCase):
             self.assertRegex(name.split("/")[0], pattern)
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedMutations", pattern)
+
+    def test_edge_suite_requires_both_drivers(self):
+        required, flag, pattern = drill.selection("data-edges")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("Mutations/ConcurrentETag", "Mutations/Cardinality/N:1",
+                         "Mutations/ContextDAG", "Order/Authorization", "Validity/IntervalsAndRollback"):
+                self.assertIn("Test"+driver+"ManagedLink"+case, required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLManagedRelationReads", pattern)
 
     def test_no_inherited_databases_models_or_flags(self):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",

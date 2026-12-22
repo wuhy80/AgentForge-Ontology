@@ -97,6 +97,10 @@ func newManagedReadFixture(t *testing.T, driver string, d c.Definition, dec c.De
 }
 func (f *managedReadFixture) call(t *testing.T, method, path string, input any, want int, out any) {
 	t.Helper()
+	f.request(t, method, path, input, nil, want, out)
+}
+func (f *managedReadFixture) request(t *testing.T, method, path string, input any, headers map[string]string, want int, out any) http.Header {
+	t.Helper()
 	var body bytes.Buffer
 	if input != nil {
 		if err := json.NewEncoder(&body).Encode(input); err != nil {
@@ -108,6 +112,9 @@ func (f *managedReadFixture) call(t *testing.T, method, path string, input any, 
 	ctx = platform.WithSessionUser(ctx, c.User{TenantID: p.TenantID, ID: p.Subject, Enabled: true})
 	r := httptest.NewRequestWithContext(ctx, method, path, &body)
 	r.Header.Set("Content-Type", "application/json")
+	for key, value := range headers {
+		r.Header.Set(key, value)
+	}
 	w := httptest.NewRecorder()
 	f.app.ServeHTTP(w, r)
 	if w.Code != want {
@@ -118,6 +125,7 @@ func (f *managedReadFixture) call(t *testing.T, method, path string, input any, 
 	if out != nil && json.Unmarshal(w.Body.Bytes(), out) != nil {
 		t.Fatal("decode read response")
 	}
+	return w.Header()
 }
 func (f *managedReadFixture) insert(t *testing.T, tenant, id string, fields map[string]any) string {
 	t.Helper()

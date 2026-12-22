@@ -7,10 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+// NormalizeLinkValidity supplies UTC microseconds. Both platform connections
+// use UTC, including when binding these values to PostgreSQL timestamptz.
 func temporalSQLTime(value string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(value, "Z"), "T", " ")
 }
@@ -21,9 +24,13 @@ func temporalSQLEnd(value string) any {
 	return temporalSQLTime(value)
 }
 
+func checkTemporalEdge(ctx context.Context, tx *sql.Tx, p c.Principal, link *c.Link, edge c.LinkInstance) error {
+	return checkPlatformTemporalEdge(ctx, tx, p, link, edge, false)
+}
+
 // Both endpoint rows must already be locked. Every authorized write follows
 // the same lock protocol, including batches and historical interval changes.
-func checkTemporalEdge(ctx context.Context, tx *sql.Tx, p c.Principal, link *c.Link, edge c.LinkInstance) error {
+func checkPlatformTemporalEdge(ctx context.Context, tx *sql.Tx, p c.Principal, link *c.Link, edge c.LinkInstance, postgres bool) error {
 	if !link.Temporal {
 		return nil
 	}
@@ -48,7 +55,8 @@ func checkTemporalEdge(ctx context.Context, tx *sql.Tx, p c.Principal, link *c.L
 		args = append(args, edge.ID)
 	}
 	var id string
-	err := tx.QueryRowContext(ctx, "SELECT id FROM "+quote(linkTableName(edge.LinkID))+" WHERE "+where+" LIMIT 1 FOR UPDATE", args...).Scan(&id)
+	statement := "SELECT id FROM " + quote(linkTableName(edge.LinkID)) + " WHERE " + where + " LIMIT 1 FOR UPDATE"
+	err := tx.QueryRowContext(ctx, managedSQL(statement, postgres), args...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -59,15 +67,24 @@ func checkTemporalEdge(ctx context.Context, tx *sql.Tx, p c.Principal, link *c.L
 }
 
 func readManagedEdgeValidity(ctx context.Context, tx *sql.Tx, p c.Principal, edge *c.LinkInstance, lock bool) error {
-	statement := "SELECT DATE_FORMAT(valid_from,'%Y-%m-%dT%H:%i:%s.%fZ'),DATE_FORMAT(valid_to,'%Y-%m-%dT%H:%i:%s.%fZ') FROM " + quote(linkTableName(edge.LinkID)) + " WHERE tenant_id=? AND id=?"
+	return readPlatformEdgeValidity(ctx, tx, p, edge, lock, false)
+}
+
+func readPlatformEdgeValidity(ctx context.Context, tx *sql.Tx, p c.Principal, edge *c.LinkInstance, lock, postgres bool) error {
+	statement := "SELECT valid_from,valid_to FROM " + quote(linkTableName(edge.LinkID)) + " WHERE tenant_id=? AND id=?"
 	if lock {
 		statement += " FOR UPDATE"
 	}
-	var end sql.NullString
-	if err := tx.QueryRowContext(ctx, statement, p.TenantID, edge.ID).Scan(&edge.ValidFrom, &end); err != nil {
+	var start time.Time
+	var end sql.NullTime
+	if err := tx.QueryRowContext(ctx, managedSQL(statement, postgres), p.TenantID, edge.ID).Scan(&start, &end); err != nil {
 		return err
 	}
-	edge.ValidTo = end.String
+	const layout = "2006-01-02T15:04:05.000000Z"
+	edge.ValidFrom, edge.ValidTo = start.UTC().Format(layout), ""
+	if end.Valid {
+		edge.ValidTo = end.Time.UTC().Format(layout)
+	}
 	return nil
 }
 
@@ -139,34 +156,37 @@ func (h *handler) changeLinkValidity(w http.ResponseWriter, r *http.Request) {
 	err = h.linkFactTx(r.Context(), p, plan, current, func(tx *sql.Tx) error {
 		// Match creation's lock order: endpoint rows precede relation rows.
 		// Endpoints are immutable; re-read the locked edge before updating it.
+		table := quote(linkTableName(current.Definition.ID))
 		var sourceID, targetID string
-		err = tx.QueryRowContext(r.Context(), "SELECT source_id,target_id FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=?", p.TenantID, r.PathValue("edgeId")).Scan(&sourceID, &targetID)
+		endpoints := "SELECT source_id,target_id FROM " + table + " WHERE tenant_id=? AND id=?"
+		err := tx.QueryRowContext(r.Context(), managedSQL(endpoints, plan.postgres), p.TenantID, r.PathValue("edgeId")).Scan(&sourceID, &targetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(404, "not_found", "关系实例不存在或不可访问")
 		}
 		if err != nil {
 			return err
 		}
-		if _, err = selectInstance(r.Context(), tx, plan.source.Definition, p.TenantID, sourceID, source.RowFilter, true); err != nil {
+		if _, err = selectManagedInstance(r.Context(), tx, plan.source.Definition, p.TenantID, sourceID, source.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		if _, err = selectInstance(r.Context(), tx, plan.target.Definition, p.TenantID, targetID, target.RowFilter, true); err != nil {
+		if _, err = selectManagedInstance(r.Context(), tx, plan.target.Definition, p.TenantID, targetID, target.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		out, err = lockedManagedEdge(r.Context(), tx, p, current.Definition.ID, r.PathValue("edgeId"), "")
+		out, err = lockedPlatformEdge(r.Context(), tx, p, current.Definition.ID, r.PathValue("edgeId"), "", plan.postgres)
 		if err != nil {
 			return err
 		}
-		if out.ETag != etag {
+		if out.ETag != etag || out.SourceID != sourceID || out.TargetID != targetID {
 			return problem(412, "precondition_failed", "关系实例已改变，请重新读取")
 		}
 		out.ValidFrom, out.ValidTo = body.ValidFrom, body.ValidTo
-		if err = checkTemporalEdge(r.Context(), tx, p, current.Definition.Link, out); err != nil {
+		if err = checkPlatformTemporalEdge(r.Context(), tx, p, current.Definition.Link, out, plan.postgres); err != nil {
 			return err
 		}
 		if len(current.Definition.Link.Properties) > 0 {
 			var payload []byte
-			if err = tx.QueryRowContext(r.Context(), "SELECT edge_values FROM "+quote(linkTableName(out.LinkID))+" WHERE tenant_id=? AND id=?", p.TenantID, out.ID).Scan(&payload); err != nil {
+			properties := "SELECT edge_values FROM " + table + " WHERE tenant_id=? AND id=?"
+			if err = tx.QueryRowContext(r.Context(), managedSQL(properties, plan.postgres), p.TenantID, out.ID).Scan(&payload); err != nil {
 				return err
 			}
 			if len(payload) > 0 {
@@ -179,8 +199,15 @@ func (h *handler) changeLinkValidity(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out.ETag = c.NewID()
-		if _, err = tx.ExecContext(r.Context(), "UPDATE "+quote(linkTableName(out.LinkID))+" SET valid_from=?,valid_to=?,etag=? WHERE tenant_id=? AND id=? AND etag=?", temporalSQLTime(out.ValidFrom), temporalSQLEnd(out.ValidTo), out.ETag, p.TenantID, out.ID, etag); err != nil {
+		update := "UPDATE " + table + " SET valid_from=?,valid_to=?,etag=? WHERE tenant_id=? AND id=? AND etag=?"
+		result, err := tx.ExecContext(r.Context(), managedSQL(update, plan.postgres), temporalSQLTime(out.ValidFrom), temporalSQLEnd(out.ValidTo), out.ETag, p.TenantID, out.ID, etag)
+		if err != nil {
 			return err
+		}
+		if count, err := result.RowsAffected(); err != nil {
+			return err
+		} else if count != 1 {
+			return problem(412, "precondition_failed", "关系实例已改变，请重新读取")
 		}
 		if err = emitLink(mutationContext(r), tx, p, plan, "link.updated", out); err != nil {
 			return err

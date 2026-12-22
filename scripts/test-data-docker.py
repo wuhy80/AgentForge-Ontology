@@ -128,6 +128,18 @@ MANAGED_RELATIONS = ["Test"+driver+"Managed"+case
                                   "RowReads/temporal_boundaries")]
 MANAGED_RELATIONS += ["TestPostgreSQLManagedRelationNumericRange"]
 
+MANAGED_EDGES = ["Test"+driver+"ManagedLink"+case
+                 for driver in ("MySQL", "PostgreSQL")
+                 for case in ("Mutations", "Mutations/CreateDeleteAndEndpoints", "Mutations/ReplaceValuesAndGrants",
+                              "Mutations/ConcurrentETag", "Mutations/ContextDAG",
+                              *("Mutations/Cardinality/"+name for name in ("N:M", "1:N", "N:1", "1:1")),
+                              "Order", "Order/MembershipAndPagination", "Order/RebalanceAndScope", "Order/Authorization",
+                              "Validity", "Validity/IntervalsAndRollback", "Validity/ValidationAndPreconditions",
+                              "Validity/PlainLinkRejectsValidity", "Validity/AuthorizationAndProperties",
+                              "Validity/Cardinality", "Validity/HiddenConflict",
+                              "Validity/ConcurrentCreate", "Validity/ConcurrentCorrections", "Validity/ExpansionRacesCreate",
+                              *("Validity/Cardinality/"+name for name in ("N:M", "1:N", "N:1", "1:1")))]
+
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
 
@@ -234,7 +246,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -366,9 +378,9 @@ def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
-                "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS,
+                "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
-                              SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS}.get(suite, SOURCES)
+                              SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -865,7 +877,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

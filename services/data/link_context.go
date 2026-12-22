@@ -94,7 +94,21 @@ func (h *handler) recheckLinkContext(ctx context.Context, p c.Principal, plan *l
 }
 
 func (h *handler) linkFactTx(ctx context.Context, p c.Principal, plan *linkPlan, current c.CurrentDefinition, apply func(*sql.Tx) error) error {
-	return h.withLinkGates(ctx, p, plan, current, false, apply)
+	if plan.postgres {
+		for _, endpoint := range []c.CurrentDefinition{plan.source, plan.target} {
+			if err := validatePostgresMutation(endpoint.Definition); err != nil {
+				return err
+			}
+		}
+	}
+	err := h.withLinkGates(ctx, p, plan, current, false, apply)
+	if plan.postgres && err != nil {
+		if postgresErrorCode(err) == "23503" {
+			return problem(409, "link_endpoint_conflict", "关系端点已改变或不存在，请重新读取")
+		}
+		return platformWriteError(err)
+	}
+	return err
 }
 
 func (h *handler) readLinkFactTx(ctx context.Context, p c.Principal, plan *linkPlan, current c.CurrentDefinition, apply func(*sql.Tx) error) error {
@@ -117,6 +131,10 @@ func (h *handler) withLinkGates(ctx context.Context, p c.Principal, plan *linkPl
 }
 
 func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, ordered bool, position int64) error {
+	return insertPlatformEdge(ctx, tx, p, edge, ordered, position, false)
+}
+
+func insertPlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, ordered bool, position int64, postgres bool) error {
 	fields, marks := "tenant_id,id,source_id,target_id,etag", "?,?,?,?,?"
 	args := []any{p.TenantID, edge.ID, edge.SourceID, edge.TargetID, edge.ETag}
 	if edge.ValidFrom != "" {
@@ -126,7 +144,7 @@ func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.Li
 	}
 	if ordered {
 		if position == 0 {
-			rows, err := tx.QueryContext(ctx, "SELECT order_key FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND source_id=? ORDER BY order_key DESC LIMIT ? FOR UPDATE", p.TenantID, edge.SourceID, c.MaxOrderedLinkMembers+1)
+			rows, err := tx.QueryContext(ctx, managedSQL("SELECT order_key FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND source_id=? ORDER BY order_key DESC LIMIT ? FOR UPDATE", postgres), p.TenantID, edge.SourceID, c.MaxOrderedLinkMembers+1)
 			if err != nil {
 				return err
 			}
@@ -174,11 +192,15 @@ func insertManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.Li
 		marks += ",?"
 		args = append(args, edge.ContextID)
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO "+quote(linkTableName(edge.LinkID))+" ("+fields+") VALUES ("+marks+")", args...)
+	_, err := tx.ExecContext(ctx, managedSQL("INSERT INTO "+quote(linkTableName(edge.LinkID))+" ("+fields+") VALUES ("+marks+")", postgres), args...)
 	return err
 }
 
 func lockedManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, linkID, edgeID, contextID string) (c.LinkInstance, error) {
+	return lockedPlatformEdge(ctx, tx, p, linkID, edgeID, contextID, false)
+}
+
+func lockedPlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, linkID, edgeID, contextID string, postgres bool) (c.LinkInstance, error) {
 	out := c.LinkInstance{LinkID: linkID, ContextID: contextID}
 	statement := "SELECT id,source_id,target_id,etag FROM " + quote(linkTableName(linkID)) + " WHERE tenant_id=? AND id=?"
 	args := []any{p.TenantID, edgeID}
@@ -186,7 +208,7 @@ func lockedManagedEdge(ctx context.Context, tx *sql.Tx, p c.Principal, linkID, e
 		statement += " AND context_id=?"
 		args = append(args, contextID)
 	}
-	err := tx.QueryRowContext(ctx, statement+" FOR UPDATE", args...).Scan(&out.ID, &out.SourceID, &out.TargetID, &out.ETag)
+	err := tx.QueryRowContext(ctx, managedSQL(statement+" FOR UPDATE", postgres), args...).Scan(&out.ID, &out.SourceID, &out.TargetID, &out.ETag)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(404, "not_found", "关系实例不存在或不可访问")
 	}
@@ -221,9 +243,9 @@ func filterEdgeValues(values map[string]json.RawMessage, fields []string) {
 
 // The caller has locked this tenant's edge, checked both endpoints and
 // matched the edge ETag. Preserve fields outside the editable intersection.
-func replaceEdgeValues(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, link *c.Link, read, write []string, input map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+func replaceEdgeValues(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.LinkInstance, link *c.Link, read, write []string, input map[string]json.RawMessage, postgres bool) (map[string]json.RawMessage, error) {
 	var payload []byte
-	if err := tx.QueryRowContext(ctx, "SELECT edge_values FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND id=?", p.TenantID, edge.ID).Scan(&payload); err != nil {
+	if err := tx.QueryRowContext(ctx, managedSQL("SELECT edge_values FROM "+quote(linkTableName(edge.LinkID))+" WHERE tenant_id=? AND id=?", postgres), p.TenantID, edge.ID).Scan(&payload); err != nil {
 		return nil, err
 	}
 	existing := map[string]json.RawMessage{}
