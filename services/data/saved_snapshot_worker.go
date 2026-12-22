@@ -61,16 +61,13 @@ func (h *handler) refreshSnapshotBatch(ctx context.Context, tenant string) error
 		return err
 	}
 	var job snapshotJob
+	var params []byte
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		var params []byte
 		claim := `SELECT tenant_id,user_id,template_id,template_etag,config_id,fingerprint,params
 			FROM af_data_saved_query_snapshots WHERE due_at<=` + now + " AND expires_at>" + now + scope +
 			" ORDER BY due_at,tenant_id,user_id,template_id LIMIT 1 FOR UPDATE SKIP LOCKED"
 		err := tx.QueryRowContext(ctx, h.platformBind(claim), args...).Scan(&job.p.TenantID, &job.p.Subject, &job.templateID, &job.templateETag, &job.info.ID, &job.fingerprint, &params)
 		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(params, &job.params); err != nil {
 			return err
 		}
 		job.lease = c.NewID()
@@ -83,6 +80,11 @@ func (h *handler) refreshSnapshotBatch(ctx context.Context, tenant string) error
 	}
 	if err != nil {
 		return err
+	}
+	// Decode after claiming. Rolling back on a malformed parameter set
+	// would leave the same subscription at the head of every batch.
+	if err := json.Unmarshal(params, &job.params); err != nil {
+		return h.finishSnapshotRefresh(ctx, job, nil, err)
 	}
 	run, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()

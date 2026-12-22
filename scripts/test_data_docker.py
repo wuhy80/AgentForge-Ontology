@@ -32,7 +32,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
-                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS)
+                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.SNAPSHOT_WORKERS)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -203,8 +203,19 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedPublication", pattern)
 
+    def test_snapshot_queue_and_live_polling_are_required(self):
+        required, flag, pattern = drill.selection("data-snapshot-worker")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for suffix in ("Worker", "Queue", "Queue/SkipLocked", "Queue/BoundedPurge", "Queue/CorruptParameters"):
+                name = "Test"+driver+"ManagedSnapshot"+suffix
+                self.assertIn(name, required)
+                self.assertIn(name, drill.selection("regression")[0])
+                self.assertRegex(name.split("/")[0], pattern)
+        self.assertNotRegex("TestMySQLManagedSavedReads", pattern)
+
     def test_no_inherited_databases_models_or_flags(self):
-        with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
+        with patch.dict(os.environ, {"DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
                                      "POSTGRES_STORAGE_TEST_DSN": "existing", "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": "old",
                                      "DATA_POSTGRES_SAVED_TEST_DSN": "old", "DATA_POSTGRES_MANAGED_TEST_DSN": "old",
                                      "DATA_POSTGRES_READ_TEST_DSN": "old",

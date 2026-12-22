@@ -99,6 +99,10 @@ MANAGED_ADDITIONS += ["TestPostgreSQLAdditionPlanRejections/"+case for case in (
 MANAGED_ADDITIONS += ["TestPostgreSQLManagedAdditionRecovery"+case for case in (
     "", "/NewTableRejectsCopy", "/DriftAndNameConflict", "/GateRollback", "/ConcurrentResume")]
 
+SNAPSHOT_WORKERS = ["Test"+driver+"ManagedSnapshot"+case
+                    for driver in ("MySQL", "PostgreSQL")
+                    for case in ("Worker", "Queue", "Queue/SkipLocked", "Queue/BoundedPurge", "Queue/CorruptParameters")]
+
 MANAGED_READS = ["Test"+driver+"Managed"+case
                  for driver in ("MySQL", "PostgreSQL")
                  for case in ("QueryReads", "QueryReads/detail_and_projection", "QueryReads/predicates",
@@ -295,7 +299,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -332,7 +336,7 @@ def fixtures(cleanup, suite):
 
 def isolated_environment(settings):
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().endswith("DSN") and not k.upper().startswith(("ONTOLOGY_", "PG", "MYSQL_", "GOFLAGS", "IDENTITY_TEST_"))}
+           if not k.upper().endswith("DSN") and not k.upper().startswith(("ONTOLOGY_", "PG", "MYSQL_", "GOFLAGS", "IDENTITY_TEST_", "DATA_TEST_"))}
     return {**env, "GOWORK": "off", "GOMAXPROCS": "2", **settings}
 
 
@@ -430,9 +434,10 @@ def selection(suite):
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
+                "data-snapshot-worker": SNAPSHOT_WORKERS,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
-                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS}.get(suite, SOURCES)
+                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS + SNAPSHOT_WORKERS}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -918,6 +923,9 @@ def run(suite, model_root, go_image, http_driver="both"):
             settings["MYSQL_TEST_DSN"] = mysql.dsn("platform")
         else:
             settings = fixtures(cleanup, suite)
+        if suite in ("data-snapshot-worker", "regression"):
+            # Only the disposable databases are eligible for global queue polling.
+            settings["DATA_TEST_SNAPSHOT_WORKER"] = "1"
         env = isolated_environment(settings)
         result = subprocess.run(["go", "-C", "services/data", "test", "-json", "-count=1",
                                  "-timeout=12m", flag, pattern, "."],
@@ -929,7 +937,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-snapshot-worker", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")
