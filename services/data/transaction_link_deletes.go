@@ -24,20 +24,21 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 		if link.deletion == nil {
 			continue
 		}
-		out, err := lockedManagedEdge(ctx, tx, p, link.current.Definition.ID, link.deletion.ID, link.request.ContextID)
+		postgres := link.plan.postgres
+		out, err := lockedPlatformEdge(ctx, tx, p, link.current.Definition.ID, link.deletion.ID, link.request.ContextID, postgres)
 		if err != nil {
 			return nil, err
 		}
 		if link.current.Definition.Link.Temporal {
-			if err = readManagedEdgeValidity(ctx, tx, p, &out, false); err != nil {
+			if err = readPlatformEdgeValidity(ctx, tx, p, &out, false, postgres); err != nil {
 				return nil, err
 			}
 		}
-		source, err := selectInstance(ctx, tx, link.plan.source.Definition, p.TenantID, out.SourceID, link.sourceDecision.RowFilter, true)
+		source, err := selectManagedInstance(ctx, tx, link.plan.source.Definition, p.TenantID, out.SourceID, link.sourceDecision.RowFilter, true, postgres)
 		if err != nil {
 			return nil, err
 		}
-		target, err := selectInstance(ctx, tx, link.plan.target.Definition, p.TenantID, out.TargetID, link.targetDecision.RowFilter, true)
+		target, err := selectManagedInstance(ctx, tx, link.plan.target.Definition, p.TenantID, out.TargetID, link.targetDecision.RowFilter, true, postgres)
 		if err != nil {
 			return nil, err
 		}
@@ -47,7 +48,12 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 		if err = releaseComposition(ctx, tx, link.current.Definition, out); err != nil {
 			return nil, err
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM "+quote(linkTableName(out.LinkID))+" WHERE tenant_id=? AND id=? AND etag=?", p.TenantID, out.ID, out.ETag); err != nil {
+		remove := "DELETE FROM " + quote(linkTableName(out.LinkID)) + " WHERE tenant_id=? AND id=? AND etag=?"
+		deleted, err := tx.ExecContext(ctx, managedSQL(remove, postgres), p.TenantID, out.ID, out.ETag)
+		if err != nil {
+			return nil, err
+		}
+		if err = mutationAffected(deleted); err != nil {
 			return nil, err
 		}
 		if err = emitLink(ctx, tx, p, link.plan, "link.deleted", out); err != nil {
@@ -76,8 +82,12 @@ func replayTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal
 	}
 	results := []c.TransactionLinkResult{}
 	for i, link := range deletes {
+		postgres := link.plan.postgres
 		history := saved.LinkDeletes[i]
 		out := history.Result.Instance
+		if out.Values != nil {
+			return nil, problem(500, "idempotency_corrupt", "事务关系删除回执不应含有属性值")
+		}
 		from, to, validityErr := c.NormalizeLinkValidity(link.current.Definition.Link.Temporal, out.ValidFrom, out.ValidTo)
 		if validityErr != nil || from != out.ValidFrom || to != out.ValidTo {
 			return nil, problem(500, "idempotency_corrupt", "无法核对原关系删除有效时间")
@@ -104,10 +114,12 @@ func replayTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal
 					return nil, problem(409, "definition_changed", "端点模型已改变，不能交付旧关系回执")
 				}
 			}
-			if err := checkRowFilter(ctx, tx, endpoint.current.Definition.Schema, endpoint.historical.Values, endpoint.decision.RowFilter); err != nil {
+			if err := checkPlatformRow(ctx, tx, endpoint.current.Definition.Schema, endpoint.historical.Values, endpoint.decision.RowFilter, postgres); err != nil {
 				return nil, err
 			}
-			actual, err := selectInstance(ctx, tx, endpoint.current.Definition, p.TenantID, endpoint.historical.ID, nil, true)
+			// Only an absent endpoint may skip the current-row check. Applying
+			// the filter in the lookup would also hide a now-forbidden row.
+			actual, err := selectManagedInstance(ctx, tx, endpoint.current.Definition, p.TenantID, endpoint.historical.ID, nil, true, postgres)
 			var api *apiError
 			if errors.As(err, &api) && api.status == 404 {
 				continue
@@ -115,12 +127,14 @@ func replayTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal
 			if err != nil {
 				return nil, err
 			}
-			if err = checkRowFilter(ctx, tx, endpoint.current.Definition.Schema, actual.Values, endpoint.decision.RowFilter); err != nil {
+			if err = checkPlatformRow(ctx, tx, endpoint.current.Definition.Schema, actual.Values, endpoint.decision.RowFilter, postgres); err != nil {
 				return nil, err
 			}
 		}
 		var id string
-		err := tx.QueryRowContext(ctx, "SELECT id FROM "+quote(linkTableName(out.LinkID))+" WHERE tenant_id=? AND id=? FOR UPDATE", p.TenantID, out.ID).Scan(&id)
+		// A reappearing edge invalidates the receipt even in another context.
+		lookup := "SELECT id FROM " + quote(linkTableName(out.LinkID)) + " WHERE tenant_id=? AND id=? FOR UPDATE"
+		err := tx.QueryRowContext(ctx, managedSQL(lookup, postgres), p.TenantID, out.ID).Scan(&id)
 		if err == nil {
 			return nil, problem(409, "link_changed", "原删除关系重新出现，不能交付旧回执")
 		}

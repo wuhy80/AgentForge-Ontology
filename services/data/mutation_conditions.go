@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 
@@ -20,8 +21,15 @@ func checkMutationRow(ctx context.Context, store mutationStore, schema *c.Schema
 	if filter == nil {
 		return nil
 	}
-	if !postgresMutation(store) {
-		return checkRowFilter(ctx, store.Tx(), schema, values, filter)
+	return checkPlatformRow(ctx, store.Tx(), schema, values, filter, postgresMutation(store))
+}
+
+func checkPlatformRow(ctx context.Context, tx *sql.Tx, schema *c.Schema, values map[string]json.RawMessage, filter *c.Expression, postgres bool) error {
+	if filter == nil {
+		return nil
+	}
+	if !postgres {
+		return checkRowFilter(ctx, tx, schema, values, filter)
 	}
 
 	compiler := expressionCompiler{schema: schema, allowed: []string{"*"}}
@@ -49,7 +57,7 @@ func checkMutationRow(ctx context.Context, store mutationStore, schema *c.Schema
 	}
 	statement := "SELECT COALESCE((" + condition + "), FALSE) FROM (SELECT " + strings.Join(columns, ",") + ") AS candidate"
 	var allowed bool
-	if err := store.Tx().QueryRowContext(ctx, managedSQL(statement, true), args...).Scan(&allowed); err != nil {
+	if err := tx.QueryRowContext(ctx, managedSQL(statement, true), args...).Scan(&allowed); err != nil {
 		return err
 	}
 	if !allowed {

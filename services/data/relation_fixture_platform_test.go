@@ -24,6 +24,11 @@ type managedRelationFixture struct {
 
 func newManagedRelationFixture(t *testing.T, driver string, configure func(*c.Link)) *managedRelationFixture {
 	t.Helper()
+	return managedFixture(t, driver, configure, nil)
+}
+
+func managedFixture(t *testing.T, driver string, configure func(*c.Link), schema func(*c.Definition)) *managedRelationFixture {
+	t.Helper()
 	engine := isolatedPlatformTestEngine(t, driver, "DATA_POSTGRES_RELATION_TEST_DSN")
 	f := &managedRelationFixture{managedReadFixture: &managedReadFixture{engine: engine}, left: testDefinition(), right: testDefinition(), edge: pgDDLTestLink("N:M"), grants: map[[2]string]c.Decision{}}
 	f.left.ID, f.right.ID = c.NewID(), c.NewID()
@@ -31,6 +36,10 @@ func newManagedRelationFixture(t *testing.T, driver string, configure func(*c.Li
 	f.left.TenantID, f.left.CategoryID, f.left.GroupID = c.NewID(), c.NewID(), c.NewID()
 	for _, def := range []*c.Definition{&f.edge, &f.right} {
 		def.TenantID, def.CategoryID, def.GroupID = f.left.TenantID, f.left.CategoryID, f.left.GroupID
+	}
+	if schema != nil {
+		schema(&f.left)
+		schema(&f.right)
 	}
 	f.d = f.left
 	f.edge.Name = "测试关联"
@@ -42,14 +51,7 @@ func newManagedRelationFixture(t *testing.T, driver string, configure func(*c.Li
 	createManagedReadTable(t, engine, f.left)
 	createManagedReadTable(t, engine, f.right)
 	f.createLink(t, f.edge)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		stmt := "DELETE FROM af_data_outbox WHERE tenant_id=? AND schema_id=?"
-		if _, err := engine.DB().ExecContext(ctx, managedSQL(stmt, driver == "postgresql"), f.edge.TenantID, f.edge.ID); err != nil {
-			t.Error("clean up link events")
-		}
-	})
+	f.cleanupTransactions(t)
 	definitions := map[string]c.Definition{f.left.ID: f.left, f.right.ID: f.right, f.edge.ID: f.edge}
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d, ok := definitions[strings.TrimPrefix(r.URL.Path, "/metadata/definitions/")]

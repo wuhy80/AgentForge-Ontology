@@ -93,6 +93,14 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 	if err == nil {
 		links, schemas, err = h.prepareTransactionLinks(ctx, p, body, operations, schemas)
 	}
+	if err == nil && h.platformPostgres() {
+		// Validate all referenced models, including endpoints with no object write.
+		for _, model := range schemas {
+			if err = validatePostgresMutation(model.Definition); err != nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		if failure, safe := transactionFailure(err); safe {
 			return h.recoverRejectedWriteTransaction(ctx, p, body, failure, err, lookup)
@@ -120,7 +128,7 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 		var callbackErr error
 		err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) (txErr error) {
 			defer func() { callbackErr = txErr }()
-			raw, found, receiptErr := lockTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, !lookup)
+			raw, found, receiptErr := h.lockTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, !lookup)
 			if receiptErr != nil {
 				return receiptErr
 			}
@@ -140,20 +148,24 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 					return txErr
 				}
 			}
-			if txErr = checkTransactionContexts(ctx, tx, p, links); txErr != nil {
-				return txErr
+			var receipt transactionSaved
+			if found && json.Unmarshal([]byte(raw), &receipt) != nil {
+				return problem(500, "idempotency_corrupt", "无法核对原事务结果")
+			}
+			// A failed receipt contains no historical rows. Recovering it must
+			// still work if its original context was removed or is now hidden.
+			if !found || receipt.Status != "failed" {
+				if txErr = checkTransactionContexts(ctx, tx, p, links); txErr != nil {
+					return txErr
+				}
 			}
 			if found {
-				var saved transactionSaved
-				if json.Unmarshal([]byte(raw), &saved) != nil {
-					return problem(500, "idempotency_corrupt", "无法核对原事务结果")
-				}
-				result, txErr = replayWriteTransaction(ctx, tx, p, operations, saved)
+				result, txErr = h.replayWriteTransaction(ctx, tx, p, operations, receipt)
 				if txErr == nil && result.Committed {
-					result.LinkResults, txErr = replayTransactionLinks(ctx, tx, p, links, saved)
+					result.LinkResults, txErr = replayTransactionLinks(ctx, tx, p, links, receipt)
 				}
 				if txErr == nil && result.Committed {
-					result.LinkDeleteResults, txErr = replayTransactionLinkDeletes(ctx, tx, p, links, saved)
+					result.LinkDeleteResults, txErr = replayTransactionLinkDeletes(ctx, tx, p, links, receipt)
 				}
 				if txErr != nil {
 					return txErr
@@ -171,12 +183,25 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 			txErr = deleteErr
 			if txErr == nil {
 				result, txErr = h.applyWriteTransaction(ctx, tx, p, operations, &saved)
+				if h.platformPostgres() && postgresErrorCode(txErr) == "23503" {
+					txErr = managedMutationError(txErr)
+				}
 			}
 			result.LinkDeleteResults = deleted
 			if txErr == nil {
 				result.LinkResults, txErr = applyTransactionLinks(ctx, tx, p, links, &saved)
+				if h.platformPostgres() && postgresErrorCode(txErr) == "23503" {
+					txErr = problem(409, "link_endpoint_conflict", "关系端点已改变或不存在，请重新读取")
+				}
 			}
-			if txErr == nil {
+			// Only map constraints during the write phase. A deadlock or a
+			// serialization failure must abort and retry the whole transaction.
+			if h.platformPostgres() && postgresErrorCode(txErr) == "23505" {
+				txErr = platformWriteError(txErr)
+			}
+			// PostgreSQL composition is rejected during planning, and its store
+			// checks mandatory ownership at insertion, without the MySQL deferral.
+			if txErr == nil && !h.platformPostgres() {
 				txErr = checkFinalOwners(ctx, tx, p.TenantID, &saved, links)
 			}
 			if txErr == nil {
@@ -208,7 +233,7 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 			if _, txErr = tx.ExecContext(ctx, "RELEASE SAVEPOINT af_transaction_writes"); txErr != nil {
 				return txErr
 			}
-			if txErr = saveTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, saved); txErr != nil {
+			if txErr = h.saveTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, saved); txErr != nil {
 				return txErr
 			}
 			if result.Committed && progress != nil {
@@ -219,13 +244,15 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 		if err == nil {
 			return result, nil
 		}
-		var db *mysql.MySQLError
 		// A commit error has an uncertain outcome; only failures reported by
 		// the transaction body are eligible for a bounded whole-tx retry.
-		if attempt < 2 && callbackErr != nil && ctx.Err() == nil && errors.As(callbackErr, &db) && (db.Number == 1213 || db.Number == 1205) {
+		if attempt < 2 && callbackErr != nil && ctx.Err() == nil && retryMutation(callbackErr, "transaction", h.platformPostgres()) {
 			continue
 		}
 		h.logNoticeFailure(ctx, p, err)
+		if callbackErr != nil && h.platformPostgres() {
+			err = platformWriteError(err)
+		}
 		return c.WriteTransactionResult{}, err
 	}
 	return c.WriteTransactionResult{}, problem(409, "transaction_conflict", "并发操作冲突，请核对后重试")
@@ -234,15 +261,21 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 // The same claim lock protects execution and deterministic preflight failures.
 // A failed preflight can wait for an earlier execution, but cannot overwrite
 // its committed result or interpret a competing transaction as rolled back.
-func lockTransactionReceipt(ctx context.Context, tx *sql.Tx, p c.Principal, key, hash string, claim bool) (string, bool, error) {
+func (h *handler) lockTransactionReceipt(ctx context.Context, tx *sql.Tx, p c.Principal, key, hash string, claim bool) (string, bool, error) {
 	owner := "pending:" + c.NewID()
 	if claim {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_transaction_receipts (tenant_id,subject_id,request_key,request_hash,response) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE request_key=request_key", p.TenantID, p.Subject, key, hash, owner); err != nil {
+		stmt := "INSERT INTO af_data_transaction_receipts (tenant_id,subject_id,request_key,request_hash,response) VALUES (?,?,?,?,?)"
+		if h.platformPostgres() {
+			stmt += " ON CONFLICT (tenant_id,subject_id,request_key) DO NOTHING"
+		} else {
+			stmt += " ON DUPLICATE KEY UPDATE request_key=request_key"
+		}
+		if _, err := tx.ExecContext(ctx, h.platformBind(stmt), p.TenantID, p.Subject, key, hash, owner); err != nil {
 			return "", false, err
 		}
 	}
 	var storedHash, raw string
-	err := tx.QueryRowContext(ctx, "SELECT request_hash,response FROM af_data_transaction_receipts WHERE tenant_id=? AND subject_id=? AND request_key=? FOR UPDATE", p.TenantID, p.Subject, key).Scan(&storedHash, &raw)
+	err := tx.QueryRowContext(ctx, h.platformBind("SELECT request_hash,response FROM af_data_transaction_receipts WHERE tenant_id=? AND subject_id=? AND request_key=? FOR UPDATE"), p.TenantID, p.Subject, key).Scan(&storedHash, &raw)
 	if errors.Is(err, sql.ErrNoRows) && !claim {
 		return "", false, nil
 	}
@@ -255,13 +288,22 @@ func lockTransactionReceipt(ctx context.Context, tx *sql.Tx, p c.Principal, key,
 	return raw, !claim || raw != owner, nil
 }
 
-func saveTransactionReceipt(ctx context.Context, tx *sql.Tx, p c.Principal, key, hash string, saved transactionSaved) error {
+func (h *handler) saveTransactionReceipt(ctx context.Context, tx *sql.Tx, p c.Principal, key, hash string, saved transactionSaved) error {
 	encoded, err := encodeBudgetedJSON(saved)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE af_data_transaction_receipts SET response=? WHERE tenant_id=? AND subject_id=? AND request_key=? AND request_hash=?", string(encoded), p.TenantID, p.Subject, key, hash)
-	return err
+	const update = "UPDATE af_data_transaction_receipts SET response=? WHERE tenant_id=? AND subject_id=? AND request_key=? AND request_hash=?"
+	result, err := tx.ExecContext(ctx, h.platformBind(update), string(encoded), p.TenantID, p.Subject, key, hash)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return problem(500, "idempotency_corrupt", "无法确认事务幂等回执")
+	}
+	return nil
 }
 
 func (h *handler) recoverRejectedWriteTransaction(ctx context.Context, p c.Principal, body c.WriteTransactionRequest, failure *c.Error, cause error, lookup bool) (c.WriteTransactionResult, error) {
@@ -271,7 +313,7 @@ func (h *handler) recoverRejectedWriteTransaction(ctx context.Context, p c.Princ
 	result := c.WriteTransactionResult{Atomic: true, Status: "failed", Results: []c.WriteResult{}, Error: failure}
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		hash := digest(body)
-		raw, found, err := lockTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, !lookup)
+		raw, found, err := h.lockTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, !lookup)
 		if err != nil {
 			return err
 		}
@@ -294,7 +336,7 @@ func (h *handler) recoverRejectedWriteTransaction(ctx context.Context, p c.Princ
 			result.Error, result.Replayed = saved.Error, true
 			return nil
 		}
-		return saveTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, transactionSaved{Status: "failed", Error: failure})
+		return h.saveTransactionReceipt(ctx, tx, p, body.IdempotencyKey, hash, transactionSaved{Status: "failed", Error: failure})
 	})
 	if err != nil {
 		return c.WriteTransactionResult{}, err
@@ -497,7 +539,7 @@ func (h *handler) applyWriteTransaction(ctx context.Context, tx *sql.Tx, p c.Pri
 	return result, nil
 }
 
-func replayWriteTransaction(ctx context.Context, tx *sql.Tx, p c.Principal, operations []preparedTransactionOperation, saved transactionSaved) (c.WriteTransactionResult, error) {
+func (h *handler) replayWriteTransaction(ctx context.Context, tx *sql.Tx, p c.Principal, operations []preparedTransactionOperation, saved transactionSaved) (c.WriteTransactionResult, error) {
 	result := c.WriteTransactionResult{Atomic: true, Replayed: true, Status: saved.Status, Results: []c.WriteResult{}}
 	if saved.Status == "failed" && saved.Error != nil && len(saved.Items) == 0 && len(saved.Links) == 0 && len(saved.LinkDeletes) == 0 {
 		result.Error = saved.Error
@@ -516,7 +558,7 @@ func replayWriteTransaction(ctx context.Context, tx *sql.Tx, p c.Principal, oper
 		if len(historical.Items) != 1 || historical.Items[0].ClientKey != operation.command.ClientKey || historical.Items[0].Instance.SchemaID != operation.current.Definition.ID {
 			return c.WriteTransactionResult{}, problem(500, "idempotency_corrupt", "无法核对原事务结果")
 		}
-		store := &platformMutationStore{tx: tx, p: p, current: operation.current}
+		store := &platformMutationStore{h: h, tx: tx, p: p, current: operation.current}
 		out, err := replayMutation(ctx, store, operation.current, operation.request, operation.decisions, historical.Items[0], historical.Authorization)
 		if err != nil {
 			return c.WriteTransactionResult{}, err

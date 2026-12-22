@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[托管表首次发布](performance#data-managed)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[关系写入](performance#data-edges)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
+**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[托管表首次发布](performance#data-managed)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[关系写入](performance#data-edges)、[对象与关系事务](performance#data-transactions)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -1813,6 +1813,72 @@ PostgreSQL 第二条变更等待表锁时取消，第一条变更和迁移记录
 | 时态关系 N:1 | 0.550 | 0.390 | 0.160 | 0.120 |
 | 时态关系 N:M | 0.500 | 0.390 | 0.140 | 0.110 |
 
+## 对象与关系事务双库复验 {#data-transactions}
+
+2026-12-22，在本机 MySQL 26.7.0 和 PostgreSQL 17.11 的独立测试库中，验证同一笔请求内的对象、关系、变更历史、事件和回执。首轮两库都在替换关系时未触发预期的唯一键冲突，查明测试表缺少唯一索引。该轮失败，未取得完整包用时。修正后通过 10 个顶层、48 个子用例，扩展和复测各通过 15 个顶层、53 个子用例，三轮均零跳过。
+
+| 测试内容 | 修正后（秒） | 扩展后（秒） | 复测（秒） |
+| --- | ---: | ---: | ---: |
+| MySQL 跨模型对象 | 3.390 | 2.860 | 4.860 |
+| MySQL 对象与关系混合写入 | 2.520 | 3.340 | 3.090 |
+| MySQL 并发与回执 | 9.750 | 6.840 | 5.120 |
+| MySQL 上下文和防环 | 3.110 | 3.540 | 3.530 |
+| MySQL 时态区间替换 | 0.740 | 0.600 | 0.820 |
+| MySQL 有序成员替换 | — | 1.020 | 0.560 |
+| MySQL 删除后端点权限 | — | 5.970 | 6.070 |
+| PostgreSQL 跨模型对象 | 1.170 | 1.590 | 1.330 |
+| PostgreSQL 对象与关系混合写入 | 1.410 | 1.490 | 1.680 |
+| PostgreSQL 并发与回执 | 1.470 | 2.000 | 1.520 |
+| PostgreSQL 上下文和防环 | 1.120 | 1.690 | 1.300 |
+| PostgreSQL 时态区间替换 | 0.300 | 0.370 | 0.300 |
+| PostgreSQL 有序成员替换 | — | 0.330 | 0.270 |
+| PostgreSQL 删除后端点权限 | — | 0.700 | 0.310 |
+| PostgreSQL 拒绝组合关系 | — | 0.480 | 0.470 |
+| 测试包合计 | 25.105 | 33.343 | 31.395 |
+
+**如何看用时**  横线表示该轮或该库没有这项测试。测试包包含准备、造数、处理器调用、核对和清理。MySQL 的首项还包含迁移，PostgreSQL 在测试前迁移。扩展和复测时另有检查并行运行。这些时间适合估算复验用时，不能用来比较两库的请求延迟。见[分项耗时](performance#data-transaction-details)和[历次回归](performance#data-runs)。
+
+**同一操作重复提交**  四个请求同时用同一键提交相同内容，只有一个首次结果，其余三次取得同一回执。实际只新增两个对象、一条关系、两条历史和三个待发送事件。同一键提交不同内容时，只有一个意图成功，另一个返回 409。
+
+**失败后如何核对**  提交前撤销会话只留下失败回执。授权服务故障、进度回调报错或取消时，测试中未留下数据或回执，原键重试成功。实际请求若超时，应保留原键及原请求核对状态，未查到回执时仍可能有请求在途。
+
+**边界**  测试使用真实数据库和 Data 处理器，元数据、会话和授权由测试模拟。并发测试直接调用处理器，绕过单进程队列。此轮 PostgreSQL 的三项组合关系测试核对拒绝行为。未测试多主机吞吐或生产故障恢复。
+
+## 对象与关系事务分项耗时 {#data-transaction-details}
+
+下表列出[后两轮事务复验](performance#data-transactions)的子用例。时态、有序和删除后端点权限单列在上表。横线表示该项只验证 PostgreSQL 当时的限制。
+
+| 测试内容 | MySQL 扩展后（秒） | MySQL 复测（秒） | PostgreSQL 扩展后（秒） | PostgreSQL 复测（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 引用新建对象的 ID | 0.540 | 0.620 | 0.160 | 0.170 |
+| 更新、删除与版本条件 | 0.600 | 0.700 | 0.390 | 0.490 |
+| 唯一键冲突回滚 | 0.440 | 1.240 | 0.260 | 0.180 |
+| 引用字段权限 | 0.390 | 0.590 | 0.220 | 0.120 |
+| 引用行权限 | 0.380 | 0.480 | 0.220 | 0.140 |
+| 回执按当前权限裁剪 | 0.510 | 1.240 | 0.350 | 0.220 |
+| 端点引用与结果核对 | 0.970 | 0.690 | 0.280 | 0.330 |
+| 替换关系和删除端点 | 1.220 | 1.090 | 0.410 | 0.570 |
+| 混合写入失败回滚 | 0.680 | 0.800 | 0.500 | 0.520 |
+| 关系属性权限 | 0.460 | 0.510 | 0.300 | 0.260 |
+| 四个请求提交同一意图 | 0.500 | 0.480 | 0.220 | 0.210 |
+| 四个请求同时预检失败 | 0.780 | 0.450 | 0.150 | 0.150 |
+| 同一键提交不同意图 | 1.190 | 0.440 | 0.220 | 0.170 |
+| 恢复权限后保留失败结果 | 1.000 | 0.540 | 0.210 | 0.140 |
+| 撤权后保留成功证据 | 1.520 | 0.690 | 0.430 | 0.200 |
+| 提交前撤销会话 | 0.390 | 0.870 | 0.180 | 0.140 |
+| 授权服务故障 | 0.500 | 0.590 | 0.180 | 0.160 |
+| 进度回调报错 | 0.520 | 0.500 | 0.210 | 0.160 |
+| 进度回调取消 | 0.430 | 0.550 | 0.180 | 0.190 |
+| 引用新建上下文 | 0.950 | 0.530 | 0.310 | 0.240 |
+| 无效上下文引用 | 0.580 | 0.490 | 0.340 | 0.270 |
+| 同一上下文内成环 | 0.430 | 0.550 | 0.200 | 0.150 |
+| 隐藏或删除上下文后核对失败结果 | 0.530 | 0.650 | 0.360 | 0.210 |
+| 上下文不可读时回滚 | 0.480 | 0.600 | 0.190 | 0.170 |
+| 上下文撤权后拒绝交付成功结果 | 0.580 | 0.710 | 0.290 | 0.270 |
+| 拒绝普通组合 | — | — | 0.160 | 0.150 |
+| 拒绝强制归属 | — | — | 0.150 | 0.160 |
+| 拒绝级联删除 | — | — | 0.170 | 0.160 |
+
 ## 账号与会话双库测试 {#identity-sessions}
 
 2026-12-21，在本机 Docker 的 MySQL 26.7.0 和 PostgreSQL 17.11 隔离库上，通过 Go 测试请求直接调用身份模块。每个数据库容器限 1 CPU、768 MiB 内存。首轮、增加限流后、完整回归分别通过 3、5、33 个顶层用例和 1、1、14 个子用例，均零跳过。最后一轮包含前两轮项目。
@@ -1943,6 +2009,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 记录写入与历史恢复 | 502 | 778 | 322.183 |
 | 托管关系查询 | 511 | 802 | 341.812 |
 | 托管关系写入 | 517 | 850 | 361.654 |
+| 对象与关系事务 | 532 | 903 | 369.217 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

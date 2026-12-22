@@ -165,7 +165,7 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 	key := "cascade:" + digest(body.IdempotencyKey)
 	hash := digest([]string{"cascade-delete", body.Confirmation})
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		raw, found, err := lockTransactionReceipt(ctx, tx, p, key, hash, !lookup)
+		raw, found, err := h.lockTransactionReceipt(ctx, tx, p, key, hash, !lookup)
 		if err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 			if json.Unmarshal([]byte(raw), &saved) != nil {
 				return problem(500, "idempotency_corrupt", "无法核对级联删除回执")
 			}
-			replay, err := replayWriteTransaction(ctx, tx, p, writes.operations, saved)
+			replay, err := h.replayWriteTransaction(ctx, tx, p, writes.operations, saved)
 			if err != nil {
 				return err
 			}
@@ -226,7 +226,7 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 				}
 				saved = transactionSaved{Status: "failed", Error: failure}
 			}
-			if err = saveTransactionReceipt(ctx, tx, p, key, hash, saved); err != nil {
+			if err = h.saveTransactionReceipt(ctx, tx, p, key, hash, saved); err != nil {
 				return err
 			}
 		}

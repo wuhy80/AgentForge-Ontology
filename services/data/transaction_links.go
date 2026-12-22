@@ -281,10 +281,10 @@ func (link preparedTransactionLink) resolveContext(ctx context.Context, tx *sql.
 		}
 	}
 	filter := link.plan.contextDecision.RowFilter
-	if err := checkRowFilter(ctx, tx, model.Definition.Schema, historical.Values, filter); err != nil {
+	if err := checkPlatformRow(ctx, tx, model.Definition.Schema, historical.Values, filter, link.plan.postgres); err != nil {
 		return "", err
 	}
-	if _, err := selectInstanceFields(ctx, tx, model.Definition, nil, p.TenantID, historical.ID, filter, true); err != nil {
+	if _, err := selectManagedFields(ctx, tx, model.Definition, nil, p.TenantID, historical.ID, filter, true, link.plan.postgres); err != nil {
 		return "", err
 	}
 	return historical.ID, nil
@@ -310,11 +310,12 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		if err != nil {
 			return nil, err
 		}
-		source, err := selectInstance(ctx, tx, link.plan.source.Definition, p.TenantID, sourceID, link.sourceDecision.RowFilter, true)
+		postgres := link.plan.postgres
+		source, err := selectManagedInstance(ctx, tx, link.plan.source.Definition, p.TenantID, sourceID, link.sourceDecision.RowFilter, true, postgres)
 		if err != nil {
 			return nil, err
 		}
-		target, err := selectInstance(ctx, tx, link.plan.target.Definition, p.TenantID, targetID, link.targetDecision.RowFilter, true)
+		target, err := selectManagedInstance(ctx, tx, link.plan.target.Definition, p.TenantID, targetID, link.targetDecision.RowFilter, true, postgres)
 		if err != nil {
 			return nil, err
 		}
@@ -323,10 +324,10 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 			return nil, err
 		}
 		out := c.LinkInstance{ValidFrom: link.request.ValidFrom, ValidTo: link.request.ValidTo, ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ContextID: contextID, ETag: c.NewID()}
-		if err = checkContextTopology(ctx, tx, link.current.Definition, contextID, &topologyEdge{sourceID, targetID}, true); err != nil {
+		if err = checkPlatformTopology(ctx, tx, link.current.Definition, contextID, &topologyEdge{sourceID, targetID}, true, postgres); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
-		if err = checkTemporalEdge(ctx, tx, p, link.current.Definition.Link, out); err != nil {
+		if err = checkPlatformTemporalEdge(ctx, tx, p, link.current.Definition.Link, out, postgres); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
 		if err = claimComposition(ctx, tx, link.current.Definition, out); err != nil {
@@ -336,7 +337,7 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 		// edge identity, even for a caller with write-only fields.
 		edge := out
 		edge.Values = link.request.Values
-		if err = insertManagedEdge(ctx, tx, p, edge, link.current.Definition.Link.Ordered, 0); err != nil {
+		if err = insertPlatformEdge(ctx, tx, p, edge, link.current.Definition.Link.Ordered, 0, postgres); err != nil {
 			return nil, err
 		}
 		if err = emitLink(ctx, tx, p, link.plan, "link.created", out); err != nil {
@@ -371,6 +372,7 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 		}
 	}
 	for i, link := range creates {
+		postgres := link.plan.postgres
 		history := saved.Links[i]
 		out := history.Result.Instance
 		if out.Values != nil {
@@ -398,14 +400,14 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 					return nil, problem(409, "definition_changed", "端点模型已改变，不能交付旧关系回执")
 				}
 			}
-			if err := checkRowFilter(ctx, tx, endpoint.current.Definition.Schema, endpoint.historical.Values, endpoint.decision.RowFilter); err != nil {
+			if err := checkPlatformRow(ctx, tx, endpoint.current.Definition.Schema, endpoint.historical.Values, endpoint.decision.RowFilter, postgres); err != nil {
 				return nil, err
 			}
-			if _, err := selectInstance(ctx, tx, endpoint.current.Definition, p.TenantID, endpoint.historical.ID, endpoint.decision.RowFilter, true); err != nil {
+			if _, err := selectManagedInstance(ctx, tx, endpoint.current.Definition, p.TenantID, endpoint.historical.ID, endpoint.decision.RowFilter, true, postgres); err != nil {
 				return nil, err
 			}
 		}
-		actualEdge, err := lockedManagedEdge(ctx, tx, p, out.LinkID, out.ID, contextID)
+		actualEdge, err := lockedPlatformEdge(ctx, tx, p, out.LinkID, out.ID, contextID, postgres)
 		if err != nil {
 			return nil, err
 		}
@@ -414,7 +416,7 @@ func replayTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, link
 		}
 		if link.current.Definition.Link.Temporal {
 			actual := c.LinkInstance{LinkID: out.LinkID, ID: out.ID}
-			if err = readManagedEdgeValidity(ctx, tx, p, &actual, false); err != nil {
+			if err = readPlatformEdgeValidity(ctx, tx, p, &actual, false, postgres); err != nil {
 				return nil, err
 			}
 			if actual.ValidFrom != out.ValidFrom || actual.ValidTo != out.ValidTo {
