@@ -174,6 +174,19 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 		if err := verifyPostgresManagedTable(ctx, tx, spec); err != nil {
 			return err
 		}
+		if d.Kind == c.KindLink && d.Link.Composition {
+			if !preview && !d.Link.RequiredOwner {
+				if err := lockPlatformComposition(ctx, tx, d.TenantID, true); err != nil {
+					return err
+				}
+			}
+			if err := validatePlatformOwnerChange(ctx, tx, d, false, preview, true); err != nil {
+				return err
+			}
+			if err := verifyPlatformComposition(ctx, tx, d, !preview, true); err != nil {
+				return err
+			}
+		}
 		if preview {
 			return nil
 		}
@@ -198,6 +211,19 @@ func pgCreateManaged(ctx context.Context, tx *sql.Tx, req c.PrepareRequest, spec
 	}
 	if exists {
 		return problem(409, "unmanaged_table", "目标已存在，不能接管未登记的物理表")
+	}
+	if d.Kind == c.KindLink && d.Link.Composition {
+		// A new Link cannot own any parts before its physical table exists.
+		var stale bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_composition_owners WHERE tenant_id=$1 AND link_id=$2)", d.TenantID, d.ID).Scan(&stale); err != nil {
+			return err
+		}
+		if stale {
+			return ownershipDrift()
+		}
+		if err := validatePlatformOwnerChange(ctx, tx, d, false, preview, true); err != nil {
+			return err
+		}
 	}
 	result.Statements = spec.statements()
 	if preview {

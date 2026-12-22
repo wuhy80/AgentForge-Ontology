@@ -22,14 +22,25 @@ type ownerReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+func requiresOwner(ctx context.Context, tx *sql.Tx, tenant, model string) (bool, error) {
+	return requiresPlatformOwner(ctx, tx, tenant, model, false)
+}
+
 // Endpoint gates serialize this READ COMMITTED lookup with publication and
 // lifecycle changes, without taking any additional Link locks out of order.
-func requiresOwner(ctx context.Context, tx *sql.Tx, tenant, model string) (bool, error) {
-	const q = `SELECT EXISTS(SELECT 1 FROM af_data_gates WHERE tenant_id=? AND composition_part=?
- AND status<>'lifecycle_paused' AND JSON_EXTRACT(definition,'$.link.requiredOwner')=TRUE)`
+func requiresPlatformOwner(ctx context.Context, tx *sql.Tx, tenant, model string, postgres bool) (bool, error) {
+	required := `JSON_EXTRACT(definition,'$.link.requiredOwner')=TRUE`
+	if postgres {
+		// As for composition_part, guard the cast and match only JSON true.
+		required = `CASE WHEN definition IS JSON OBJECT THEN
+			(definition::json #> '{link,requiredOwner}')::text COLLATE "C" = 'true'
+		END`
+	}
+	q := `SELECT EXISTS(SELECT 1 FROM af_data_gates WHERE tenant_id=? AND composition_part=?
+ AND status<>'lifecycle_paused' AND ` + required + ")"
 	var yes bool
-	err := tx.QueryRowContext(ctx, q, tenant, model).Scan(&yes)
-	if missingPartColumn(err) {
+	err := tx.QueryRowContext(ctx, managedSQL(q, postgres), tenant, model).Scan(&yes)
+	if !postgres && missingPartColumn(err) {
 		// Older installations can still execute ordinary writes before migration.
 		err = tx.QueryRowContext(ctx, strings.Replace(q, "composition_part", compositionPartSQL, 1), tenant, model).Scan(&yes)
 	}
@@ -46,7 +57,11 @@ func requireCompositionError() error {
 }
 
 func preventOrphan(ctx context.Context, tx *sql.Tx, tenant, model string) error {
-	required, err := requiresOwner(ctx, tx, tenant, model)
+	return preventPlatformOrphan(ctx, tx, tenant, model, false)
+}
+
+func preventPlatformOrphan(ctx context.Context, tx *sql.Tx, tenant, model string, postgres bool) error {
+	required, err := requiresPlatformOwner(ctx, tx, tenant, model, postgres)
 	if err != nil {
 		return err
 	}
@@ -56,10 +71,14 @@ func preventOrphan(ctx context.Context, tx *sql.Tx, tenant, model string) error 
 	return nil
 }
 
+func checkFinalOwners(ctx context.Context, tx *sql.Tx, tenant string, saved *transactionSaved, links []preparedTransactionLink) error {
+	return checkPlatformFinalOwners(ctx, tx, tenant, saved, links, false)
+}
+
 // Only creates and deleted composition edges can introduce new orphans.
 // Deleted parts no longer appear in the final entity table. An ordinary edge
 // cannot satisfy the requirement, even if it has the same endpoints.
-func checkFinalOwners(ctx context.Context, tx *sql.Tx, tenant string, saved *transactionSaved, links []preparedTransactionLink) error {
+func checkPlatformFinalOwners(ctx context.Context, tx *sql.Tx, tenant string, saved *transactionSaved, links []preparedTransactionLink, postgres bool) error {
 	affected := map[string][]string{}
 	for _, batch := range saved.Items {
 		for _, item := range batch.Items {
@@ -82,14 +101,14 @@ func checkFinalOwners(ctx context.Context, tx *sql.Tx, tenant string, saved *tra
 		}
 	}
 	for model, ids := range affected {
-		required, err := requiresOwner(ctx, tx, tenant, model)
+		required, err := requiresPlatformOwner(ctx, tx, tenant, model, postgres)
 		if err != nil {
 			return err
 		}
 		if !required {
 			continue
 		}
-		missing, err := unownedParts(ctx, tx, tenant, model, ids)
+		missing, err := unownedParts(ctx, tx, tenant, model, ids, postgres)
 		if err != nil {
 			return err
 		}
@@ -100,7 +119,7 @@ func checkFinalOwners(ctx context.Context, tx *sql.Tx, tenant string, saved *tra
 	return nil
 }
 
-func unownedParts(ctx context.Context, db ownerReader, tenant, model string, ids []string) (bool, error) {
+func unownedParts(ctx context.Context, db ownerReader, tenant, model string, ids []string, postgres bool) (bool, error) {
 	q := "SELECT EXISTS(SELECT 1 FROM " + quote(tableName(model)) + ` p LEFT JOIN af_data_composition_owners o
  ON o.tenant_id=p.tenant_id AND o.part_schema=? AND o.part_id=p.id
  WHERE p.tenant_id=? AND o.part_id IS NULL`
@@ -112,7 +131,7 @@ func unownedParts(ctx context.Context, db ownerReader, tenant, model string, ids
 		}
 	}
 	var missing bool
-	err := db.QueryRowContext(ctx, q+")", args...).Scan(&missing)
+	err := db.QueryRowContext(ctx, managedSQL(q+")", postgres), args...).Scan(&missing)
 	return missing, err
 }
 
@@ -144,11 +163,11 @@ func rootedCompositions(rules map[string]*c.Link) bool {
 	return c.CompositionRootsReachable(children, required)
 }
 
-func compositionRules(ctx context.Context, db ownerReader, d c.Definition, removing bool) (map[string]*c.Link, error) {
+func compositionRules(ctx context.Context, db ownerReader, d c.Definition, removing, postgres bool) (map[string]*c.Link, error) {
 	const q = `SELECT definition FROM af_data_gates WHERE tenant_id=? AND composition_part IS NOT NULL
  AND definition_id<>? AND status<>'lifecycle_paused' LIMIT ?`
-	rows, err := db.QueryContext(ctx, q, d.TenantID, d.ID, maxTopologyEdges+1)
-	if missingPartColumn(err) {
+	rows, err := db.QueryContext(ctx, managedSQL(q, postgres), d.TenantID, d.ID, maxTopologyEdges+1)
+	if !postgres && missingPartColumn(err) {
 		if d.Link.RequiredOwner {
 			return nil, problem(422, "composition_unavailable", "强制归属需要先执行 Data 迁移 048")
 		}
@@ -168,7 +187,8 @@ func compositionRules(ctx context.Context, db ownerReader, d c.Definition, remov
 		if err = rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if json.Unmarshal(raw, &def) != nil || def.TenantID != d.TenantID || def.Link == nil || !def.Link.Composition || validateLinkDefinition(def) != nil {
+		if json.Unmarshal(raw, &def) != nil || def.TenantID != d.TenantID || def.Link == nil || !def.Link.Composition ||
+			postgres && def.Link.CascadeDeleteParts || validateLinkDefinition(def) != nil {
 			return nil, ownershipDrift()
 		}
 		rules[def.ID] = def.Link
@@ -179,10 +199,14 @@ func compositionRules(ctx context.Context, db ownerReader, d c.Definition, remov
 	return rules, rows.Err()
 }
 
+func validateOwnerChange(ctx context.Context, db ownerReader, d c.Definition, removing, preview bool) error {
+	return validatePlatformOwnerChange(ctx, db, d, removing, preview, false)
+}
+
 // The caller holds the target Schema gate, then the Link gate (if present).
 // Previews use a read-only, non-binding snapshot. Mutating calls serialize
 // changes across Links before checking the final set of required models.
-func validateOwnerChange(ctx context.Context, db ownerReader, d c.Definition, removing, preview bool) error {
+func validatePlatformOwnerChange(ctx context.Context, db ownerReader, d c.Definition, removing, preview, postgres bool) error {
 	if !d.Link.Composition || (!removing && !d.Link.RequiredOwner) {
 		return nil
 	}
@@ -191,11 +215,11 @@ func validateOwnerChange(ctx context.Context, db ownerReader, d c.Definition, re
 		if !ok {
 			return errors.New("composition change requires a transaction")
 		}
-		if err := lockComposition(ctx, tx, d.TenantID); err != nil {
+		if err := lockPlatformComposition(ctx, tx, d.TenantID, postgres); err != nil {
 			return err
 		}
 	}
-	rules, err := compositionRules(ctx, db, d, removing)
+	rules, err := compositionRules(ctx, db, d, removing, postgres)
 	if err != nil {
 		return err
 	}
@@ -205,21 +229,22 @@ func validateOwnerChange(ctx context.Context, db ownerReader, d c.Definition, re
 	if removing {
 		return nil
 	}
-	missing, err := unownedParts(ctx, db, d.TenantID, d.Link.TargetSchemaID, nil)
+	missing, err := unownedParts(ctx, db, d.TenantID, d.Link.TargetSchemaID, nil, postgres)
 	if err != nil {
 		return err
 	}
 	if missing {
 		return problem(422, "composition_orphans", "已有部件缺少组合归属，请先为所有部件建立归属")
 	}
-	return verifyPartOwners(ctx, db, d, rules)
+	return verifyPartOwners(ctx, db, d, rules, postgres)
 }
 
 // Check actual edge identities across all contributing Links. A stale
 // registration must never turn a previously unowned object into a valid part.
-func verifyPartOwners(ctx context.Context, db ownerReader, d c.Definition, rules map[string]*c.Link) error {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT link_id FROM af_data_composition_owners
- WHERE tenant_id=? AND part_schema=? LIMIT ?`, d.TenantID, d.Link.TargetSchemaID, maxTopologyEdges+1)
+func verifyPartOwners(ctx context.Context, db ownerReader, d c.Definition, rules map[string]*c.Link, postgres bool) error {
+	const lookup = `SELECT DISTINCT link_id FROM af_data_composition_owners
+ WHERE tenant_id=? AND part_schema=? LIMIT ?`
+	rows, err := db.QueryContext(ctx, managedSQL(lookup, postgres), d.TenantID, d.Link.TargetSchemaID, maxTopologyEdges+1)
 	if err != nil {
 		return err
 	}
@@ -248,7 +273,7 @@ func verifyPartOwners(ctx context.Context, db ownerReader, d c.Definition, rules
 		q := `SELECT EXISTS(SELECT 1 FROM af_data_composition_owners o LEFT JOIN ` + quote(linkTableName(id)) + ` e
  ON e.tenant_id=o.tenant_id AND e.id=o.edge_id AND e.source_id=o.whole_id AND e.target_id=o.part_id
  WHERE o.tenant_id=? AND o.link_id=? AND (o.whole_schema<>? OR o.part_schema<>? OR e.id IS NULL))`
-		if err = db.QueryRowContext(ctx, q, d.TenantID, id, link.SourceSchemaID, link.TargetSchemaID).Scan(&drift); err != nil {
+		if err = db.QueryRowContext(ctx, managedSQL(q, postgres), d.TenantID, id, link.SourceSchemaID, link.TargetSchemaID).Scan(&drift); err != nil {
 			return err
 		}
 		if drift {
@@ -258,14 +283,19 @@ func verifyPartOwners(ctx context.Context, db ownerReader, d c.Definition, rules
 	return nil
 }
 
+func lockOwnerTarget(ctx context.Context, tx *sql.Tx, d c.Definition) error {
+	return lockPlatformOwnerTarget(ctx, tx, d, false)
+}
+
 // Acquire the part gate before the Link gate on restore/activation, just as
 // prepareLink does. Recheck the digest under the Link lock afterwards.
-func lockOwnerTarget(ctx context.Context, tx *sql.Tx, d c.Definition) error {
+func lockPlatformOwnerTarget(ctx context.Context, tx *sql.Tx, d c.Definition, postgres bool) error {
 	if d.Link == nil || !d.Link.Composition {
 		return nil
 	}
 	var id string
-	err := tx.QueryRowContext(ctx, "SELECT definition_id FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", d.TenantID, d.Link.TargetSchemaID).Scan(&id)
+	const lookup = "SELECT definition_id FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE"
+	err := tx.QueryRowContext(ctx, managedSQL(lookup, postgres), d.TenantID, d.Link.TargetSchemaID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ownershipDrift()
 	}

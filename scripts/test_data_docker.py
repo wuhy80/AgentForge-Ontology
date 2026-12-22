@@ -31,7 +31,7 @@ class DataDrillTest(unittest.TestCase):
         self.assertEqual(required, drill.SOURCES + drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
-                         drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS)
+                         drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -150,12 +150,25 @@ class DataDrillTest(unittest.TestCase):
                          "TemporalTransactions", "OrderedTransactions", "TransactionDeleteAccess",
                          "TransactionContexts/ContextReadRevocation", "TransactionContexts/FailedReceiptAfterContextLoss"):
                 self.assertIn("Test"+driver+"Managed"+case, required)
-        self.assertIn("TestPostgreSQLManagedCompositionRejection/requiredOwner", required)
+        self.assertIn("TestPostgreSQLManagedCompositionRejection/requiredCascade", required)
         self.assertEqual(len(required), len(set(required)))
         for name in required:
             self.assertRegex(name.split("/")[0], pattern)
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedLinkOrder", pattern)
+
+    def test_composition_suite_requires_both_drivers(self):
+        required, flag, pattern = drill.selection("data-composition")
+        self.assertEqual(flag, "-run")
+        self.assertIn("TestPostgreSQLManagedCompositionPublication", required)
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("UniqueOwnership", "ConcurrentCycle", "TransferAndRollback", "RequiredOwnerCreation", "RequiredOwnerFinalState"):
+                self.assertIn("Test"+driver+"ManagedComposition/"+case, required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLManagedCompositionRejection", pattern)
 
     def test_no_inherited_databases_models_or_flags(self):
         with patch.dict(os.environ, {"MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",

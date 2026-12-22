@@ -134,27 +134,10 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 }
 
 func (s *platformMutationStore) checkInsertOwner(ctx context.Context, model string) error {
-	if !s.postgres() {
-		if s.deferOwnerCheck {
-			return nil
-		}
-		return preventOrphan(ctx, s.tx, s.p.TenantID, model)
+	if s.deferOwnerCheck {
+		return nil
 	}
-	// The Schema gate serializes this check with Link publication. Include
-	// preparing/prepared gates and match the JSON boolean, not the string.
-	const required = `SELECT EXISTS(SELECT 1 FROM af_data_gates
-		WHERE tenant_id=? AND composition_part=? AND status<>'lifecycle_paused'
-		AND CASE WHEN definition IS JSON OBJECT THEN
-			(definition::json #> '{link,requiredOwner}')::text COLLATE "C" = 'true'
-		END)`
-	var yes bool
-	if err := s.tx.QueryRowContext(ctx, s.bind(required), s.p.TenantID, model).Scan(&yes); err != nil {
-		return err
-	}
-	if yes {
-		return requireCompositionError()
-	}
-	return nil
+	return preventPlatformOrphan(ctx, s.tx, s.p.TenantID, model, s.postgres())
 }
 
 func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) error {

@@ -45,7 +45,7 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 		if out.ETag != bareETag(link.deletion.IfMatch) {
 			return nil, problem(412, "precondition_failed", "关系实例已改变，请重新读取")
 		}
-		if err = releaseComposition(ctx, tx, link.current.Definition, out); err != nil {
+		if err = releaseComposition(ctx, tx, link.current.Definition, out, postgres); err != nil {
 			return nil, err
 		}
 		remove := "DELETE FROM " + quote(linkTableName(out.LinkID)) + " WHERE tenant_id=? AND id=? AND etag=?"

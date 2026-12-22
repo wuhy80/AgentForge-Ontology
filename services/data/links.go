@@ -511,13 +511,7 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if _, err := selectManagedInstance(r.Context(), tx, plan.target.Definition, p.TenantID, request.TargetID, targetDecision.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		if err := checkPlatformTopology(r.Context(), tx, current.Definition, contextID, &topologyEdge{request.SourceID, request.TargetID}, true, plan.postgres); err != nil {
-			return err
-		}
-		if err := checkPlatformTemporalEdge(r.Context(), tx, p, current.Definition.Link, out, plan.postgres); err != nil {
-			return err
-		}
-		if err := claimComposition(r.Context(), tx, current.Definition, out); err != nil {
+		if err := preparePlatformEdge(r.Context(), tx, p, plan, out); err != nil {
 			return err
 		}
 		if err := insertPlatformEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0, plan.postgres); err != nil {
@@ -702,11 +696,11 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 			updated = out
 		} else {
 			if current.Definition.Link.Composition {
-				if err := preventOrphan(r.Context(), tx, p.TenantID, current.Definition.Link.TargetSchemaID); err != nil {
+				if err := preventPlatformOrphan(r.Context(), tx, p.TenantID, current.Definition.Link.TargetSchemaID, plan.postgres); err != nil {
 					return err
 				}
 			}
-			if err := releaseComposition(r.Context(), tx, current.Definition, out); err != nil {
+			if err := releaseComposition(r.Context(), tx, current.Definition, out, plan.postgres); err != nil {
 				return err
 			}
 			result, err := tx.ExecContext(r.Context(), managedSQL("DELETE FROM "+quote(linkTableName(current.Definition.ID))+" WHERE tenant_id=? AND id=? AND etag=?", plan.postgres), p.TenantID, out.ID, etag)

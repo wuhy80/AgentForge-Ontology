@@ -58,8 +58,8 @@ func postgresManagedTable(d c.Definition) (pgManagedTable, error) {
 			return pgManagedTable{}, err
 		}
 		l := d.Link
-		if l.StorageBinding.Mode != "managed" || l.Composition || l.RequiredOwner || l.CascadeDeleteParts {
-			return pgManagedTable{}, problem(422, "unsupported_link_mapping", "PostgreSQL 仅支持无组合归属和级联删除的托管关系")
+		if l.StorageBinding.Mode != "managed" || l.CascadeDeleteParts {
+			return pgManagedTable{}, problem(422, "unsupported_link_mapping", "PostgreSQL 仅支持未开启级联删除的托管关系")
 		}
 		return pgInitialLinkTable(linkTableName(d.ID), l), nil
 	default:

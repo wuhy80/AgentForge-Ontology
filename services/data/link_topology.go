@@ -11,26 +11,34 @@ const maxTopologyEdges = 4096
 
 type topologyEdge struct{ source, target string }
 
-// Writers hold the Link gate. The locking read observes committed edges even
-// if the enclosing transaction already established an older read snapshot.
-func checkLinkTopology(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, d c.Definition, proposed *topologyEdge, locking bool) error {
+// Both write paths hold the endpoint and Link gates. A composition needs
+// the tenant-wide claim before inserting the edge in the same transaction.
+func preparePlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, edge c.LinkInstance) error {
+	d := plan.definition
 	if d.Link.Composition {
-		return verifyComposition(ctx, db, d, locking)
+		return claimComposition(ctx, tx, d, edge, plan.postgres)
 	}
+	proposed := &topologyEdge{edge.SourceID, edge.TargetID}
+	if err := checkPlatformTopology(ctx, tx, d, edge.ContextID, proposed, true, plan.postgres); err != nil {
+		return err
+	}
+	return checkPlatformTemporalEdge(ctx, tx, p, d.Link, edge, plan.postgres)
+}
+
+func checkLinkTopology(ctx context.Context, db compositionReader, d c.Definition, proposed *topologyEdge, locking bool) error {
 	return checkContextTopology(ctx, db, d, "", proposed, locking)
 }
 
-func checkContextTopology(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, d c.Definition, contextID string, proposed *topologyEdge, locking bool) error {
+func checkContextTopology(ctx context.Context, db compositionReader, d c.Definition, contextID string, proposed *topologyEdge, locking bool) error {
 	return checkPlatformTopology(ctx, db, d, contextID, proposed, locking, false)
 }
 
-func checkPlatformTopology(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, d c.Definition, contextID string, proposed *topologyEdge, locking, postgres bool) error {
+// Writers hold the Link gate. The locking read observes committed edges even
+// if the enclosing transaction already established an older read snapshot.
+func checkPlatformTopology(ctx context.Context, db compositionReader, d c.Definition, contextID string, proposed *topologyEdge, locking, postgres bool) error {
+	if d.Link.Composition {
+		return verifyPlatformComposition(ctx, db, d, locking, postgres)
+	}
 	if d.Link.Topology == "" {
 		return nil
 	}

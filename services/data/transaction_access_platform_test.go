@@ -63,7 +63,7 @@ func testManagedTransactionDeleteAccess(t *testing.T, driver string) {
 }
 
 func TestPostgreSQLManagedCompositionRejection(t *testing.T) {
-	for _, feature := range []string{"composition", "requiredOwner", "cascadeDeleteParts"} {
+	for _, feature := range []string{"cascadeDeleteParts", "requiredCascade"} {
 		t.Run(feature, func(t *testing.T) {
 			f := newManagedTransactionFixture(t, "postgresql", func(link *c.Link) { link.Cardinality = "1:N" })
 			// Only the worker sees a composition definition. Keep the ordinary
@@ -74,8 +74,8 @@ func TestPostgreSQLManagedCompositionRejection(t *testing.T) {
 			}
 			link := *f.edge.Link
 			link.Composition = true
-			link.RequiredOwner = feature == "requiredOwner"
-			link.CascadeDeleteParts = feature == "cascadeDeleteParts"
+			link.RequiredOwner = feature == "requiredCascade"
+			link.CascadeDeleteParts = true
 			simulated.edge.Link = &link
 			worker, _ := managedReceiptWorker(t, simulated)
 			simulated.app = NewHandler(worker.cfg)

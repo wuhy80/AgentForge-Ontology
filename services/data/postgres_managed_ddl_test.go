@@ -250,14 +250,14 @@ func TestPostgreSQLManagedDDLRejectsUnsupportedDefinitions(t *testing.T) {
 		"external": func(l *c.Link) {
 			l.StorageBinding = &c.LinkStorageBinding{Mode: "junction", DataSourceID: c.NewID(), Table: "edges", SourceColumn: "src", TargetColumn: "dst"}
 		},
-		"mixed mapping":    func(l *c.Link) { l.StorageBinding.Table = "edges" },
-		"composition":      func(l *c.Link) { l.Composition = true },
-		"required owner":   func(l *c.Link) { l.Composition, l.RequiredOwner = true, true },
-		"cascade":          func(l *c.Link) { l.Composition, l.CascadeDeleteParts = true, true },
-		"delete action":    func(l *c.Link) { l.OnDelete = "cascade" },
-		"cardinality":      func(l *c.Link) { l.Cardinality = "other" },
-		"temporal order":   func(l *c.Link) { l.Ordered, l.Temporal = true, true },
-		"unscoped context": func(l *c.Link) { l.ContextSchemaID = c.NewID() },
+		"mixed mapping":             func(l *c.Link) { l.StorageBinding.Table = "edges" },
+		"owner without composition": func(l *c.Link) { l.RequiredOwner = true },
+		"composition many to many":  func(l *c.Link) { l.Cardinality, l.Composition = "N:M", true },
+		"cascade":                   func(l *c.Link) { l.Composition, l.CascadeDeleteParts = true, true },
+		"delete action":             func(l *c.Link) { l.OnDelete = "cascade" },
+		"cardinality":               func(l *c.Link) { l.Cardinality = "other" },
+		"temporal order":            func(l *c.Link) { l.Ordered, l.Temporal = true, true },
+		"unscoped context":          func(l *c.Link) { l.ContextSchemaID = c.NewID() },
 	} {
 		t.Run("link/"+name, func(t *testing.T) {
 			d := pgDDLTestLink("1:N")

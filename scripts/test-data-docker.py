@@ -161,7 +161,13 @@ MANAGED_TRANSACTIONS = ["Test"+driver+"Managed"+case
                                          "DeniedPreflightStaysFailed", "CommittedReceiptSurvivesRejection",
                                          "PrecommitRevocation", "GuardUnavailable", "ProgressError", "ProgressCanceled")))]
 MANAGED_TRANSACTIONS += ["TestPostgreSQLManagedCompositionRejection"+case
-                         for case in ("", "/composition", "/requiredOwner", "/cascadeDeleteParts")]
+                         for case in ("", "/requiredCascade", "/cascadeDeleteParts")]
+
+MANAGED_COMPOSITION = ["Test"+driver+"ManagedComposition"+case
+                       for driver in ("MySQL", "PostgreSQL")
+                       for case in ("", "/UniqueOwnership", "/ConcurrentCycle", "/TransferAndRollback",
+                                    "/RequiredOwnerCreation", "/RequiredOwnerFinalState")]
+MANAGED_COMPOSITION.append("TestPostgreSQLManagedCompositionPublication")
 
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
@@ -269,7 +275,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -402,10 +408,10 @@ def selection(suite):
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
-                "data-transactions": MANAGED_TRANSACTIONS,
+                "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
-                              MANAGED_TRANSACTIONS}.get(suite, SOURCES)
+                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -902,7 +908,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

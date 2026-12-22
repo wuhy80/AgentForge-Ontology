@@ -199,10 +199,8 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 			if h.platformPostgres() && postgresErrorCode(txErr) == "23505" {
 				txErr = platformWriteError(txErr)
 			}
-			// PostgreSQL composition is rejected during planning, and its store
-			// checks mandatory ownership at insertion, without the MySQL deferral.
-			if txErr == nil && !h.platformPostgres() {
-				txErr = checkFinalOwners(ctx, tx, p.TenantID, &saved, links)
+			if txErr == nil {
+				txErr = checkPlatformFinalOwners(ctx, tx, p.TenantID, &saved, links, h.platformPostgres())
 			}
 			if txErr == nil {
 				txErr = checkTransactionContexts(ctx, tx, p, links)

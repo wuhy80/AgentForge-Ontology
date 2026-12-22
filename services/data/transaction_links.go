@@ -324,13 +324,7 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 			return nil, err
 		}
 		out := c.LinkInstance{ValidFrom: link.request.ValidFrom, ValidTo: link.request.ValidTo, ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ContextID: contextID, ETag: c.NewID()}
-		if err = checkPlatformTopology(ctx, tx, link.current.Definition, contextID, &topologyEdge{sourceID, targetID}, true, postgres); err != nil {
-			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
-		}
-		if err = checkPlatformTemporalEdge(ctx, tx, p, link.current.Definition.Link, out, postgres); err != nil {
-			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
-		}
-		if err = claimComposition(ctx, tx, link.current.Definition, out); err != nil {
+		if err = preparePlatformEdge(ctx, tx, p, link.plan, out); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
 		// Only the storage write receives values. Receipts and events expose

@@ -17,6 +17,14 @@ import (
 )
 
 func TestPostgreSQLManagedPublication(t *testing.T) {
+	testPGManagedPublication(t, false)
+}
+
+func TestPostgreSQLManagedCompositionPublication(t *testing.T) {
+	testPGManagedPublication(t, true)
+}
+
+func testPGManagedPublication(t *testing.T, composition bool) {
 	engine := isolatedPlatformTestEngine(t, "postgresql", "DATA_POSTGRES_MANAGED_TEST_DSN")
 	db, ctx := engine.DB(), t.Context()
 	tenant, token := c.NewID(), c.NewID()
@@ -217,6 +225,68 @@ func TestPostgreSQLManagedPublication(t *testing.T) {
 			Properties: []c.LinkProperty{{ID: c.NewID(), Name: "说明", DataType: "string"}}}}
 	sourceReq := publish(source)
 	publish(target)
+	if composition {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			for _, table := range []string{"af_data_composition_owners", "af_data_composition_locks"} {
+				if _, err := db.ExecContext(ctx, "DELETE FROM "+table+" WHERE tenant_id=$1", tenant); err != nil {
+					t.Error("could not clean up composition registry")
+				}
+			}
+		})
+		makeLink := func(from, to string, required bool) c.Definition {
+			d := link
+			l := *link.Link
+			l.Composition, l.RequiredOwner, l.Cardinality = true, required, "1:N"
+			l.SourceSchemaID, l.TargetSchemaID = from, to
+			d.ID, d.Link = c.NewID(), &l
+			return d
+		}
+		exec := func(query string, args ...any) {
+			t.Helper()
+			if _, err := db.ExecContext(ctx, query, args...); err != nil {
+				t.Fatal("could not prepare composition checks")
+			}
+		}
+		reject := func(d c.Definition, code string, status int) {
+			t.Helper()
+			req := c.PrepareRequest{Definition: d, Digest: digest(d), OperationID: c.NewID()}
+			post("preview", c.PrepareRequest{Definition: d}, status, code)
+			post("prepare", req, status, code)
+			checkGate(req, "")
+			if tableOID(linkTableName(d.ID)) != 0 {
+				t.Fatal("rejected composition left a table")
+			}
+		}
+		optional := makeLink(source.ID, target.ID, false)
+		required := makeLink(source.ID, target.ID, true)
+		targetTable := pgManagedIdent(tableName(target.ID))
+		insertPart := "INSERT INTO " + targetTable + " (tenant_id,id,etag," + pgManagedIdent(columnName(target.Schema.Properties[0].ID)) + ") VALUES ($1,$2,$3,$4)"
+		part := c.NewID()
+		exec(insertPart, tenant, part, c.NewID(), "P")
+		reject(required, "composition_orphans", 422)
+		publish(optional)
+		exec("DELETE FROM "+targetTable+" WHERE tenant_id=$1 AND id=$2", tenant, part)
+		register := "INSERT INTO af_data_composition_owners (tenant_id,part_schema,part_id,whole_schema,whole_id,link_id,edge_id) VALUES ($1,$2,$3,$4,$5,$6,$7)"
+		clear := "DELETE FROM af_data_composition_owners WHERE tenant_id=$1"
+		exec(register, tenant, target.ID, part, source.ID, c.NewID(), required.ID, c.NewID())
+		reject(required, "composition_drift", 409)
+		exec(clear, tenant)
+		prepared := publish(required)
+		reject(makeLink(target.ID, source.ID, true), "composition_without_root", 422)
+		// Activation retries must revalidate registrations, without replacing
+		// the published table or changing the authoritative gate.
+		exec(register, tenant, target.ID, part, source.ID, c.NewID(), required.ID, c.NewID())
+		post("preview", c.PrepareRequest{Definition: required}, 409, "composition_drift")
+		post("prepare", prepared, 409, "composition_drift")
+		activate := c.ActivateRequest{DefinitionID: required.ID, OperationID: prepared.OperationID, Digest: prepared.Digest}
+		post("activate", activate, 409, "composition_drift")
+		checkGate(prepared, "ready")
+		exec(clear, tenant)
+		post("activate", activate, 200, "ready")
+		return
+	}
 	linkReq := publish(link)
 	// An active Metadata endpoint cannot bypass a gate for an older digest.
 	stale := target
