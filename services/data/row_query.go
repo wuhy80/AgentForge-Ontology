@@ -179,8 +179,8 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		}
 		// Reject external mappings before planLink can open a source.
 		link := current.Definition.Link
-		if postgres && (link.StorageBinding.Mode != "managed" || link.CascadeDeleteParts) {
-			return fail(problem(422, "unsupported_link_mapping", "PostgreSQL 平台关联行查询仅支持未开启级联删除的托管关系"))
+		if postgres && link.StorageBinding.Mode != "managed" {
+			return fail(problem(422, "unsupported_link_mapping", "PostgreSQL 平台关联行查询仅支持托管关系"))
 		}
 		key := [2]string{join.LinkID, current.ETag}
 		physical := plan.physicalLinks[key]

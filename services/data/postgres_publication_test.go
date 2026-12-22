@@ -274,6 +274,9 @@ func testPGManagedPublication(t *testing.T, composition bool) {
 		reject(required, "composition_drift", 409)
 		exec(clear, tenant)
 		prepared := publish(required)
+		cascade := makeLink(source.ID, target.ID, true)
+		cascade.Link.CascadeDeleteParts = true
+		publish(cascade)
 		reject(makeLink(target.ID, source.ID, true), "composition_without_root", 422)
 		// Activation retries must revalidate registrations, without replacing
 		// the published table or changing the authoritative gate.

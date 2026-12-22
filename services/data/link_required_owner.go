@@ -188,7 +188,7 @@ func compositionRules(ctx context.Context, db ownerReader, d c.Definition, remov
 			return nil, err
 		}
 		if json.Unmarshal(raw, &def) != nil || def.TenantID != d.TenantID || def.Link == nil || !def.Link.Composition ||
-			postgres && def.Link.CascadeDeleteParts || validateLinkDefinition(def) != nil {
+			validateLinkDefinition(def) != nil {
 			return nil, ownershipDrift()
 		}
 		rules[def.ID] = def.Link

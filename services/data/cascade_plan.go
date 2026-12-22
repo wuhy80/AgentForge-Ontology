@@ -21,12 +21,26 @@ type cascadePlan struct {
 }
 
 type cascadeAccess struct {
+	h          *handler
 	operations []preparedTransactionOperation
 	schemas    []c.CurrentDefinition
 	links      []preparedTransactionLink
 	read       map[string]c.Decision
 	query      map[string]c.Decision
 	parts      map[string]c.Decision
+}
+
+// The root check and the locked tree inspection must apply both row policies
+// using the same platform as the eventual delete.
+func (s *platformMutationStore) cascadeRow(ctx context.Context, id string, read c.Decision, decisions mutationDecisions) (c.Instance, error) {
+	row, err := selectManagedInstance(ctx, s.tx, s.current.Definition, s.p.TenantID, id, read.RowFilter, false, s.postgres())
+	if err != nil {
+		return c.Instance{}, err
+	}
+	if err = mutationCheckOld(ctx, s, s.current.Definition.Schema, row, decisions.relevant("instance.delete"), false); err != nil {
+		return c.Instance{}, err
+	}
+	return row, nil
 }
 
 func (h *handler) checkCascadeSession(ctx context.Context, p c.Principal, session string) error {
@@ -53,15 +67,18 @@ func (h *handler) cascadeRoot(ctx context.Context, p c.Principal, root c.Cascade
 	if current.Definition.ID != root.SchemaID || current.Definition.Schema.StorageBinding != nil || current.Definition.Schema.StorageLayout != "single" {
 		return problem(422, "cascade_storage", "级联删除仅支持平台托管单表")
 	}
-	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+	if h.platformPostgres() {
+		if err := validatePostgresMutation(current.Definition); err != nil {
+			return err
+		}
+	}
+	return h.withCascadeTx(ctx, func(tx *sql.Tx) error {
 		if err := h.readGate(ctx, tx, p, current); err != nil {
 			return err
 		}
-		row, err := selectInstance(ctx, tx, current.Definition, p.TenantID, root.ID, read.RowFilter, false)
+		store := platformMutationStore{h: h, tx: tx, p: p, current: current}
+		row, err := store.cascadeRow(ctx, root.ID, read, decisions)
 		if err != nil {
-			return err
-		}
-		if err = mutationCheckOld(ctx, &platformMutationStore{tx: tx}, current.Definition.Schema, row, decisions.relevant("instance.delete"), false); err != nil {
 			return err
 		}
 		if row.ETag != etag {
@@ -93,7 +110,7 @@ func cascadeIntent(plan cascadePlan) c.WriteTransactionRequest {
 }
 
 func (h *handler) cascadeAccess(ctx context.Context, p c.Principal, plan cascadePlan) (cascadeAccess, string, error) {
-	a := cascadeAccess{read: map[string]c.Decision{}, query: map[string]c.Decision{}, parts: map[string]c.Decision{}}
+	a := cascadeAccess{h: h, read: map[string]c.Decision{}, query: map[string]c.Decision{}, parts: map[string]c.Decision{}}
 	body := cascadeIntent(plan)
 	var err error
 	a.operations, a.schemas, err = h.prepareWriteTransaction(ctx, p, body)
@@ -114,6 +131,11 @@ func (h *handler) cascadeAccess(ctx context.Context, p c.Principal, plan cascade
 		id := m.Definition.ID
 		if m.Definition.Schema.StorageBinding != nil || m.Definition.Schema.StorageLayout != "single" {
 			return a, "", cascadeBlocked()
+		}
+		if h.platformPostgres() {
+			if err := validatePostgresMutation(m.Definition); err != nil {
+				return a, "", err
+			}
 		}
 		decision, err := h.authorize(ctx, p, "instance.read", id)
 		if err != nil {
@@ -181,16 +203,16 @@ func (a cascadeAccess) checkHistoricalParts(ctx context.Context, tx *sql.Tx, p c
 		if filter == nil {
 			continue
 		}
-		if err := checkRowFilter(ctx, tx, model.Definition.Schema, edge.Target.Values, filter); err != nil {
+		store := &platformMutationStore{h: a.h, tx: tx, p: p, current: model}
+		if err := checkMutationRow(ctx, store, model.Definition.Schema, edge.Target.Values, filter); err != nil {
 			return err
 		}
-		store := platformMutationStore{tx: tx, p: p, current: model}
 		current, ok, err := store.Lookup(ctx, mutationMatch{ID: edge.Target.ID})
 		if err != nil {
 			return err
 		}
 		if ok {
-			if err = checkRowFilter(ctx, tx, model.Definition.Schema, current.Values, filter); err != nil {
+			if err = checkMutationRow(ctx, store, model.Definition.Schema, current.Values, filter); err != nil {
 				return err
 			}
 		}
@@ -235,7 +257,8 @@ func (h *handler) cascadeGates(ctx context.Context, tx *sql.Tx, p c.Principal, a
 // All involved Schema gates are held. Recompute the complete scope and check
 // real FK references before deleting anything. Preview makes no trial writes.
 func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAccess, plan cascadePlan, etag string) (cascadePlan, error) {
-	nodes, err := cascadeTree(ctx, tx, p.TenantID, plan.Nodes[0], plan.Batch)
+	postgres := a.h.platformPostgres()
+	nodes, err := cascadeTree(ctx, tx, p.TenantID, plan.Nodes[0], plan.Batch, postgres)
 	if err != nil {
 		return plan, err
 	}
@@ -246,11 +269,9 @@ func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAcc
 	budget := jsonBudget{remaining: c.MaxDataResponseBytes - 1}
 	for i, op := range a.operations {
 		n := nodes[i]
-		row, err := selectInstance(ctx, tx, op.current.Definition, p.TenantID, n.ID, a.read[n.SchemaID].RowFilter, false)
+		store := platformMutationStore{h: a.h, tx: tx, p: p, current: op.current}
+		row, err := store.cascadeRow(ctx, n.ID, a.read[n.SchemaID], op.decisions)
 		if err != nil {
-			return plan, err
-		}
-		if err = mutationCheckOld(ctx, &platformMutationStore{tx: tx}, op.current.Definition.Schema, row, op.decisions.relevant("instance.delete"), false); err != nil {
 			return plan, err
 		}
 		if i == 0 && row.ETag != etag {
@@ -259,16 +280,17 @@ func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAcc
 		if err = budget.add(row); err != nil {
 			return plan, err
 		}
-		if err = cascadeComputation(ctx, tx, p.TenantID, op.current.Definition, n.ID); err != nil {
+		if err = cascadeComputation(ctx, tx, p.TenantID, op.current.Definition, n.ID, postgres); err != nil {
 			return plan, err
 		}
 		observed.Objects = append(observed.Objects, row.ETag)
 		if i > 0 {
-			if err = checkRowFilter(ctx, tx, op.current.Definition.Schema, row.Values, a.parts[n.SchemaID].RowFilter); err != nil {
+			if err = checkMutationRow(ctx, &store, op.current.Definition.Schema, row.Values, a.parts[n.SchemaID].RowFilter); err != nil {
 				return plan, err
 			}
 			var source, target, tag string
-			err = tx.QueryRowContext(ctx, "SELECT source_id,target_id,etag FROM "+quote(linkTableName(n.LinkID))+" WHERE tenant_id=? AND id=?", p.TenantID, n.EdgeID).Scan(&source, &target, &tag)
+			lookup := "SELECT source_id,target_id,etag FROM " + quote(linkTableName(n.LinkID)) + " WHERE tenant_id=? AND id=?"
+			err = tx.QueryRowContext(ctx, managedSQL(lookup, postgres), p.TenantID, n.EdgeID).Scan(&source, &target, &tag)
 			if errors.Is(err, sql.ErrNoRows) || err == nil && (source != n.ParentID || target != n.ID) {
 				return plan, cascadeBlocked()
 			}
@@ -278,7 +300,7 @@ func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAcc
 			observed.Edges = append(observed.Edges, tag)
 		}
 	}
-	if err = cascadeReferences(ctx, tx, p.TenantID, nodes); err != nil {
+	if err = cascadeReferences(ctx, tx, p.TenantID, nodes, postgres); err != nil {
 		return plan, err
 	}
 	return observed, nil
@@ -293,7 +315,7 @@ func (h *handler) previewCascadeMode(ctx context.Context, p c.Principal, session
 	if err := h.cascadeRoot(ctx, p, root, etag); err != nil {
 		return result, err
 	}
-	nodes, err := cascadeTree(ctx, h.cfg.Engine.DB(), p.TenantID, root, batch)
+	nodes, err := cascadeTree(ctx, h.cfg.Engine.DB(), p.TenantID, root, batch, h.platformPostgres())
 	if err != nil {
 		return result, err
 	}
@@ -306,7 +328,7 @@ func (h *handler) previewCascadeMode(ctx context.Context, p c.Principal, session
 		return result, err
 	}
 	plan.Scope = scope
-	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+	err = h.withCascadeTx(ctx, func(tx *sql.Tx) error {
 		if err := h.cascadeGates(ctx, tx, p, a, true); err != nil {
 			return err
 		}

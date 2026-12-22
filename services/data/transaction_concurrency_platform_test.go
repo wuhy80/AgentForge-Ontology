@@ -39,13 +39,13 @@ func managedReceiptRequest(f *managedRelationFixture) c.WriteTransactionRequest 
 // A process admits one public request at a time. Model another Data worker
 // with the same physical tables, definitions, subject and initial grants.
 // This also exposes the precommit guard, which has no public HTTP parameter.
-func managedReceiptWorker(t *testing.T, f *managedRelationFixture) (*handler, c.Principal) {
+func managedReceiptWorker(t *testing.T, f *managedRelationFixture, extra ...c.Definition) (*handler, c.Principal) {
 	t.Helper()
 	worker := newTransactionLinkFixture(t)
 	worker.h.cfg.Engine = f.engine
 	worker.p = c.Principal{TenantID: f.left.TenantID, Subject: "read-test"}
 	worker.definitions = map[string]c.CurrentDefinition{}
-	for _, d := range []c.Definition{f.left, f.right, f.edge} {
+	for _, d := range append([]c.Definition{f.left, f.right, f.edge}, extra...) {
 		worker.definitions[d.ID] = c.CurrentDefinition{Definition: d, Status: "active", ETag: digest(d)}
 	}
 	worker.authorize = func(c.AuthorizationRequest) c.Decision {

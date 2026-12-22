@@ -149,6 +149,17 @@ func (a cascadeAccess) cascadeWrites(batch bool) (cascadeAccess, error) {
 	return a, nil
 }
 
+// Translate PostgreSQL statement conflicts only after the callback has
+// decided whether a failure can be recorded. Commit errors remain uncertain.
+func (h *handler) withCascadeTx(ctx context.Context, apply func(*sql.Tx) error) error {
+	if !h.platformPostgres() {
+		return h.cfg.Engine.WithTx(ctx, apply)
+	}
+	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		return platformWriteError(apply(tx))
+	})
+}
+
 func (h *handler) executeCascade(ctx context.Context, p c.Principal, session string, body c.CascadeDeleteRequest, plan cascadePlan, lookup bool) (c.CascadeDeleteResult, error) {
 	var result c.CascadeDeleteResult
 	access, scope, err := h.cascadeAccess(ctx, p, plan)
@@ -164,7 +175,8 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 	}
 	key := "cascade:" + digest(body.IdempotencyKey)
 	hash := digest([]string{"cascade-delete", body.Confirmation})
-	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+	postgres := h.platformPostgres()
+	err = h.withCascadeTx(ctx, func(tx *sql.Tx) error {
 		raw, found, err := h.lockTransactionReceipt(ctx, tx, p, key, hash, !lookup)
 		if err != nil {
 			return err
@@ -175,7 +187,7 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 		var saved transactionSaved
 		switch {
 		case found:
-			if json.Unmarshal([]byte(raw), &saved) != nil {
+			if json.Unmarshal([]byte(raw), &saved) != nil || len(saved.Links) != 0 {
 				return problem(500, "idempotency_corrupt", "无法核对级联删除回执")
 			}
 			replay, err := h.replayWriteTransaction(ctx, tx, p, writes.operations, saved)
@@ -213,8 +225,16 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 			if err == nil {
 				_, err = h.applyWriteTransaction(ctx, tx, p, writes.operations, &saved)
 			}
+			// Map only deterministic SQL constraints before classifying failures.
+			// Deadlocks and serialization errors must abort the entire transaction.
+			if postgres && err != nil {
+				switch postgresErrorCode(err) {
+				case "23503", "23505":
+					err = managedMutationError(err)
+				}
+			}
 			if err == nil {
-				err = checkFinalOwners(ctx, tx, p.TenantID, &saved, writes.links)
+				err = checkPlatformFinalOwners(ctx, tx, p.TenantID, &saved, writes.links, postgres)
 			}
 			if err != nil {
 				failure, safe := transactionFailure(err)
@@ -225,6 +245,11 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 					return rollbackErr
 				}
 				saved = transactionSaved{Status: "failed", Error: failure}
+			}
+			if postgres {
+				if _, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT cascade_writes"); err != nil {
+					return err
+				}
 			}
 			if err = h.saveTransactionReceipt(ctx, tx, p, key, hash, saved); err != nil {
 				return err
@@ -244,5 +269,8 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 		}
 		return nil
 	})
+	if postgres && err != nil {
+		return c.CascadeDeleteResult{}, err
+	}
 	return result, err
 }

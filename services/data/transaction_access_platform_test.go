@@ -63,25 +63,25 @@ func testManagedTransactionDeleteAccess(t *testing.T, driver string) {
 }
 
 func TestPostgreSQLManagedCompositionRejection(t *testing.T) {
-	for _, feature := range []string{"cascadeDeleteParts", "requiredCascade"} {
+	for _, feature := range []string{"cascadeWithoutComposition", "cascadeWithOrdering"} {
 		t.Run(feature, func(t *testing.T) {
 			f := newManagedTransactionFixture(t, "postgresql", func(link *c.Link) { link.Cardinality = "1:N" })
-			// Only the worker sees a composition definition. Keep the ordinary
+			// Only the worker sees an invalid cascade definition. Keep the ordinary
 			// tables and their original metadata available for recovery.
 			simulated := &managedRelationFixture{
 				managedReadFixture: &managedReadFixture{engine: f.engine, d: f.left},
 				left:               f.left, right: f.right, edge: f.edge,
 			}
 			link := *f.edge.Link
-			link.Composition = true
-			link.RequiredOwner = feature == "requiredCascade"
+			link.Composition = feature == "cascadeWithOrdering"
+			link.Ordered = feature == "cascadeWithOrdering"
 			link.CascadeDeleteParts = true
 			simulated.edge.Link = &link
 			worker, _ := managedReceiptWorker(t, simulated)
 			simulated.app = NewHandler(worker.cfg)
 
 			body := mixedTransactionBody(f)
-			const code = "unsupported_link_mapping"
+			const code = "invalid_link_topology"
 			rejectManagedReceipt(t, simulated, body, true, 422, code)
 			f.txCounts(t, 0, 0, 0, 0, 0, 0)
 			failed := simulated.transaction(t, body, false, 200)
