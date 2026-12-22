@@ -32,7 +32,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
-                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.SNAPSHOT_WORKERS)
+                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -214,8 +214,63 @@ class DataDrillTest(unittest.TestCase):
                 self.assertRegex(name.split("/")[0], pattern)
         self.assertNotRegex("TestMySQLManagedSavedReads", pattern)
 
+    def test_csv_snapshot_http_uses_isolated_dbs_and_checks_each_case(self):
+        with patch.object(drill, "require_local"), patch.object(drill, "Database") as db, \
+                patch.object(drill, "start_opa", return_value="isolated"), \
+                patch.object(drill.subprocess, "run") as run, patch.object(drill, "verify") as verify:
+            db.return_value.dsn.side_effect = lambda name: name
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            drill.run("data-queue-http", None, None)
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["ONTOLOGY_TEST_METADATA_DSN"], "metadata")
+        self.assertEqual(env["ONTOLOGY_TEST_DATA_DSN"], "platform")
+        self.assertEqual(env["ONTOLOGY_TEST_CSV_SOURCE_DSN"], "csv_dedicated")
+        self.assertEqual(env["ONTOLOGY_TEST_SHARED_CSV_SOURCE_DSN"], "csv_shared")
+        self.assertEqual(env["ONTOLOGY_TEST_OPA_URL"], "isolated")
+        self.assertNotIn("DATA_TEST_CSV_WORKER", env)
+        self.assertNotIn("DATA_TEST_SNAPSHOT_WORKER", env)
+        args = run.call_args.args[0]
+        pattern = args[args.index("-run")+1].split("/")[1]
+        root = "TestModelEvolutionSessionsAndOPAEndToEnd"
+        for name in ("HelpExamples", "CSVImport", "CSVFieldReplacement", "MappedCSVImport",
+                     "SharedCSVImport", "MultiSourceCSVImport", "SavedQuerySnapshot"):
+            self.assertRegex(name, pattern)
+            self.assertIn(root+"/"+name, verify.call_args.args[1])
+        for name in ("OntologySQLFromGuide", "CSVFromGuide"):
+            self.assertIn(root+"/HelpExamples/"+name, verify.call_args.args[1])
+
+    def test_csv_worker_runs_on_both_platforms(self):
+        required, flag, pattern = drill.selection("data-csv")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for name in ("Imports", "Imports/ReplayAndProgress", "Imports/PauseResume", "Imports/RepairFailedChunk",
+                         "Imports/SkipFailedRows", "Imports/CancelDuringCommit", "Imports/Expiry",
+                         "Imports/SessionRevocation", "Imports/SessionRetry", "Links", "Links/plain", "Links/temporal",
+                         "Fields", "Fields/plain", "Fields/linked", "Scope", "Repair", "Repair/EqualSize",
+                         "Repair/PlainEmptyLinks", "Repair/Expired", "Worker", "Worker/ConcurrentQuota", "Worker/CorruptChunk", "Worker/Restart"):
+                test = "Test"+driver+"ManagedCSV"+name
+                self.assertIn(test, required)
+                self.assertIn(test, drill.selection("regression")[0])
+                self.assertRegex(test.split("/")[0], pattern)
+        for test in ("TestCSVFieldReplacementBudget", "TestCSVFieldReplacementBudget/plain",
+                     "TestCSVFieldReplacementBudget/linked", "TestMySQLManagedCSVReconciliationDelay",
+                     "TestPostgreSQLManagedCSVCorruptPlan", "TestPostgreSQLManagedCSVTextRepair",
+                     "TestPostgreSQLManagedCSVTextRepair/Insert", "TestPostgreSQLManagedCSVTextRepair/NewRowFilter",
+                     "TestCSVRepairEqualSizePayload", "TestCSVRepairBudget", "TestCSVRepairBudget/Plain", "TestCSVRepairBudget/LegacyMapped",
+                     "TestCSVRepairBudget/Linked", "TestCSVRepairBudget/Temporal",
+                     "TestMySQLManagedCSVMissingMappedChunk",
+                     "TestPostgreSQLManagedCSVCorruptPlan/NullChunk",
+                     "TestPostgreSQLManagedCSVCorruptPlan/NumericOverflow",
+                     "TestPostgreSQLManagedCSVCorruptPlan/EscapedNUL"):
+            self.assertIn(test, required)
+            self.assertRegex(test.split("/")[0], pattern)
+            self.assertIn(test, drill.selection("regression")[0])
+        self.assertEqual(len(required), len(set(required)))
+        self.assertNotRegex("TestPostgresMappedCSVImport", pattern)
+
     def test_no_inherited_databases_models_or_flags(self):
-        with patch.dict(os.environ, {"DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
+        with patch.dict(os.environ, {"DATA_TEST_CSV_WORKER": "1", "DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
                                      "POSTGRES_STORAGE_TEST_DSN": "existing", "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": "old",
                                      "DATA_POSTGRES_SAVED_TEST_DSN": "old", "DATA_POSTGRES_MANAGED_TEST_DSN": "old",
                                      "DATA_POSTGRES_READ_TEST_DSN": "old",

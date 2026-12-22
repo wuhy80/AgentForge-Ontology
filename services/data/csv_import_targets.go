@@ -158,9 +158,17 @@ func (h *handler) validateCSVLinks(ctx context.Context, tx *sql.Tx, p c.Principa
 	if err != nil {
 		return err
 	}
-	prepared, _, err := h.prepareTransactionLinks(ctx, p, body, operations, schemas)
+	prepared, schemas, err := h.prepareTransactionLinks(ctx, p, body, operations, schemas)
 	if err != nil {
 		return err
+	}
+	if h.platformPostgres() {
+		// Match transaction admission for both the new and existing endpoints.
+		for _, model := range schemas {
+			if err := validatePostgresMutation(model.Definition); err != nil {
+				return err
+			}
+		}
 	}
 	for _, link := range prepared {
 		definition := link.current.Definition.Link
@@ -174,7 +182,7 @@ func (h *handler) validateCSVLinks(ctx context.Context, tx *sql.Tx, p c.Principa
 		if id == "" {
 			id, current, decision = link.request.Target.ID, link.plan.target, link.targetDecision
 		}
-		_, err := selectInstance(ctx, tx, current.Definition, p.TenantID, id, decision.RowFilter, false)
+		_, err := selectManagedInstance(ctx, tx, current.Definition, p.TenantID, id, decision.RowFilter, false, link.plan.postgres)
 		if err != nil {
 			return err
 		}

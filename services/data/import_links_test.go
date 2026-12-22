@@ -91,6 +91,7 @@ func newImportLinkFixture(t *testing.T, cardinality string) *importLinkFixture {
 func configureImportLinkFixture(t *testing.T, f *transactionFixture, link c.CurrentDefinition) *importLinkFixture {
 	t.Helper()
 	cfg := f.core.cfg
+	cfg.ImportAndSnapshotTenantID = f.p.TenantID
 	cfg.SessionChecker = csvTestSessionChecker(func(_ context.Context, input c.SessionCheck) (c.Session, error) {
 		return c.Session{User: c.User{ID: f.p.Subject, TenantID: f.p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
 	})

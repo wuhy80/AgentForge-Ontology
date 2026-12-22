@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[快照后台刷新](performance#data-snapshot-worker)、[托管表首次发布](performance#data-managed)、[托管单表安全追加](performance#data-addition)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[关系写入](performance#data-edges)、[对象与关系事务](performance#data-transactions)、[组合归属](performance#data-composition)、[显式级联删除](performance#data-cascade)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
+**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[快照后台刷新](performance#data-snapshot-worker)、[托管表首次发布](performance#data-managed)、[托管单表安全追加](performance#data-addition)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[关系写入](performance#data-edges)、[对象与关系事务](performance#data-transactions)、[组合归属](performance#data-composition)、[显式级联删除](performance#data-cascade)、[托管 CSV 导入](performance#data-csv)、[异常与恢复](performance#data-csv-recovery)、[双库分项复测](performance#data-csv-recheck)、[登录授权联调](performance#data-queue-http)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -2022,6 +2022,133 @@ PostgreSQL 扩展后和复测各验证 19 项，最后两轮各验证 22 项。�
 | 不同租户使用相同标识 | 0.030 | 0.000 | 0.010 | 0.000 |
 | 记录仍有待处理计算 | 0.040 | 0.010 | 0.010 | 0.010 |
 
+## 托管 CSV 导入双库复验 {#data-csv}
+
+2026-12-22 使用本机 Docker 的 MySQL 26.7.0 和 PostgreSQL 17.11，直接提交分块后的合成记录。首轮通过 4 个顶层、20 个子用例。扩展后通过 8 个顶层、28 个子用例。增加损坏分块检查后两轮各通过 8 个顶层、30 个子用例，各轮零跳过。横线表示该轮未运行此项。
+
+| 测试范围 | 首轮（秒） | 扩展后（秒） | 损坏分块检查（秒） | 复测（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| MySQL 导入流程 | 7.330 | 2.300 | 2.300 | 1.690 |
+| MySQL 多模型关联 | 1.500 | 1.280 | 1.310 | 1.360 |
+| MySQL 暂停后替换字段 | — | 5.680 | 6.740 | 4.330 |
+| MySQL 后台循环与配额 | — | 4.610 | 4.920 | 4.840 |
+| PostgreSQL 导入流程 | 1.060 | 0.890 | 0.810 | 0.720 |
+| PostgreSQL 多模型关联 | 0.510 | 0.430 | 0.470 | 0.450 |
+| PostgreSQL 暂停后替换字段 | — | 0.210 | 0.230 | 0.180 |
+| PostgreSQL 后台循环与配额 | — | 4.360 | 4.400 | 4.450 |
+| 测试包合计 | 10.562 | 19.897 | 21.300 | 18.182 |
+
+**并发和恢复**  同一账号并发提交 8 个任务时，4 个受理，4 个因配额已满被拒绝。取消一个任务后可补交一个。两块任务提交第一块后停止后台循环，在同一测试进程中重新启动，第二块继续执行，最终只有两条记录和两份事务回执。另一个任务的分块损坏时，它被标记为失败，排在后面的正常任务仍能完成。
+
+**关联导入**  分两块向两个模型分别导入对象，每个新对象关联一条已有记录。已完成块的关联输入被清除，未完成块的输入保留。结束后仍能从第二个模型找到任务。重放原请求不会再次写入对象和关系。
+
+**如何看用时**  记录准备、调用处理器、结果核对、清理都在计时范围内。MySQL 首轮在导入流程中迁移，第 2 至 4 轮在字段替换用例中迁移。PostgreSQL 在计时前迁移。实际使用数据库和后台循环，元数据、会话及授权由测试模拟。未计入容器启动、原始文件解析和浏览器操作。各轮可能并行运行其他测试，不能据此推算大文件导入速度或生产容量。查看[分项耗时](performance#data-csv-details)和[历次回归](performance#data-runs)。
+
+## 托管 CSV 导入分项耗时 {#data-csv-details}
+
+下表拆分[第三、第四轮](performance#data-csv)。后续见[异常与恢复](performance#data-csv-recovery)、[异常分项](performance#data-csv-errors)和[双库分项复测](performance#data-csv-recheck)。替换字段时模拟第一块已完成，确认只重绑剩余数据。后台循环每 2 秒检查任务，重启用例包含两次等待轮询。其他流程用例直接调用单步处理函数，重试测试将任务到期时间提前。
+
+| 测试内容 | MySQL 补充检查（秒） | MySQL 复测（秒） | PostgreSQL 补充检查（秒） | PostgreSQL 复测（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 请求重放与分块进度 | 0.260 | 0.220 | 0.140 | 0.120 |
+| 暂停、继续和修订号 | 0.260 | 0.230 | 0.120 | 0.110 |
+| 修正失败块 | 0.350 | 0.230 | 0.110 | 0.100 |
+| 跳过失败行 | 0.420 | 0.260 | 0.110 | 0.110 |
+| 提交期间取消 | 0.250 | 0.190 | 0.090 | 0.070 |
+| 过期清理 | 0.200 | 0.140 | 0.060 | 0.050 |
+| 会话服务中断后重试 | 0.270 | 0.200 | 0.080 | 0.070 |
+| 原会话撤销 | 0.240 | 0.180 | 0.090 | 0.090 |
+| 跨模型普通关联 | 0.650 | 0.740 | 0.220 | 0.230 |
+| 跨模型有效时间关联 | 0.660 | 0.620 | 0.250 | 0.220 |
+| 单模型字段替换 | 0.050 | 0.050 | 0.050 | 0.050 |
+| 附带关联的字段替换 | 0.070 | 0.050 | 0.040 | 0.030 |
+| 八路并发提交 | 0.250 | 0.180 | 0.100 | 0.120 |
+| 损坏任务与后续任务 | 0.270 | 0.210 | 0.080 | 0.100 |
+| 停止并重启后台循环 | 4.350 | 4.390 | 4.210 | 4.220 |
+
+## 托管 CSV 导入异常与恢复复测 {#data-csv-recovery}
+
+2026-12-22，在[首四轮](performance#data-csv)基础上逐步增加异常用例。最后两轮各通过 19 个顶层用例和 47 个子用例，均无跳过。用时包括数据准备和核对。不同轮次有重复用例，不能把通过数相加。
+
+| 轮次与新增检查 | 顶层用例 | 子用例 | 测试包用时（秒） |
+| --- | ---: | ---: | ---: |
+| 第 5 轮 · 待核对写入、损坏计划、文本修正和字段替换预算 | 12 | 32 | 22.253 |
+| 第 6 轮 · 增加行权限检查 | 12 | 34 | 17.987 |
+| 第 7 轮 · 行权限复测 | 12 | 34 | 23.863 |
+| 第 8 轮 · 缺失输入和异常数值 | 13 | 37 | 18.973 |
+| 第 9 轮 · 租户隔离、等长修正和到期 | 18 | 45 | 31.447 |
+| 第 10 轮 · 显式清空关联 | 18 | 47 | 33.210 |
+| 第 11 轮 · 请求编码及完整复验 | 19 | 47 | 28.112 |
+| 第 12 轮 · 独立复测 | 19 | 47 | 28.508 |
+
+**达到大小上限时**  两种数据库都用 34 块、3,202 条合成记录构造请求。对象和关联计划合计恰好 8,387,584 字节。第一块成功，第二块因重复值失败。修正内容增加 1 字节时返回 413，原任务保持不变。改成等长内容后第二块成功，随后取消未处理的 32 块。这项测试只验证边界和恢复，不能用总行数除以耗时估算每秒写入量。
+
+**如何处理失败**  PostgreSQL 遇到文本中的空字符 U+0000 时，整块回滚并指出行和字段。修正这一行后可以继续。保存的计划已损坏且无法核对时，取消后重新提交。若 MySQL 平台存在待确认的外部写入，后台会保留核对信息，在无法读取目标时等 10 秒再试，以免重复写入。测试核对了下次重试时间，没有等待完整的 10 秒。
+
+## 托管 CSV 导入异常分项耗时 {#data-csv-errors}
+
+第 5 至 12 轮的 MySQL 首次迁移计入待核对写入用例。PostgreSQL 在计时前已迁移。横线表示当时未单独计时或未运行。父项已包含其子项，0.000 表示计时输出未显示出耗时。
+
+| 检查内容 | 第 5 轮（秒） | 第 8 轮（秒） | 第 11 轮（秒） | 第 12 轮（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| MySQL 待核对写入延迟重试 | 6.560 | 4.220 | 6.940 | 6.410 |
+| MySQL 外部来源输入缺失 | — | 0.240 | 0.350 | 0.350 |
+| PostgreSQL 损坏计划清理 | 0.140 | 0.400 | 0.560 | 0.500 |
+| 其中空分块 | — | 0.150 | 0.230 | 0.180 |
+| 其中数值超出范围 | — | 0.120 | 0.160 | 0.160 |
+| 其中计划包含空字符 | — | 0.120 | 0.160 | 0.150 |
+| PostgreSQL 文本修正 | 0.130 | 0.220 | 0.290 | 0.270 |
+| 其中直接写入 | — | 0.110 | 0.140 | 0.130 |
+| 其中检查新行权限 | — | 0.090 | 0.130 | 0.130 |
+| 字段替换预算 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 失败修正预算 | — | — | 0.000 | 0.000 |
+| 等长请求编码 | — | — | 0.280 | 0.260 |
+
+## 托管 CSV 导入双库分项复测 {#data-csv-recheck}
+
+第 11、12 轮都用两个租户复用同样的任务 ID，确认只领取和清理指定租户的任务。另一租户即使排队更早或已经到期，也保留原有输入。后台重启用时包含两次轮询等待。早期数据见[第三、第四轮](performance#data-csv-details)。
+
+| 处理步骤 | MySQL 第 11 轮（秒） | MySQL 第 12 轮（秒） | PostgreSQL 第 11 轮（秒） | PostgreSQL 第 12 轮（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 请求重放与分块进度 | 0.300 | 0.270 | 0.160 | 0.140 |
+| 暂停、继续和修订号 | 0.340 | 0.260 | 0.130 | 0.130 |
+| 修正失败块 | 0.350 | 0.320 | 0.120 | 0.130 |
+| 跳过失败行 | 0.430 | 0.380 | 0.130 | 0.130 |
+| 提交期间取消 | 0.270 | 0.240 | 0.090 | 0.090 |
+| 过期清理 | 0.170 | 0.220 | 0.050 | 0.070 |
+| 会话服务中断后重试 | 0.210 | 0.280 | 0.080 | 0.080 |
+| 原会话撤销 | 0.230 | 0.270 | 0.080 | 0.090 |
+| 跨模型普通关联 | 0.600 | 0.720 | 0.200 | 0.260 |
+| 跨模型有效时间关联 | 0.590 | 0.820 | 0.200 | 0.250 |
+| 单模型字段替换 | 0.050 | 0.070 | 0.050 | 0.050 |
+| 附带关联的字段替换 | 0.050 | 0.060 | 0.030 | 0.040 |
+| 八路并发提交 | 0.310 | 0.280 | 0.120 | 0.100 |
+| 损坏任务与后续任务 | 0.240 | 0.360 | 0.110 | 0.120 |
+| 停止并重启后台循环 | 4.350 | 4.420 | 4.240 | 4.220 |
+| 租户隔离 | 0.460 | 0.570 | 0.190 | 0.190 |
+| 等长修正与超出 1 字节 | 2.020 | 2.090 | 0.980 | 1.020 |
+| 普通任务清空关联 | 0.310 | 0.350 | 0.100 | 0.110 |
+| 修正时已到期 | 0.360 | 0.280 | 0.060 | 0.100 |
+
+## 导入与快照的登录授权联调 {#data-queue-http}
+
+2026-12-22，使用本机 MySQL 26.7.0 平台库、专用 MySQL 来源、共享 PostgreSQL 17.11 来源及 OPA，运行 Metadata 和 Data 的 HTTPS 测试服务。用真实登录会话验证手册示例、导入、来源回执恢复及快照订阅。1 个顶层、9 个子用例均通过。手册示例合计已包含下面两项。测试包合计包含建表、准备、其他夹具检查及清理，未计入 Docker 启动时间。
+
+| 联调场景 | 用时（秒） |
+| --- | ---: |
+| 手册示例合计 | 2.600 |
+| 其中查询示例 | 0.100 |
+| 其中 CSV 示例 | 2.250 |
+| 托管导入与原会话 | 10.770 |
+| 快照订阅与撤权 | 7.640 |
+| 暂停后替换字段 | 6.940 |
+| 专用 MySQL 来源 | 12.340 |
+| 共享 PostgreSQL 来源 | 13.230 |
+| 托管与两个来源间恢复 | 15.840 |
+| 测试包合计 | 94.971 |
+
+本次联调使用 MySQL 作为平台库。以 PostgreSQL 为平台库的结果见[托管导入专项](performance#data-csv-recovery)，限测试库和处理器。查看[历次常规回归](performance#data-runs)。
+
 ## 账号与会话双库测试 {#identity-sessions}
 
 2026-12-21，在本机 Docker 的 MySQL 26.7.0 和 PostgreSQL 17.11 隔离库上，通过 Go 测试请求直接调用身份模块。每个数据库容器限 1 CPU、768 MiB 内存。首轮、增加限流后、完整回归分别通过 3、5、33 个顶层用例和 1、1、14 个子用例，均零跳过。最后一轮包含前两轮项目。
@@ -2158,6 +2285,9 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 回执与外键异常复核 | 541 | 948 | 376.723 |
 | 托管单表安全追加 | 550 | 981 | 418.160 |
 | 共享查询快照后台刷新 | 554 | 987 | 422.293 |
+| 托管 CSV 导入 | 562 | 1017 | 420.623 |
+| CSV 文本与行权限 | 567 | 1024 | 483.982 |
+| CSV 隔离、损坏计划和修正预算 | 574 | 1037 | 459.237 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

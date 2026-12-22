@@ -41,7 +41,7 @@ func TestSavedQuerySnapshotBudgetAndCanceledLease(t *testing.T) {
 	}
 	due()
 	unchangedWorker := &handler{cfg: f.config, client: f.config.HTTPClient}
-	if err := unchangedWorker.refreshDueSnapshot(f.ctx); err != nil {
+	if err := unchangedWorker.refreshSnapshotBatch(f.ctx, f.tenant); err != nil {
 		t.Fatal(err)
 	}
 	unchanged := mutationDecode[c.SavedQuerySnapshot](t, f.own("GET", path, "", nil, 200))
@@ -67,7 +67,7 @@ func TestSavedQuerySnapshotBudgetAndCanceledLease(t *testing.T) {
 	h := &handler{cfg: cfg, client: cfg.HTTPClient}
 	due()
 	done := make(chan error, 1)
-	go func() { done <- h.refreshDueSnapshot(f.ctx) }()
+	go func() { done <- h.refreshSnapshotBatch(f.ctx, f.tenant) }()
 	defer func() {
 		select {
 		case <-resume:
@@ -92,7 +92,7 @@ func TestSavedQuerySnapshotBudgetAndCanceledLease(t *testing.T) {
 	}
 	insertAggregateRows(t, f.mappedIntegrationFixture, f.definition, [][]any{{"A", nil}})
 	due()
-	if err := h.refreshDueSnapshot(f.ctx); err != nil {
+	if err := h.refreshSnapshotBatch(f.ctx, f.tenant); err != nil {
 		t.Fatal(err)
 	}
 	status = mutationDecode[c.SavedQuerySnapshot](t, f.own("GET", path, "", nil, 200))

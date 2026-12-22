@@ -162,6 +162,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	authorizer := &platform.RemoteAuthorizer{URL: metaServer.URL, ServiceToken: serviceToken, Client: metaServer.Client()}
 	semanticFixture := newSemanticInferenceFixture(t)
 	dataConfig := data.Config{Engine: de, Authorizer: authorizer, SessionChecker: checker, MetadataURL: metaServer.URL, ServiceToken: serviceToken, CursorSecret: cursorSecret, HTTPClient: metaServer.Client(), Semantic: semanticFixture.config}
+	dataConfig.ImportAndSnapshotTenantID = tenant
 	var mappedSource *c.DataSourceInput
 	var postgresSource *c.DataSourceInput
 	csvDSN := os.Getenv("ONTOLOGY_TEST_CSV_SOURCE_DSN")

@@ -32,6 +32,9 @@ type Config struct {
 	DataSourceKey       string
 	SourceNetworkPolicy *SourceNetworkPolicy
 	Semantic            *SemanticConfig
+	// Restrict both cleanup and claiming when embedding workers for a
+	// single tenant. The standalone service processes all tenants.
+	ImportAndSnapshotTenantID string
 }
 
 type handler struct {

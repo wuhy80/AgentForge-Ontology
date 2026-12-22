@@ -372,15 +372,16 @@ func managedMutationError(err error) error {
 
 func mutationValuesEqual(ctx context.Context, store mutationStore, schema *c.Schema, fieldID string, a, b json.RawMessage) (bool, error) {
 	property, _ := findProperty(schema, fieldID)
-	left, le := typedValue(property, a)
-	right, re := typedValue(property, b)
+	postgres := postgresMutation(store)
+	left, le := managedFieldValue(property, a, postgres)
+	right, re := managedFieldValue(property, b, postgres)
 	if le != nil {
 		return false, le
 	}
 	if re != nil {
 		return false, re
 	}
-	if postgresMutation(store) {
+	if postgres {
 		return mutationEqualPostgres(ctx, store, property, left, right)
 	}
 	cast := "CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin"

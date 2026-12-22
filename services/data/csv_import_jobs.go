@@ -156,7 +156,7 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		err = repairErr
 	default:
-		job, err = readCSVImport(h.cfg.Engine.DB().QueryRowContext(ctx, csvImportStatusSQL, p.TenantID, p.Subject, id))
+		job, err = readCSVImport(h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind(csvImportStatusSQL), p.TenantID, p.Subject, id))
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(404, "not_found", "导入任务不存在")
@@ -169,9 +169,17 @@ func (h *handler) csvImportHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema string) ([]c.CSVImportSummary, error) {
-	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT id,schema_id,status,next_chunk,total_chunks,revision,control_revision,error_json,COALESCE(JSON_LENGTH(skipped_rows),0)
-		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND (schema_id=? OR JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?)))
-		ORDER BY status IN ('queued','failed','paused','pausing','canceling','expiring') DESC,expires_at DESC,id DESC LIMIT 50`, p.TenantID, p.Subject, schema, schema)
+	skipped := "JSON_LENGTH(skipped_rows)"
+	inPlan := "JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?))"
+	if h.platformPostgres() {
+		skipped = "json_array_length(skipped_rows)"
+		inPlan = "CASE WHEN " + pgCSVInvalidTarget + " THEN FALSE ELSE " +
+			"(mapped_target::jsonb->'chunks') @> jsonb_build_array(jsonb_build_object('schemaId',?::text)) END"
+	}
+	stmt := `SELECT id,schema_id,status,next_chunk,total_chunks,revision,control_revision,error_json,COALESCE(` + skipped + `,0)
+		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND (schema_id=? OR ` + inPlan + `)
+		ORDER BY status IN ('queued','failed','paused','pausing','canceling','expiring') DESC,expires_at DESC,id DESC LIMIT 50`
+	rows, err := h.cfg.Engine.DB().QueryContext(ctx, h.platformBind(stmt), p.TenantID, p.Subject, schema, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -197,9 +205,14 @@ func (h *handler) csvImportRepair(ctx context.Context, p c.Principal, id string)
 	var repair c.CSVImportRepair
 	var index int
 	var raw, targetJSON []byte
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT schema_id,schema_etag,revision,next_chunk,chunk_data,mapped_target
-		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=? AND status='failed' AND expires_at>UTC_TIMESTAMP(6)
-		AND revision<100 AND (JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.clientKey'))<>'' OR JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.code'))='constraint_conflict')`,
+	editable := "JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.clientKey'))<>'' OR JSON_UNQUOTE(JSON_EXTRACT(error_json,'$.code'))='constraint_conflict'"
+	if h.platformPostgres() {
+		editable = "error_json->>'clientKey'<>'' OR error_json->>'code'='constraint_conflict'"
+	}
+	stmt := `SELECT schema_id,schema_etag,revision,next_chunk,chunk_data,mapped_target
+		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=? AND status='failed' AND expires_at>` + h.platformNow() +
+		" AND revision<100 AND (" + editable + ")"
+	err := h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind(stmt),
 		p.TenantID, p.Subject, id).Scan(&repair.SchemaID, &repair.ETag, &repair.Revision, &index, &raw, &targetJSON)
 	if err != nil {
 		return repair, err
@@ -285,27 +298,25 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 	}
 	var job c.CSVImportStatus
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		// A unique owner row serializes admission and bounds retained data.
-		if _, err := tx.ExecContext(ctx, `INSERT INTO af_data_csv_import_owners (tenant_id,subject_id)
- VALUES (?,?) ON DUPLICATE KEY UPDATE subject_id=subject_id`, p.TenantID, p.Subject); err != nil {
+		if err := h.lockCSVImportOwner(ctx, tx, p); err != nil {
 			return err
 		}
 		var requestHash string
 		hash := digest(input)
-		err := tx.QueryRowContext(ctx, "SELECT request_hash FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?", p.TenantID, p.Subject, id).Scan(&requestHash)
+		err := tx.QueryRowContext(ctx, h.platformBind("SELECT request_hash FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"), p.TenantID, p.Subject, id).Scan(&requestHash)
 		if err == nil {
 			if requestHash != hash {
 				return problem(409, "idempotency_conflict", "同一导入键不能代表不同内容")
 			}
-			job, err = readCSVImport(tx.QueryRowContext(ctx, csvImportStatusSQL, p.TenantID, p.Subject, id))
+			job, err = readCSVImport(tx.QueryRowContext(ctx, h.platformBind(csvImportStatusSQL), p.TenantID, p.Subject, id))
 			return err
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		var pending int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM af_data_csv_imports
- WHERE tenant_id=? AND subject_id=? AND status IN ('queued','failed','paused','pausing','canceling','expiring')`, p.TenantID, p.Subject).Scan(&pending); err != nil {
+		if err = tx.QueryRowContext(ctx, h.platformBind(`SELECT COUNT(*) FROM af_data_csv_imports
+ WHERE tenant_id=? AND subject_id=? AND status IN ('queued','failed','paused','pausing','canceling','expiring')`), p.TenantID, p.Subject).Scan(&pending); err != nil {
 			return err
 		}
 		if pending >= 4 {
@@ -318,9 +329,13 @@ func (h *handler) createCSVImport(w http.ResponseWriter, r *http.Request, p c.Pr
 		if len(raw)+len(mapped) > c.MaxDataRequestBytes-1024 {
 			return problem(413, "request_too_large", "导入对象与关系超过任务预算")
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO af_data_csv_imports
+		expires := "UTC_TIMESTAMP(6)+INTERVAL 24 HOUR"
+		if h.platformPostgres() {
+			expires = h.platformNow() + " + INTERVAL '24 hours'"
+		}
+		if _, err = tx.ExecContext(ctx, h.platformBind(`INSERT INTO af_data_csv_imports
  (tenant_id,subject_id,id,schema_id,schema_etag,request_hash,fingerprint,chunk_data,total_chunks,expires_at,mapped_target)
- VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 24 HOUR,?)`, p.TenantID, p.Subject, id, input.SchemaID, input.ETag, hash, fingerprint, raw, len(input.Chunks), mapped); err != nil {
+ VALUES (?,?,?,?,?,?,?,?,?,`+expires+`,?)`), p.TenantID, p.Subject, id, input.SchemaID, input.ETag, hash, fingerprint, raw, len(input.Chunks), mapped); err != nil {
 			return err
 		}
 		job = c.CSVImportStatus{ID: id, Status: "queued", Total: len(input.Chunks)}
@@ -344,6 +359,11 @@ func (h *handler) checkCSVImportTarget(ctx context.Context, tx *sql.Tx, p c.Prin
 	if current.Definition.ID != id || current.ETag != etag || schema == nil || schema.StorageLayout != "single" || schema.StorageBinding == nil && schema.Mode != "schema_2_db" {
 		return nil, problem(409, "invalid_import_schema", "导入需要提交时的当前可写单表 Schema")
 	}
+	if h.platformPostgres() {
+		if err := validatePostgresMutation(current.Definition); err != nil {
+			return nil, err
+		}
+	}
 	if err := h.gate(ctx, tx, p, current); err != nil {
 		return nil, err
 	}
@@ -356,7 +376,7 @@ func (h *handler) checkCSVImportTarget(ctx context.Context, tx *sql.Tx, p c.Prin
 func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string, correction *c.CSVImportCorrection, cancel bool) (c.CSVImportStatus, error) {
 	var job c.CSVImportStatus
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		jobRow := tx.QueryRowContext(ctx, csvImportStatusSQL+" FOR UPDATE", p.TenantID, p.Subject, id)
+		jobRow := tx.QueryRowContext(ctx, h.platformBind(csvImportStatusSQL+" FOR UPDATE"), p.TenantID, p.Subject, id)
 		var err error
 		if job, err = readCSVImport(jobRow); err != nil {
 			return err
@@ -365,10 +385,12 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			if job.Status == "succeeded" || job.Status == "expired" || job.Status == "expiring" {
 				return problem(409, "invalid_import_state", "已结束的导入无法取消")
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=IF(mapped_pending='','canceled','canceling'),chunk_data=NULL,error_json=NULL,fingerprint='',mapped_target=`+csvClearAllLinksSQL+`,retry_at=UTC_TIMESTAMP(6)
- WHERE tenant_id=? AND subject_id=? AND id=?`, p.TenantID, p.Subject, id)
+			_, err = tx.ExecContext(ctx, h.platformBind(`UPDATE af_data_csv_imports
+ SET status=CASE WHEN mapped_pending='' THEN 'canceled' ELSE 'canceling' END,chunk_data=NULL,error_json=NULL,
+ fingerprint='',mapped_target=`+h.csvClearAllLinksSQL()+",retry_at="+h.platformNow()+
+				" WHERE tenant_id=? AND subject_id=? AND id=?"), p.TenantID, p.Subject, id)
 			if err == nil {
-				job, err = readCSVImport(tx.QueryRowContext(ctx, csvImportStatusSQL, p.TenantID, p.Subject, id))
+				job, err = readCSVImport(tx.QueryRowContext(ctx, h.platformBind(csvImportStatusSQL), p.TenantID, p.Subject, id))
 			}
 			return err
 		}
@@ -378,8 +400,12 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		}
 		var schema, etag, fingerprint string
 		var raw, targetJSON []byte
-		err = tx.QueryRowContext(ctx, `SELECT schema_id,schema_etag,fingerprint,chunk_data,mapped_target FROM af_data_csv_imports
- WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`, p.TenantID, p.Subject, id).Scan(&schema, &etag, &fingerprint, &raw, &targetJSON)
+		err = tx.QueryRowContext(ctx, h.platformBind(`SELECT schema_id,schema_etag,fingerprint,chunk_data,mapped_target FROM af_data_csv_imports
+ WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>`+h.platformNow()), p.TenantID, p.Subject, id).Scan(&schema, &etag, &fingerprint, &raw, &targetJSON)
+		// The job was found above. Its deadline may have passed while waiting for the lock.
+		if errors.Is(err, sql.ErrNoRows) {
+			return problem(409, "invalid_import_state", "导入任务已过期")
+		}
 		if err != nil {
 			return err
 		}
@@ -447,7 +473,9 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 				}
 			}
 			chunks[index] = correction.Chunk
-			if correction.Links != nil {
+			// Clearing an already empty set must preserve SQL NULL and legacy source identities.
+			replaceLinks := correction.Links != nil && (len(target.Links) != 0 || len(*correction.Links) != 0)
+			if replaceLinks {
 				target.Links = *correction.Links
 			}
 			if target.Mapped != nil && len(target.Links) > 0 {
@@ -456,7 +484,7 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 			if err := h.validateCSVLinks(ctx, tx, p, chunks[index], target.Links, true); err != nil {
 				return err
 			}
-			if correction.Links != nil {
+			if replaceLinks {
 				targetJSON, err = csvSetChunkLinks(targetJSON, index, chunks, schema, etag, target.Links)
 				if err != nil {
 					return err
@@ -470,8 +498,8 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if err != nil {
 			return err
 		}
-		if len(raw)+len(targetJSON) > c.MaxDataRequestBytes-1024 {
-			return problem(413, "request_too_large", "导入数据超过任务预算")
+		if err := checkCSVRepairBudget(len(raw), targetJSON); err != nil {
+			return err
 		}
 		var skippedJSON []byte
 		if job.SkippedRows > 0 {
@@ -483,8 +511,9 @@ func (h *handler) changeCSVImport(ctx context.Context, p c.Principal, id string,
 		if job.Status == "succeeded" {
 			raw, fingerprint = nil, ""
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,mapped_target=IF(?,`+csvClearAllLinksSQL+`,?),
- revision=revision+1,error_json=NULL,retry_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`,
+		result, err := tx.ExecContext(ctx, h.platformBind(`UPDATE af_data_csv_imports SET status=?,next_chunk=?,chunk_data=?,fingerprint=?,skipped_rows=?,
+ mapped_target=CASE WHEN ? THEN `+h.csvClearAllLinksSQL()+` ELSE ? END,
+ revision=revision+1,error_json=NULL,retry_at=`+h.platformNow()+" WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>"+h.platformNow()),
 			job.Status, job.Completed, raw, fingerprint, skippedJSON, job.Status == "succeeded", targetJSON, p.TenantID, p.Subject, id)
 		if err != nil {
 			return err
@@ -546,55 +575,98 @@ func (h *handler) checkCSVImportSession(ctx context.Context, p c.Principal, fing
 }
 
 func (h *handler) processCSVImport(ctx context.Context) error {
-	if _, err := h.cfg.Engine.DB().ExecContext(ctx, `UPDATE af_data_csv_imports
- SET status=IF(mapped_pending='','expired','expiring'),chunk_data=NULL,error_json=NULL,fingerprint='',mapped_target=`+csvClearAllLinksSQL+`,retry_at=UTC_TIMESTAMP(6)
- WHERE status IN ('queued','failed','pausing','paused') AND expires_at<=UTC_TIMESTAMP(6) ORDER BY expires_at LIMIT 16`); err != nil {
+	scope, args := queueTenantFilter(h.cfg.ImportAndSnapshotTenantID)
+	if err := h.expireCSVImports(ctx, scope, args); err != nil {
 		return err
 	}
+	db := h.cfg.Engine.DB()
+	now := h.platformNow()
+	postgres := h.platformPostgres()
+	queued := "status='queued' AND expires_at>" + now
+	plan := "mapped_target"
+	var due string
+	if postgres {
+		// A JSON null is rejected by csvTargetAt. SQL NULL denotes a
+		// valid single-model job and must not be conflated with it.
+		plan = "CASE WHEN " + pgCSVInvalidTarget + " THEN 'null'::json ELSE mapped_target END"
+		// Only the MySQL platform reconciles pending external source receipts.
+		queued += " AND mapped_pending=''"
+		due = queued
+	} else {
+		due = "(" + queued + ") OR status IN ('pausing','canceling','expiring')"
+	}
 	var p c.Principal
-	var id, fingerprint string
+	var id, fingerprint, schemaID, schemaETag, pending string
 	var raw, target []byte
 	var index, total, revision int
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, `SELECT tenant_id,subject_id,id,fingerprint,chunk_data,next_chunk,total_chunks,revision,mapped_target
- FROM af_data_csv_imports WHERE retry_at<=UTC_TIMESTAMP(6) AND ((status='queued' AND expires_at>UTC_TIMESTAMP(6)) OR status IN ('pausing','canceling','expiring'))
- ORDER BY retry_at,id LIMIT 1`).
-		Scan(&p.TenantID, &p.Subject, &id, &fingerprint, &raw, &index, &total, &revision, &target)
+	query := `SELECT tenant_id,subject_id,id,fingerprint,chunk_data,next_chunk,total_chunks,revision,` + plan + `,schema_id,schema_etag,mapped_pending
+ FROM af_data_csv_imports WHERE retry_at<=` + now + " AND (" + due + ")" + scope + " ORDER BY retry_at,id LIMIT 1"
+	err := db.QueryRowContext(ctx, h.platformBind(query), args...).
+		Scan(&p.TenantID, &p.Subject, &id, &fingerprint, &raw, &index, &total, &revision, &target, &schemaID, &schemaETag, &pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	selected, err := csvTargetAt(target, index, "", "")
-	if err != nil {
-		return err
-	}
-	if selected.Mapped != nil {
-		return h.processMappedCSV(ctx, p, id, index, revision, selected, raw)
-	}
-	var chunks [][]c.TransactionOperation
-	if err = json.Unmarshal(raw, &chunks); err != nil || len(chunks) != total || index < 0 || index >= total {
-		return errors.New("invalid stored CSV import")
-	}
-	if err := validateCSVLinkShape(chunks[index], selected.Links); err != nil {
-		return err
-	}
-	if selected.SchemaID != "" {
-		if err := validateCSVChunk(selected.SchemaID, selected.ETag, chunks[index]); err != nil {
+	match := csvStepMatch + " AND " + queued
+	key := []any{p.TenantID, p.Subject, id, index, revision}
+	fail := func(failure *c.Error) error {
+		errorJSON, err := json.Marshal(failure)
+		if err != nil {
 			return err
 		}
+		stmt := "UPDATE af_data_csv_imports SET status='failed',error_json=?" + match + " AND mapped_pending=''"
+		_, err = db.ExecContext(ctx, h.platformBind(stmt), append([]any{errorJSON}, key...)...)
+		return err
 	}
-	const match = " WHERE tenant_id=? AND subject_id=? AND id=? AND status='queued' AND next_chunk=? AND revision=? AND expires_at>UTC_TIMESTAMP(6)"
-	key := []any{p.TenantID, p.Subject, id, index, revision}
+	// A malformed queued job must not monopolize the worker. Never mark a
+	// pending source receipt as failed before reconciling its outcome.
+	corrupt := func() error {
+		if pending != "" {
+			// Only MySQL can own an unresolved external write. Preserve
+			// its intent and give other ready jobs a chance to advance.
+			_, retryErr := db.ExecContext(ctx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+
+				csvStepMatch+" AND mapped_pending=? AND status IN ('queued','pausing','canceling','expiring')", append(key, pending)...)
+			return errors.Join(errors.New("invalid pending CSV import target"), retryErr)
+		}
+		return fail(&c.Error{Code: "invalid_csv_import", Message: "无法核对已保存的导入计划，请取消后重新提交"})
+	}
+	selected, err := csvTargetAt(target, index, schemaID, schemaETag)
+	if err != nil || pending != "" && selected.Mapped == nil {
+		return corrupt()
+	}
+	if selected.Mapped != nil && postgres {
+		return fail(&c.Error{Code: "mapped_writes_unsupported", Message: "PostgreSQL 平台库暂不支持外部映射写入"})
+	}
+	var chunks [][]c.TransactionOperation
+	valid := json.Unmarshal(raw, &chunks) == nil && len(chunks) == total && index >= 0 && index < total &&
+		validateCSVChunk(selected.SchemaID, selected.ETag, chunks[index]) == nil &&
+		validateCSVLinkShape(chunks[index], selected.Links) == nil
+	if !valid {
+		if pending != "" {
+			// Cancellation and expiration intentionally discard the upload.
+			// A recorded source intent can still be reconciled without it.
+			return h.processMappedCSV(ctx, p, id, index, revision, selected, nil)
+		}
+		return corrupt()
+	}
+	if selected.Mapped != nil {
+		return h.processMappedCSV(ctx, p, id, index, revision, selected, chunks[index])
+	}
 	guard := func(ctx context.Context) error {
 		return h.checkCSVImportSession(ctx, p, fingerprint)
 	}
 	progress := func(ctx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET
- status=IF(next_chunk+1=total_chunks,'succeeded','queued'),
- fingerprint=IF(next_chunk+1=total_chunks,'',fingerprint),
- mapped_target=IF(next_chunk+1=total_chunks,`+csvClearAllLinksSQL+`,`+csvClearCurrentLinksSQL+`),
- chunk_data=IF(next_chunk+1=total_chunks,NULL,chunk_data),next_chunk=next_chunk+1,retry_at=UTC_TIMESTAMP(6)`+match, key...)
+		// Keep next_chunk last so MySQL's left-to-right assignments clear
+		// the same link inputs as PostgreSQL's pre-update row.
+		stmt := `UPDATE af_data_csv_imports SET
+ status=CASE WHEN next_chunk+1=total_chunks THEN 'succeeded' ELSE 'queued' END,
+ fingerprint=CASE WHEN next_chunk+1=total_chunks THEN '' ELSE fingerprint END,
+ mapped_target=CASE WHEN next_chunk+1=total_chunks THEN ` + h.csvClearAllLinksSQL() + ` ELSE ` + h.csvClearCurrentLinksSQL() + ` END,
+ chunk_data=CASE WHEN next_chunk+1=total_chunks THEN NULL ELSE chunk_data END,
+ retry_at=` + now + ",next_chunk=next_chunk+1" + match
+		result, err := tx.ExecContext(ctx, h.platformBind(stmt), key...)
 		if err != nil {
 			return err
 		}
@@ -616,8 +688,15 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	}
 	if result.Error == nil {
 		var detail *apiError
-		if !errors.As(err, &detail) || detail.status >= 500 || detail.status == 429 {
-			_, retryErr := h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+match, key...)
+		// PostgreSQL deadlocks and serialization conflicts can reach us as
+		// transaction_conflict after the bounded transaction retries.
+		if !errors.As(err, &detail) || detail.status >= 500 || detail.status == 429 || postgres && detail.code == "transaction_conflict" {
+			delay := "+INTERVAL 10 SECOND"
+			if postgres {
+				delay = " + INTERVAL '10 seconds'"
+			}
+			stmt := "UPDATE af_data_csv_imports SET retry_at=" + now + delay + match
+			_, retryErr := db.ExecContext(ctx, h.platformBind(stmt), key...)
 			return retryErr
 		}
 		if detail.code == "csv_import_changed" {
@@ -626,10 +705,25 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 		result.Error = &c.Error{Code: detail.code, Message: detail.message}
 	}
 	// Only a terminal rollback receipt exposes an editable record key.
-	errorJSON, err := json.Marshal(result.Error)
-	if err != nil {
-		return err
+	return fail(result.Error)
+}
+
+func (h *handler) expireCSVImports(ctx context.Context, scope string, args []any) error {
+	now := h.platformNow()
+	clearInputs := "chunk_data=NULL,error_json=NULL,fingerprint='',mapped_target=" + h.csvClearAllLinksSQL() + ",retry_at=" + now
+	stmt := "UPDATE af_data_csv_imports SET status=IF(mapped_pending='','expired','expiring')," + clearInputs +
+		" WHERE status IN ('queued','failed','pausing','paused') AND expires_at<=" + now + scope + " ORDER BY expires_at LIMIT 16"
+	if h.platformPostgres() {
+		// The job ID is unique only within a tenant and subject. Lock and
+		// update the same bounded set without shadowing the JSON expressions.
+		stmt = `WITH expired AS (
+			SELECT tenant_id,subject_id,id FROM af_data_csv_imports
+			WHERE status IN ('queued','failed','paused') AND mapped_pending='' AND expires_at<=` + now + scope + `
+			ORDER BY expires_at,tenant_id,subject_id,id LIMIT 16 FOR UPDATE SKIP LOCKED
+		)
+		UPDATE af_data_csv_imports SET status='expired',` + clearInputs + `
+		WHERE (tenant_id,subject_id,id) IN (SELECT tenant_id,subject_id,id FROM expired)`
 	}
-	_, err = h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_csv_imports SET status='failed',error_json=?"+match, append([]any{errorJSON}, key...)...)
+	_, err := h.cfg.Engine.DB().ExecContext(ctx, h.platformBind(stmt), args...)
 	return err
 }

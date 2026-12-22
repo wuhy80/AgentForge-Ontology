@@ -220,6 +220,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 ## 持久 CSV 导入
 
+2026-12-22 [托管任务处理器](csv_import_jobs.go)已在 MySQL 26.7.0 和 PostgreSQL 17.11 隔离平台库验证。PostgreSQL 适配包含租户内的配额和查询、一次最多 16 条过期清理、事务进度及普通和时态关联清理。PostgreSQL 平台仍拒绝外部映射导入，未开放 Data 普通启动。进程内可通过 `Config.ImportAndSnapshotTenantID` 同时限制 CSV 和快照工作器的领取与清理租户。默认留空，由独立服务处理所有租户。见[支持范围](../../docs/数据读写.md#托管-csv-导入双库复验)、[复验入口](../../docs/开发指南.md#托管-csv-导入双库复验)及[用户手册](../../docs/帮助/performance.md#data-csv)。
+
 | 方法与路径 | 用途 |
 | --- | --- |
 | `POST /data/schemas/{schemaId}/import-preview?format=csv\|xlsx&sheet=...` | 原始字节预览，要求当前强 `If-Match`。XLSX 默认读取首表，指定 sheet 时精确匹配原名。拒绝名称仅大小写折叠后相同的工作表。返回工作表、表头、原行号及原始文本、当前可写可读字段和位置问题，不保存文件或业务数据。 |

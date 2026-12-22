@@ -44,7 +44,7 @@ func checkPlatformRow(ctx context.Context, tx *sql.Tx, schema *c.Schema, values 
 		if !ok {
 			return problem(422, "missing_field", "新行属性不完整")
 		}
-		value, err := typedValue(property, raw)
+		value, err := managedFieldValue(property, raw, true)
 		if err != nil {
 			return err
 		}

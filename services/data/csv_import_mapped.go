@@ -85,19 +85,12 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 	return err == nil, err
 }
 
-func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, target csvChunkTarget, raw []byte) error {
+func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, target csvChunkTarget, rows []c.TransactionOperation) error {
 	args := []any{p.TenantID, p.Subject, id, index, revision}
 	chunk := mappedCSVChunk{key: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision), target: *target.Mapped, schema: target.SchemaID, etag: target.ETag}
 	process := func(ctx context.Context) error {
-		if len(raw) != 0 {
-			var chunks [][]c.TransactionOperation
-			if err := json.Unmarshal(raw, &chunks); err != nil {
-				return err
-			}
-			if index < 0 || index >= len(chunks) {
-				return errors.New("invalid CSV chunk index")
-			}
-			chunk.rows = chunks[index]
+		if len(rows) != 0 {
+			chunk.rows = rows
 			chunk.hash = digest(chunk.rows)
 			// Persist intent before writing. Cancellation can now discard the
 			// upload while retaining enough information to reconcile a commit.

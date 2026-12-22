@@ -28,24 +28,23 @@ func RunSavedSnapshotWorker(ctx context.Context, cfg Config) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := h.refreshDueSnapshot(ctx); err != nil && ctx.Err() == nil {
+			if err := h.refreshSnapshotBatch(ctx, cfg.ImportAndSnapshotTenantID); err != nil && ctx.Err() == nil {
 				log.Printf("saved query subscription refresh failed: %T", err)
 			}
 		}
 	}
 }
 
-func (h *handler) refreshDueSnapshot(ctx context.Context) error {
-	return h.refreshSnapshotBatch(ctx, "")
+func queueTenantFilter(tenant string) (string, []any) {
+	if tenant == "" {
+		return "", nil
+	}
+	return " AND tenant_id=?", []any{tenant}
 }
 
 // A nonempty tenant scopes both cleanup and claiming to the same queue.
 func (h *handler) refreshSnapshotBatch(ctx context.Context, tenant string) error {
-	scope := ""
-	var args []any
-	if tenant != "" {
-		scope, args = " AND tenant_id=?", []any{tenant}
-	}
+	scope, args := queueTenantFilter(tenant)
 	now := h.platformNow()
 	expired := "expires_at<=" + now + scope + " ORDER BY expires_at LIMIT 32"
 	purge := "DELETE FROM af_data_saved_query_snapshots WHERE " + expired

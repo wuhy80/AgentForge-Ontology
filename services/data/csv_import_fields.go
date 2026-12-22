@@ -14,10 +14,11 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 		input.FromFieldID == input.ToFieldID || input.SchemaETag == "" || input.Revision == nil || input.ControlRevision == nil {
 		return job, problem(422, "invalid_import_binding", "请选择当前模型、两个不同的稳定字段并提供任务修订号")
 	}
+	now := h.platformNow()
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		owner := []any{p.TenantID, p.Subject, id}
 		var err error
-		job, err = readCSVImport(tx.QueryRowContext(ctx, csvImportStatusSQL+" FOR UPDATE", owner...))
+		job, err = readCSVImport(tx.QueryRowContext(ctx, h.platformBind(csvImportStatusSQL+" FOR UPDATE"), owner...))
 		if err != nil {
 			return err
 		}
@@ -26,8 +27,9 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 		}
 		var schema, etag, fingerprint string
 		var raw, planRaw []byte
-		err = tx.QueryRowContext(ctx, `SELECT schema_id,schema_etag,fingerprint,chunk_data,mapped_target FROM af_data_csv_imports
- WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6) AND mapped_pending=''`, owner...).Scan(&schema, &etag, &fingerprint, &raw, &planRaw)
+		lookup := `SELECT schema_id,schema_etag,fingerprint,chunk_data,mapped_target FROM af_data_csv_imports
+ WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>` + now + " AND mapped_pending=''"
+		err = tx.QueryRowContext(ctx, h.platformBind(lookup), owner...).Scan(&schema, &etag, &fingerprint, &raw, &planRaw)
 		if err == sql.ErrNoRows {
 			return problem(409, "invalid_import_state", "任务已到期或仍有待确认的来源回执")
 		}
@@ -52,6 +54,11 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 		if current.ETag != input.SchemaETag || s == nil || s.StorageBinding != nil || s.StorageLayout != "single" || s.Mode != "schema_2_db" {
 			return problem(409, "invalid_import_schema", "字段迁移需要当前托管单表")
 		}
+		if h.platformPostgres() {
+			if err := validatePostgresMutation(current.Definition); err != nil {
+				return err
+			}
+		}
 		if err := h.gate(ctx, tx, p, current); err != nil {
 			return err
 		}
@@ -72,6 +79,9 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 			target, err := csvTargetAt(planRaw, i, schema, etag)
 			if err != nil {
 				return err
+			}
+			if target.Mapped != nil && h.platformPostgres() {
+				return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
 			}
 			if target.SchemaID != input.SchemaID {
 				continue
@@ -125,14 +135,15 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 		if err != nil {
 			return err
 		}
-		if len(raw) > c.MaxDataRequestBytes-1024 {
-			return problem(413, "request_too_large", "迁移后的导入数据超出预算")
+		if err := checkCSVFieldReplacementBudget(raw, planRaw); err != nil {
+			return err
 		}
 		if err := h.recheck(ctx, p, "instance.create", input.SchemaID, decision); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET chunk_data=?,mapped_target=?,schema_etag=?,revision=revision+1,control_revision=control_revision+1
- WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>UTC_TIMESTAMP(6)`, raw, planRaw, etag, p.TenantID, p.Subject, id)
+		update := `UPDATE af_data_csv_imports SET chunk_data=?,mapped_target=?,schema_etag=?,revision=revision+1,control_revision=control_revision+1
+ WHERE tenant_id=? AND subject_id=? AND id=? AND expires_at>` + now
+		result, err := tx.ExecContext(ctx, h.platformBind(update), raw, planRaw, etag, p.TenantID, p.Subject, id)
 		if err != nil {
 			return err
 		}
@@ -148,4 +159,11 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 		return nil
 	})
 	return job, err
+}
+
+func checkCSVFieldReplacementBudget(raw, planRaw []byte) error {
+	if len(raw)+len(planRaw) > c.MaxDataRequestBytes-1024 {
+		return problem(413, "request_too_large", "迁移后的导入数据超出预算")
+	}
+	return nil
 }

@@ -20,6 +20,27 @@ func pgDDLTestSchema() c.Definition {
 	}}
 }
 
+func TestPostgreSQLManagedTextValues(t *testing.T) {
+	for _, kind := range []string{"string", "text", "longtext"} {
+		t.Run(kind, func(t *testing.T) {
+			old := pgDDLTestSchema()
+			next := cloneMigrationDefinition(old)
+			p := c.Property{ID: c.NewID(), Name: "说明", DataType: kind, Default: raw("甲\x00乙")}
+			next.Schema.Properties = append(next.Schema.Properties, p)
+			if value, err := managedFieldValue(p, p.Default, false); err != nil || value != "甲\x00乙" {
+				t.Fatal("unexpected MySQL text conversion")
+			}
+			_, err := postgresManagedTable(next)
+			if api, ok := err.(*apiError); !ok || api.status != 422 || api.code != "invalid_value" || api.fieldID != p.ID {
+				t.Fatalf("unexpected PostgreSQL default validation: %v", err)
+			}
+			if _, sql, args, err := pgAdditionPlan(old, next); err == nil || len(sql) > 0 || len(args) > 0 {
+				t.Fatal("invalid text default entered the backfill plan")
+			}
+		})
+	}
+}
+
 func pgDDLTestLink(cardinality string) c.Definition {
 	return c.Definition{ID: c.NewID(), TenantID: "tenant", Kind: c.KindLink, Link: &c.Link{
 		SourceSchemaID: c.NewID(), TargetSchemaID: c.NewID(), Cardinality: cardinality,

@@ -106,7 +106,7 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 		args := []any{s.p.TenantID}
 		for _, fieldID := range match.Index.FieldIDs {
 			property, _ := findProperty(s.current.Definition.Schema, fieldID)
-			value, err := typedValue(property, match.Values[fieldID])
+			value, err := managedFieldValue(property, match.Values[fieldID], s.postgres())
 			if err != nil {
 				return c.Instance{}, false, err
 			}
@@ -133,6 +133,16 @@ func (s *platformMutationStore) Lookup(ctx context.Context, match mutationMatch)
 	return out, err == nil, err
 }
 
+// PostgreSQL rejects U+0000 in text. Report it as a field error before SQL
+// so a transaction can persist an editable failure with the row's client key.
+func managedFieldValue(property c.Property, raw json.RawMessage, postgres bool) (any, error) {
+	value, err := typedValue(property, raw)
+	if text, ok := value.(string); ok && postgres && strings.IndexByte(text, 0) >= 0 {
+		return nil, fieldProblem(property.ID, problem(422, "invalid_value", "PostgreSQL 文本不能包含空字符"))
+	}
+	return value, err
+}
+
 func (s *platformMutationStore) checkInsertOwner(ctx context.Context, model string) error {
 	if s.deferOwnerCheck {
 		return nil
@@ -151,7 +161,7 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 	marks := []string{"?", "?", "?"}
 	args := []any{s.p.TenantID, out.ID, out.ETag}
 	for _, property := range storedProperties(s.current.Definition.Schema.Properties) {
-		value, err := typedValue(property, out.Values[property.ID])
+		value, err := managedFieldValue(property, out.Values[property.ID], s.postgres())
 		if err != nil {
 			return err
 		}
@@ -187,7 +197,7 @@ func (s *platformMutationStore) Update(ctx context.Context, old, next c.Instance
 	args := []any{next.ETag}
 	for _, fieldID := range changed {
 		property, _ := findProperty(s.current.Definition.Schema, fieldID)
-		value, err := typedValue(property, next.Values[fieldID])
+		value, err := managedFieldValue(property, next.Values[fieldID], s.postgres())
 		if err != nil {
 			return err
 		}

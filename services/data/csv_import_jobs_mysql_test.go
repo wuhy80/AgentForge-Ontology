@@ -35,6 +35,7 @@ func TestMySQLCSVImportDurableProgress(t *testing.T) {
 	token := strings.Repeat("a", 64)
 	var revoked atomic.Bool
 	cfg := f.core.cfg
+	cfg.ImportAndSnapshotTenantID = f.p.TenantID
 	cfg.SessionChecker = csvTestSessionChecker(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
 		if revoked.Load() || check.SessionFingerprint == "" || check.Token != "" || check.Method != http.MethodGet {
 			return c.Session{}, &platform.AccessError{Status: 401}

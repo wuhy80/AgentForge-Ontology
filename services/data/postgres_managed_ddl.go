@@ -91,6 +91,11 @@ func pgInitialSchemaTable(name string, schema *c.Schema) (pgManagedTable, error)
 		if p.Calculation != nil {
 			continue // Virtual properties have no physical column.
 		}
+		if len(p.Default) > 0 {
+			if _, err := managedFieldValue(p, p.Default, true); err != nil {
+				return pgManagedTable{}, err
+			}
+		}
 		col := pgManagedColumn{name: columnName(p.ID), nullable: p.Nullable}
 		switch p.DataType {
 		case "string":

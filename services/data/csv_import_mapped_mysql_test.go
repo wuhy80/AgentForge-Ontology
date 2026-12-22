@@ -29,6 +29,7 @@ func TestPostgresMappedCSVImport(t *testing.T) {
 func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 	p := c.Principal{TenantID: f.source.TenantID, Subject: "csv-writer"}
 	cfg := f.cfg
+	cfg.ImportAndSnapshotTenantID = p.TenantID
 	revoked := false
 	cfg.SessionChecker = csvTestSessionChecker(func(_ context.Context, check c.SessionCheck) (c.Session, error) {
 		if revoked || len(check.SessionFingerprint) != 64 {
