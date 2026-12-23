@@ -425,7 +425,7 @@ func checkSchemaFamilyFieldImpact(ctx context.Context, db fieldImpactReader, m c
 			return err
 		}
 		for _, field := range impact {
-			if field.SavedQuery || field.Calculation || field.StageCalculation || field.StageRouting || field.CSVImport || field.Index || field.ScanIncomplete {
+			if blocksFieldChange(field) {
 				return problem(422, "schema_family_field_in_use", "继承族字段仍有查询、计算、阶段或导入引用，或影响检查未完成")
 			}
 		}

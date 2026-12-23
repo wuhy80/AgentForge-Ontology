@@ -19,7 +19,7 @@ func migratePostgreSQL(ctx context.Context, migrate bool, dsn string) error {
 		return errors.New("须配置 ONTOLOGY_DATA_POSTGRES_DSN")
 	}
 	registry := storage.NewRegistry()
-	if err := postgresql.Register(registry); err != nil {
+	if err := postgresql.RegisterDynamicSchema(registry); err != nil {
 		return err
 	}
 	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 2, MaxIdle: 1})

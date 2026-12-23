@@ -109,9 +109,9 @@ func (h *handler) pgPublicationEndpoints(ctx context.Context, tx *sql.Tx, d c.De
 	return nil
 }
 
-// PostgreSQL commits the initial or additive DDL, indexes, verification
-// and the prepared gate together. A retry must never
-// adopt a pre-existing table or move an activated gate back to prepared.
+// PostgreSQL commits the DDL, indexes, verification and the prepared gate
+// together. A retry must never adopt a pre-existing table or move an
+// activated gate back to prepared.
 func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest, step pgPublicationStep) (c.PrepareResult, error) {
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
 	d := req.Definition
@@ -170,7 +170,7 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 			if stored.Schema == nil || pgPublicationSignature(stored) != g.signature {
 				return problem(500, "mapping_corrupt", "无法核对原模型的存储签名")
 			}
-			return pgPrepareAddition(ctx, tx, stored, req, spec, signature, preview, &result)
+			return pgPrepareMigration(ctx, tx, stored, req, spec, signature, preview, &result)
 		}
 		if err := verifyPostgresManagedTable(ctx, tx, spec); err != nil {
 			return err
@@ -204,7 +204,7 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 	return result, platformWriteError(err)
 }
 
-func pgPrepareAddition(ctx context.Context, tx *sql.Tx, old c.Definition, req c.PrepareRequest, spec pgManagedTable, signature string, preview bool, result *c.PrepareResult) error {
+func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c.PrepareRequest, spec pgManagedTable, signature string, preview bool, result *c.PrepareResult) error {
 	d := req.Definition
 	if err := validatePostgresMutation(old); err != nil {
 		return err
@@ -212,7 +212,16 @@ func pgPrepareAddition(ctx context.Context, tx *sql.Tx, old c.Definition, req c.
 	if err := validatePostgresMutation(d); err != nil {
 		return err
 	}
-	plan, statements, args, err := pgAdditionPlan(old, d)
+	var addition c.SchemaAddition
+	var alteration c.SchemaAlteration
+	var statements []string
+	var args [][]any
+	var err error
+	if len(d.Schema.Properties) > len(old.Schema.Properties) || len(d.Schema.Indexes) > len(old.Schema.Indexes) {
+		addition, statements, args, err = pgAdditionPlan(old, d)
+	} else {
+		alteration, statements, args, err = pgAlterationPlan(old, d)
+	}
 	if err != nil {
 		return err
 	}
@@ -223,8 +232,30 @@ func pgPrepareAddition(ctx context.Context, tx *sql.Tx, old c.Definition, req c.
 	if err := verifyPostgresManagedTable(ctx, tx, before); err != nil {
 		return err
 	}
-	if err := preflightPGAddition(ctx, tx, old, plan); err != nil {
+	if err := preflightPGAddition(ctx, tx, old, addition); err != nil {
 		return err
+	}
+	// A rebound index keeps its physical name. The catalog check above
+	// proves ownership, so only the new key's uniqueness needs checking.
+	if err := preflightPGUnique(ctx, tx, old, alteration.Rebound, nil); err != nil {
+		return err
+	}
+	if len(alteration.Widened) != 0 {
+		budget := newFieldImpactBudget()
+		budget.strict = true
+		impact, err := scanFieldImpact(ctx, tx, old, d, budget, true)
+		if err != nil {
+			return err
+		}
+		if preview {
+			result.FieldRetirement = impact
+		} else {
+			for _, field := range impact {
+				if blocksFieldChange(field) {
+					return problem(422, "field_retirement_blocked", "字段扩型受阻，请重新预览存储计划")
+				}
+			}
+		}
 	}
 	result.Statements = statements
 	if preview {
@@ -234,7 +265,7 @@ func pgPrepareAddition(ctx context.Context, tx *sql.Tx, old c.Definition, req c.
 		if _, err := tx.ExecContext(ctx, stmt, args[i]...); err != nil {
 			switch postgresErrorCode(err) {
 			case "23505":
-				return problem(422, "migration_unique_conflict", "现有数据与新增唯一索引冲突，请先处理重复值")
+				return problem(422, "migration_unique_conflict", "现有数据与目标唯一索引冲突，请先处理重复值")
 			case "42P07":
 				return problem(409, "unmanaged_table", "索引名称已占用，请核对物理结构")
 			}

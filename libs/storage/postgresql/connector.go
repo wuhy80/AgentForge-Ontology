@@ -22,10 +22,24 @@ import (
 
 // Register adds the adapter to an application's private registry before Open.
 func Register(registry *storage.Registry) error {
+	return register(registry, false)
+}
+
+// RegisterDynamicSchema is for pools that stay open across application DDL.
+// A cached parameterized SELECT cannot change its result type, even if only
+// a column's numeric precision has changed. Describe each statement before
+// binding instead of retrying a failed statement in an aborted transaction.
+func RegisterDynamicSchema(registry *storage.Registry) error {
+	return register(registry, true)
+}
+
+func register(registry *storage.Registry, dynamic bool) error {
 	if registry == nil {
 		return errors.New("storage registry is required")
 	}
-	return registry.Register("postgresql", connect)
+	return registry.Register("postgresql", func(ctx context.Context, cfg storage.Config) (*sql.DB, gorm.Dialector, storage.Capabilities, error) {
+		return connect(ctx, cfg, dynamic)
+	})
 }
 
 var errDSN = errors.New("invalid PostgreSQL URL or unsupported session options")
@@ -64,10 +78,13 @@ func parseConfig(dsn string) (*pgx.ConnConfig, error) {
 	return cfg, nil
 }
 
-func connect(ctx context.Context, cfg storage.Config) (*sql.DB, gorm.Dialector, storage.Capabilities, error) {
+func connect(ctx context.Context, cfg storage.Config, dynamic bool) (*sql.DB, gorm.Dialector, storage.Capabilities, error) {
 	config, err := parseConfig(cfg.DSN)
 	if err != nil {
 		return nil, nil, storage.Capabilities{}, err
+	}
+	if dynamic {
+		config.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 	}
 	c := newConnector(config)
 	db := sql.OpenDB(c)

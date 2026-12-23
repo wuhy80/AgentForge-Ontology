@@ -17,7 +17,7 @@ func dataPostgresTestEngine(t *testing.T) *storage.Engine {
 		t.Skip("set DATA_POSTGRES_MIGRATION_TEST_DSN for an isolated explicitly migrated PostgreSQL database")
 	}
 	registry := storage.NewRegistry()
-	if err := postgresql.Register(registry); err != nil {
+	if err := postgresql.RegisterDynamicSchema(registry); err != nil {
 		t.Fatal(err)
 	}
 	e, err := registry.Open(t.Context(), storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 3, MaxIdle: 1})

@@ -35,14 +35,22 @@ func platformFieldRetirementBudget(ctx context.Context, db fieldImpactReader, ra
 	if json.Unmarshal([]byte(raw), &old) != nil || old.Schema == nil || digest(old) != previous {
 		return nil, problem(500, "mapping_corrupt", "无法核对原定义")
 	}
+	return scanFieldImpact(ctx, db, old, next, budget, false)
+}
+
+func blocksFieldChange(field c.FieldRetirementImpact) bool {
+	return field.SavedQuery || field.Calculation || field.StageCalculation || field.StageRouting || field.CSVImport || field.Index || field.ScanIncomplete
+}
+
+func scanFieldImpact(ctx context.Context, db fieldImpactReader, old, next c.Definition, budget *fieldImpactBudget, postgres bool) ([]c.FieldRetirementImpact, error) {
 	impact := fieldRetirementChanges(old.Schema, next.Schema)
 	if len(impact) == 0 {
 		return nil, nil
 	}
 	// Publication holds the schema gate while scanning. Saved-query writes
 	// that introduce a reference to this schema acquire the same gate.
-	rows, err := db.QueryContext(ctx, `SELECT template_json FROM af_data_saved_queries
- WHERE tenant_id=? ORDER BY user_id,id LIMIT ?`, next.TenantID, budget.templates+1)
+	rows, err := db.QueryContext(ctx, managedSQL(`SELECT template_json FROM af_data_saved_queries
+ WHERE tenant_id=? ORDER BY user_id,id LIMIT ?`, postgres), next.TenantID, budget.templates+1)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +95,7 @@ func platformFieldRetirementBudget(ctx context.Context, db fieldImpactReader, ra
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	err = checkCSVFieldImpactBudget(ctx, db, old, impact, budget)
+	err = checkCSVFieldImpactBudget(ctx, db, old, impact, budget, postgres)
 	return impact, err
 }
 
@@ -96,14 +104,23 @@ func platformFieldRetirementBudget(ctx context.Context, db fieldImpactReader, ra
 func checkCSVFieldImpact(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, model c.Definition, impact []c.FieldRetirementImpact) error {
-	return checkCSVFieldImpactBudget(ctx, db, model, impact, newFieldImpactBudget())
+	return checkCSVFieldImpactBudget(ctx, db, model, impact, newFieldImpactBudget(), false)
 }
 
-func checkCSVFieldImpactBudget(ctx context.Context, db fieldImpactReader, model c.Definition, impact []c.FieldRetirementImpact, budget *fieldImpactBudget) error {
-	rows, err := db.QueryContext(ctx, `SELECT next_chunk,total_chunks,schema_id,schema_etag,mapped_target,chunk_data FROM af_data_csv_imports
- WHERE tenant_id=? AND (schema_id=? OR JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?)))
- AND status IN ('queued','pausing','paused','failed') AND expires_at>UTC_TIMESTAMP(6)
- ORDER BY subject_id,id LIMIT ?`, model.TenantID, model.ID, model.ID, budget.jobs+1)
+func checkCSVFieldImpactBudget(ctx context.Context, db fieldImpactReader, model c.Definition, impact []c.FieldRetirementImpact, budget *fieldImpactBudget, postgres bool) error {
+	inPlan := "JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?))"
+	chunk := "chunk_data"
+	if postgres {
+		// An unreadable plan may contain the target in a later chunk. Include
+		// it in the budget and mark the scan incomplete rather than casting it.
+		inPlan = "CASE WHEN " + pgCSVInvalidTarget + " THEN TRUE ELSE " + pgCSVTargetContainsSchema + " END"
+		chunk = "CASE WHEN " + pgCSVInvalidTarget + " THEN NULL ELSE chunk_data END"
+	}
+	stmt := `SELECT next_chunk,total_chunks,schema_id,schema_etag,mapped_target,` + chunk + ` FROM af_data_csv_imports
+ WHERE tenant_id=? AND (schema_id=? OR ` + inPlan + `)
+ AND status IN ('queued','pausing','paused','failed') AND expires_at>` + managedNow(postgres) + `
+ ORDER BY subject_id,id LIMIT ?`
+	rows, err := db.QueryContext(ctx, managedSQL(stmt, postgres), model.TenantID, model.ID, model.ID, budget.jobs+1)
 	if err != nil {
 		return err
 	}

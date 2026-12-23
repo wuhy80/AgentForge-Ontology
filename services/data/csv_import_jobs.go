@@ -173,8 +173,7 @@ func (h *handler) listCSVImports(ctx context.Context, p c.Principal, schema stri
 	inPlan := "JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?))"
 	if h.platformPostgres() {
 		skipped = "json_array_length(skipped_rows)"
-		inPlan = "CASE WHEN " + pgCSVInvalidTarget + " THEN FALSE ELSE " +
-			"(mapped_target::jsonb->'chunks') @> jsonb_build_array(jsonb_build_object('schemaId',?::text)) END"
+		inPlan = "CASE WHEN " + pgCSVInvalidTarget + " THEN FALSE ELSE " + pgCSVTargetContainsSchema + " END"
 	}
 	stmt := `SELECT id,schema_id,status,next_chunk,total_chunks,revision,control_revision,error_json,COALESCE(` + skipped + `,0)
 		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND (schema_id=? OR ` + inPlan + `)

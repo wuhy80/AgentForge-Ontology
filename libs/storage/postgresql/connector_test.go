@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"os"
@@ -15,12 +16,17 @@ import (
 
 func testEngine(t *testing.T) *storage.Engine {
 	t.Helper()
+	return testRegisteredEngine(t, Register)
+}
+
+func testRegisteredEngine(t *testing.T, register func(*storage.Registry) error) *storage.Engine {
+	t.Helper()
 	dsn := os.Getenv("POSTGRES_STORAGE_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires a disposable POSTGRES_STORAGE_TEST_DSN")
 	}
 	reg := storage.NewRegistry()
-	if err := Register(reg); err != nil {
+	if err := register(reg); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -74,6 +80,56 @@ func TestIndependentVersionRange(t *testing.T) {
 	if !errors.As(c.admit(version), &problem) || problem.Code != "platform_database_version_changed" {
 		t.Fatal("changed signature was admitted")
 	}
+}
+
+func TestPostgreSQLDynamicResultTypes(t *testing.T) {
+	db := testRegisteredEngine(t, RegisterDynamicSchema).DB()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	table := "public.af_pg_dynamic_" + strings.ToLower(rand.Text())
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE " + table + " (id int PRIMARY KEY, label varchar(255), amount numeric(20,3))")
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := db.ExecContext(cleanup, "DROP TABLE "+table); err != nil {
+			t.Error(err)
+		}
+	})
+	exec("INSERT INTO " + table + " VALUES (1, '保留原值', 9007199254740993.001)")
+	// Warm both readers before a separate connection commits each DDL.
+	// Their first query afterwards must succeed on the very same connection.
+	var readers [2]*sql.Conn
+	for i := range readers {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		readers[i] = conn
+	}
+	check := func() {
+		t.Helper()
+		for _, conn := range readers {
+			var label, amount string
+			if err := conn.QueryRowContext(ctx, "SELECT label,amount FROM "+table+" WHERE id=$1", 1).Scan(&label, &amount); err != nil {
+				t.Fatal(err)
+			}
+			if label != "保留原值" || amount != "9007199254740993.001" {
+				t.Fatal("unexpected values after type change")
+			}
+		}
+	}
+	check()
+	exec("ALTER TABLE " + table + " ALTER COLUMN label TYPE text")
+	check()
+	exec("ALTER TABLE " + table + " ALTER COLUMN amount TYPE numeric(38,3)")
+	check()
 }
 
 func TestPostgreSQLPool(t *testing.T) {

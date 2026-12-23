@@ -27,6 +27,8 @@ func (h *handler) lockCSVImportOwner(ctx context.Context, tx *sql.Tx, p c.Princi
 // must not block expiration of the rest of the queue.
 const pgCSVInvalidTarget = "mapped_target IS NOT NULL AND NOT pg_input_is_valid(mapped_target::text,'jsonb')"
 
+const pgCSVTargetContainsSchema = "(mapped_target::jsonb->'chunks') @> jsonb_build_array(jsonb_build_object('schemaId',?::text))"
+
 // Remove link inputs while retaining the ordered model directory. SQL NULL
 // and plans without a chunks array must stay unchanged.
 func (h *handler) csvClearAllLinksSQL() string {

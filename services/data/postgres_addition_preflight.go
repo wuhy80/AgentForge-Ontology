@@ -52,19 +52,24 @@ func preflightPGAddition(ctx context.Context, tx *sql.Tx, old c.Definition, addi
 		return problem(409, "unmanaged_table", "表或索引名称已占用，请核对物理结构")
 	}
 
-	for _, index := range addition.Indexes {
+	return preflightPGUnique(ctx, tx, old, addition.Indexes, added)
+}
+
+func preflightPGUnique(ctx context.Context, tx *sql.Tx, old c.Definition, indexes []c.Index, added map[string]c.Property) error {
+	for _, index := range indexes {
 		if !index.Unique {
 			continue
 		}
-		query := pgAdditionDuplicateQuery(spec.name, index, added)
+		query := pgAdditionDuplicateQuery(tableName(old.ID), index, added)
 		if query == "" {
 			continue
 		}
+		var exists bool
 		if err := tx.QueryRowContext(ctx, query, old.TenantID).Scan(&exists); err != nil {
 			return err
 		}
 		if exists {
-			return problem(422, "migration_unique_conflict", "现有数据与新增唯一索引冲突，请先处理重复值")
+			return problem(422, "migration_unique_conflict", "现有数据与目标唯一索引冲突，请先处理重复值")
 		}
 	}
 	return nil

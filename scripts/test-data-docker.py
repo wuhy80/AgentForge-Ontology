@@ -99,6 +99,13 @@ MANAGED_ADDITIONS += ["TestPostgreSQLAdditionPlanRejections/"+case for case in (
 MANAGED_ADDITIONS += ["TestPostgreSQLManagedAdditionRecovery"+case for case in (
     "", "/NewTableRejectsCopy", "/DriftAndNameConflict", "/GateRollback", "/ConcurrentResume")]
 
+MANAGED_ALTERATIONS = ["TestPostgreSQLAlterationPlan"+case for case in (
+    "Widening", "Rebound", "Combined", "Rejections")]
+MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
+    "", "/StringToText", "/StringToLongtext", "/TextToLongtext", "/DecimalPrecision", "/RebindIndexes", "/Combined",
+    "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
+    "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
+
 SNAPSHOT_WORKERS = ["Test"+driver+"ManagedSnapshot"+case
                     for driver in ("MySQL", "PostgreSQL")
                     for case in ("Worker", "Queue", "Queue/SkipLocked", "Queue/LockedExpiry", "Queue/BoundedPurge", "Queue/CorruptParameters")]
@@ -418,6 +425,7 @@ TestMySQLMigrationConcurrentAndVerifiedRecovery
 """.split()
 
 POSTGRES_STORAGE = """
+TestPostgreSQLDynamicResultTypes
 TestPostgreSQLPool
 TestPostgreSQLTransactions
 TestPostgreSQLMigrations
@@ -462,12 +470,13 @@ def selection(suite):
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
+                "data-alteration": MANAGED_ALTERATIONS,
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
                 "data-collaboration": RECORD_COLLABORATION,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
-                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS + SNAPSHOT_WORKERS + CSV_WORKERS +
-                              RECORD_COLLABORATION}.get(suite, SOURCES)
+                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
+                              MANAGED_ALTERATIONS + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -983,7 +992,7 @@ def run(suite, model_root, go_image, http_driver="both"):
         return storage_suite()
     required, flag, pattern = selection(suite)
     with ExitStack() as cleanup:
-        if suite in ("data-managed", "data-addition"):
+        if suite in ("data-managed", "data-addition", "data-alteration"):
             require_local([POSTGRES])
             pg = Database(cleanup, POSTGRES)
             pg.setup(["registry"])
@@ -1015,7 +1024,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

@@ -37,6 +37,12 @@ return postgresql.Migrate(ctx, engine, "example", []storage.Migration{
 - 仅在显式迁移命令中调用 `postgresql.Migrate`。每项使用可信的单条 PostgreSQL DDL，首个词须为 CREATE、ALTER、DROP、COMMENT 或 TRUNCATE。按操作 ID 和 SQL 原文校验记录，批次回滚后可重试。提交响应丢失时先核对迁移表，禁止改写已登记的 SQL。不要向该适配器提交 MySQL 脚本。
 - 需要与 DDL 同时提交初始化数据时，`postgresql.MigrateWithSetup` 在同一事务中执行服务提供的初始化函数。函数收到本次实际应用的迁移 ID 集合，原批次重放时集合为空，仍可核对已有记录。函数返回错误会回滚全批，禁止在其中提交、回滚或调用外部服务。
 
+### 动态结构连接
+
+应用运行时会修改列类型或数值精度的 PostgreSQL 平台库，应在独立注册表中调用 `postgresql.RegisterDynamicSchema(registry)`。它和 `postgresql.Register` 注册同一驱动名，二者选其一。动态模式使用 pgx 的 `QueryExecModeDescribeExec`，执行前获取参数和结果类型，保留扩展协议和参数绑定，不跨语句复用旧的返回列描述。相比命中已有预处理缓存，每次执行可能增加网络往返。显式预处理的语句仍由调用方管理。
+
+Data 的新库迁移和托管表验证使用动态模式。其他服务的普通注册行为保持不变。双连接复验见[手册](../../docs/帮助/performance.md#data-alteration)。
+
 ## MySQL 显式迁移
 
 服务的迁移命令调用 `Migrate(ctx, engine.DB(), service, migrations)`；每个 `Migration{ID, SQL}` 仅包含一条由服务维护的可信语句。迁移按当前数据库及服务名取得 MySQL `GET_LOCK`，专用连接持续持锁并执行 DDL、写入 `af_storage_migrations`，最后在同一连接释放锁。锁等待上限为 5 秒。记录成功的迁移重跑不执行 SQL；修改已登记语句会因校验和冲突而拒绝。

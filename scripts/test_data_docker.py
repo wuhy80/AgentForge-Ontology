@@ -32,8 +32,8 @@ class DataDrillTest(unittest.TestCase):
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
-                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS +
-                         drill.RECORD_COLLABORATION)
+                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS +
+                         drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -204,6 +204,19 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedPublication", pattern)
 
+    def test_alteration_requires_postgres_impact_and_recovery(self):
+        required, flag, pattern = drill.selection("data-alteration")
+        self.assertEqual(flag, "-run")
+        self.assertEqual(len(required), len(set(required)))
+        for case in ("/Combined", "/RebindIndexes", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks",
+                     "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget", "Recovery/WidenAndRebind",
+                     "Recovery/TextToLongtextOnly", "Recovery/RebindOnly"):
+            self.assertIn("TestPostgreSQLManagedAlteration"+case, required)
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLManagedAddition", pattern)
+
     def test_snapshot_queue_and_live_polling_are_required(self):
         required, flag, pattern = drill.selection("data-snapshot-worker")
         self.assertEqual(flag, "-run")
@@ -366,6 +379,7 @@ class DataDrillTest(unittest.TestCase):
 
     def test_storage_suite_requires_interruption_recovery(self):
         required = drill.POSTGRES_STORAGE
+        self.assertIn("TestPostgreSQLDynamicResultTypes", required)
         interrupted = "TestPostgreSQLMigrations/cancel_blocked_ddl_and_resume"
         self.assertIn(interrupted, required)
         events = [{"Action": "pass", "Test": name, "Elapsed": 0.01} for name in required if name != interrupted]

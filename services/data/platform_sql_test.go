@@ -23,7 +23,7 @@ func isolatedPlatformTestEngine(t *testing.T, driver, postgresDSNKey string) *st
 	registry := storage.NewRegistry()
 	key := "MYSQL_TEST_DSN"
 	if driver == "postgresql" {
-		if err := postgresql.Register(registry); err != nil {
+		if err := postgresql.RegisterDynamicSchema(registry); err != nil {
 			t.Fatal(err)
 		}
 		key = postgresDSNKey
