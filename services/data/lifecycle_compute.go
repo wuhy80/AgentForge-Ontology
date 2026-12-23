@@ -175,6 +175,27 @@ func (h *handler) sendLifecycleComputation(ctx context.Context, tenant string, d
 	return c.LifecycleComputeStatus{}, errors.New("lifecycle computation response unavailable")
 }
 
+const lifecycleRetryWindowSeconds = 29 * 24 * 60 * 60
+
+const lifecycleRetryRunJoin = ` JOIN af_data_record_lifecycle_runs r ON r.id=o.id
+	AND r.tenant_id=o.tenant_id AND r.schema_id=o.schema_id AND r.entity_id=o.entity_id`
+
+func lifecycleComputeRetrySQL(postgres bool) string {
+	// Only an acknowledged invocation advances the retry generation. Both
+	// platforms claim the failed run and refresh its deadline in one update.
+	const target = "UPDATE af_data_lifecycle_computations q"
+	set := ` SET status='pending',failure_code='',fingerprint=CASE WHEN r.actor=? THEN ? ELSE q.fingerprint END,
+		expires_at=` + lifecycleDueSQL(postgres) + `,retry_at=` + managedNow(postgres) + `,revision=q.revision+1,
+		retry_generation=q.retry_generation+CASE WHEN q.invocation_id='' THEN 0 ELSE 1 END`
+	stmt := target + " JOIN af_data_outbox o ON q.id=o.id" + lifecycleRetryRunJoin + set + " WHERE "
+	if postgres {
+		stmt = target + set + " FROM af_data_outbox o" + lifecycleRetryRunJoin + " WHERE q.id=o.id AND "
+	}
+	return stmt + `q.id=? AND o.tenant_id=? AND o.schema_id=? AND o.entity_id=?
+		AND q.status IN ('failed','timed_out','canceled','interrupted') AND o.created_at>` + lifecycleDueSQL(postgres) + `
+		AND q.failure_code<>? AND (r.actor=? OR (? AND q.fingerprint<>'' AND r.event_type NOT IN (?,?)))`
+}
+
 func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) {
 	p, err := h.principal(r)
 	if err != nil {
@@ -195,9 +216,9 @@ func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) 
 	administrator := user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject
 	err = h.withLifecycleTarget(r.Context(), p, schema, record, true, func(tx *sql.Tx, _ c.Decision, _ c.Definition, _ *c.SchemaLifecycle) error {
 		var linkEvent []byte
-		err := tx.QueryRowContext(r.Context(), `SELECT o.payload FROM af_data_record_lifecycle_runs r
- JOIN af_data_outbox o ON o.id=r.id WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=?
- AND r.id=? AND r.actor=? AND r.event_type IN (?,?)`, p.TenantID, schema, record, run, p.Subject,
+		const lookup = "SELECT o.payload FROM af_data_outbox o" + lifecycleRetryRunJoin + `
+			WHERE o.tenant_id=? AND o.schema_id=? AND o.entity_id=? AND o.id=? AND r.actor=? AND r.event_type IN (?,?)`
+		err := tx.QueryRowContext(r.Context(), h.platformBind(lookup), p.TenantID, schema, record, run, p.Subject,
 			c.LifecycleLinkCreated, c.LifecycleLinkDeleted).Scan(&linkEvent)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -210,7 +231,8 @@ func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) 
 			// The endpoint gate is already held, in the same order as edge writes.
 			// Hold the Link gate until the requeued delivery is durable.
 			var status string
-			err = tx.QueryRowContext(r.Context(), "SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", p.TenantID, event.LinkID).Scan(&status)
+			const gate = "SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE"
+			err = tx.QueryRowContext(r.Context(), h.platformBind(gate), p.TenantID, event.LinkID).Scan(&status)
 			if errors.Is(err, sql.ErrNoRows) || err == nil && status != "ready" {
 				return problem(409, "compute_retry_unavailable", "触发计算的关系当前不可用")
 			}
@@ -218,16 +240,10 @@ func (h *handler) retryLifecycleCompute(w http.ResponseWriter, r *http.Request) 
 				return err
 			}
 		}
-		result, err := tx.ExecContext(r.Context(), `UPDATE af_data_lifecycle_computations q
-			JOIN af_data_outbox o ON q.id=o.id
-			JOIN af_data_record_lifecycle_runs r ON r.id=q.id AND r.tenant_id=o.tenant_id AND r.schema_id=o.schema_id AND r.entity_id=o.entity_id
-			SET q.status='pending',q.failure_code='',q.fingerprint=IF(r.actor=?, ?, q.fingerprint),
-			q.expires_at=UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,q.retry_at=UTC_TIMESTAMP(6),q.revision=q.revision+1,
-			q.retry_generation=q.retry_generation+IF(q.invocation_id='',0,1)
-			WHERE q.id=? AND o.tenant_id=? AND o.schema_id=? AND o.entity_id=? AND q.status IN ('failed','timed_out','canceled','interrupted')
-			AND o.created_at>UTC_TIMESTAMP(6)-INTERVAL 29 DAY
-			AND q.failure_code<>? AND (r.actor=? OR (? AND q.fingerprint<>'' AND r.event_type NOT IN (?,?)))`,
-			p.Subject, fingerprint, run, p.TenantID, schema, record, invalidLifecycleEvent, p.Subject, administrator, c.LifecycleLinkCreated, c.LifecycleLinkDeleted)
+		stmt := lifecycleComputeRetrySQL(h.platformPostgres())
+		result, err := tx.ExecContext(r.Context(), h.platformBind(stmt),
+			p.Subject, fingerprint, 15*60, run, p.TenantID, schema, record, -lifecycleRetryWindowSeconds,
+			invalidLifecycleEvent, p.Subject, administrator, c.LifecycleLinkCreated, c.LifecycleLinkDeleted)
 		if err != nil {
 			return err
 		}

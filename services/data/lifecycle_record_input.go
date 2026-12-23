@@ -59,13 +59,20 @@ func (h *handler) readLifecycleRecord(ctx context.Context, request c.LifecycleRe
 	if err != nil {
 		return snapshot, err
 	}
+	postgres := h.platformPostgres()
+	if postgres {
+		if err := validatePostgresMutation(d); err != nil {
+			return snapshot, err
+		}
+	}
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := h.gate(ctx, tx, p, schema); err != nil {
 			return err
 		}
 		var entityID, eventType, payload string
-		err := tx.QueryRowContext(ctx, `SELECT entity_id,event_type,payload FROM af_data_outbox
-			WHERE id=? AND tenant_id=? AND schema_id=?`,
+		const lookup = `SELECT entity_id,event_type,payload FROM af_data_outbox
+			WHERE id=? AND tenant_id=? AND schema_id=?`
+		err := tx.QueryRowContext(ctx, h.platformBind(lookup),
 			request.RunID, p.TenantID, d.ID).Scan(&entityID, &eventType, &payload)
 		if err != nil {
 			return err
@@ -99,7 +106,7 @@ func (h *handler) readLifecycleRecord(ctx context.Context, request c.LifecycleRe
 				seen[id] = true
 			}
 		}
-		instance, err := selectInstanceFields(ctx, tx, d, fields, p.TenantID, entityID, decision.RowFilter, false)
+		instance, err := selectManagedFields(ctx, tx, d, fields, p.TenantID, entityID, decision.RowFilter, false, postgres)
 		if err != nil {
 			return err
 		}

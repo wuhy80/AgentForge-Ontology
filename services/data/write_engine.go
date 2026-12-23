@@ -474,12 +474,29 @@ func (h *handler) upsertHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // PostgreSQL currently accepts writes only for the managed single-table layout.
+// The schema comes from Metadata. Check platform support for every stage,
+// including branches that may be reached only after several transitions.
+func validatePostgresLifecycle(l *c.SchemaLifecycle) error {
+	if l == nil {
+		return nil
+	}
+	if !uuidPattern.MatchString(l.InitialStageID) || !stageKnown(l, l.InitialStageID) {
+		return problem(422, "unsupported_lifecycle", "记录流程缺少有效的初始阶段")
+	}
+	for _, stage := range l.Stages {
+		if stage.Approval != nil || stage.Routing != nil {
+			return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批或条件分支")
+		}
+	}
+	return nil
+}
+
 func validatePostgresMutation(d c.Definition) error {
 	if d.Schema == nil || d.Schema.StorageBinding != nil {
 		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
 	}
-	if d.Schema.Lifecycle != nil {
-		return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持配置记录生命周期的模型写入")
+	if err := validatePostgresLifecycle(d.Schema.Lifecycle); err != nil {
+		return err
 	}
 	for _, field := range d.Schema.Properties {
 		if field.FileKind != "" {

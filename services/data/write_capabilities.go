@@ -38,6 +38,15 @@ func (h *handler) optionalWriteDecisions(ctx context.Context, p c.Principal, id 
 }
 
 func (h *handler) mutationReadiness(ctx context.Context, current c.CurrentDefinition) (bool, string, error) {
+	if h.platformPostgres() {
+		if err := validatePostgresMutation(current.Definition); err != nil {
+			var detail *apiError
+			if errors.As(err, &detail) {
+				return false, detail.code, nil
+			}
+			return false, "storage_unavailable", err
+		}
+	}
 	if current.Definition.Schema.StorageBinding != nil {
 		return h.mappedMutationReadiness(ctx, current)
 	}
@@ -45,7 +54,8 @@ func (h *handler) mutationReadiness(ctx context.Context, current c.CurrentDefini
 		return false, "storage_unavailable", nil
 	}
 	var status, actual string
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", current.Definition.TenantID, current.Definition.ID).Scan(&status, &actual)
+	const lookup = "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+	err := h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind(lookup), current.Definition.TenantID, current.Definition.ID).Scan(&status, &actual)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, "mapping_unavailable", nil
 	}

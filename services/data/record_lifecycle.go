@@ -44,14 +44,14 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input.Note = strings.TrimSpace(input.Note)
-		if !uuidPattern.MatchString(input.TransitionID) || utf8.RuneCountInString(input.Note) > c.MaxLifecycleNoteRunes {
+		if !uuidPattern.MatchString(input.TransitionID) || utf8.RuneCountInString(input.Note) > c.MaxLifecycleNoteRunes || h.platformPostgres() && strings.ContainsRune(input.Note, 0) {
 			writeError(w, problem(422, "invalid_transition", "流转标识或说明不合法"))
 			return
 		}
 	}
 	var view c.RecordLifecycle
 	err = h.withLifecycleTarget(ctx, p, schemaID, recordID, transition, func(tx *sql.Tx, _ c.Decision, d c.Definition, l *c.SchemaLifecycle) error {
-		stageID, updatedAt, persisted, err := readLifecycleStage(ctx, tx, p.TenantID, schemaID, recordID)
+		stageID, updatedAt, persisted, err := readManagedLifecycleStage(ctx, tx, p.TenantID, schemaID, recordID, h.platformPostgres())
 		if err != nil {
 			return err
 		}
@@ -79,7 +79,7 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
-			return readLifecycleHistory(ctx, tx, p, r.URL.Query().Get("includeLinkEvents") == "true", user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, canEdit, schemaID, recordID, l, &view)
+			return h.readLifecycleHistory(ctx, tx, p, r.URL.Query().Get("includeLinkEvents") == "true", user.Administrator && user.TenantID == p.TenantID && user.ID == p.Subject, canEdit, schemaID, recordID, l, &view)
 		}
 		move, ok := lifecycleTransition(l, input.TransitionID)
 		if !ok {
@@ -130,12 +130,19 @@ func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *h
 	}
 	// The stage row is created lazily so records that predate the lifecycle
 	// declaration keep their initial stage without a backfill.
-	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?) ON DUPLICATE KEY UPDATE stage_id=stage_id",
+	init := "INSERT INTO af_data_record_lifecycles (tenant_id,schema_id,entity_id,stage_id,updated_at,updated_by) VALUES (?,?,?,?," + h.platformNow() + ",?)"
+	if h.platformPostgres() {
+		init += " ON CONFLICT (tenant_id,schema_id,entity_id) DO NOTHING"
+	} else {
+		init += " ON DUPLICATE KEY UPDATE stage_id=stage_id"
+	}
+	if _, err := tx.ExecContext(ctx, h.platformBind(init),
 		p.TenantID, schemaID, recordID, stageID, p.Subject); err != nil {
 		return err
 	}
+	update := "UPDATE af_data_record_lifecycles SET stage_id=?,updated_at=" + h.platformNow() + ",updated_by=? WHERE " + lifecycleStageScope + " AND stage_id=?"
 	for index, move := range path {
-		result, err := tx.ExecContext(ctx, "UPDATE af_data_record_lifecycles SET stage_id=?,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE "+lifecycleStageScope+" AND stage_id=?",
+		result, err := tx.ExecContext(ctx, h.platformBind(update),
 			move.To, p.Subject, p.TenantID, schemaID, recordID, move.From)
 		if err != nil {
 			return err
@@ -217,154 +224,6 @@ func saveLifecycleRun(ctx context.Context, tx *sql.Tx, tenant, schema, record st
 	return nil
 }
 
-func (h *handler) notifyLifecycleRecipients(ctx context.Context, tx *sql.Tx, actor c.Principal, d c.Definition, record, run, stageID string) error {
-	const limit = 200
-	// Bound the batch independently of the parent transaction so a slow
-	// authorization service leaves time to record the failed delivery.
-	deliveryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	var accounts []string
-	for _, stage := range d.Schema.Lifecycle.Stages {
-		if stage.ID == stageID {
-			accounts = stage.NotifyAccountIDs
-			break
-		}
-	}
-	if len(accounts) > c.MaxLifecycleStageRecipients {
-		return problem(422, "lifecycle_notice_budget", "阶段通知账号超出检查预算")
-	}
-	accountJSON, err := json.Marshal(append([]string{}, accounts...))
-	if err != nil {
-		return err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT subject_id FROM (
- SELECT subject_id FROM af_data_record_follows WHERE `+lifecycleStageScope+`
- UNION DISTINCT
- SELECT assignee FROM af_data_record_approvals WHERE `+lifecycleStageScope+` AND state='pending'
- UNION DISTINCT
- SELECT CAST(account_id AS BINARY) FROM JSON_TABLE(?, '$[*]' COLUMNS(account_id VARCHAR(36) PATH '$')) AS configured
- ) recipients WHERE subject_id<>? ORDER BY subject_id LIMIT ?`,
-		actor.TenantID, d.ID, record, actor.TenantID, d.ID, record, string(accountJSON), actor.Subject, limit+1)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var recipients []string
-	for rows.Next() {
-		var subject string
-		if err := rows.Scan(&subject); err != nil {
-			return err
-		}
-		recipients = append(recipients, subject)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(recipients) > limit {
-		return problem(422, "lifecycle_notice_budget", "通知接收人数超出检查预算")
-	}
-	type delivery struct {
-		recipient c.Principal
-		read      c.Decision
-	}
-	deliveries := make([]delivery, 0, len(recipients))
-	for _, subject := range recipients {
-		recipient := c.Principal{TenantID: actor.TenantID, Subject: subject, ExpiresAt: time.Now().Add(time.Minute).Unix()}
-		read, err := h.authorize(deliveryCtx, recipient, "instance.read", d.ID)
-		if err == nil {
-			_, err = selectInstanceFields(ctx, tx, d, nil, actor.TenantID, record, read.RowFilter, false)
-		}
-		if err != nil {
-			var failure *apiError
-			if errors.As(err, &failure) && (failure.status == 401 || failure.status == 403 || failure.status == 404) {
-				continue
-			}
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO af_data_record_notices
- (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,UTC_TIMESTAMP(6),?)`,
-			actor.TenantID, subject, run, d.ID, record, lifecycleNoticeKind); err != nil {
-			return err
-		}
-		deliveries = append(deliveries, delivery{recipient: recipient, read: read})
-	}
-	// Recheck after all inserts so an authorization change while processing
-	// another recipient rolls back the entire delivery attempt.
-	for _, notice := range deliveries {
-		if err := h.recheck(deliveryCtx, notice.recipient, "instance.read", d.ID, notice.read); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Return the delivery error separately so the caller can commit its failure status.
-func (h *handler) attemptLifecycleNotice(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, recordID, runID, stageID string) (error, error) {
-	if _, err := tx.ExecContext(ctx, "SAVEPOINT lifecycle_notice"); err != nil {
-		return nil, err
-	}
-	deliveryErr := h.notifyLifecycleRecipients(ctx, tx, p, d, recordID, runID, stageID)
-	code := ""
-	if deliveryErr != nil {
-		if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT lifecycle_notice"); err != nil {
-			return nil, err
-		}
-		code = "delivery_failed"
-		var failure *apiError
-		if errors.As(deliveryErr, &failure) {
-			switch failure.code {
-			case "authorization_unavailable", "authorization_changed", "lifecycle_notice_budget":
-				code = failure.code
-			}
-		}
-	}
-	_, err := tx.ExecContext(ctx, "UPDATE af_data_record_lifecycle_runs SET notification_failed=?,notification_failure_code=? WHERE "+lifecycleStageScope+" AND id=?", deliveryErr != nil, code, p.TenantID, d.ID, recordID, runID)
-	return deliveryErr, err
-}
-
-func (h *handler) retryLifecycleNotice(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	p, err := h.principal(r)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	schemaID, recordID, runID := r.PathValue("schemaId"), r.PathValue("entityId"), r.PathValue("runId")
-	if !uuidPattern.MatchString(schemaID) || !uuidPattern.MatchString(recordID) || !uuidPattern.MatchString(runID) {
-		writeError(w, problem(404, "not_found", "流转记录不可访问"))
-		return
-	}
-	err = h.retryLifecycleDelivery(ctx, p, schemaID, recordID, runID)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *handler) retryLifecycleDelivery(ctx context.Context, p c.Principal, schemaID, recordID, runID string) error {
-	var deliveryErr error
-	err := h.withLifecycleTarget(ctx, p, schemaID, recordID, true, func(tx *sql.Tx, _ c.Decision, d c.Definition, _ *c.SchemaLifecycle) error {
-		var failed bool
-		var stageID string
-		err := tx.QueryRowContext(ctx, "SELECT notification_failed,to_stage_id FROM af_data_record_lifecycle_runs WHERE "+lifecycleStageScope+" AND id=? AND actor=? FOR UPDATE",
-			p.TenantID, schemaID, recordID, runID, p.Subject).Scan(&failed, &stageID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return problem(404, "not_found", "流转记录不可访问")
-		}
-		if err != nil || !failed {
-			return err
-		}
-		deliveryErr, err = h.attemptLifecycleNotice(ctx, tx, p, d, recordID, runID, stageID)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return deliveryErr
-}
-
 // withLifecycleTarget applies the same record visibility rules as comments and
 // approvals: the current definition must declare a managed lifecycle, the
 // account must read the record, and a transition additionally needs the update
@@ -378,6 +237,12 @@ func (h *handler) withLifecycleTarget(ctx context.Context, p c.Principal, schema
 	if d.Schema == nil || d.Schema.StorageBinding != nil || d.Schema.Lifecycle == nil {
 		return problem(404, "not_found", "记录不可访问")
 	}
+	postgres := h.platformPostgres()
+	if postgres {
+		if err := validatePostgresMutation(d); err != nil {
+			return err
+		}
+	}
 	lifecycle := d.Schema.Lifecycle
 	read, err := h.authorize(ctx, p, "instance.read", d.ID)
 	if err != nil {
@@ -387,7 +252,7 @@ func (h *handler) withLifecycleTarget(ctx context.Context, p c.Principal, schema
 		if err := h.gate(ctx, tx, p, current); err != nil {
 			return err
 		}
-		if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, recordID, read.RowFilter, lock); err != nil {
+		if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, recordID, read.RowFilter, lock, postgres); err != nil {
 			return err
 		}
 		if lock {
@@ -395,7 +260,7 @@ func (h *handler) withLifecycleTarget(ctx context.Context, p c.Principal, schema
 			if err != nil {
 				return err
 			}
-			if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, recordID, change.RowFilter, true); err != nil {
+			if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, recordID, change.RowFilter, true, postgres); err != nil {
 				return err
 			}
 			if err := apply(tx, change, d, lifecycle); err != nil {
@@ -412,9 +277,14 @@ func (h *handler) withLifecycleTarget(ctx context.Context, p c.Principal, schema
 }
 
 func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record string) (string, string, bool, error) {
+	return readManagedLifecycleStage(ctx, tx, tenant, schema, record, false)
+}
+
+func readManagedLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record string, postgres bool) (string, string, bool, error) {
 	var stageID string
 	var at time.Time
-	err := tx.QueryRowContext(ctx, "SELECT stage_id,updated_at FROM af_data_record_lifecycles WHERE "+lifecycleStageScope, tenant, schema, record).Scan(&stageID, &at)
+	const query = "SELECT stage_id,updated_at FROM af_data_record_lifecycles WHERE " + lifecycleStageScope
+	err := tx.QueryRowContext(ctx, managedSQL(query, postgres), tenant, schema, record).Scan(&stageID, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
 	}
@@ -424,12 +294,18 @@ func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record 
 	return stageID, at.UTC().Format(time.RFC3339Nano), true, nil
 }
 
-func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includeLinkEvents, administrator, canEdit bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,r.automatic,
-		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,'')
-		FROM af_data_record_lifecycle_runs r LEFT JOIN af_data_lifecycle_computations q ON q.id=r.id
-		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? AND ((? AND r.actor=?) OR r.event_type NOT IN (?,?)) ORDER BY r.created_at DESC,r.id DESC LIMIT ?`,
-		p.TenantID, schema, record, includeLinkEvents, p.Subject, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, c.MaxLifecycleHistory+1)
+func (h *handler) readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includeLinkEvents, administrator, canEdit bool, schema, record string, l *c.SchemaLifecycle, view *c.RecordLifecycle) error {
+	// Use the outbox timestamp and the database clock, exactly as the retry
+	// update does. The app clock may differ from either platform's clock.
+	query := `SELECT r.id,r.event_type,r.transition_id,r.from_stage_id,r.to_stage_id,r.note,r.created_at,r.automatic,
+		r.notification_failed,r.notification_failure_code,r.actor,COALESCE(q.status,''),COALESCE(q.invocation_id,''),COALESCE(q.failure_code,''),
+		COALESCE(o.created_at > ` + lifecycleDueSQL(h.platformPostgres()) + `,FALSE),COALESCE(q.fingerprint<>'',FALSE)
+		FROM af_data_record_lifecycle_runs r
+		LEFT JOIN af_data_outbox o ON o.id=r.id AND o.tenant_id=r.tenant_id AND o.schema_id=r.schema_id AND o.entity_id=r.entity_id
+		LEFT JOIN af_data_lifecycle_computations q ON q.id=o.id
+		WHERE r.tenant_id=? AND r.schema_id=? AND r.entity_id=? AND ((? AND r.actor=?) OR r.event_type NOT IN (?,?)) ORDER BY r.created_at DESC,r.id DESC LIMIT ?`
+	rows, err := tx.QueryContext(ctx, h.platformBind(query),
+		-lifecycleRetryWindowSeconds, p.TenantID, schema, record, includeLinkEvents, p.Subject, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, c.MaxLifecycleHistory+1)
 	if err != nil {
 		return err
 	}
@@ -439,8 +315,9 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includ
 		var at time.Time
 		var actor string
 		var compute c.LifecycleComputeStatus
+		var withinWindow, hasFingerprint bool
 		if err := rows.Scan(&run.ID, &run.EventType, &run.TransitionID, &run.From, &run.To, &run.Note, &at, &run.Automatic, &run.NotificationFailed, &run.NotificationFailureCode, &actor,
-			&compute.Status, &compute.InvocationID, &compute.FailureCode); err != nil {
+			&compute.Status, &compute.InvocationID, &compute.FailureCode, &withinWindow, &hasFingerprint); err != nil {
 			return err
 		}
 		run.At = at.UTC().Format(time.RFC3339Nano)
@@ -450,8 +327,8 @@ func readLifecycleHistory(ctx context.Context, tx *sql.Tx, p c.Principal, includ
 		run.NotificationRetryAllowed = run.NotificationFailed && actor == p.Subject && canEdit
 		if compute.Status != "" {
 			compute.RetryAllowed = (compute.Status == "failed" || compute.Status == "timed_out" || compute.Status == "canceled" ||
-				compute.Status == "interrupted") && compute.FailureCode != invalidLifecycleEvent && time.Since(at) < 29*24*time.Hour &&
-				(actor == p.Subject || administrator && compute.FailureCode != "browser_session_required") && canEdit
+				compute.Status == "interrupted") && compute.FailureCode != invalidLifecycleEvent && withinWindow &&
+				(actor == p.Subject || administrator && hasFingerprint && run.EventType != c.LifecycleLinkCreated && run.EventType != c.LifecycleLinkDeleted) && canEdit
 			if actor != p.Subject {
 				compute.InvocationID = ""
 			}
@@ -480,7 +357,7 @@ func (h *handler) canEditLifecycleRecord(ctx context.Context, tx *sql.Tx, p c.Pr
 	if err != nil {
 		return false, nil
 	}
-	if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, record, change.RowFilter, false); err != nil {
+	if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, record, change.RowFilter, false, h.platformPostgres()); err != nil {
 		var failure *apiError
 		if errors.As(err, &failure) && (failure.status == 403 || failure.status == 404) {
 			return false, nil

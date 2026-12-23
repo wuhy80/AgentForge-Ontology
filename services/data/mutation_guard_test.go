@@ -65,6 +65,14 @@ func TestPostgreSQLManagedMutationGuards(t *testing.T) {
 	}{
 		{"missing schema", func(d *c.Definition) { d.Schema = nil }, "mapped_writes_unsupported"},
 		{"lifecycle", func(d *c.Definition) { d.Schema.Lifecycle = &c.SchemaLifecycle{} }, "unsupported_lifecycle"},
+		{"stageApproval", func(d *c.Definition) {
+			d.Schema.Lifecycle = lifecycleDeclaration()
+			d.Schema.Lifecycle.Stages[1].Approval = &c.LifecycleApproval{}
+		}, "unsupported_lifecycle"},
+		{"stageRouting", func(d *c.Definition) {
+			d.Schema.Lifecycle = lifecycleDeclaration()
+			d.Schema.Lifecycle.Stages[2].Routing = &c.LifecycleRouting{}
+		}, "unsupported_lifecycle"},
 		{"file on later field", func(d *c.Definition) {
 			d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: "附件", DataType: "longtext", Nullable: true, FileKind: c.FilePropertyAttachmentList})
 		}, "unsupported"},

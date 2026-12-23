@@ -34,7 +34,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
-                         drill.LIFECYCLE_COMPUTE)
+                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -305,6 +305,41 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(name, drill.selection("regression")[0])
         self.assertNotRegex("TestPostgreSQLManagedCSVWorker", pattern)
 
+    def test_lifecycle_repeat_requires_exact_sample_counts(self):
+        cases = drill.LIFECYCLE_REPEAT
+        self.assertEqual(len(set(cases)), 4)
+        samples = [{"Action": "pass", "Test": name, "Elapsed": i / 100}
+                   for name in cases for i in range(20, 0, -1)]
+        complete = samples + [{"Action": "pass", "Elapsed": 9.12}]
+        out = StringIO()
+        with redirect_stdout(out):
+            drill.lifecycle_repeat_metrics(complete)
+        self.assertEqual(out.getvalue().count("count=20 median=0.105s p95=0.190s max=0.200s"), 4)
+        for broken in (samples, complete[1:], complete+[samples[0]], complete+[{"Action": "skip"}],
+                       complete+[{"Action": "fail"}]):
+            with self.assertRaises(RuntimeError):
+                drill.lifecycle_repeat_metrics(broken)
+
+    def test_lifecycle_http_requires_mysql_login_opa_and_stage_checks(self):
+        with patch.object(drill, "managed_workflow_http_suite") as suite:
+            drill.run("data-lifecycle-http", None, None)
+        suite.assert_called_once_with(["GroupStageApprovals", "ConditionalLifecycle"])
+
+    def test_lifecycle_requires_transitions_retries_and_notifications(self):
+        required, flag, pattern = drill.selection("data-lifecycle")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("ManagedLifecycle/AuthorizationRollback", "LifecycleComputeRetry/ConcurrentActorRetry",
+                         "LifecycleComputeRetry/RecordInputAndRechecks", "LifecycleNoticeDelivery/Batch/WindowAndLimit",
+                         "LifecycleNoticeDelivery/Batch/ConcurrentClaims"):
+                self.assertIn("Test"+driver+case, required)
+        self.assertIn("TestPostgreSQLLifecycleAdmission", required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLLifecycleComputeWorker", pattern)
+
     def test_csv_worker_runs_on_both_platforms(self):
         required, flag, pattern = drill.selection("data-csv")
         self.assertEqual(flag, "-run")
@@ -335,7 +370,7 @@ class DataDrillTest(unittest.TestCase):
         self.assertNotRegex("TestPostgresMappedCSVImport", pattern)
 
     def test_no_inherited_databases_models_or_flags(self):
-        with patch.dict(os.environ, {"DATA_TEST_LIFECYCLE_WORKER": "1", "DATA_TEST_CSV_WORKER": "1", "DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
+        with patch.dict(os.environ, {"DATA_TEST_LIFECYCLE_NOTICE": "1", "DATA_TEST_LIFECYCLE_WORKER": "1", "DATA_TEST_CSV_WORKER": "1", "DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
                                      "POSTGRES_STORAGE_TEST_DSN": "existing", "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": "old",
                                      "DATA_POSTGRES_SAVED_TEST_DSN": "old", "DATA_POSTGRES_MANAGED_TEST_DSN": "old",
                                      "DATA_POSTGRES_READ_TEST_DSN": "old",

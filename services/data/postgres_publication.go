@@ -152,6 +152,9 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 				return pgPublicationConflict()
 			}
 			if d.Schema != nil {
+				if err := validatePostgresLifecycle(d.Schema.Lifecycle); err != nil {
+					return err
+				}
 				if err := c.ValidateSchemaCopies(d.Schema, true); err != nil {
 					return problem(422, "invalid_schema_backfill", err.Error())
 				}
@@ -211,6 +214,9 @@ func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c
 	}
 	if err := validatePostgresMutation(d); err != nil {
 		return err
+	}
+	if d.Schema.Lifecycle != nil || old.Schema.Lifecycle != nil {
+		return problem(422, "unsupported_migration", "PostgreSQL 暂不支持变更带记录流程的模型定义")
 	}
 	var addition c.SchemaAddition
 	var alteration c.SchemaAlteration

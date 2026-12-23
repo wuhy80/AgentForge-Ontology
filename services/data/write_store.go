@@ -48,8 +48,8 @@ func (s *platformMutationStore) bind(statement string) string {
 
 // Some transaction paths construct a store directly, outside admission.
 func (s *platformMutationStore) checkLifecycle() error {
-	if s.postgres() && s.current.Definition.Schema.Lifecycle != nil {
-		return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持配置记录生命周期的模型写入")
+	if s.postgres() {
+		return validatePostgresLifecycle(s.current.Definition.Schema.Lifecycle)
 	}
 	return nil
 }

@@ -19,8 +19,7 @@ func TestPostgreSQLLifecycleComputeEnqueue(t *testing.T) {
 	testLifecycleComputeEnqueue(t, "postgresql")
 }
 
-// Exercise the internal event writer independently of admission. The
-// PostgreSQL public mutation gate still rejects lifecycle definitions.
+// Exercise the internal event writer independently of HTTP admission.
 func testLifecycleComputeEnqueue(t *testing.T, driver string) {
 	engine := isolatedPlatformTestEngine(t, driver, "DATA_POSTGRES_MANAGED_TEST_DSN")
 	db := engine.DB()
@@ -36,9 +35,8 @@ func testLifecycleComputeEnqueue(t *testing.T, driver string) {
 	}}
 	current := c.CurrentDefinition{Definition: model, Status: "active", ETag: digest(model)}
 	if pg {
-		var problem *apiError
-		if !errors.As(validatePostgresMutation(model), &problem) || problem.status != 422 || problem.code != "unsupported_lifecycle" {
-			t.Fatal("PostgreSQL lifecycle mutations still require an explicit admission check")
+		if err := validatePostgresMutation(model); err != nil {
+			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {

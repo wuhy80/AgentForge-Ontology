@@ -30,13 +30,16 @@ func RunLifecycleNoticeWorker(ctx context.Context, cfg Config) {
 	}
 }
 
-const lifecycleAutoRetryEligible = "notification_failed=TRUE AND notification_retry_at<=UTC_TIMESTAMP(6) AND created_at>=UTC_TIMESTAMP(6)-INTERVAL 24 HOUR"
-
 func (h *handler) retryLifecycleBatch(ctx context.Context) error {
+	const windowSeconds = 24 * 60 * 60
+	const claimSeconds = 5 * 60
 	db := h.cfg.Engine.DB()
-	rows, err := db.QueryContext(ctx, `SELECT tenant_id,schema_id,entity_id,id,actor
- FROM af_data_record_lifecycle_runs WHERE `+lifecycleAutoRetryEligible+`
- ORDER BY notification_retry_at,tenant_id,schema_id,entity_id,id LIMIT 16`)
+	due := lifecycleDueSQL(h.platformPostgres())
+	eligible := "notification_failed=TRUE AND notification_retry_at<=" + h.platformNow() + " AND created_at>=" + due
+	scan := `SELECT tenant_id,schema_id,entity_id,id,actor
+		FROM af_data_record_lifecycle_runs WHERE ` + eligible + `
+		ORDER BY notification_retry_at,tenant_id,schema_id,entity_id,id LIMIT 16`
+	rows, err := db.QueryContext(ctx, h.platformBind(scan), -windowSeconds)
 	if err != nil {
 		return err
 	}
@@ -53,10 +56,12 @@ func (h *handler) retryLifecycleBatch(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// Recheck eligibility atomically: another worker or a manual retry may
+	// have claimed or delivered this run since the scan.
+	claim := h.platformBind("UPDATE af_data_record_lifecycle_runs SET notification_retry_at=" + due +
+		" WHERE " + lifecycleStageScope + " AND id=? AND " + eligible)
 	for _, item := range batch {
-		result, err := db.ExecContext(ctx, `UPDATE af_data_record_lifecycle_runs
- SET notification_retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE `+lifecycleStageScope+`
- AND id=? AND `+lifecycleAutoRetryEligible, item.tenant, item.schema, item.record, item.run)
+		result, err := db.ExecContext(ctx, claim, claimSeconds, item.tenant, item.schema, item.record, item.run, -windowSeconds)
 		if err != nil {
 			return err
 		}

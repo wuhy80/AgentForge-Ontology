@@ -424,7 +424,7 @@ OntologySQL编译器和HTTP测试覆盖残缺文本与fuzz seeds、有界嵌套�
 事务实体校验失败并回滚时，失败回执可包含 `error.fieldId` 和原操作的 `error.clientKey`，用于定位客户端输入。并发冲突仍返回事务级错误。
 ## 记录评论
 
-2026-12-23 [普通托管单表的记录协作](../../docs/数据读写.md#托管记录协作双库复验)已完成 MySQL 与 PostgreSQL 的处理器验证。包括评论、回复、已读状态、记录关注、收件箱和普通审批。PostgreSQL 尚未开放生命周期模型、阶段审批或 Data 普通启动。见[复验入口](../../docs/开发指南.md#托管记录协作双库复验)及[性能手册](../../docs/帮助/performance.md#data-collaboration)。
+2026-12-23 [普通托管单表的记录协作](../../docs/数据读写.md#托管记录协作双库复验)已完成 MySQL 与 PostgreSQL 的处理器验证。包括评论、回复、已读状态、记录关注、收件箱和普通审批。PostgreSQL 已另验[基础记录流程](#托管记录生命周期)，尚未开放阶段审批或 Data 普通启动。见[复验入口](../../docs/开发指南.md#托管记录协作双库复验)及[性能手册](../../docs/帮助/performance.md#data-collaboration)。
 
 `GET /data/inbox/comment-replies` 按当前会话选取每页最多 50 条未读回复候选，逐项按最新模型和行权限复核。可用 nextCursor 继续读取，游标加密且绑定租户和接收人，15 分钟后失效。权限过滤后可能返回带游标的空页。响应仅含可访问记录的模型 ID、记录 ID、回复 ID 和时间。需要显式应用 `015_data_comment_inbox_indexes` 索引迁移。
 
@@ -542,6 +542,8 @@ Data 的独立 Worker 每分钟扫描最多16个到期计划，每次尝试最�
 失败类型为 `account_mention_failed`，与通知历史共用分页，仅当前仍能读取该记录的提交人可见。失败不计入未读数，不支持标记已读。失败说明由预定义错误类型生成，不携带收件人或数据库错误。跨记录事务的确定失败在写入回滚后，与失败回执一并提交。单笔写入失败回滚后尝试独立写入日志。创建失败时不存在可重新授权的记录，存储不可用期间也可能无法持久化失败日志。启用前显式应用 `020_data_notice_failures`。
 
 ### 托管记录生命周期
+
+2026-12-23 基础流程已在 MySQL 26.7.0、PostgreSQL 17.11 隔离平台库复验。各平台可用范围见[托管记录流转](../../docs/数据读写.md#托管记录流转双库复验)。双库验证覆盖通知补发和计算重试，阶段审批和条件路由仅在 MySQL 验证。见[专项命令](../../docs/开发指南.md#托管记录流转双库复验)与[手册](../../docs/帮助/performance.md#data-lifecycle)。
 
 Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交受权流转。Data 能力 `recordLifecycle: true` 启用 `/data/schemas/{schemaId}/instances/{entityId}/lifecycle`。GET 返回声明的阶段与流转、当前阶段、本账号此刻可提交的流转 ID 及最近 50 条历史。当前阶段尚未落库时按声明的初始阶段返回 `persisted: false`；记录阶段已从当前定义移除时返回 `stageUnknown: true`，并拒绝继续流转。POST 到 `/lifecycle/transitions` 提交 `{transitionId,note}`，要求当前记录的读取与更新授权及行条件，并按读取到的阶段做一次条件更新，说明最多 500 字。成功返回 204；未知流转返回 422；阶段已变化、并发流转或重复提交返回 409。创建记录时写入初始阶段，删除记录时一并清理阶段与历史。
 
