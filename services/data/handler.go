@@ -83,6 +83,10 @@ func NewHandler(cfg Config) http.Handler {
 	if cfg.WorkerContext != nil {
 		go RunLifecycleComputeWorker(cfg.WorkerContext, cfg)
 	}
+	return withDataBudgets(h.routes())
+}
+
+func (h *handler) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	h.registerSources(mux)
 	h.registerLinks(mux)
@@ -98,7 +102,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if cfg.Engine == nil || cfg.Engine.DB().PingContext(ctx) != nil {
+		if h.cfg.Engine == nil || h.cfg.Engine.DB().PingContext(ctx) != nil {
 			writeError(w, problem(503, "not_ready", "数据存储未就绪"))
 			return
 		}
@@ -210,7 +214,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /data/search", h.searchHTTP)
 	mux.HandleFunc("POST /data/schemas/{schemaId}/search-index/rebuild", h.rebuildSearchIndex)
 	mux.HandleFunc("POST /data/query/bind", h.bindQueryHTTP)
-	return withDataBudgets(mux)
+	return mux
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

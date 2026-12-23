@@ -34,7 +34,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
-                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING)
+                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -328,8 +328,8 @@ class DataDrillTest(unittest.TestCase):
     def test_routing_repeat_requires_both_stores_and_only_logs_status_codes(self):
         with patch.object(drill, "lifecycle_repeat_suite") as suite:
             drill.run("data-routing-repeat", None, None)
-        suite.assert_called_once_with(routing=True)
-        self.assertEqual(len(set(drill.ROUTING_REPEAT)), 3)
+        suite.assert_called_once_with("data-routing-repeat")
+        self.assertEqual(len(set(drill.ROUTING_REPEAT)), 4)
         name = "TestMySQLLifecycleRoutingPrecisionDefaultAndRollback"
         line = "lifecycle_routing_mysql_test.go:97: concurrent route: map[204:1 409:1]"
         self.assertEqual(drill.routing_status(name, line), "concurrent route: map[204:1 409:1]")
@@ -338,6 +338,33 @@ class DataDrillTest(unittest.TestCase):
         self.assertIsNone(drill.routing_status(name, line.replace("204", "text")))
         with self.assertRaises(RuntimeError):
             drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
+
+    def test_approval_contention_requires_all_six_samples(self):
+        with patch.object(drill, "lifecycle_repeat_suite") as suite:
+            drill.run("data-approvals-repeat", None, None)
+        suite.assert_called_once_with("data-approvals-repeat")
+        self.assertEqual(len(set(drill.APPROVAL_REPEAT)), 6)
+        self.assertTrue(set(drill.APPROVAL_REPEAT) <= set(drill.STAGE_APPROVALS))
+        case = "TestPostgreSQLApprovalDelegationExpiryAtomicityAndReminder"
+        line = "approval_delegation_mysql_test.go:172: conflicting delegation/decision returned 204 and 429"
+        self.assertEqual(drill.routing_status(case, line), "conflicting delegation/decision returned 204 and 429")
+        self.assertIsNone(drill.routing_status(case, line+" extra"))
+
+    def test_approval_rounds_and_worker_are_required_on_both_platforms(self):
+        required, flag, pattern = drill.selection("data-approvals")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("StageApprovalGroups/all_return", "StageApprovalGroups/any_approve",
+                         "ApprovalDelegationExpiryAtomicityAndReminder", "ApprovalTransferReceiptsAndAudit",
+                         "StageApprovalRechecksEarlierVotes", "AnyApprovalConcurrentDecisions",
+                         "AutoApprovalReminderFailureStopAndDelegate", "AutoApprovalReminderAtomicFailureAndCompletedTask",
+                         "LifecycleRoutingPrecisionDefaultAndRollback"):
+                self.assertIn("Test"+driver+case, required)
+            self.assertIn("Test"+driver+"LifecycleRoutingPrecisionDefaultAndRollback", drill.ROUTING_REPEAT)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
 
     def test_routing_requires_every_branch_and_transaction_rechecks(self):
         required, flag, pattern = drill.selection("data-routing")

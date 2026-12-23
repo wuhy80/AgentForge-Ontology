@@ -1,29 +1,64 @@
 package data
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
-func TestMySQLApprovalReminderReceiptCooldownAndPermissions(t *testing.T) {
-	a, b, role := c.NewID(), c.NewID(), c.NewID()
-	f := newMutationFixture(t, func(d *c.Definition) {
-		l := lifecycleDeclaration()
-		back := c.NewID()
-		l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
-		l.Stages[1].Approval = &c.LifecycleApproval{AssigneeRoleID: role, Mode: "all", ApproveTransitionID: lifecycleFinishMove, ReturnTransitionID: back}
-		d.Schema.Lifecycle = l
-	})
-	members := []string{a, b}
-	f.approvalCandidates = func(c.ApprovalCandidateRequest) (c.ApprovalCandidates, int) {
-		return c.ApprovalCandidates{UserIDs: members, State: digest(members)}, 200
+// Move fixture deadlines relative to the same database clock as the worker.
+func reminderTestNow(t *testing.T, f *mutationFixture) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := f.engine.DB().QueryRowContext(t.Context(), "SELECT "+f.core.platformNow()).Scan(&now); err != nil {
+		t.Fatal(err)
 	}
+	return now.UTC()
+}
+
+func elapseReminderCooldown(t *testing.T, f *mutationFixture, approvalID string) {
+	t.Helper()
+	const update = "UPDATE af_data_approval_reminders SET created_at=? WHERE tenant_id=? AND approval_id=?"
+	at := reminderTestNow(t, f).Add(-6 * time.Minute)
+	result, err := f.engine.DB().ExecContext(t.Context(), f.core.managedSQL(update), at, f.p.TenantID, approvalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatal("expected one reminder receipt to move outside the cooldown")
+	}
+}
+
+func checkReminderDeliveries(t *testing.T, f *mutationFixture, want int) {
+	t.Helper()
+	const query = `SELECT (SELECT COUNT(*) FROM af_data_approval_reminders WHERE tenant_id=?),
+		(SELECT COUNT(*) FROM af_data_record_notices WHERE tenant_id=? AND kind=?)`
+	var receipts, notices int
+	if err := f.engine.DB().QueryRowContext(t.Context(), f.core.managedSQL(query),
+		f.p.TenantID, f.p.TenantID, approvalReminderNoticeKind).Scan(&receipts, &notices); err != nil {
+		t.Fatal(err)
+	}
+	if receipts != want || notices != want {
+		t.Fatalf("reminder receipts=%d notices=%d, want %d each", receipts, notices, want)
+	}
+}
+
+func TestMySQLApprovalReminderReceiptCooldownAndPermissions(t *testing.T) {
+	testApprovalReminderReceiptCooldownAndPermissions(t, "mysql")
+}
+
+func TestPostgreSQLApprovalReminderReceiptCooldownAndPermissions(t *testing.T) {
+	testApprovalReminderReceiptCooldownAndPermissions(t, "postgresql")
+}
+
+func testApprovalReminderReceiptCooldownAndPermissions(t *testing.T, driver string) {
+	a, b, role := c.NewID(), c.NewID(), c.NewID()
+	f := newStageApprovalFixture(t, driver, c.LifecycleApproval{AssigneeRoleID: role, Mode: "all"})
+	setMembers := f.mockApprovalCandidates(a, b)
 	owner := f.p.Subject
 	row := f.create("REMINDER")
 	path := "/instances/" + row.ID
@@ -45,19 +80,41 @@ func TestMySQLApprovalReminderReceiptCooldownAndPermissions(t *testing.T) {
 	f.p.Subject = owner
 	first := mutationDecode[c.ApprovalReminderResult](t, f.call("POST", endpoint, request, task.ETag, 200))
 	replay := mutationDecode[c.ApprovalReminderResult](t, f.call("POST", endpoint, request, task.ETag, 200))
-	if first != replay || first.ID == "" || first.At == first.NextAllowedAt {
+	if first != replay || first.ID == "" || first.ApprovalID != task.ID {
 		t.Fatalf("reminder receipt not stable: %+v %+v", first, replay)
 	}
+	at, err := time.Parse(time.RFC3339Nano, first.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := time.Parse(time.RFC3339Nano, first.NextAllowedAt)
+	if err != nil || next.Sub(at) != 5*time.Minute {
+		t.Fatal("invalid reminder cooldown deadline")
+	}
+	// A receipt is replayable only while the submitter still has record access.
+	f.policy["instance.patch"] = c.Decision{Allow: false}
+	f.call("POST", endpoint, request, task.ETag, 403)
+	delete(f.policy, "instance.patch")
+	if restored := mutationDecode[c.ApprovalReminderResult](t, f.call("POST", endpoint, request, task.ETag, 200)); restored != first {
+		t.Fatal("restoring access changed the reminder receipt")
+	}
+	checkReminderDeliveries(t, f, 1)
 	f.call("POST", endpoint, request, "changed", 409)
 	request.IdempotencyKey = c.NewID()
 	limited := f.call("POST", endpoint, request, task.ETag, 429)
-	if limited.Header().Get("Retry-After") == "" {
-		t.Fatal("cooldown response has no retry time")
+	if retry, err := strconv.Atoi(limited.Header().Get("Retry-After")); err != nil || retry < 1 || retry > 300 {
+		t.Fatal("invalid cooldown retry time")
 	}
+	cooling := false
 	for _, item := range list() {
-		if item.ID == task.ID && (item.CanRemind || item.RemindAfter == nil) {
-			t.Fatal("cooldown absent from approval list")
+		if item.ID == task.ID {
+			cooling = !item.CanRemind && item.RemindAfter != nil && item.RemindAfter.Equal(next)
+		} else if !item.CanRemind || item.RemindAfter != nil {
+			t.Fatal("reminder cooldown leaked to another seat")
 		}
+	}
+	if !cooling {
+		t.Fatal("cooldown absent or incorrect in approval list")
 	}
 	// Notification read and idempotent mark-read reuse the existing authorized inbox.
 	inbox := func(method, suffix string, status int) c.RecordNoticePage {
@@ -93,67 +150,48 @@ func TestMySQLApprovalReminderReceiptCooldownAndPermissions(t *testing.T) {
 	delete(f.policy, "instance.read")
 	f.p.Subject = owner
 	// A failed notification insert rolls back the durable cooldown and receipt.
-	if _, err := f.engine.DB().Exec("UPDATE af_data_approval_reminders SET created_at=DATE_SUB(created_at,INTERVAL 6 MINUTE) WHERE tenant_id=?", f.p.TenantID); err != nil {
-		t.Fatal(err)
-	}
-	trigger := physical("reminder_fail_", c.NewID())
-	if _, err := f.engine.DB().Exec("CREATE TRIGGER " + quote(trigger) + " BEFORE INSERT ON af_data_record_notices FOR EACH ROW BEGIN IF NEW.tenant_id='" + f.p.TenantID + "' AND NEW.kind='approval_reminder' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected reminder failure'; END IF; END"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TRIGGER IF EXISTS " + quote(trigger)) })
+	elapseReminderCooldown(t, f, task.ID)
+	restore := f.failApprovalInserts("af_data_record_notices")
 	f.call("POST", endpoint, request, task.ETag, 500)
-	if _, err := f.engine.DB().Exec("DROP TRIGGER " + quote(trigger)); err != nil {
-		t.Fatal(err)
-	}
-	members = nil
+	restore()
+	checkReminderDeliveries(t, f, 1)
+	setMembers()
 	f.call("POST", endpoint, request, task.ETag, 403)
-	members = []string{a, b}
+	setMembers(a, b)
 	f.policy["instance.patch"] = c.Decision{Allow: false}
 	f.call("POST", endpoint, request, task.ETag, 403)
 	delete(f.policy, "instance.patch")
 	// Concurrent distinct requests share one persisted cooldown.
-	statuses := make(chan int, 2)
-	p := f.p
-	for range 2 {
-		go func() {
-			body, _ := json.Marshal(c.ApprovalReminderRequest{IdempotencyKey: c.NewID()})
-			r := httptest.NewRequest("POST", "/data/schemas/"+row.SchemaID+endpoint, bytes.NewReader(body))
-			r.Header.Set("If-Match", strconv.Quote(task.ETag))
-			w := httptest.NewRecorder()
-			f.handler.ServeHTTP(w, r.WithContext(platform.WithPrincipal(r.Context(), p)))
-			statuses <- w.Code
-		}()
+	remind := func() approvalAttempt {
+		return approvalAttempt{owner, "POST", endpoint, task.ETag, c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}}
 	}
-	counts := map[int]int{}
-	for range 2 {
-		counts[<-statuses]++
+	accepted, rejected := raceStageApprovals(f, remind(), remind())
+	if accepted.Code != 200 || rejected.Code != 429 {
+		t.Fatalf("concurrent reminders: %d and %d", accepted.Code, rejected.Code)
 	}
-	if counts[200] != 1 || counts[429] != 1 {
-		t.Fatalf("concurrent reminders: %v", counts)
-	}
+	checkReminderDeliveries(t, f, 2)
 	f.p.Subject = task.Assignee
 	f.call("PUT", path+"/approvals/"+task.ID, map[string]string{"decision": "approve"}, "", 204)
 	f.p.Subject = owner
 	f.call("POST", endpoint, c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}, task.ETag, 409)
 	f.call("DELETE", path, nil, row.ETag, 204)
-	var remaining int
-	if err := f.engine.DB().QueryRow("SELECT COUNT(*) FROM af_data_approval_reminders WHERE tenant_id=?", f.p.TenantID).Scan(&remaining); err != nil || remaining != 0 {
-		t.Fatal("deleted record retains reminder receipts")
-	}
+	checkReminderDeliveries(t, f, 0)
 }
 
 func TestMySQLFixedStageApprovalReminder(t *testing.T) {
-	assignee := c.NewID()
-	f := newMutationFixture(t, func(d *c.Definition) {
-		l := lifecycleDeclaration()
-		back := c.NewID()
-		l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
-		l.Stages[1].Approval = &c.LifecycleApproval{Assignee: assignee, ApproveTransitionID: lifecycleFinishMove, ReturnTransitionID: back}
-		d.Schema.Lifecycle = l
-	})
+	testFixedStageApprovalReminder(t, "mysql")
+}
+
+func TestPostgreSQLFixedStageApprovalReminder(t *testing.T) {
+	testFixedStageApprovalReminder(t, "postgresql")
+}
+
+func testFixedStageApprovalReminder(t *testing.T, driver string) {
+	f := newStageApprovalFixture(t, driver, c.LifecycleApproval{Assignee: c.NewID()})
 	row := f.create("FIXED-REMINDER")
 	path := "/instances/" + row.ID
 	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
-	task := f.lifecycle(row.ID, 200).Approvals[0]
+	task := f.approvalTask(row.ID)
 	f.call("POST", path+"/approvals/"+task.ID+"/remind", c.ApprovalReminderRequest{IdempotencyKey: c.NewID()}, task.ETag, 200)
+	checkReminderDeliveries(t, f, 1)
 }

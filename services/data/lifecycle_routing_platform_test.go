@@ -12,6 +12,17 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+// Model two Data processes with separate admission queues sharing one database.
+// A shared single-slot limiter can serialize both calls or return 429 before
+// the second transaction reaches the record lock.
+func independentDataTestHandler(cfg Config) http.Handler {
+	limiter := &dataResourceLimiter{
+		slots:   make(chan struct{}, c.MaxDataConcurrentRequests),
+		pending: make(chan struct{}, c.MaxDataQueuedRequests),
+	}
+	return limiter.protect(newDataHandler(cfg).routes())
+}
+
 func TestMySQLLifecycleRoutingPlatform(t *testing.T) {
 	testLifecycleRoutingPlatform(t, "mysql")
 }
@@ -85,7 +96,8 @@ func testLifecycleRoutingPlatform(t *testing.T, driver string) {
 		dec.ReadFields = append(dec.ReadFields, testFieldPrice)
 		return dec, nil
 	})
-	app := NewHandler(Config{Engine: engine, MetadataURL: meta.URL, ServiceToken: c.NewID(), Authorizer: auth})
+	cfg := Config{Engine: engine, MetadataURL: meta.URL, ServiceToken: c.NewID(), Authorizer: auth}
+	app := NewHandler(cfg)
 
 	for _, tc := range []struct {
 		name, dept string
@@ -113,9 +125,11 @@ func testLifecycleRoutingPlatform(t *testing.T, driver string) {
 				var wg sync.WaitGroup
 				var codes [2]int
 				for i := range codes {
+					client := *f
+					client.app = independentDataTestHandler(cfg)
 					wg.Go(func() {
 						<-start
-						codes[i] = f.request("POST", path+"/transitions", data, "").Code
+						codes[i] = client.request("POST", path+"/transitions", data, "").Code
 					})
 				}
 				close(start)

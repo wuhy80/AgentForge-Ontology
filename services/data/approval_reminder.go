@@ -52,7 +52,7 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 		var assignee, submitter, state string
 		var raw sql.NullString
 		var revision int64
-		err := tx.QueryRowContext(ctx, "SELECT assignee,submitted_by,state,lifecycle_binding,revision FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE", p.TenantID, d.ID, target.RecordID, id).Scan(&assignee, &submitter, &state, &raw, &revision)
+		err := tx.QueryRowContext(ctx, h.platformBind("SELECT assignee,submitted_by,state,lifecycle_binding,revision FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE"), p.TenantID, d.ID, target.RecordID, id).Scan(&assignee, &submitter, &state, &raw, &revision)
 		if err == sql.ErrNoRows || (err == nil && submitter != p.Subject) {
 			return problem(404, "not_found", "仅提交人可催办此审批")
 		}
@@ -62,7 +62,7 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 		hash := digest([]string{input.IdempotencyKey, match})
 		var oldHash, noticeID string
 		var at time.Time
-		err = tx.QueryRowContext(ctx, "SELECT request_hash,notice_id,created_at FROM af_data_approval_reminders WHERE "+commentScope+" AND approval_id=? AND id=?", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey).Scan(&oldHash, &noticeID, &at)
+		err = tx.QueryRowContext(ctx, h.platformBind("SELECT request_hash,notice_id,created_at FROM af_data_approval_reminders WHERE "+commentScope+" AND approval_id=? AND id=?"), p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey).Scan(&oldHash, &noticeID, &at)
 		if err == nil {
 			if oldHash != hash {
 				return problem(409, "idempotency_conflict", "此幂等键已用于其他催办请求")
@@ -83,7 +83,7 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 		if !raw.Valid || json.Unmarshal([]byte(raw.String), &binding) != nil {
 			return problem(422, "reminder_unsupported", "仅支持阶段审批催办")
 		}
-		stage, _, _, err := readLifecycleStage(ctx, tx, p.TenantID, d.ID, target.RecordID)
+		stage, _, _, err := readManagedLifecycleStage(ctx, tx, p.TenantID, d.ID, target.RecordID, h.platformPostgres())
 		if err != nil {
 			return err
 		}
@@ -110,16 +110,16 @@ func (h *handler) remindApproval(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) deliverApprovalReminder(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, id, assignee string, binding stageApprovalBinding, key, hash string) (c.ApprovalReminderResult, int64, error) {
 	var out c.ApprovalReminderResult
-	var since sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,MAX(created_at),UTC_TIMESTAMP(6)) FROM af_data_approval_reminders WHERE "+commentScope+" AND approval_id=?", p.TenantID, d.ID, record, id).Scan(&since); err != nil {
-		return out, 0, err
-	}
-	if since.Valid && since.Int64 < approvalReminderInterval.Microseconds() {
-		return out, max(1, (approvalReminderInterval.Microseconds()-since.Int64+999999)/1000000), problem(429, "approval_reminder_cooldown", "同一待办每5分钟可催办一次")
-	}
 	var at time.Time
-	if err := tx.QueryRowContext(ctx, "SELECT UTC_TIMESTAMP(6)").Scan(&at); err != nil {
+	var last sql.NullTime
+	query := "SELECT " + h.platformNow() + ",MAX(created_at) FROM af_data_approval_reminders WHERE " + commentScope + " AND approval_id=?"
+	if err := tx.QueryRowContext(ctx, h.platformBind(query), p.TenantID, d.ID, record, id).Scan(&at, &last); err != nil {
 		return out, 0, err
+	}
+	if last.Valid {
+		if wait := last.Time.Add(approvalReminderInterval).Sub(at); wait > 0 {
+			return out, int64((wait + time.Second - 1) / time.Second), problem(429, "approval_reminder_cooldown", "同一待办每5分钟可催办一次")
+		}
 	}
 	recipient := assignee
 	if binding.delegateActive(at) {
@@ -129,10 +129,10 @@ func (h *handler) deliverApprovalReminder(ctx context.Context, tx *sql.Tx, p c.P
 		return out, 0, err
 	}
 	notice := c.NewID()
-	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminders (tenant_id,schema_id,entity_id,approval_id,id,actor,assignee,notice_id,request_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", p.TenantID, d.ID, record, id, key, p.Subject, recipient, notice, hash, at); err != nil {
+	if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_approval_reminders (tenant_id,schema_id,entity_id,approval_id,id,actor,assignee,notice_id,request_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)"), p.TenantID, d.ID, record, id, key, p.Subject, recipient, notice, hash, at); err != nil {
 		return out, 0, err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_notices (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,?,?)", p.TenantID, recipient, notice, d.ID, record, at, approvalReminderNoticeKind); err != nil {
+	if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_record_notices (tenant_id,subject_id,id,schema_id,entity_id,created_at,kind) VALUES (?,?,?,?,?,?,?)"), p.TenantID, recipient, notice, d.ID, record, at, approvalReminderNoticeKind); err != nil {
 		return out, 0, err
 	}
 	if err := h.checkApprovalVote(ctx, tx, p.TenantID, d, record, binding, assignee, recipient); err != nil {
@@ -142,7 +142,7 @@ func (h *handler) deliverApprovalReminder(ctx context.Context, tx *sql.Tx, p c.P
 		return out, 0, err
 	}
 	if recipient != assignee {
-		if err := checkDelegationTime(ctx, tx, binding); err != nil {
+		if err := checkDelegationTime(ctx, tx, binding, h.platformPostgres()); err != nil {
 			return out, 0, err
 		}
 	}

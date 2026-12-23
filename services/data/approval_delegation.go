@@ -24,15 +24,17 @@ func (b stageApprovalBinding) delegateActive(now time.Time) bool {
 	return b.Delegation != nil && now.Before(b.Delegation.Until)
 }
 
-func checkDelegationTime(ctx context.Context, tx *sql.Tx, binding stageApprovalBinding) error {
+func checkDelegationTime(ctx context.Context, tx *sql.Tx, binding stageApprovalBinding, postgres bool) error {
 	if binding.Delegation == nil {
 		return problem(409, "delegation_expired", "委托已撤回或到期")
 	}
-	var valid bool
-	if err := tx.QueryRowContext(ctx, "SELECT ? > UTC_TIMESTAMP(6)", binding.Delegation.Until).Scan(&valid); err != nil {
+	// Re-read the database clock after the authorization checks. PostgreSQL's
+	// transaction timestamp would not advance while the transaction is open.
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT "+managedNow(postgres)).Scan(&now); err != nil {
 		return err
 	}
-	if !valid {
+	if !binding.delegateActive(now) {
 		return problem(409, "delegation_expired", "委托已到期，请刷新待办")
 	}
 	return nil
@@ -62,7 +64,9 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 	}
 	var input c.ApprovalDelegationRequest
 	var until time.Time
-	if r.Method == http.MethodPost {
+	postgres := h.platformPostgres()
+	write := r.Method == http.MethodPost
+	if write {
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		if err = decode(w, r, &input); err != nil {
 			writeError(w, err)
@@ -73,7 +77,8 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 			until, err = time.Parse(time.RFC3339, input.ExpiresAt)
 			input.ExpiresAt = until.UTC().Format(time.RFC3339Nano)
 		}
-		if (input.Operation != "grant" && input.Operation != "revoke") || !uuidPattern.MatchString(input.IdempotencyKey) || input.Note == "" || utf8.RuneCountInString(input.Note) > 500 ||
+		if (input.Operation != "grant" && input.Operation != "revoke") || !uuidPattern.MatchString(input.IdempotencyKey) ||
+			input.Note == "" || utf8.RuneCountInString(input.Note) > 500 || (postgres && strings.ContainsRune(input.Note, 0)) ||
 			(input.Operation == "grant" && (err != nil || !uuidPattern.MatchString(input.DelegateID))) || (input.Operation == "revoke" && (input.DelegateID != "" || input.ExpiresAt != "")) {
 			writeError(w, problem(422, "invalid_delegation", "委托操作、办理人、期限或说明不合法"))
 			return
@@ -86,28 +91,35 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 	out := c.ApprovalDelegationResult{}
 	events := []c.ApprovalDelegationEvent{}
 	more := false
-	err = h.withReplyTarget(r.Context(), p, target, r.Method == http.MethodPost, func(tx *sql.Tx, _ c.Decision, d c.Definition) error {
+	err = h.withReplyTarget(r.Context(), p, target, write, func(tx *sql.Tx, _ c.Decision, d c.Definition) error {
 		ctx := r.Context()
 		var owner, submitter, state string
 		var raw sql.NullString
 		var revision int64
 		var now time.Time
-		err := tx.QueryRowContext(ctx, "SELECT assignee,submitted_by,state,lifecycle_binding,revision,UTC_TIMESTAMP(6) FROM af_data_record_approvals WHERE "+commentScope+" AND id=?", p.TenantID, d.ID, target.RecordID, id).Scan(&owner, &submitter, &state, &raw, &revision, &now)
+		lookup := "SELECT assignee,submitted_by,state,lifecycle_binding,revision," + managedNow(postgres) +
+			" FROM af_data_record_approvals WHERE " + commentScope + " AND id=?"
+		if write {
+			lookup += " FOR UPDATE"
+		}
+		err := tx.QueryRowContext(ctx, managedSQL(lookup, postgres), p.TenantID, d.ID, target.RecordID, id).Scan(&owner, &submitter, &state, &raw, &revision, &now)
 		if err == sql.ErrNoRows {
 			return problem(404, "not_found", "审批不可访问")
 		}
 		if err != nil {
 			return err
 		}
-		if r.Method == http.MethodGet {
+		if !write {
 			var participated bool
-			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_approval_delegations WHERE "+commentScope+" AND approval_id=? AND (delegate_id=? OR actor=?))", p.TenantID, d.ID, target.RecordID, id, p.Subject, p.Subject).Scan(&participated); err != nil {
+			const access = "SELECT EXISTS(SELECT 1 FROM af_data_approval_delegations WHERE " + commentScope + " AND approval_id=? AND (delegate_id=? OR actor=?))"
+			if err = tx.QueryRowContext(ctx, managedSQL(access, postgres), p.TenantID, d.ID, target.RecordID, id, p.Subject, p.Subject).Scan(&participated); err != nil {
 				return err
 			}
 			if p.Subject != owner && p.Subject != submitter && !participated {
 				return problem(404, "not_found", "委托记录不可访问")
 			}
-			rows, err := tx.QueryContext(ctx, "SELECT id,operation,actor,delegate_id,expires_at,note,created_at FROM af_data_approval_delegations WHERE "+commentScope+" AND approval_id=? ORDER BY created_at DESC,id DESC LIMIT 51", p.TenantID, d.ID, target.RecordID, id)
+			const history = "SELECT id,operation,actor,delegate_id,expires_at,note,created_at FROM af_data_approval_delegations WHERE " + commentScope + " AND approval_id=? ORDER BY created_at DESC,id DESC LIMIT 51"
+			rows, err := tx.QueryContext(ctx, managedSQL(history, postgres), p.TenantID, d.ID, target.RecordID, id)
 			if err != nil {
 				return err
 			}
@@ -132,7 +144,8 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 		}
 		hash := digest(input)
 		var oldHash, oldETag, oldActor string
-		err = tx.QueryRowContext(ctx, "SELECT request_hash,result_etag,actor FROM af_data_approval_delegations WHERE "+commentScope+" AND approval_id=? AND id=?", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey).Scan(&oldHash, &oldETag, &oldActor)
+		const receipt = "SELECT request_hash,result_etag,actor FROM af_data_approval_delegations WHERE " + commentScope + " AND approval_id=? AND id=?"
+		err = tx.QueryRowContext(ctx, managedSQL(receipt, postgres), p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey).Scan(&oldHash, &oldETag, &oldActor)
 		if err == nil {
 			if oldActor != p.Subject {
 				return problem(404, "not_found", "委托回执不可访问")
@@ -159,7 +172,7 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 		if !raw.Valid || json.Unmarshal([]byte(raw.String), &binding) != nil {
 			return problem(422, "delegation_unsupported", "仅支持阶段审批委托")
 		}
-		stage, _, _, err := readLifecycleStage(ctx, tx, p.TenantID, d.ID, target.RecordID)
+		stage, _, _, err := readManagedLifecycleStage(ctx, tx, p.TenantID, d.ID, target.RecordID, postgres)
 		if err != nil {
 			return err
 		}
@@ -170,21 +183,19 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 		if stage != binding.StageID || current == nil || !current.SameRouting(binding.LifecycleApproval) {
 			return problem(409, "lifecycle_approval_changed", "审批流程已改变")
 		}
+		delegate := ""
 		if input.Operation == "grant" {
 			if err = h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, owner); err != nil {
 				return err
 			}
-		}
-		delegate := ""
-		if input.Operation == "grant" {
 			if binding.Delegation != nil {
 				return problem(409, "delegation_exists", "请先撤回现有委托")
 			}
 			if !until.After(now) || until.After(now.Add(maxApprovalDelegation)) || input.DelegateID == owner || input.DelegateID == submitter {
 				return problem(422, "invalid_delegation", "委托期限须为未来30天内，且不能委托本人或提交人")
 			}
-			var duplicate bool
-			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE "+commentScope+" AND id<>? AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? AND (assignee=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.delegation.subject'))=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.decidedBy'))=?))", p.TenantID, d.ID, target.RecordID, id, binding.RoundID, input.DelegateID, input.DelegateID, input.DelegateID).Scan(&duplicate); err != nil {
+			duplicate, err := h.approvalSeatTaken(ctx, tx, p.TenantID, d.ID, target.RecordID, id, binding.RoundID, input.DelegateID)
+			if err != nil {
 				return err
 			}
 			if duplicate {
@@ -207,32 +218,34 @@ func (h *handler) approvalDelegations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET lifecycle_binding=?,revision=revision+1 WHERE "+commentScope+" AND id=?", string(encoded), p.TenantID, d.ID, target.RecordID, id); err != nil {
+		const update = "UPDATE af_data_record_approvals SET lifecycle_binding=?,revision=revision+1 WHERE " + commentScope + " AND id=?"
+		if _, err = tx.ExecContext(ctx, managedSQL(update, postgres), string(encoded), p.TenantID, d.ID, target.RecordID, id); err != nil {
 			return err
 		}
 		out = c.ApprovalDelegationResult{ApprovalID: id, ETag: approvalETag(p.TenantID, d.ID, target.RecordID, id, owner, state, revision+1)}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_delegations (tenant_id,schema_id,entity_id,approval_id,id,operation,actor,delegate_id,expires_at,note,request_hash,result_etag,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, input.Operation, p.Subject, delegate, until, input.Note, hash, out.ETag, now); err != nil {
+		const insert = `INSERT INTO af_data_approval_delegations
+			(tenant_id,schema_id,entity_id,approval_id,id,operation,actor,delegate_id,expires_at,note,request_hash,result_etag,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+		if _, err = tx.ExecContext(ctx, managedSQL(insert, postgres), p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, input.Operation, p.Subject, delegate, until.UTC(), input.Note, hash, out.ETag, now); err != nil {
 			return err
 		}
 		if input.Operation == "grant" {
 			if err = h.checkApprovalRecordAccess(ctx, tx, p.TenantID, delegate, d, target.RecordID); err != nil {
 				return err
 			}
-		}
-		if input.Operation == "grant" {
 			if err = h.checkApprovalMember(ctx, tx, p.TenantID, d, target.RecordID, binding, owner); err != nil {
 				return err
 			}
-			return checkDelegationTime(ctx, tx, binding)
+			return checkDelegationTime(ctx, tx, binding, postgres)
 		}
 		return h.checkApprovalRecordAccess(ctx, tx, p.TenantID, p.Subject, d, target.RecordID)
 	})
 	if err != nil {
-		writeError(w, err)
+		writeError(w, platformWriteError(err))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodGet {
+	if !write {
 		writeJSON(w, 200, map[string]any{"data": events, "hasMore": more})
 		return
 	}

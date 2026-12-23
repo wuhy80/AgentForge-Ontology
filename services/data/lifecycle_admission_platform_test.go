@@ -36,7 +36,7 @@ func TestPostgreSQLLifecycleAdmission(t *testing.T) {
 	for _, kind := range []string{"approval", "routing"} {
 		t.Run(kind, func(t *testing.T) {
 			bad := cloneMigrationDefinition(d)
-			code := "unsupported_lifecycle"
+			code := "invalid_lifecycle_approval"
 			if kind == "approval" {
 				bad.Schema.Lifecycle.Stages[1].Approval = &c.LifecycleApproval{}
 			} else {
@@ -62,6 +62,11 @@ func TestPostgreSQLLifecycleAdmission(t *testing.T) {
 		DefaultTransitionID: back,
 	}
 	l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
+	approve, reject := c.NewID(), c.NewID()
+	l.Stages[2].Approval = &c.LifecycleApproval{AssigneeRoleID: c.NewID(), Mode: "all", ApproveTransitionID: approve, ReturnTransitionID: reject}
+	l.Transitions = append(l.Transitions,
+		c.LifecycleTransition{ID: approve, Name: "确认结案", From: lifecycleDoneStage, To: lifecycleDraftStage},
+		c.LifecycleTransition{ID: reject, Name: "重新审核", From: lifecycleDoneStage, To: lifecycleReviewStage})
 	req := makeRequest(d)
 	f.current.Store(&c.CurrentDefinition{Definition: d, ETag: req.Digest, Status: "active"})
 	capabilities("mapping_unavailable")

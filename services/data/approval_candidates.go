@@ -61,7 +61,7 @@ func (h *handler) checkApprovalRecordAccess(ctx context.Context, tx *sql.Tx, ten
 		if err != nil {
 			return err
 		}
-		if _, err = selectInstanceFields(ctx, tx, d, nil, tenant, record, decision.RowFilter, false); err != nil {
+		if _, err = selectManagedFields(ctx, tx, d, nil, tenant, record, decision.RowFilter, false, h.platformPostgres()); err != nil {
 			return err
 		}
 		if err = h.recheck(ctx, p, op, d.ID, decision); err != nil {
@@ -69,6 +69,29 @@ func (h *handler) checkApprovalRecordAccess(ctx context.Context, tx *sql.Tx, ten
 		}
 	}
 	return nil
+}
+
+// Bind the round ID once, with the rest of the statement in managedSQL.
+func approvalRoundSQL(postgres bool) string {
+	if postgres {
+		return "(lifecycle_binding->>'roundId')=?"
+	}
+	return "JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?"
+}
+
+// Transfers and delegations must not merge seats, including votes already cast.
+// The caller holds the record lock for the whole check and reassignment.
+func (h *handler) approvalSeatTaken(ctx context.Context, tx *sql.Tx, tenant, schema, record, id, round, subject string) (bool, error) {
+	postgres := h.platformPostgres()
+	actors := "assignee=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.delegation.subject'))=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.decidedBy'))=?"
+	if postgres {
+		actors = "assignee=? OR (lifecycle_binding #>> '{delegation,subject}')=? OR (lifecycle_binding->>'decidedBy')=?"
+	}
+	query := "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE " + commentScope +
+		" AND id<>? AND " + approvalRoundSQL(postgres) + " AND (" + actors + "))"
+	var taken bool
+	err := tx.QueryRowContext(ctx, managedSQL(query, postgres), tenant, schema, record, id, round, subject, subject, subject).Scan(&taken)
+	return taken, err
 }
 
 func (h *handler) approvalAssignees(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record string, approval c.LifecycleApproval) ([]string, error) {

@@ -76,21 +76,17 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			bindings := map[string]stageApprovalBinding{}
+			autoJob := `JSON_OBJECT('status',j.state,'sent',j.sent,'limit',j.max_sends,'nextAt',DATE_FORMAT(j.next_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'failureCode',j.last_failure)`
+			if postgres {
+				autoJob = `json_build_object('status',j.state,'sent',j.sent,'limit',j.max_sends,'nextAt',to_char(j.next_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'failureCode',j.last_failure)`
+			}
 			reminders := `(SELECT MAX(r.created_at) FROM af_data_approval_reminders r
 				WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id),
-				(SELECT JSON_OBJECT('status',j.state,'sent',j.sent,'limit',j.max_sends,'nextAt',DATE_FORMAT(j.next_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'failureCode',j.last_failure)
-				FROM af_data_approval_reminder_jobs j
+				(SELECT ` + autoJob + ` FROM af_data_approval_reminder_jobs j
 				WHERE j.tenant_id=a.tenant_id AND j.schema_id=a.schema_id AND j.entity_id=a.entity_id AND j.approval_id=a.id)`
-			if postgres {
-				// Both reminder columns belong exclusively to stage approvals.
-				reminders = "NULL::timestamptz,NULL::text"
-			}
-			query := `SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,` + reminders +
+			query := `SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,` + reminders + "," + h.platformNow() +
 				" FROM af_data_record_approvals a WHERE " + commentScope + ` AND (assignee=? OR submitted_by=?
-				OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id
-					AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))
-				OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id
-					AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?))
+				OR ` + approvalHistoryParticipantSQL + `)
 				ORDER BY submitted_at DESC,id DESC LIMIT 50`
 			rows, err := tx.QueryContext(ctx, h.platformBind(query), append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
 			if err != nil {
@@ -101,15 +97,14 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 				var row recordApproval
 				var raw sql.NullString
 				var revision int64
+				var now time.Time
 				var reminded sql.NullTime
 				var auto sql.NullString
-				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision, &reminded, &auto); err != nil {
+				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision, &reminded, &auto, &now); err != nil {
 					return err
 				}
-				// Reject visible stage tasks explicitly, even if the model no
-				// longer declares a lifecycle. The participant filter runs first.
-				if postgres && raw.Valid {
-					return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批")
+				if postgres && raw.Valid && d.Schema.Lifecycle == nil {
+					return problem(422, "unsupported_lifecycle", "当前模型未声明审批流程")
 				}
 				if auto.Valid {
 					row.AutoReminder = &c.ApprovalAutoReminder{}
@@ -127,7 +122,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 					next := reminded.Time.Add(approvalReminderInterval)
 					row.RemindAfter = &next
 				}
-				row.CanRemind = raw.Valid && row.State == "pending" && row.SubmittedBy == p.Subject && (row.RemindAfter == nil || !time.Now().Before(*row.RemindAfter))
+				row.CanRemind = raw.Valid && row.State == "pending" && row.SubmittedBy == p.Subject && (row.RemindAfter == nil || !now.Before(*row.RemindAfter))
 				if raw.Valid {
 					var binding stageApprovalBinding
 					if err := json.Unmarshal([]byte(raw.String), &binding); err != nil {
@@ -138,7 +133,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 					if binding.Delegation != nil {
 						row.DelegateID, row.DelegateUntil = binding.Delegation.Subject, &binding.Delegation.Until
 					}
-					active := binding.delegateActive(time.Now())
+					active := binding.delegateActive(now)
 					row.CanDecide = row.State == "pending" && ((row.Assignee == p.Subject && !active) || (active && row.DelegateID == p.Subject))
 					row.CanTransfer = row.CanDecide && row.Assignee == p.Subject && binding.Assignee == "" && binding.Delegation == nil
 					row.CanDelegate = row.State == "pending" && row.Assignee == p.Subject && binding.Delegation == nil
@@ -237,11 +232,11 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if postgres && binding.Valid {
+			if postgres && binding.Valid && d.Schema.Lifecycle == nil {
 				if p.Subject != owner {
 					return problem(404, "not_found", "审批不可访问")
 				}
-				return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批")
+				return problem(422, "unsupported_lifecycle", "当前模型未声明审批流程")
 			}
 			var parsed stageApprovalBinding
 			if binding.Valid {
@@ -287,8 +282,12 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if err = h.applyStageApproval(ctx, tx, r, p, d, target.RecordID, owner, binding.String, input.Decision, input.Note); err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE af_data_approval_reminder_jobs j JOIN af_data_record_approvals a ON a.tenant_id=j.tenant_id AND a.schema_id=j.schema_id AND a.entity_id=j.entity_id AND a.id=j.approval_id
- SET j.state='completed',j.revision=j.revision+1 WHERE j.tenant_id=? AND j.schema_id=? AND j.entity_id=? AND j.state='active' AND a.state<>'pending'`, p.TenantID, d.ID, target.RecordID)
+			// A completed round may have cancelled tasks owned by other approvers.
+			finish := `UPDATE af_data_approval_reminder_jobs AS j SET state='completed',revision=revision+1
+				WHERE j.tenant_id=? AND j.schema_id=? AND j.entity_id=? AND j.state='active'
+				AND EXISTS (SELECT 1 FROM af_data_record_approvals a WHERE a.tenant_id=j.tenant_id AND a.schema_id=j.schema_id
+					AND a.entity_id=j.entity_id AND a.id=j.approval_id AND a.state<>'pending')`
+			_, err = tx.ExecContext(ctx, h.platformBind(finish), p.TenantID, d.ID, target.RecordID)
 			return err
 		}
 	})
@@ -314,13 +313,40 @@ type stageApprovalBinding struct {
 	c.LifecycleApproval
 }
 
-func stageApprovalPending(ctx context.Context, tx *sql.Tx, tenant, schema, record string, l *c.SchemaLifecycle, stage string) (bool, error) {
+func validateApprovalStage(l *c.SchemaLifecycle, stage c.LifecycleStage) error {
+	a := stage.Approval
+	if !a.ValidReminderPlan() {
+		return problem(422, "invalid_approval_reminder", "自动催办配置不合法")
+	}
+	selectors := 0
+	for _, id := range []string{a.Assignee, a.AssigneeRoleID, a.AssigneeUserGroupID} {
+		if id != "" {
+			if !uuidPattern.MatchString(id) {
+				return problem(422, "invalid_lifecycle_approval", "审批选择器不合法")
+			}
+			selectors++
+		}
+	}
+	if selectors != 1 || stage.ID == l.InitialStageID || stage.Routing != nil ||
+		a.ApproveTransitionID == a.ReturnTransitionID || (a.Mode != "" && a.Mode != "any" && a.Mode != "all") {
+		return problem(422, "invalid_lifecycle_approval", "审批阶段配置不合法")
+	}
+	for _, id := range []string{a.ApproveTransitionID, a.ReturnTransitionID} {
+		move, ok := lifecycleTransition(l, id)
+		if !ok || move.From != stage.ID || !stageKnown(l, move.To) {
+			return problem(422, "invalid_lifecycle_approval", "审批阶段的通过或退回流转不合法")
+		}
+	}
+	return nil
+}
+
+func (h *handler) stageApprovalPending(ctx context.Context, tx *sql.Tx, tenant, schema, record string, l *c.SchemaLifecycle, stage string) (bool, error) {
 	if lifecycleApprovalFor(l, stage) == nil {
 		return false, nil
 	}
 	var pending bool
-	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE "+commentScope+
-		" AND state='pending' AND lifecycle_binding IS NOT NULL)", tenant, schema, record).Scan(&pending)
+	err := tx.QueryRowContext(ctx, h.platformBind("SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE "+commentScope+
+		" AND state='pending' AND lifecycle_binding IS NOT NULL)"), tenant, schema, record).Scan(&pending)
 	return pending, err
 }
 
@@ -336,7 +362,7 @@ func (h *handler) createStageApproval(ctx context.Context, tx *sql.Tx, p c.Princ
 		return err
 	}
 	var pending string
-	err = tx.QueryRowContext(ctx, "SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE", p.TenantID, d.ID, record).Scan(&pending)
+	err = tx.QueryRowContext(ctx, h.platformBind("SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE"), p.TenantID, d.ID, record).Scan(&pending)
 	if err == nil {
 		return problem(409, "approval_pending", "记录已有待处理审批")
 	}
@@ -347,13 +373,19 @@ func (h *handler) createStageApproval(ctx context.Context, tx *sql.Tx, p c.Princ
 	if err != nil {
 		return err
 	}
+	insert := "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note,lifecycle_binding) VALUES (?,?,?,?,?,?," + h.platformNow() + ",'pending','',?)"
+	ends := "TIMESTAMPADD(DAY,180,UTC_TIMESTAMP(6))"
+	if h.platformPostgres() {
+		ends = "statement_timestamp()+INTERVAL '180 days'"
+	}
+	job := "INSERT INTO af_data_approval_reminder_jobs (tenant_id,schema_id,entity_id,approval_id,request_key,state,next_at,ends_at,interval_minutes,max_sends) VALUES (?,?,?,?,?,'active'," + h.approvalReminderNextSQL() + "," + ends + ",?,?)"
 	for _, assignee := range assignees {
 		id := c.NewID()
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note,lifecycle_binding) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),'pending','',?)", p.TenantID, d.ID, record, id, assignee, p.Subject, string(raw)); err != nil {
+		if _, err = tx.ExecContext(ctx, h.platformBind(insert), p.TenantID, d.ID, record, id, assignee, p.Subject, string(raw)); err != nil {
 			return err
 		}
 		if approval.ReminderLimit > 0 {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_reminder_jobs (tenant_id,schema_id,entity_id,approval_id,request_key,state,next_at,ends_at,interval_minutes,max_sends) VALUES (?,?,?,?,?,'active',TIMESTAMPADD(MINUTE,?,UTC_TIMESTAMP(6)),TIMESTAMPADD(DAY,180,UTC_TIMESTAMP(6)),?,?)", p.TenantID, d.ID, record, id, c.NewID(), approval.ReminderAfterMinutes, approval.ReminderEveryMinutes, approval.ReminderLimit); err != nil {
+			if _, err = tx.ExecContext(ctx, h.platformBind(job), p.TenantID, d.ID, record, id, c.NewID(), approval.ReminderAfterMinutes, approval.ReminderEveryMinutes, approval.ReminderLimit); err != nil {
 				return err
 			}
 		}
@@ -369,7 +401,7 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 	if d.Schema.Lifecycle == nil || utf8.RuneCountInString(note) > c.MaxLifecycleNoteRunes {
 		return problem(409, "invalid_lifecycle_approval", "记录流程不可用或审批意见超出流程长度限制")
 	}
-	stage, _, _, err := readLifecycleStage(ctx, tx, p.TenantID, d.ID, record)
+	stage, _, _, err := readManagedLifecycleStage(ctx, tx, p.TenantID, d.ID, record, h.platformPostgres())
 	if err != nil {
 		return err
 	}
@@ -382,7 +414,9 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 	}
 	if binding.RoundID != "" {
 		var pending int
-		rows, err := tx.QueryContext(ctx, "SELECT assignee,state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=? ORDER BY id LIMIT 21", p.TenantID, d.ID, record, binding.RoundID)
+		round := commentScope + " AND " + approvalRoundSQL(h.platformPostgres())
+		query := "SELECT assignee,state,lifecycle_binding FROM af_data_record_approvals WHERE " + round + " ORDER BY id LIMIT 21"
+		rows, err := tx.QueryContext(ctx, h.platformBind(query), p.TenantID, d.ID, record, binding.RoundID)
 		if err != nil {
 			return err
 		}
@@ -422,7 +456,7 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 		if decision == "approve" && approval.Mode == "all" {
 			if pending > 0 {
 				if p.Subject != owner {
-					return checkDelegationTime(ctx, tx, binding)
+					return checkDelegationTime(ctx, tx, binding, h.platformPostgres())
 				}
 				return nil
 			}
@@ -437,7 +471,8 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 				}
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state='cancelled',decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND state='pending' AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?", p.TenantID, d.ID, record, binding.RoundID); err != nil {
+		cancel := "UPDATE af_data_record_approvals SET state='cancelled',decided_at=" + h.platformNow() + ",revision=revision+1 WHERE " + round + " AND state='pending'"
+		if _, err = tx.ExecContext(ctx, h.platformBind(cancel), p.TenantID, d.ID, record, binding.RoundID); err != nil {
 			return err
 		}
 	}
@@ -453,7 +488,7 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 	if err != nil {
 		return err
 	}
-	if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, record, patch.RowFilter, true); err != nil {
+	if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, record, patch.RowFilter, true, h.platformPostgres()); err != nil {
 		return err
 	}
 	if err := h.applyLifecycleTransition(ctx, tx, r, p, d, record, move, note); err != nil {
@@ -463,7 +498,7 @@ func (h *handler) applyStageApproval(ctx context.Context, tx *sql.Tx, r *http.Re
 		return err
 	}
 	if p.Subject != owner {
-		return checkDelegationTime(ctx, tx, binding)
+		return checkDelegationTime(ctx, tx, binding, h.platformPostgres())
 	}
 	return nil
 }

@@ -41,10 +41,17 @@ type autoReminderItem struct {
 	revision                          int64
 }
 
+func (h *handler) approvalReminderNextSQL() string {
+	if h.platformPostgres() {
+		return "statement_timestamp()+CAST(? AS integer)*INTERVAL '1 minute'"
+	}
+	return "TIMESTAMPADD(MINUTE,?,UTC_TIMESTAMP(6))"
+}
+
 func (h *handler) autoApprovalReminderBatch(ctx context.Context) error {
 	rows, err := h.cfg.Engine.DB().QueryContext(ctx, `SELECT j.tenant_id,j.schema_id,j.entity_id,j.approval_id,a.submitted_by,j.revision
  FROM af_data_approval_reminder_jobs j JOIN af_data_record_approvals a ON a.tenant_id=j.tenant_id AND a.schema_id=j.schema_id AND a.entity_id=j.entity_id AND a.id=j.approval_id
- WHERE j.state='active' AND j.next_at<=UTC_TIMESTAMP(6) ORDER BY j.next_at,j.tenant_id,j.schema_id,j.entity_id,j.approval_id LIMIT 16`)
+ WHERE j.state='active' AND j.next_at<=`+h.platformNow()+` ORDER BY j.next_at,j.tenant_id,j.schema_id,j.entity_id,j.approval_id LIMIT 16`)
 	if err != nil {
 		return err
 	}
@@ -90,7 +97,12 @@ func (h *handler) autoApprovalReminderBatch(ctx context.Context) error {
 		if retry <= 0 {
 			retry = 300
 		}
-		_, updateErr := h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_approval_reminder_jobs SET state=IF(ends_at<=UTC_TIMESTAMP(6),'expired',?),last_failure=?,next_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),revision=revision+1 WHERE "+reminderJobScope+" AND state='active' AND revision=?", state, code, retry, item.tenant, item.schema, item.record, item.id, item.revision)
+		retryAt := "TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6))"
+		if h.platformPostgres() {
+			retryAt = "statement_timestamp()+CAST(? AS bigint)*INTERVAL '1 second'"
+		}
+		update := "UPDATE af_data_approval_reminder_jobs SET state=CASE WHEN ends_at<=" + h.platformNow() + " THEN 'expired' ELSE ? END,last_failure=?,next_at=" + retryAt + ",revision=revision+1 WHERE " + reminderJobScope + " AND state='active' AND revision=?"
+		_, updateErr := h.cfg.Engine.DB().ExecContext(ctx, h.platformBind(update), state, code, retry, item.tenant, item.schema, item.record, item.id, item.revision)
 		if updateErr != nil {
 			return updateErr
 		}
@@ -106,7 +118,7 @@ func (h *handler) autoApprovalReminder(ctx context.Context, item autoReminderIte
 		var revision int64
 		var sent, limit, every int
 		var next, ends, now time.Time
-		err := tx.QueryRowContext(ctx, "SELECT state,request_key,revision,sent,max_sends,interval_minutes,next_at,ends_at,UTC_TIMESTAMP(6) FROM af_data_approval_reminder_jobs WHERE "+reminderJobScope+" FOR UPDATE", item.tenant, item.schema, item.record, item.id).Scan(&state, &key, &revision, &sent, &limit, &every, &next, &ends, &now)
+		err := tx.QueryRowContext(ctx, h.platformBind("SELECT state,request_key,revision,sent,max_sends,interval_minutes,next_at,ends_at,"+h.platformNow()+" FROM af_data_approval_reminder_jobs WHERE "+reminderJobScope+" FOR UPDATE"), item.tenant, item.schema, item.record, item.id).Scan(&state, &key, &revision, &sent, &limit, &every, &next, &ends, &now)
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -117,11 +129,11 @@ func (h *handler) autoApprovalReminder(ctx context.Context, item autoReminderIte
 			return nil
 		}
 		if !now.Before(ends) {
-			_, err = tx.ExecContext(ctx, "UPDATE af_data_approval_reminder_jobs SET state='expired',revision=revision+1 WHERE "+reminderJobScope, item.tenant, item.schema, item.record, item.id)
+			_, err = tx.ExecContext(ctx, h.platformBind("UPDATE af_data_approval_reminder_jobs SET state='expired',revision=revision+1 WHERE "+reminderJobScope), item.tenant, item.schema, item.record, item.id)
 			return err
 		}
 		var owner, submitter, raw string
-		if err = tx.QueryRowContext(ctx, "SELECT assignee,submitted_by,state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE", item.tenant, item.schema, item.record, item.id).Scan(&owner, &submitter, &state, &raw); err != nil {
+		if err = tx.QueryRowContext(ctx, h.platformBind("SELECT assignee,submitted_by,state,lifecycle_binding FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE"), item.tenant, item.schema, item.record, item.id).Scan(&owner, &submitter, &state, &raw); err != nil {
 			return err
 		}
 		if submitter != item.actor || state != "pending" {
@@ -131,7 +143,7 @@ func (h *handler) autoApprovalReminder(ctx context.Context, item autoReminderIte
 		if err = json.Unmarshal([]byte(raw), &binding); err != nil {
 			return err
 		}
-		stage, _, _, err := readLifecycleStage(ctx, tx, item.tenant, item.schema, item.record)
+		stage, _, _, err := readManagedLifecycleStage(ctx, tx, item.tenant, item.schema, item.record, h.platformPostgres())
 		if err != nil {
 			return err
 		}
@@ -153,7 +165,7 @@ func (h *handler) autoApprovalReminder(ctx context.Context, item autoReminderIte
 		if sent+1 >= limit {
 			state = "completed"
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE af_data_approval_reminder_jobs SET state=?,sent=sent+1,request_key=?,next_at=TIMESTAMPADD(MINUTE,?,UTC_TIMESTAMP(6)),last_failure='',revision=revision+1 WHERE "+reminderJobScope, state, c.NewID(), every, item.tenant, item.schema, item.record, item.id)
+		_, err = tx.ExecContext(ctx, h.platformBind("UPDATE af_data_approval_reminder_jobs SET state=?,sent=sent+1,request_key=?,next_at="+h.approvalReminderNextSQL()+",last_failure='',revision=revision+1 WHERE "+reminderJobScope), state, c.NewID(), every, item.tenant, item.schema, item.record, item.id)
 		return err
 	})
 	return retry, err
@@ -177,7 +189,7 @@ func (h *handler) stopAutoApprovalReminders(w http.ResponseWriter, r *http.Reque
 	err = h.withReplyTarget(r.Context(), p, inboxReply{SchemaID: schema, RecordID: record}, true, func(tx *sql.Tx, _ c.Decision, d c.Definition) error {
 		var owner, submitter, state string
 		var revision int64
-		if err := tx.QueryRowContext(r.Context(), "SELECT assignee,submitted_by,state,revision FROM af_data_record_approvals WHERE "+commentScope+" AND id=?", p.TenantID, schema, record, id).Scan(&owner, &submitter, &state, &revision); err != nil {
+		if err := tx.QueryRowContext(r.Context(), h.platformBind("SELECT assignee,submitted_by,state,revision FROM af_data_record_approvals WHERE "+commentScope+" AND id=?"), p.TenantID, schema, record, id).Scan(&owner, &submitter, &state, &revision); err != nil {
 			if err == sql.ErrNoRows {
 				return problem(404, "not_found", "审批不可访问")
 			}
@@ -192,7 +204,7 @@ func (h *handler) stopAutoApprovalReminders(w http.ResponseWriter, r *http.Reque
 		if err := h.checkApprovalRecordAccess(r.Context(), tx, p.TenantID, p.Subject, d, record); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(r.Context(), "UPDATE af_data_approval_reminder_jobs SET state='stopped',last_failure='',revision=revision+1 WHERE "+reminderJobScope+" AND state='active'", p.TenantID, schema, record, id)
+		_, err := tx.ExecContext(r.Context(), h.platformBind("UPDATE af_data_approval_reminder_jobs SET state='stopped',last_failure='',revision=revision+1 WHERE "+reminderJobScope+" AND state='active'"), p.TenantID, schema, record, id)
 		if err != nil {
 			return err
 		}

@@ -1,34 +1,28 @@
 package data
 
 import (
-	"encoding/json"
-	"net/http/httptest"
-	"strconv"
-	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
-	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
 
 func TestMySQLApprovalTransferReceiptsAndAudit(t *testing.T) {
+	testApprovalTransferReceiptsAndAudit(t, "mysql")
+}
+
+func TestPostgreSQLApprovalTransferReceiptsAndAudit(t *testing.T) {
+	testApprovalTransferReceiptsAndAudit(t, "postgresql")
+}
+
+func testApprovalTransferReceiptsAndAudit(t *testing.T, driver string) {
 	a, b, next, role := c.NewID(), c.NewID(), c.NewID(), c.NewID()
-	f := newMutationFixture(t, func(d *c.Definition) {
-		l := lifecycleDeclaration()
-		ret := c.NewID()
-		l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: ret, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
-		l.Stages[1].Approval = &c.LifecycleApproval{AssigneeRoleID: role, Mode: "all", ApproveTransitionID: lifecycleFinishMove, ReturnTransitionID: ret}
-		d.Schema.Lifecycle = l
-	})
-	members := []string{a, b}
-	f.approvalCandidates = func(c.ApprovalCandidateRequest) (c.ApprovalCandidates, int) {
-		return c.ApprovalCandidates{UserIDs: members, State: digest(members)}, 200
-	}
+	f := newStageApprovalFixture(t, driver, c.LifecycleApproval{AssigneeRoleID: role, Mode: "all"})
+	setMembers := f.mockApprovalCandidates(a, b)
 	row := f.create("TRANSFER")
 	path := "/instances/" + row.ID
 	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
 	f.p.Subject = a
-	task := f.lifecycle(row.ID, 200).Approvals[0]
+	task := f.approvalTask(row.ID)
 	endpoint := path + "/approvals/" + task.ID + "/transfer"
 	request := c.ApprovalTransferRequest{Assignee: next, Note: "工作安排调整", IdempotencyKey: c.NewID()}
 	f.call("POST", endpoint, request, "", 428)
@@ -36,7 +30,7 @@ func TestMySQLApprovalTransferReceiptsAndAudit(t *testing.T) {
 	duplicate := request
 	duplicate.Assignee = b
 	f.call("POST", endpoint, duplicate, task.ETag, 409)
-	members = append(members, next)
+	setMembers(a, b, next)
 	first := mutationDecode[c.ApprovalTransferResult](t, f.call("POST", endpoint, request, task.ETag, 200))
 	if first.Assignee != next || first.ETag == task.ETag {
 		t.Fatal("transfer did not change identity and revision")
@@ -54,26 +48,19 @@ func TestMySQLApprovalTransferReceiptsAndAudit(t *testing.T) {
 		t.Fatal("former assignee retained decision authority")
 	}
 	f.p.Subject = next
-	current := f.lifecycle(row.ID, 200).Approvals[0]
+	current := f.approvalTask(row.ID)
 	back := c.ApprovalTransferRequest{Assignee: a, Note: "交回原办理人", IdempotencyKey: c.NewID()}
 	second := mutationDecode[c.ApprovalTransferResult](t, f.call("POST", endpoint, back, current.ETag, 200))
 	f.p.Subject = a
 	request.IdempotencyKey = c.NewID()
 	f.call("POST", endpoint, request, task.ETag, 412)
 	// Failing the audit insert must roll the assignment and revision back.
-	trigger := physical("transfer_fail_", c.NewID())
-	_, err := f.engine.DB().Exec("CREATE TRIGGER " + quote(trigger) + " BEFORE INSERT ON af_data_approval_transfers FOR EACH ROW BEGIN IF NEW.tenant_id='" + f.p.TenantID + "' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected audit failure'; END IF; END")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TRIGGER IF EXISTS " + quote(trigger)) })
+	restore := f.failApprovalInserts("af_data_approval_transfers")
 	f.call("POST", endpoint, request, second.ETag, 500)
-	if latest := f.lifecycle(row.ID, 200).Approvals[0]; !latest.CanDecide || latest.ETag != second.ETag {
+	if latest := f.approvalTask(row.ID); !latest.CanDecide || latest.ETag != second.ETag {
 		t.Fatal("failed audit did not roll back transfer")
 	}
-	if _, err = f.engine.DB().Exec("DROP TRIGGER " + quote(trigger)); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	f.call("POST", endpoint, request, second.ETag, 200)
 	events := mutationDecode[struct{ Data []c.ApprovalTransferEvent }](t, f.call("GET", path+"/approvals/"+task.ID+"/transfers", nil, "", 200))
 	if len(events.Data) != 3 {
@@ -82,43 +69,25 @@ func TestMySQLApprovalTransferReceiptsAndAudit(t *testing.T) {
 	f.p.Subject = c.NewID()
 	f.call("GET", path+"/approvals/"+task.ID+"/transfers", nil, "", 404)
 	f.p.Subject = next
-	current = f.lifecycle(row.ID, 200).Approvals[0]
+	current = f.approvalTask(row.ID)
 	spare := c.NewID()
-	members = append(members, spare)
-	type raceResult struct {
-		status int
-		result c.ApprovalTransferResult
+	setMembers(a, b, next, spare)
+	transfer := func(target string) approvalAttempt {
+		body := c.ApprovalTransferRequest{Assignee: target, Note: "并发安排", IdempotencyKey: c.NewID()}
+		return approvalAttempt{next, "POST", endpoint, current.ETag, body}
 	}
-	results := make(chan raceResult, 2)
-	p := f.p
-	for _, target := range []string{a, spare} {
-		go func() {
-			body, _ := json.Marshal(c.ApprovalTransferRequest{Assignee: target, Note: "并发安排", IdempotencyKey: c.NewID()})
-			req := httptest.NewRequest("POST", "/data/schemas/"+row.SchemaID+endpoint, strings.NewReader(string(body)))
-			req.Header.Set("If-Match", strconv.Quote(current.ETag))
-			res := httptest.NewRecorder()
-			f.handler.ServeHTTP(res, req.WithContext(platform.WithPrincipal(req.Context(), p)))
-			var receipt c.ApprovalTransferResult
-			_ = json.Unmarshal(res.Body.Bytes(), &receipt)
-			results <- raceResult{res.Code, receipt}
-		}()
+	accepted, rejected := raceStageApprovals(f, transfer(a), transfer(spare))
+	if accepted.Code != 200 || rejected.Code != 404 {
+		t.Fatalf("concurrent transfers returned %d and %d", accepted.Code, rejected.Code)
 	}
-	statuses := map[int]int{}
-	var winner c.ApprovalTransferResult
-	for range 2 {
-		result := <-results
-		statuses[result.status]++
-		if result.status == 200 {
-			winner = result.result
-		}
-	}
-	if statuses[200] != 1 || statuses[404] != 1 {
-		t.Fatalf("concurrent transfer outcomes: %v", statuses)
+	winner := mutationDecode[c.ApprovalTransferResult](t, accepted)
+	if winner.ApprovalID != task.ID || (winner.Assignee != a && winner.Assignee != spare) || winner.ETag == "" || winner.ETag == current.ETag {
+		t.Fatal("concurrent transfer returned an invalid receipt")
 	}
 	f.p.Subject = winner.Assignee
 	f.call("PUT", path+"/approvals/"+task.ID, map[string]string{"decision": "approve"}, "", 204)
 	f.p.Subject = b
-	other := f.lifecycle(row.ID, 200).Approvals[0]
+	other := f.approvalTask(row.ID)
 	f.call("PUT", path+"/approvals/"+other.ID, map[string]string{"decision": "approve"}, "", 204)
 	if view := f.lifecycle(row.ID, 200); view.StageID != lifecycleDoneStage {
 		t.Fatal("transferred seat did not participate in consensus")
@@ -126,7 +95,8 @@ func TestMySQLApprovalTransferReceiptsAndAudit(t *testing.T) {
 	// Normal record deletion removes its transfer history via the approval FK.
 	f.call("DELETE", path, nil, row.ETag, 204)
 	var count int
-	if err = f.engine.DB().QueryRow("SELECT COUNT(*) FROM af_data_approval_transfers WHERE tenant_id=? AND approval_id=?", f.p.TenantID, task.ID).Scan(&count); err != nil || count != 0 {
+	const remaining = "SELECT COUNT(*) FROM af_data_approval_transfers WHERE tenant_id=? AND approval_id=?"
+	if err := f.engine.DB().QueryRowContext(t.Context(), f.core.managedSQL(remaining), f.p.TenantID, task.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatal("deleted record retained transfer history")
 	}
 }

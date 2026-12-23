@@ -16,6 +16,14 @@ func approvalETag(tenant, schema, record, id, assignee, state string, revision i
 	return digest([]any{tenant, schema, record, id, assignee, state, revision})
 }
 
+// The transfer log and stage view both allow past participants to see their task.
+const approvalHistoryParticipantSQL = `(EXISTS(SELECT 1 FROM af_data_approval_transfers e
+	WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id
+	AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))
+	OR EXISTS(SELECT 1 FROM af_data_approval_delegations e
+	WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id
+	AND e.delegate_id=?))`
+
 func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 	p, err := h.principal(r)
 	if err != nil {
@@ -37,7 +45,9 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 	input.Note = strings.TrimSpace(input.Note)
 	input.Assignee = strings.ToLower(input.Assignee)
 	input.IdempotencyKey = strings.ToLower(input.IdempotencyKey)
-	if !uuidPattern.MatchString(input.Assignee) || !uuidPattern.MatchString(input.IdempotencyKey) || input.Assignee == p.Subject || input.Note == "" || utf8.RuneCountInString(input.Note) > 500 {
+	postgres := h.platformPostgres()
+	if !uuidPattern.MatchString(input.Assignee) || !uuidPattern.MatchString(input.IdempotencyKey) || input.Assignee == p.Subject ||
+		input.Note == "" || utf8.RuneCountInString(input.Note) > 500 || (postgres && strings.ContainsRune(input.Note, 0)) {
 		writeError(w, problem(422, "invalid_transfer", "转派需要其他办理人的UUID、幂等键及1至500字说明"))
 		return
 	}
@@ -52,13 +62,14 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err = selectInstanceFields(ctx, tx, d, nil, p.TenantID, target.RecordID, patch.RowFilter, true); err != nil {
+		if _, err = selectManagedFields(ctx, tx, d, nil, p.TenantID, target.RecordID, patch.RowFilter, true, postgres); err != nil {
 			return err
 		}
 		var state, assignee string
 		var bindingRaw sql.NullString
 		var revision int64
-		err = tx.QueryRowContext(ctx, "SELECT assignee,state,lifecycle_binding,revision FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE", p.TenantID, d.ID, target.RecordID, id).Scan(&assignee, &state, &bindingRaw, &revision)
+		const lookup = "SELECT assignee,state,lifecycle_binding,revision FROM af_data_record_approvals WHERE " + commentScope + " AND id=? FOR UPDATE"
+		err = tx.QueryRowContext(ctx, managedSQL(lookup, postgres), p.TenantID, d.ID, target.RecordID, id).Scan(&assignee, &state, &bindingRaw, &revision)
 		if err == sql.ErrNoRows {
 			return problem(404, "not_found", "审批不可访问")
 		}
@@ -67,7 +78,8 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 		}
 		hash := digest(input)
 		var existingHash, actor, recipient, etag string
-		err = tx.QueryRowContext(ctx, "SELECT request_hash,actor,to_assignee,result_etag FROM af_data_approval_transfers WHERE "+commentScope+" AND approval_id=? AND id=?", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey).Scan(&existingHash, &actor, &recipient, &etag)
+		const receipt = "SELECT request_hash,actor,to_assignee,result_etag FROM af_data_approval_transfers WHERE " + commentScope + " AND approval_id=? AND id=?"
+		err = tx.QueryRowContext(ctx, managedSQL(receipt, postgres), p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey).Scan(&existingHash, &actor, &recipient, &etag)
 		if err == nil {
 			if actor != p.Subject {
 				return problem(404, "not_found", "转派回执不可访问")
@@ -100,7 +112,7 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 		if d.Schema.Lifecycle == nil {
 			return problem(409, "lifecycle_approval_changed", "审批流程已改变")
 		}
-		stage, _, _, err := readLifecycleStage(ctx, tx, p.TenantID, d.ID, target.RecordID)
+		stage, _, _, err := readManagedLifecycleStage(ctx, tx, p.TenantID, d.ID, target.RecordID, postgres)
 		if err != nil {
 			return err
 		}
@@ -111,18 +123,22 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 		if err = h.checkApprovalMembers(ctx, tx, p.TenantID, d, target.RecordID, binding, []string{p.Subject, input.Assignee}); err != nil {
 			return err
 		}
-		var duplicate bool
-		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals WHERE "+commentScope+" AND id<>? AND (assignee=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.delegation.subject'))=? OR JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.decidedBy'))=?) AND JSON_UNQUOTE(JSON_EXTRACT(lifecycle_binding,'$.roundId'))=?)", p.TenantID, d.ID, target.RecordID, id, input.Assignee, input.Assignee, input.Assignee, binding.RoundID).Scan(&duplicate); err != nil {
+		duplicate, err := h.approvalSeatTaken(ctx, tx, p.TenantID, d.ID, target.RecordID, id, binding.RoundID, input.Assignee)
+		if err != nil {
 			return err
 		}
 		if duplicate {
 			return problem(409, "approval_duplicate_assignee", "此人已在本轮承担待办，不能合并审批席位")
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET assignee=?,revision=revision+1 WHERE "+commentScope+" AND id=?", input.Assignee, p.TenantID, d.ID, target.RecordID, id); err != nil {
+		const update = "UPDATE af_data_record_approvals SET assignee=?,revision=revision+1 WHERE " + commentScope + " AND id=?"
+		if _, err = tx.ExecContext(ctx, managedSQL(update, postgres), input.Assignee, p.TenantID, d.ID, target.RecordID, id); err != nil {
 			return err
 		}
 		out = c.ApprovalTransferResult{ApprovalID: id, Assignee: input.Assignee, ETag: approvalETag(p.TenantID, d.ID, target.RecordID, id, input.Assignee, state, revision+1)}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_approval_transfers (tenant_id,schema_id,entity_id,approval_id,id,actor,from_assignee,to_assignee,note,request_hash,result_etag,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))", p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, p.Subject, assignee, input.Assignee, input.Note, hash, out.ETag); err != nil {
+		insert := `INSERT INTO af_data_approval_transfers
+			(tenant_id,schema_id,entity_id,approval_id,id,actor,from_assignee,to_assignee,note,request_hash,result_etag,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,` + managedNow(postgres) + `)`
+		if _, err = tx.ExecContext(ctx, managedSQL(insert, postgres), p.TenantID, d.ID, target.RecordID, id, input.IdempotencyKey, p.Subject, assignee, input.Assignee, input.Note, hash, out.ETag); err != nil {
 			return err
 		}
 		if err = h.checkApprovalMembers(ctx, tx, p.TenantID, d, target.RecordID, binding, []string{p.Subject, input.Assignee}); err != nil {
@@ -131,7 +147,7 @@ func (h *handler) transferApproval(w http.ResponseWriter, r *http.Request) {
 		return h.recheck(ctx, p, "instance.patch", d.ID, patch)
 	})
 	if err != nil {
-		writeError(w, err)
+		writeError(w, platformWriteError(err))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -156,14 +172,18 @@ func (h *handler) approvalTransferHistory(w http.ResponseWriter, r *http.Request
 	err = h.withReplyTarget(r.Context(), p, target, false, func(tx *sql.Tx, _ c.Decision, d c.Definition) error {
 		ctx := r.Context()
 		var allowed bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM af_data_record_approvals a WHERE a.tenant_id=? AND a.schema_id=? AND a.entity_id=? AND a.id=? AND (a.assignee=? OR a.submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?)))", p.TenantID, d.ID, target.RecordID, id, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject).Scan(&allowed)
+		const access = `SELECT EXISTS(SELECT 1 FROM af_data_record_approvals a
+			WHERE a.tenant_id=? AND a.schema_id=? AND a.entity_id=? AND a.id=?
+			AND (a.assignee=? OR a.submitted_by=? OR ` + approvalHistoryParticipantSQL + `))`
+		err := tx.QueryRowContext(ctx, h.managedSQL(access), p.TenantID, d.ID, target.RecordID, id, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject).Scan(&allowed)
 		if err != nil {
 			return err
 		}
 		if !allowed {
 			return problem(404, "not_found", "审批轨迹不可访问")
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT id,actor,from_assignee,to_assignee,note,created_at FROM af_data_approval_transfers WHERE "+commentScope+" AND approval_id=? ORDER BY created_at DESC,id DESC LIMIT 51", p.TenantID, d.ID, target.RecordID, id)
+		const history = "SELECT id,actor,from_assignee,to_assignee,note,created_at FROM af_data_approval_transfers WHERE " + commentScope + " AND approval_id=? ORDER BY created_at DESC,id DESC LIMIT 51"
+		rows, err := tx.QueryContext(ctx, h.managedSQL(history), p.TenantID, d.ID, target.RecordID, id)
 		if err != nil {
 			return err
 		}

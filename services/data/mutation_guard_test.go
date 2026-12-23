@@ -68,7 +68,7 @@ func TestPostgreSQLManagedMutationGuards(t *testing.T) {
 		{"stageApproval", func(d *c.Definition) {
 			d.Schema.Lifecycle = lifecycleDeclaration()
 			d.Schema.Lifecycle.Stages[1].Approval = &c.LifecycleApproval{}
-		}, "unsupported_lifecycle"},
+		}, "invalid_lifecycle_approval"},
 		{"stageRouting", func(d *c.Definition) {
 			d.Schema.Lifecycle = lifecycleDeclaration()
 			d.Schema.Lifecycle.Stages[2].Routing = &c.LifecycleRouting{}

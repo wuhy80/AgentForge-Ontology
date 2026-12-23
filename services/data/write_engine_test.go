@@ -47,12 +47,42 @@ func newMutationFixture(t *testing.T, mutate ...func(*c.Definition)) *mutationFi
 	if err = storage.Migrate(ctx, engine.DB(), "data", Migrations); err != nil {
 		t.Fatal("migrate mutation test MySQL failed")
 	}
+	return prepareMutationFixture(t, engine, mutate...)
+}
+
+func newPlatformMutationFixture(t *testing.T, driver string, mutate ...func(*c.Definition)) *mutationFixture {
+	t.Helper()
+	if driver == "mysql" {
+		return newMutationFixture(t, mutate...)
+	}
+	engine := isolatedPlatformTestEngine(t, driver, "DATA_POSTGRES_MANAGED_TEST_DSN")
+	return prepareMutationFixture(t, engine, mutate...)
+}
+
+func prepareMutationFixture(t *testing.T, engine *storage.Engine, mutate ...func(*c.Definition)) *mutationFixture {
+	t.Helper()
 	d := testDefinition()
 	for _, apply := range mutate {
 		apply(&d)
 	}
 	d.ID, d.TenantID = c.NewID(), c.NewID()
 	d.Schema.Indexes = []c.Index{{ID: c.NewID(), Name: "编码唯一", Unique: true, FieldIDs: []string{testFieldCode}}, {ID: c.NewID(), Name: "金额唯一", Unique: true, FieldIDs: []string{testFieldPrice}}}
+	if engine.Capabilities().Driver == "postgresql" {
+		d.CategoryID, d.GroupID = c.NewID(), c.NewID()
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := engine.DB().ExecContext(ctx, "DROP TABLE IF EXISTS public."+pgManagedIdent(tableName(d.ID))); err != nil {
+				t.Error(err)
+			}
+			for _, table := range []string{"af_data_record_notices", "af_data_record_approvals", "af_data_record_lifecycle_runs",
+				"af_data_record_lifecycles", "af_data_record_history", "af_data_outbox", "af_data_idempotency", "af_data_gates"} {
+				if _, err := engine.DB().ExecContext(ctx, "DELETE FROM "+table+" WHERE tenant_id=$1", d.TenantID); err != nil {
+					t.Errorf("clean up %s: %T", table, err)
+				}
+			}
+		})
+	}
 	f := &mutationFixture{t: t, engine: engine, p: c.Principal{TenantID: d.TenantID, Subject: "mutation-user"}, current: c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}, policy: map[string]c.Decision{}}
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/identity/approval-candidates" {
@@ -110,6 +140,33 @@ func newMutationFixture(t *testing.T, mutate ...func(*c.Definition)) *mutationFi
 		t.Fatal("mutation schema activation failed")
 	}
 	return f
+}
+
+// Simulate an audit or notice write failure for the test tenant only.
+func (f *mutationFixture) failApprovalInserts(table string) func() {
+	f.t.Helper()
+	tenant := f.current.Definition.TenantID
+	if !uuidPattern.MatchString(tenant) {
+		f.t.Fatal("invalid test tenant")
+	}
+	name := physical("approval_fail_", c.NewID())
+	create := "CREATE TRIGGER " + quote(name) + " BEFORE INSERT ON " + quote(table) + " FOR EACH ROW BEGIN IF NEW.tenant_id='" + tenant + "' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected failure'; END IF; END"
+	drop := "DROP TRIGGER IF EXISTS " + quote(name)
+	if f.core.platformPostgres() {
+		alter := "ALTER TABLE public." + pgManagedIdent(table)
+		create = alter + " ADD CONSTRAINT " + pgManagedIdent(name) + " CHECK (tenant_id <> '" + tenant + "') NOT VALID"
+		drop = alter + " DROP CONSTRAINT IF EXISTS " + pgManagedIdent(name)
+	}
+	if _, err := f.engine.DB().Exec(create); err != nil {
+		f.t.Fatal(err)
+	}
+	restore := sync.OnceFunc(func() {
+		if _, err := f.engine.DB().Exec(drop); err != nil {
+			f.t.Error(err)
+		}
+	})
+	f.t.Cleanup(restore)
+	return restore
 }
 
 func mustMutationJSON(t *testing.T, value any) []byte {

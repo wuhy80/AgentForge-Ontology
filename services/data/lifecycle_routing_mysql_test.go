@@ -11,10 +11,18 @@ import (
 )
 
 func TestMySQLLifecycleRoutingPrecisionDefaultAndRollback(t *testing.T) {
+	testLifecycleRoutingPrecisionDefaultAndRollback(t, "mysql")
+}
+
+func TestPostgreSQLLifecycleRoutingPrecisionDefaultAndRollback(t *testing.T) {
+	testLifecycleRoutingPrecisionDefaultAndRollback(t, "postgresql")
+}
+
+func testLifecycleRoutingPrecisionDefaultAndRollback(t *testing.T, driver string) {
 	judge, high, normal, second, final := c.NewID(), c.NewID(), c.NewID(), c.NewID(), c.NewID()
 	goHigh, goNormal, goFinal, goDefault := c.NewID(), c.NewID(), c.NewID(), c.NewID()
 	assignee := c.NewID()
-	f := newMutationFixture(t, func(d *c.Definition) {
+	f := newPlatformMutationFixture(t, driver, func(d *c.Definition) {
 		d.Schema.Properties[1].Precision = 21
 		d.Schema.Properties[1].Scale = 3
 		l := lifecycleDeclaration()
@@ -26,20 +34,54 @@ func TestMySQLLifecycleRoutingPrecisionDefaultAndRollback(t *testing.T) {
 	create := func(code, price string) c.Instance {
 		return mutationDecode[c.Instance](t, f.call("POST", "/instances", c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{testFieldCode: raw(code), testFieldDept: raw("D1"), testFieldPrice: raw(price)}}, "", 201))
 	}
+	checkEffects := func(row c.Instance, approvals, transitions int) {
+		t.Helper()
+		db := managedMutationTest{t: t, db: f.engine.DB(), postgres: f.core.platformPostgres()}
+		const tasks = "SELECT COUNT(*) FROM af_data_record_approvals WHERE " + lifecycleStageScope
+		const events = "SELECT COUNT(*) FROM af_data_outbox WHERE " + lifecycleStageScope + " AND event_type=?"
+		if got := db.count(tasks, f.p.TenantID, row.SchemaID, row.ID); got != approvals {
+			t.Fatalf("got %d approval rows, want %d", got, approvals)
+		}
+		if got := db.count(events, f.p.TenantID, row.SchemaID, row.ID, c.LifecycleTransitioned); got != transitions {
+			t.Fatalf("got %d transition events, want %d", got, transitions)
+		}
+	}
 	row := create("ROUTE-HIGH", "9007199254740993.002")
 	path := "/instances/" + row.ID
 	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, "提交"), "", 204)
 	view := f.lifecycle(row.ID, 200)
-	if view.StageID != high || len(view.History) != 2 || !view.History[0].Automatic || view.History[0].Note != "" {
+	if view.StageID != high || len(view.History) != 2 || view.History[0].TransitionID != goHigh || !view.History[0].Automatic || view.History[0].Note != "" {
 		t.Fatalf("route history: %+v", view)
 	}
 	old := f.p.Subject
 	f.p.Subject = assignee
-	task := f.lifecycle(row.ID, 200).Approvals[0]
-	f.call("PUT", path+"/approvals/"+task.ID, map[string]string{"decision": "approve"}, task.ETag, 204)
-	if view = f.lifecycle(row.ID, 200); view.StageID != lifecycleDoneStage || len(view.History) != 4 {
+	tasks := f.lifecycle(row.ID, 200).Approvals
+	if len(tasks) != 1 || !tasks[0].CanDecide || tasks[0].ETag == "" {
+		t.Fatal("high-value branch did not create one actionable approval")
+	}
+	task := tasks[0]
+	approvalPath := path + "/approvals/" + task.ID
+	approve := map[string]string{"decision": "approve"}
+	// The decision is written before the second branch checks department access.
+	f.policy["instance.read"] = c.Decision{Allow: true, ReadFields: []string{testFieldCode, testFieldPrice}, State: "hidden-department"}
+	rejected := f.call("PUT", approvalPath, approve, task.ETag, 403)
+	delete(f.policy, "instance.read")
+	if mutationDecode[c.Error](t, rejected).Code != "forbidden_field" {
+		t.Fatal("expected the second branch to reject the unreadable department")
+	}
+	after := f.lifecycle(row.ID, 200)
+	if after.StageID != high || len(after.History) != 2 || after.History[0].ID != view.History[0].ID || after.History[1].ID != view.History[1].ID ||
+		len(after.Approvals) != 1 || after.Approvals[0].ID != task.ID || after.Approvals[0].ETag != task.ETag ||
+		!after.Approvals[0].CanDecide || after.Approvals[0].Pending != 1 {
+		t.Fatal("rejected second branch changed the approval or committed history")
+	}
+	checkEffects(row, 1, 2)
+	f.call("PUT", approvalPath, approve, task.ETag, 204)
+	if view = f.lifecycle(row.ID, 200); view.StageID != lifecycleDoneStage || len(view.Approvals) != 0 || len(view.History) != 4 ||
+		view.History[0].TransitionID != goFinal || !view.History[0].Automatic || view.History[1].TransitionID != second {
 		t.Fatal("approval routing did not reach final stage")
 	}
+	checkEffects(row, 1, 4)
 	f.p.Subject = old
 	row = create("ROUTE-EQUAL", "9007199254740993.001")
 	f.call("POST", "/instances/"+row.ID+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
@@ -54,23 +96,24 @@ func TestMySQLLifecycleRoutingPrecisionDefaultAndRollback(t *testing.T) {
 	if f.lifecycle(row.ID, 200).StageID != lifecycleDraftStage {
 		t.Fatal("hidden field routed record")
 	}
-	// Any error in final task creation rolls back all intermediate history.
 	f.policy["instance.patch"] = c.Decision{Allow: false}
 	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 403)
 	delete(f.policy, "instance.patch")
-	trigger := physical("route_fail_", c.NewID())
-	if _, err := f.engine.DB().Exec("CREATE TRIGGER " + quote(trigger) + " BEFORE INSERT ON af_data_record_approvals FOR EACH ROW BEGIN IF NEW.tenant_id='" + f.p.TenantID + "' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected final failure'; END IF; END"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = f.engine.DB().Exec("DROP TRIGGER IF EXISTS " + quote(trigger)) })
+	// A failed task insert must roll back both transitions and their outbox events.
+	restore := f.failApprovalInserts("af_data_record_approvals")
 	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 500)
+	restore()
 	view = f.lifecycle(row.ID, 200)
-	if view.StageID != lifecycleDraftStage || len(view.History) != 0 {
+	if view.StageID != lifecycleDraftStage || len(view.History) != 0 || len(view.Approvals) != 0 {
 		t.Fatal("failed route persisted intermediate state")
 	}
-	if _, err := f.engine.DB().Exec("DROP TRIGGER " + quote(trigger)); err != nil {
-		t.Fatal(err)
+	checkEffects(row, 0, 0)
+	f.call("POST", path+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
+	view = f.lifecycle(row.ID, 200)
+	if view.StageID != high || len(view.History) != 2 || len(view.Approvals) != 1 || view.Approvals[0].Pending != 1 {
+		t.Fatal("retry did not reach high-value approval exactly once")
 	}
+	checkEffects(row, 1, 2)
 	// A null comparison is unknown/false; the default handles the missing value.
 	row = f.create("ROUTE-NULL")
 	f.call("POST", "/instances/"+row.ID+"/lifecycle/transitions", lifecycleTransitionBody(lifecycleSubmitMove, ""), "", 204)
@@ -80,15 +123,19 @@ func TestMySQLLifecycleRoutingPrecisionDefaultAndRollback(t *testing.T) {
 	row = f.create("CONCURRENT")
 	p := f.p
 	statuses := make(chan int, 2)
+	start := make(chan struct{})
 	for range 2 {
+		app := independentDataTestHandler(f.core.cfg)
 		go func() {
 			body, _ := json.Marshal(map[string]string{"transitionId": lifecycleSubmitMove})
 			r := httptest.NewRequest("POST", "/data/schemas/"+row.SchemaID+"/instances/"+row.ID+"/lifecycle/transitions", bytes.NewReader(body))
 			w := httptest.NewRecorder()
-			f.handler.ServeHTTP(w, r.WithContext(platform.WithPrincipal(r.Context(), p)))
+			<-start
+			app.ServeHTTP(w, r.WithContext(platform.WithPrincipal(r.Context(), p)))
 			statuses <- w.Code
 		}()
 	}
+	close(start)
 	counts := map[int]int{}
 	for range 2 {
 		counts[<-statuses]++

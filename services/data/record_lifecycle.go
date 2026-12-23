@@ -67,7 +67,7 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if canEdit {
-				view.Available, err = lifecycleAvailability(ctx, tx, p, d, recordID, stageID)
+				view.Available, err = h.lifecycleAvailability(ctx, tx, p, d, recordID, stageID)
 				if err != nil {
 					return err
 				}
@@ -94,7 +94,7 @@ func (h *handler) recordLifecycle(w http.ResponseWriter, r *http.Request) {
 		if lifecycleRoutingFor(l, stageID) != nil {
 			return problem(409, "automatic_routing_stage", "条件分支阶段由系统选择出站流转")
 		}
-		if pending, err := stageApprovalPending(ctx, tx, p.TenantID, schemaID, recordID, l, stageID); err != nil {
+		if pending, err := h.stageApprovalPending(ctx, tx, p.TenantID, schemaID, recordID, l, stageID); err != nil {
 			return err
 		} else if pending {
 			return problem(409, "lifecycle_approval_required", "请先处理当前阶段的审批待办")
@@ -276,10 +276,6 @@ func (h *handler) withLifecycleTarget(ctx context.Context, p c.Principal, schema
 	})
 }
 
-func readLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record string) (string, string, bool, error) {
-	return readManagedLifecycleStage(ctx, tx, tenant, schema, record, false)
-}
-
 func readManagedLifecycleStage(ctx context.Context, tx *sql.Tx, tenant, schema, record string, postgres bool) (string, string, bool, error) {
 	var stageID string
 	var at time.Time
@@ -367,11 +363,11 @@ func (h *handler) canEditLifecycleRecord(ctx context.Context, tx *sql.Tx, p c.Pr
 	return true, nil
 }
 
-func lifecycleAvailability(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stageID string) ([]string, error) {
+func (h *handler) lifecycleAvailability(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record, stageID string) ([]string, error) {
 	if lifecycleRoutingFor(d.Schema.Lifecycle, stageID) != nil {
 		return nil, nil
 	}
-	if pending, err := stageApprovalPending(ctx, tx, p.TenantID, d.ID, record, d.Schema.Lifecycle, stageID); err != nil || pending {
+	if pending, err := h.stageApprovalPending(ctx, tx, p.TenantID, d.ID, record, d.Schema.Lifecycle, stageID); err != nil || pending {
 		return nil, err
 	}
 	available := []string{}

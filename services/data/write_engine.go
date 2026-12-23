@@ -486,7 +486,9 @@ func validatePostgresLifecycle(schema *c.Schema) error {
 	}
 	for _, stage := range l.Stages {
 		if stage.Approval != nil {
-			return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批")
+			if err := validateApprovalStage(l, stage); err != nil {
+				return err
+			}
 		}
 		if stage.Routing != nil {
 			if err := validateRoutingStage(schema, stage.ID, stage.Routing); err != nil {
