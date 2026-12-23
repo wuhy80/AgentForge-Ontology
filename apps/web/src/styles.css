@@ -1401,6 +1401,22 @@ td .icon-button {
   background: var(--surface);
   border-color: var(--line);
 }
+.login-password {
+  position: relative;
+}
+.login-password input {
+  padding-right: 46px;
+}
+.login-password input::-ms-reveal {
+  display: none;
+}
+.login-password .icon-button {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 36px;
+  height: 36px;
+}
 .connect-form .field-hint {
   font-size: 11px;
   color: var(--muted);

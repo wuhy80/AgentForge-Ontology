@@ -6,6 +6,36 @@ const palette = (page: Page) => page.getByRole('group', { name: '界面主题', 
 const choose = (page: Page, name: '深空蓝' | '精密白') => palette(page).getByRole('button', { name, exact: true }).click()
 const noOverflow = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
 
+test('登录密码可显示和隐藏，切换登录方式后恢复遮挡', async ({ page }) => {
+  await page.route('**/api/**', route => route.fulfill({ status: 401, json: {} }))
+  await page.goto('/#panorama')
+  const password = page.getByLabel('密码', { exact: true })
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const theme of ['深空蓝', '精密白'] as const) {
+      await choose(page, theme)
+      await expect(password).toHaveAttribute('type', 'password')
+      await password.fill('sample')
+      await password.press('Tab')
+      const reveal = page.getByRole('button', { name: '显示密码' })
+      await expect(reveal).toBeFocused()
+      await reveal.click()
+      await expect(password).toHaveAttribute('type', 'text')
+      await expect(password).toHaveValue('sample')
+      await page.getByRole('button', { name: '隐藏密码' }).press('Space')
+      await expect(password).toHaveAttribute('type', 'password')
+      await expect(password).toHaveValue('sample')
+      await noOverflow(page)
+      await expect(page.locator('.connect-submit')).toBeInViewport()
+    }
+  }
+  await page.getByRole('button', { name: '显示密码' }).click()
+  await page.getByText('使用第三方 Key 登录').click()
+  await page.getByText('使用账号密码登录').click()
+  await expect(password).toHaveAttribute('type', 'password')
+  await expect(password).toHaveValue('')
+})
+
 test('登录页默认深空蓝，记住精密白；存储不可用仍可切换', async ({ page, context }) => {
   await page.route('**/api/**', route => route.fulfill({ status: 401, json: { error: { code: 'unauthorized', message: '请登录' } } }))
   await page.goto('/')

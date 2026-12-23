@@ -7,6 +7,8 @@ import {
   Check,
   ChevronRight,
   Database,
+  Eye,
+  EyeOff,
   FileEdit,
   FolderTree,
   GitBranch,
@@ -134,6 +136,7 @@ function OntologyIllustration() {
 
 function Connect({ onConnect, onKeyConnect, reason }: { onKeyConnect: (key: string) => Promise<void>; onConnect: (tenant: string, username: string, password: string) => Promise<void>; reason: string }) {
   const [keyMode, setKeyMode] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
   const [key, setKey] = useState('')
   const [tenant, setTenant] = useState('demo-tenant')
   const [username, setUsername] = useState('')
@@ -143,6 +146,7 @@ function Connect({ onConnect, onKeyConnect, reason }: { onKeyConnect: (key: stri
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (busy) return
+    setShowPassword(false)
     setBusy(true)
     setError('')
     try {
@@ -199,6 +203,7 @@ function Connect({ onConnect, onKeyConnect, reason }: { onKeyConnect: (key: stri
             </div>
           )}
           <button type="button" className="button subtle" disabled={busy} onClick={() => {
+            setShowPassword(false)
             setKeyMode(!keyMode); setError(''); setPassword(''); setKey('')
           }}>{keyMode ? '使用账号密码登录' : '使用第三方 Key 登录'}</button>
           <form onSubmit={submit}>
@@ -206,10 +211,13 @@ function Connect({ onConnect, onKeyConnect, reason }: { onKeyConnect: (key: stri
               value={key} onChange={event => setKey(event.target.value)} required disabled={busy} /></label> : <>
             <label className="field">租户<input name="tenant" autoComplete="organization" value={tenant} onChange={(event) => setTenant(event.target.value)} required disabled={busy} /></label>
             <label className="field">用户名<input name="username" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required disabled={busy} /></label>
-            <label className="field">
-              密码
+            <div className="field login-password">
+              <label htmlFor="login-password">密码</label>
               <input
-                type="password"
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                autoCapitalize="none"
+                autoCorrect="off"
                 name="password"
                 autoComplete="current-password"
                 spellCheck={false}
@@ -219,7 +227,16 @@ function Connect({ onConnect, onKeyConnect, reason }: { onKeyConnect: (key: stri
                 required
                 disabled={busy}
               />
-            </label>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                disabled={busy}
+                onClick={() => setShowPassword(visible => !visible)}
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
             <p className="field-hint">
               <ShieldCheck size={15} /> 账号与访问权限由你的租户管理员管理。
             </p>
