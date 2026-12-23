@@ -32,7 +32,8 @@ class DataDrillTest(unittest.TestCase):
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
-                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS)
+                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS +
+                         drill.RECORD_COLLABORATION)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -239,6 +240,42 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(root+"/"+name, verify.call_args.args[1])
         for name in ("OntologySQLFromGuide", "CSVFromGuide"):
             self.assertIn(root+"/HelpExamples/"+name, verify.call_args.args[1])
+
+    def test_collaboration_http_requires_both_checks_without_external_sources(self):
+        with patch.object(drill, "require_local"), patch.object(drill, "Database") as db, \
+                patch.object(drill, "start_opa", return_value="isolated"), \
+                patch.object(drill.subprocess, "run") as run, patch.object(drill, "verify") as verify:
+            db.return_value.dsn.side_effect = lambda name: name
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            drill.run("data-collaboration-http", None, None)
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["ONTOLOGY_TEST_METADATA_DSN"], "metadata")
+        self.assertEqual(env["ONTOLOGY_TEST_DATA_DSN"], "platform")
+        self.assertEqual(env["ONTOLOGY_TEST_OPA_URL"], "isolated")
+        self.assertNotIn("ONTOLOGY_TEST_CSV_SOURCE_DSN", env)
+        args = run.call_args.args[0]
+        pattern = args[args.index("-run")+1].split("/")[1]
+        for case in ("RecordCommentReplies", "RecordCollaboration"):
+            self.assertRegex(case, pattern)
+            self.assertIn("TestModelEvolutionSessionsAndOPAEndToEnd/"+case, verify.call_args.args[1])
+
+    def test_collaboration_includes_ordinary_approvals_comments_and_inbox(self):
+        required, flag, pattern = drill.selection("data-collaboration")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for name in ("Comments", "Comments/ThreadAndDelete", "Comments/Authorization",
+                         "Comments/Pagination", "RecordNotifications", "RecordApprovals",
+                         "RecordApprovals/SubmitReturnApprove", "RecordApprovals/ConcurrentDecision",
+                         "RecordApprovals/RowAccessAndRollback", "RecordApprovals/TenantIsolation"):
+                self.assertIn("Test"+driver+"Managed"+name, required)
+        self.assertIn("TestPostgreSQLManagedComments/Validation", required)
+        self.assertIn("TestPostgreSQLManagedRecordApprovals/PostgreSQLGuards", required)
+        self.assertEqual(len(required), len(set(required)))
+        for test in required:
+            self.assertRegex(test.split("/")[0], pattern)
+            self.assertIn(test, drill.selection("regression")[0])
+        self.assertNotRegex("TestMySQLManagedCSVWorker", pattern)
 
     def test_csv_worker_runs_on_both_platforms(self):
         required, flag, pattern = drill.selection("data-csv")

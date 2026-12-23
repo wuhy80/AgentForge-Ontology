@@ -49,6 +49,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(404, "not_found", "记录或审批不可访问"))
 		return
 	}
+	postgres := h.platformPostgres()
 	var input struct {
 		Assignee string `json:"assignee,omitempty"`
 		Decision string `json:"decision,omitempty"`
@@ -63,7 +64,8 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		input.Note = strings.TrimSpace(input.Note)
 		if (r.Method == http.MethodPost && (!uuidPattern.MatchString(input.Assignee) || input.Assignee == p.Subject || input.Decision != "" || input.Note != "")) ||
 			(r.Method == http.MethodPut && (input.Assignee != "" || (input.Decision != "approve" && input.Decision != "return") ||
-				(input.Decision == "return" && input.Note == "") || utf8.RuneCountInString(input.Note) > 1000)) {
+				(input.Decision == "return" && input.Note == "") || utf8.RuneCountInString(input.Note) > 1000 ||
+				(postgres && strings.IndexByte(input.Note, 0) >= 0))) {
 			writeError(w, problem(422, "invalid_approval", "审批请求不合法"))
 			return
 		}
@@ -74,7 +76,23 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			bindings := map[string]stageApprovalBinding{}
-			rows, err := tx.QueryContext(ctx, "SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,(SELECT MAX(r.created_at) FROM af_data_approval_reminders r WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id),(SELECT JSON_OBJECT('status',j.state,'sent',j.sent,'limit',j.max_sends,'nextAt',DATE_FORMAT(j.next_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'failureCode',j.last_failure) FROM af_data_approval_reminder_jobs j WHERE j.tenant_id=a.tenant_id AND j.schema_id=a.schema_id AND j.entity_id=a.entity_id AND j.approval_id=a.id) FROM af_data_record_approvals a WHERE "+commentScope+" AND (assignee=? OR submitted_by=? OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?)) OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?)) ORDER BY submitted_at DESC,id DESC LIMIT 50", append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
+			reminders := `(SELECT MAX(r.created_at) FROM af_data_approval_reminders r
+				WHERE r.tenant_id=a.tenant_id AND r.schema_id=a.schema_id AND r.entity_id=a.entity_id AND r.approval_id=a.id),
+				(SELECT JSON_OBJECT('status',j.state,'sent',j.sent,'limit',j.max_sends,'nextAt',DATE_FORMAT(j.next_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'failureCode',j.last_failure)
+				FROM af_data_approval_reminder_jobs j
+				WHERE j.tenant_id=a.tenant_id AND j.schema_id=a.schema_id AND j.entity_id=a.entity_id AND j.approval_id=a.id)`
+			if postgres {
+				// Both reminder columns belong exclusively to stage approvals.
+				reminders = "NULL::timestamptz,NULL::text"
+			}
+			query := `SELECT id,assignee,state,note,submitted_by,submitted_at,decided_at,lifecycle_binding,revision,` + reminders +
+				" FROM af_data_record_approvals a WHERE " + commentScope + ` AND (assignee=? OR submitted_by=?
+				OR EXISTS(SELECT 1 FROM af_data_approval_transfers e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id
+					AND e.entity_id=a.entity_id AND e.approval_id=a.id AND (e.actor=? OR e.from_assignee=? OR e.to_assignee=?))
+				OR EXISTS(SELECT 1 FROM af_data_approval_delegations e WHERE e.tenant_id=a.tenant_id AND e.schema_id=a.schema_id
+					AND e.entity_id=a.entity_id AND e.approval_id=a.id AND e.delegate_id=?))
+				ORDER BY submitted_at DESC,id DESC LIMIT 50`
+			rows, err := tx.QueryContext(ctx, h.platformBind(query), append(args, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject, p.Subject)...)
 			if err != nil {
 				return err
 			}
@@ -87,6 +105,11 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 				var auto sql.NullString
 				if err := rows.Scan(&row.ID, &row.Assignee, &row.State, &row.Note, &row.SubmittedBy, &row.SubmittedAt, &row.DecidedAt, &raw, &revision, &reminded, &auto); err != nil {
 					return err
+				}
+				// Reject visible stage tasks explicitly, even if the model no
+				// longer declares a lifecycle. The participant filter runs first.
+				if postgres && raw.Valid {
+					return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批")
 				}
 				if auto.Valid {
 					row.AutoReminder = &c.ApprovalAutoReminder{}
@@ -169,7 +192,7 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, target.RecordID, change.RowFilter, false); err != nil {
+			if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, target.RecordID, change.RowFilter, false, postgres); err != nil {
 				return err
 			}
 			if err := h.validateMentionTargets(ctx, c.MentionTargetCheck{Actor: p, TargetIDs: []string{input.Assignee}}); err != nil {
@@ -180,18 +203,20 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return mentionAccessError(err)
 			}
-			if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, target.RecordID, read.RowFilter, false); err != nil {
+			if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, target.RecordID, read.RowFilter, false, postgres); err != nil {
 				return mentionAccessError(err)
 			}
 			var pending string
-			err = tx.QueryRowContext(ctx, "SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE", args...).Scan(&pending)
+			// All pending tasks block submission, including any stage task.
+			err = tx.QueryRowContext(ctx, h.platformBind("SELECT id FROM af_data_record_approvals WHERE "+commentScope+" AND state='pending' LIMIT 1 FOR UPDATE"), args...).Scan(&pending)
 			if err == nil {
 				return problem(409, "approval_pending", "记录已有待处理审批")
 			}
 			if err != sql.ErrNoRows {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),'pending','')", append(args, c.NewID(), input.Assignee, p.Subject)...)
+			insert := "INSERT INTO af_data_record_approvals (tenant_id,schema_id,entity_id,id,assignee,submitted_by,submitted_at,state,note) VALUES (?,?,?,?,?,?," + h.platformNow() + ",'pending','')"
+			_, err = tx.ExecContext(ctx, h.platformBind(insert), append(args, c.NewID(), input.Assignee, p.Subject)...)
 			if err != nil {
 				return err
 			}
@@ -204,12 +229,19 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 			var binding sql.NullString
 			var revision int64
 			var now time.Time
-			err := tx.QueryRowContext(ctx, "SELECT state,lifecycle_binding,assignee,revision,UTC_TIMESTAMP(6) FROM af_data_record_approvals WHERE "+commentScope+" AND id=? FOR UPDATE", append(args, id)...).Scan(&state, &binding, &owner, &revision, &now)
+			lookup := "SELECT state,lifecycle_binding,assignee,revision," + h.platformNow() + " FROM af_data_record_approvals WHERE " + commentScope + " AND id=? FOR UPDATE"
+			err := tx.QueryRowContext(ctx, h.platformBind(lookup), append(args, id)...).Scan(&state, &binding, &owner, &revision, &now)
 			if err == sql.ErrNoRows {
 				return problem(404, "not_found", "审批不可访问")
 			}
 			if err != nil {
 				return err
+			}
+			if postgres && binding.Valid {
+				if p.Subject != owner {
+					return problem(404, "not_found", "审批不可访问")
+				}
+				return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批")
 			}
 			var parsed stageApprovalBinding
 			if binding.Valid {
@@ -246,7 +278,8 @@ func (h *handler) recordApprovals(w http.ResponseWriter, r *http.Request) {
 				}
 				binding.String = string(encoded)
 			}
-			_, err = tx.ExecContext(ctx, "UPDATE af_data_record_approvals SET state=?,note=?,lifecycle_binding=?,decided_at=UTC_TIMESTAMP(6),revision=revision+1 WHERE "+commentScope+" AND id=?",
+			update := "UPDATE af_data_record_approvals SET state=?,note=?,lifecycle_binding=?,decided_at=" + h.platformNow() + ",revision=revision+1 WHERE " + commentScope + " AND id=?"
+			_, err = tx.ExecContext(ctx, h.platformBind(update),
 				append([]any{state, input.Note, binding}, append(args, id)...)...)
 			if err != nil || !binding.Valid {
 				return err

@@ -129,7 +129,8 @@ func (h *handler) readReplyInbox(w http.ResponseWriter, r *http.Request, include
 			query += " AND (created_at,id,schema_id,entity_id)<(?,?,?,?)"
 			args = append(args, position.At, position.ID, position.SchemaID, position.RecordID)
 		}
-		rows, err := tx.QueryContext(ctx, query+" ORDER BY created_at DESC,id DESC,schema_id DESC,entity_id DESC,kind DESC LIMIT ?", append(args, replyInboxBatch+1)...)
+		query += " ORDER BY created_at DESC,id DESC,schema_id DESC,entity_id DESC,kind DESC LIMIT ?"
+		rows, err := tx.QueryContext(ctx, h.platformBind(query), append(args, replyInboxBatch+1)...)
 		if err != nil {
 			return err
 		}
@@ -239,10 +240,7 @@ func (h *handler) commentReplies(w http.ResponseWriter, r *http.Request) {
 	data := []reply{}
 	var unread int
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := h.gate(ctx, tx, p, current); err != nil {
-			return err
-		}
-		if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, entity, read.RowFilter, mark); err != nil {
+		if err := h.checkReplyRecord(ctx, tx, p, current, entity, read, mark); err != nil {
 			return err
 		}
 		const join = " FROM af_data_record_comments reply JOIN af_data_record_comments parent ON parent.tenant_id=reply.tenant_id AND parent.schema_id=reply.schema_id AND parent.entity_id=reply.entity_id AND parent.id=reply.parent_id"
@@ -250,22 +248,27 @@ func (h *handler) commentReplies(w http.ResponseWriter, r *http.Request) {
 		args := []any{p.TenantID, d.ID, entity, p.Subject}
 		if mark {
 			var replyID string
-			err := tx.QueryRowContext(ctx, "SELECT reply.id"+join+scope+" AND reply.id=?", append(args, id)...).Scan(&replyID)
+			err := tx.QueryRowContext(ctx, h.platformBind("SELECT reply.id"+join+scope+" AND reply.id=?"), append(args, id)...).Scan(&replyID)
 			if err == sql.ErrNoRows {
 				return problem(404, "not_found", "回复不可访问")
 			}
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_comment_reply_reads (tenant_id,schema_id,entity_id,reply_id,subject_id) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE reply_id=reply_id", p.TenantID, d.ID, entity, replyID, p.Subject); err != nil {
+			const insert = "INSERT INTO af_data_comment_reply_reads (tenant_id,schema_id,entity_id,reply_id,subject_id) VALUES (?,?,?,?,?)"
+			conflict := " ON DUPLICATE KEY UPDATE reply_id=reply_id"
+			if h.platformPostgres() {
+				conflict = " ON CONFLICT (tenant_id,schema_id,entity_id,reply_id,subject_id) DO NOTHING"
+			}
+			if _, err := tx.ExecContext(ctx, h.platformBind(insert+conflict), p.TenantID, d.ID, entity, replyID, p.Subject); err != nil {
 				return err
 			}
 		} else {
 			const missing = " AND NOT EXISTS (SELECT 1 FROM af_data_comment_reply_reads rr WHERE rr.tenant_id=reply.tenant_id AND rr.schema_id=reply.schema_id AND rr.entity_id=reply.entity_id AND rr.reply_id=reply.id AND rr.subject_id=parent.author)"
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+join+scope+missing, args...).Scan(&unread); err != nil {
+			if err := tx.QueryRowContext(ctx, h.platformBind("SELECT COUNT(*)"+join+scope+missing), args...).Scan(&unread); err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(ctx, "SELECT reply.id,reply.created_at"+join+scope+missing+" ORDER BY reply.created_at DESC,reply.id DESC LIMIT 25", args...)
+			rows, err := tx.QueryContext(ctx, h.platformBind("SELECT reply.id,reply.created_at"+join+scope+missing+" ORDER BY reply.created_at DESC,reply.id DESC LIMIT 25"), args...)
 			if err != nil {
 				return err
 			}

@@ -122,6 +122,15 @@ CSV_WORKERS += ["TestCSVFieldReplacementBudget", "TestCSVFieldReplacementBudget/
                 "TestPostgreSQLManagedCSVCorruptPlan/NumericOverflow",
                 "TestPostgreSQLManagedCSVCorruptPlan/EscapedNUL"]
 
+RECORD_COLLABORATION = ["Test"+driver+"Managed"+case
+                        for driver in ("MySQL", "PostgreSQL")
+                        for case in ("Comments", "Comments/ThreadAndDelete", "Comments/Authorization",
+                                     "Comments/Pagination", "RecordNotifications", "RecordApprovals",
+                                     "RecordApprovals/SubmitReturnApprove", "RecordApprovals/ConcurrentDecision",
+                                     "RecordApprovals/RowAccessAndRollback", "RecordApprovals/TenantIsolation")]
+RECORD_COLLABORATION += ["TestPostgreSQLManagedComments/Validation",
+                         "TestPostgreSQLManagedRecordApprovals/PostgreSQLGuards"]
+
 MANAGED_READS = ["Test"+driver+"Managed"+case
                  for driver in ("MySQL", "PostgreSQL")
                  for case in ("QueryReads", "QueryReads/detail_and_projection", "QueryReads/predicates",
@@ -318,7 +327,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -454,9 +463,11 @@ def selection(suite):
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
+                "data-collaboration": RECORD_COLLABORATION,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
-                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS + SNAPSHOT_WORKERS + CSV_WORKERS}.get(suite, SOURCES)
+                              MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS + SNAPSHOT_WORKERS + CSV_WORKERS +
+                              RECORD_COLLABORATION}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -810,30 +821,46 @@ UserGroupLifecycle
 """.split()
 
 
-def queue_http_suite():
+def run_model_evolution_http(settings, checks, nested=()):
     root = "TestModelEvolutionSessionsAndOPAEndToEnd"
+    required = [root]+[root+"/"+name for name in (*checks, *nested)]
+    result = subprocess.run(["go", "-C", "tests/integration", "test", "-json", "-count=1",
+                             "-timeout=3m", "-run", "^"+root+"$/^("+"|".join(checks)+")$", "."],
+                            cwd=ROOT, env=isolated_environment(settings), capture_output=True,
+                            encoding="utf-8", timeout=240)
+    verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
+    if result.returncode:
+        raise RuntimeError("model evolution HTTP tests failed")
+
+
+def collaboration_http_suite():
+    require_local([MYSQL, OPA])
+    with ExitStack() as cleanup:
+        mysql = Database(cleanup, MYSQL)
+        mysql.setup(["metadata", "platform"])
+        run_model_evolution_http({
+            "ONTOLOGY_TEST_METADATA_DSN": mysql.dsn("metadata"),
+            "ONTOLOGY_TEST_DATA_DSN": mysql.dsn("platform"),
+            "ONTOLOGY_TEST_OPA_URL": start_opa(cleanup),
+        }, ["RecordCollaboration", "RecordCommentReplies"])
+
+
+def queue_http_suite():
     checks = ["HelpExamples", "CSVImport", "SavedQuerySnapshot", "CSVFieldReplacement",
               "MappedCSVImport", "SharedCSVImport", "MultiSourceCSVImport"]
-    required = [root]+[root+"/"+name for name in checks+["HelpExamples/OntologySQLFromGuide", "HelpExamples/CSVFromGuide"]]
     require_local([MYSQL, POSTGRES, OPA])
     with ExitStack() as cleanup:
         mysql = Database(cleanup, MYSQL)
         pg = Database(cleanup, POSTGRES)
         mysql.setup(["metadata", "platform", "csv_dedicated"])
         pg.setup(["csv_shared"])
-        env = isolated_environment({
+        run_model_evolution_http({
             "ONTOLOGY_TEST_METADATA_DSN": mysql.dsn("metadata"),
             "ONTOLOGY_TEST_DATA_DSN": mysql.dsn("platform"),
             "ONTOLOGY_TEST_CSV_SOURCE_DSN": mysql.dsn("csv_dedicated"),
             "ONTOLOGY_TEST_SHARED_CSV_SOURCE_DSN": pg.dsn("csv_shared"),
             "ONTOLOGY_TEST_OPA_URL": start_opa(cleanup),
-        })
-        result = subprocess.run(["go", "-C", "tests/integration", "test", "-json", "-count=1",
-                                 "-timeout=3m", "-run", "^"+root+"$/^("+"|".join(checks)+")$", "."],
-                                cwd=ROOT, env=env, capture_output=True, encoding="utf-8", timeout=240)
-        verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
-        if result.returncode:
-            raise RuntimeError("CSV and snapshot HTTP tests failed")
+        }, checks, ["HelpExamples/OntologySQLFromGuide", "HelpExamples/CSVFromGuide"])
 
 
 def identity_suite():
@@ -940,6 +967,8 @@ def execution_suite(go_image, http_driver="both"):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "data-collaboration-http":
+        return collaboration_http_suite()
     if suite == "data-queue-http":
         return queue_http_suite()
     if suite == "data-migration":
@@ -986,7 +1015,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-queue-http", "data-csv", "data-snapshot-worker", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

@@ -56,9 +56,10 @@ func (h *handler) recordUnreadSummary(ctx context.Context, p c.Principal) (c.Rec
 	}
 	records := make([]recordCount, 0, unreadRecordBudget+1)
 	err := h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT schema_id,entity_id,field_id,COUNT(*) FROM (`+replyNoticeSelect+
-			` AND rr.reply_id IS NULL UNION ALL `+updateNoticeSelect+` AND is_read=false) notices
-			  GROUP BY schema_id,entity_id,field_id ORDER BY schema_id,entity_id,field_id LIMIT ?`,
+		const query = `SELECT schema_id,entity_id,field_id,COUNT(*) FROM (` + replyNoticeSelect +
+			` AND rr.reply_id IS NULL UNION ALL ` + updateNoticeSelect + ` AND is_read=false) notices
+			  GROUP BY schema_id,entity_id,field_id ORDER BY schema_id,entity_id,field_id LIMIT ?`
+		rows, err := tx.QueryContext(ctx, h.platformBind(query),
 			p.TenantID, p.Subject, p.TenantID, p.Subject, unreadRecordBudget+1)
 		if err != nil {
 			return err

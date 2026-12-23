@@ -37,6 +37,13 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	postgres := h.platformPostgres()
+	if postgres {
+		if err := validatePostgresMutation(d); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	mutation := r.Method != http.MethodGet
 	id := r.PathValue("commentId")
 	var input struct {
@@ -56,7 +63,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input.Body = strings.TrimSpace(input.Body)
-		if input.Body == "" || utf8.RuneCountInString(input.Body) > 4000 ||
+		if input.Body == "" || utf8.RuneCountInString(input.Body) > 4000 || (postgres && strings.ContainsRune(input.Body, 0)) ||
 			(r.Method == http.MethodPost && !uuidPattern.MatchString(input.RequestID)) ||
 			(r.Method != http.MethodPost && input.RequestID != "") ||
 			(input.ParentID != "" && (r.Method != http.MethodPost || !uuidPattern.MatchString(input.ParentID))) {
@@ -70,18 +77,18 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 		if err := h.gate(ctx, tx, p, current); err != nil {
 			return err
 		}
-		if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, entity, read.RowFilter, mutation); err != nil {
+		if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, entity, read.RowFilter, mutation, postgres); err != nil {
 			return err
 		}
 		args := []any{p.TenantID, d.ID, entity}
 		if mutation {
-			if _, err := selectInstanceFields(ctx, tx, d, nil, p.TenantID, entity, update.RowFilter, true); err != nil {
+			if _, err := selectManagedFields(ctx, tx, d, nil, p.TenantID, entity, update.RowFilter, true, postgres); err != nil {
 				return err
 			}
 			if r.Method == http.MethodPost {
 				var author, body, parent, etag string
 				var at time.Time
-				err := tx.QueryRowContext(ctx, "SELECT author,body,parent_id,etag,created_at FROM af_data_record_comments WHERE "+commentScope+" AND id=?",
+				err := tx.QueryRowContext(ctx, h.platformBind("SELECT author,body,parent_id,etag,created_at FROM af_data_record_comments WHERE "+commentScope+" AND id=?"),
 					append(args, input.RequestID)...).Scan(&author, &body, &parent, &etag, &at)
 				if err == nil {
 					if author != p.Subject || body != input.Body || parent != input.ParentID {
@@ -98,7 +105,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 				}
 				if input.ParentID != "" {
 					var parent string
-					err := tx.QueryRowContext(ctx, "SELECT id FROM af_data_record_comments WHERE "+commentScope+" AND id=?", append(args, input.ParentID)...).Scan(&parent)
+					err := tx.QueryRowContext(ctx, h.platformBind("SELECT id FROM af_data_record_comments WHERE "+commentScope+" AND id=?"), append(args, input.ParentID)...).Scan(&parent)
 					if errors.Is(err, sql.ErrNoRows) {
 						return problem(404, "not_found", "回复目标不存在")
 					}
@@ -107,7 +114,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				newID, etag, now := input.RequestID, c.NewID(), time.Now().UTC().Truncate(time.Microsecond)
-				if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_record_comments (tenant_id,schema_id,entity_id,id,author,parent_id,body,created_at,etag) VALUES (?,?,?,?,?,?,?,?,?)",
+				if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_record_comments (tenant_id,schema_id,entity_id,id,author,parent_id,body,created_at,etag) VALUES (?,?,?,?,?,?,?,?,?)"),
 					append(args, newID, p.Subject, input.ParentID, input.Body, now, etag)...); err != nil {
 					return err
 				}
@@ -125,7 +132,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 				var previous string
-				err = tx.QueryRowContext(ctx, "SELECT etag FROM af_data_record_comments WHERE "+commentScope+" AND id=? AND author=? FOR UPDATE",
+				err = tx.QueryRowContext(ctx, h.platformBind("SELECT etag FROM af_data_record_comments WHERE "+commentScope+" AND id=? AND author=? FOR UPDATE"),
 					append(args, id, p.Subject)...).Scan(&previous)
 				if errors.Is(err, sql.ErrNoRows) {
 					return problem(404, "not_found", "评论不存在或不可编辑")
@@ -136,8 +143,8 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 				if previous != etag {
 					return problem(412, "precondition_failed", "评论已修改，请重新读取")
 				}
-				if _, err := tx.ExecContext(ctx, "UPDATE af_data_record_comments SET body=?,etag=? WHERE "+commentScope+" AND id=?",
-					[]any{input.Body, c.NewID(), p.TenantID, d.ID, entity, id}...); err != nil {
+				if _, err := tx.ExecContext(ctx, h.platformBind("UPDATE af_data_record_comments SET body=?,etag=? WHERE "+commentScope+" AND id=?"),
+					input.Body, c.NewID(), p.TenantID, d.ID, entity, id); err != nil {
 					return err
 				}
 				status = http.StatusNoContent
@@ -152,7 +159,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 					return problem(422, "invalid_cursor", "评论游标无效")
 				}
 				var at time.Time
-				err := tx.QueryRowContext(ctx, "SELECT created_at FROM af_data_record_comments WHERE "+commentScope+" AND id=?", append(args, cursor)...).Scan(&at)
+				err := tx.QueryRowContext(ctx, h.platformBind("SELECT created_at FROM af_data_record_comments WHERE "+commentScope+" AND id=?"), append(args, cursor)...).Scan(&at)
 				if errors.Is(err, sql.ErrNoRows) {
 					return problem(422, "invalid_cursor", "评论游标无效")
 				}
@@ -162,7 +169,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 				query += " AND (created_at > ? OR (created_at = ? AND id > ?))"
 				args = append(args, at, at, cursor)
 			}
-			rows, err := tx.QueryContext(ctx, query+" ORDER BY created_at,id LIMIT 26", args...)
+			rows, err := tx.QueryContext(ctx, h.platformBind(query+" ORDER BY created_at,id LIMIT 26"), args...)
 			if err != nil {
 				return err
 			}
@@ -189,7 +196,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if updateErr == nil {
-				_, checkErr := selectInstanceFields(ctx, tx, d, nil, p.TenantID, entity, update.RowFilter, false)
+				_, checkErr := selectManagedFields(ctx, tx, d, nil, p.TenantID, entity, update.RowFilter, false, postgres)
 				page.CanPost = checkErr == nil && h.recheck(ctx, p, "instance.patch", d.ID, update) == nil
 			}
 			for i := range page.Data {
@@ -200,7 +207,7 @@ func (h *handler) recordComments(w http.ResponseWriter, r *http.Request) {
 		return h.recheck(ctx, p, "instance.read", d.ID, read)
 	})
 	if err != nil {
-		writeError(w, err)
+		writeError(w, platformWriteError(err))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

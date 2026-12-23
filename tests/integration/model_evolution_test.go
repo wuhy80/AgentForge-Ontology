@@ -223,6 +223,18 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		platform.WriteJSON(w, 200, result)
 	}))
+	metaMux.Handle("POST /internal/identity/mention-targets", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
+		var input c.MentionTargetCheck
+		if json.NewDecoder(r.Body).Decode(&input) != nil {
+			platform.WriteError(w, 400, "invalid_json", "无效请求")
+			return
+		}
+		if err := accounts.ValidateMentionTargets(r.Context(), input); err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	metaMux.Handle("POST /internal/identity/session", executionInternal(serviceToken, func(w http.ResponseWriter, r *http.Request) {
 		var input c.SessionCheck
 		if json.NewDecoder(r.Body).Decode(&input) != nil {
@@ -1517,6 +1529,28 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		verifyBrowser(t, revoked, "revoked")
 	})
 	admin = login(tenant, "admin")
+	t.Run("RecordCollaboration", func(t *testing.T) {
+		title := c.NewID()
+		model := publish(c.Definition{Kind: c.KindSchema, Name: "RecordCollaboration", Schema: &c.Schema{
+			Mode: "schema_2_db", StorageLayout: "single",
+			Properties: []c.Property{{ID: title, Name: "Title", DataType: "string", Required: true}},
+		}})
+		// RecordCommentReplies may have revoked access to the workflow model.
+		// Extend the current policy only for this independent managed schema.
+		schemaID := model.Definition.ID
+		client := *admin
+		client.t = t
+		var current c.PolicyRecord
+		client.request("GET", policyURL, nil, nil, 200, &current)
+		current.Current.Rules = append(current.Current.Rules,
+			c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "instance.read", ResourceID: schemaID, ReadFields: []string{title}},
+			c.PermissionRule{ID: c.NewID(), RoleID: role.ID, Effect: "allow", Operation: "instance.patch", ResourceID: schemaID, WriteFields: []string{title}},
+		)
+		headers := client.request("PUT", policyURL, current.Current, map[string]string{"If-Match": strconv.Quote(current.ETag)}, 200, nil)
+		client.request("POST", policyURL+"/publish", nil, map[string]string{"If-Match": headers.Get("ETag")}, 200, nil)
+		admin, reader = login(tenant, "admin"), login(tenant, "workflow")
+		verifyRecordCollaboration(t, *admin, *reader, dataServer.URL, schemaID, title, recipient.ID)
+	})
 	states := publish(c.Definition{Kind: c.KindEnum, Name: "工单状态", Enum: &c.Enum{Values: []c.EnumValue{{Code: "ready", Label: "待办"}, {Code: "legacy", Label: "旧状态"}}}})
 	code, state, note := c.NewID(), c.NewID(), c.NewID()
 	schema := publish(c.Definition{Kind: c.KindSchema, Name: "工单", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{{ID: code, Name: "代码", DataType: "string", Required: true}, {ID: state, Name: "状态", DataType: "string", Required: true, EnumID: states.Definition.ID}, {ID: note, Name: "备注", DataType: "string", Nullable: true}}}})
@@ -1612,4 +1646,127 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		verifyCrossSourceLinkSessions(t, de, mysqlSource, *postgresSource, crossLinkDSN, tenant, password, metaServer.URL, dataServer.URL, login, publish, outsider)
 	})
+}
+
+func verifyRecordCollaboration(t *testing.T, admin, reader publicSecurityHTTP, base, schemaID, title, recipientID string) {
+	t.Helper()
+	admin.t, reader.t = t, t
+	match := func(etag string) map[string]string { return map[string]string{"If-Match": strconv.Quote(etag)} }
+	instances := base + "/data/schemas/" + schemaID + "/instances"
+	var row c.Instance
+	admin.request("POST", instances, c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{title: raw("Draft")}}, nil, 201, &row)
+	path := instances + "/" + row.ID
+	t.Cleanup(func() {
+		admin.request("DELETE", path, nil, match(row.ETag), 204, nil)
+	})
+
+	// The same account also receives workflow notifications in the parent test.
+	inbox := base + "/data/inbox/notifications"
+	notice := func(kind string, read bool) string {
+		t.Helper()
+		var page c.RecordNoticePage
+		reader.request("GET", inbox, nil, nil, 200, &page)
+		var id string
+		for _, item := range page.Data {
+			if item.SchemaID != schemaID || item.RecordID != row.ID || item.Kind != kind {
+				continue
+			}
+			if id != "" || item.ID == "" || item.Read != read {
+				t.Fatalf("duplicate or invalid %s notification, want read=%t", kind, read)
+			}
+			id = item.ID
+		}
+		if id == "" {
+			t.Fatalf("missing %s notification for the managed record", kind)
+		}
+		return id
+	}
+	follow := path + "/follow"
+	reader.request("PUT", follow, nil, nil, 204, nil)
+	reader.request("PUT", follow, nil, nil, 204, nil)
+	var subscription c.RecordFollow
+	reader.request("GET", follow, nil, nil, 200, &subscription)
+	if !subscription.Following {
+		t.Fatal("record follow was not persisted")
+	}
+	update := c.WriteRequest{Values: map[string]json.RawMessage{title: raw("Ready")}}
+	original := match(row.ETag)
+	admin.request("PATCH", path, update, original, 200, &row)
+	admin.request("PATCH", path, update, original, 412, nil)
+	updateID := notice("record_updated", false)
+	mark := inbox + "/record_updated/" + schemaID + "/" + row.ID + "/" + updateID
+	admin.request("PUT", mark, nil, nil, 404, nil)
+	reader.request("PUT", mark, nil, nil, 204, nil)
+	reader.request("DELETE", follow, nil, nil, 204, nil)
+	admin.request("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{title: raw("Revised")}}, match(row.ETag), 200, &row)
+	if notice("record_updated", true) != updateID {
+		t.Fatal("unfollowing did not preserve the original read notification")
+	}
+
+	thread := path + "/comments"
+	var parent, reply c.RecordComment
+	reader.request("POST", thread, map[string]string{"body": "Review", "requestId": c.NewID()}, nil, 201, &parent)
+	if parent.Author != recipientID || !parent.Editable || parent.ETag == "" {
+		t.Fatal("comment did not belong to the signed-in reader")
+	}
+	edit := map[string]string{"body": "Please review"}
+	comment := thread + "/" + parent.ID
+	admin.request("PATCH", comment, edit, match(parent.ETag), 404, nil)
+	reader.request("PATCH", comment, edit, match(parent.ETag), 204, nil)
+	reader.request("PATCH", comment, map[string]string{"body": "Stale edit"}, match(parent.ETag), 412, nil)
+	var comments c.RecordCommentPage
+	admin.request("GET", thread, nil, nil, 200, &comments)
+	if len(comments.Data) != 1 || comments.Data[0].Body != edit["body"] || comments.Data[0].Editable || comments.Data[0].ETag == parent.ETag {
+		t.Fatal("comment edit or author-only access did not survive rereading")
+	}
+	admin.request("POST", thread, map[string]string{"body": "Reviewed", "parentId": parent.ID, "requestId": c.NewID()}, nil, 201, &reply)
+	replies := path + "/comment-replies"
+	var unread struct {
+		Data   []struct{ ID string }
+		Unread int
+	}
+	reader.request("GET", replies, nil, nil, 200, &unread)
+	if reply.ParentID != parent.ID || unread.Unread != 1 || len(unread.Data) != 1 || unread.Data[0].ID != reply.ID || notice("comment_reply", false) != reply.ID {
+		t.Fatal("reply did not reach the parent author")
+	}
+	reader.request("PUT", replies+"/"+reply.ID, nil, nil, 204, nil)
+	reader.request("GET", replies, nil, nil, 200, &unread)
+	if unread.Unread != 0 || len(unread.Data) != 0 || notice("comment_reply", true) != reply.ID {
+		t.Fatal("record and inbox disagreed after marking the reply read")
+	}
+
+	approvals := path + "/approvals"
+	// The administrator can read the record but is outside the reader's shared group.
+	reader.request("POST", approvals, map[string]string{"assignee": reply.Author}, nil, 403, nil)
+	submit := map[string]string{"assignee": recipientID}
+	admin.request("POST", approvals, submit, nil, 204, nil)
+	admin.request("POST", approvals, submit, nil, 409, nil)
+	type approval struct {
+		ID, ETag, Assignee, SubmittedBy, State, Note, DecidedAt string
+		CanDecide                                               bool
+	}
+	task := func(client *publicSecurityHTTP) approval {
+		t.Helper()
+		var page struct{ Data []approval }
+		client.request("GET", approvals, nil, nil, 200, &page)
+		if len(page.Data) != 1 {
+			t.Fatalf("got %d ordinary approvals, want one", len(page.Data))
+		}
+		return page.Data[0]
+	}
+	pending := task(&reader)
+	if pending.ID == "" || pending.ETag == "" || pending.State != "pending" || !pending.CanDecide ||
+		pending.Assignee != recipientID || pending.SubmittedBy != reply.Author || task(&admin).CanDecide {
+		t.Fatal("ordinary approval participants or decision rights were incorrect")
+	}
+	target := approvals + "/" + pending.ID
+	approve := map[string]string{"decision": "approve", "note": "Verified"}
+	admin.request("PUT", target, approve, match(pending.ETag), 404, nil)
+	reader.request("PUT", target, approve, match(pending.ETag), 204, nil)
+	reader.request("PUT", target, map[string]string{"decision": "return", "note": "Stale decision"}, match(pending.ETag), 412, nil)
+	final := task(&admin)
+	if final.ID != pending.ID || final.State != "approved" || final.Note != approve["note"] || final.DecidedAt == "" ||
+		final.ETag == "" || final.ETag == pending.ETag || task(&reader).CanDecide {
+		t.Fatal("ordinary approval did not preserve the authorized decision")
+	}
 }

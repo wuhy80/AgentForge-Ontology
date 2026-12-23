@@ -420,6 +420,8 @@ OntologySQL编译器和HTTP测试覆盖残缺文本与fuzz seeds、有界嵌套�
 事务实体校验失败并回滚时，失败回执可包含 `error.fieldId` 和原操作的 `error.clientKey`，用于定位客户端输入。并发冲突仍返回事务级错误。
 ## 记录评论
 
+2026-12-23 [普通托管单表的记录协作](../../docs/数据读写.md#托管记录协作双库复验)已完成 MySQL 与 PostgreSQL 的处理器验证。包括评论、回复、已读状态、记录关注、收件箱和普通审批。PostgreSQL 尚未开放生命周期模型、阶段审批或 Data 普通启动。见[复验入口](../../docs/开发指南.md#托管记录协作双库复验)及[性能手册](../../docs/帮助/performance.md#data-collaboration)。
+
 `GET /data/inbox/comment-replies` 按当前会话选取每页最多 50 条未读回复候选，逐项按最新模型和行权限复核。可用 nextCursor 继续读取，游标加密且绑定租户和接收人，15 分钟后失效。权限过滤后可能返回带游标的空页。响应仅含可访问记录的模型 ID、记录 ID、回复 ID 和时间。需要显式应用 `015_data_comment_inbox_indexes` 索引迁移。
 
 `GET .../instances/{entityId}/comment-replies` 返回当前记录内回复了当前用户评论的未读总数，以及最近 25 条未读回复的 ID 和时间。回复自己不计入通知。`PUT .../comment-replies/{replyId}` 幂等标记已读，只允许原评论作者调用。两个接口均重新校验对象读取权限。需要显式应用 `014_data_comment_reply_reads`，对象删除时同步清除已读记录。
@@ -457,7 +459,7 @@ Data capabilities 声明 `recordFollows: true`。托管记录的 `GET /data/sche
 
 ### 托管记录审批
 
-Data 能力 `recordApprovals: true` 启用托管记录的 `/data/schemas/{schemaId}/instances/{entityId}/approvals`。GET 返回当前账号提交或获分派的最近 50 条记录及 `canDecide`。POST 提交 `{assignee}`，校验提交者的记录读取和更新权限、账号目录及审批人读取权限。同一记录最多有一项待办。PUT 到 `/approvals/{approvalId}` 提交 `{decision,note}`，仅分派的审批人可从 pending 转为 approved 或 returned。退回意见必填，意见最多 1000 字。两类写入成功返回 204，重复处理返回 409。读取及决定复核当前记录权限，记录删除时一并清理审批数据。
+Data 能力 `recordApprovals: true` 启用托管记录的 `/data/schemas/{schemaId}/instances/{entityId}/approvals`。GET 返回当前账号提交或获分派的最近 50 条记录及 `canDecide`。POST 提交 `{assignee}`，校验提交者的记录读取和更新权限、账号目录及审批人读取权限。同一记录最多有一项待办。PUT 到 `/approvals/{approvalId}` 提交 `{decision,note}`，仅分派的审批人可从 pending 转为 approved 或 returned。退回意见必填，意见最多 1000 字。两类写入成功返回 204。决定时提供的强 `If-Match` 与当前 ETag 不一致返回 412，未携带条件重复处理已结束的普通审批返回 409。读取及决定复核当前记录权限，记录删除时一并清理审批数据。
 
 启用前显式应用 `019_data_record_approvals`。隔离 MySQL 验证提交冲突、非审批人拒绝、退回意见必填、并发决定只能有一个成功，以及按参与者隔离历史。
 
