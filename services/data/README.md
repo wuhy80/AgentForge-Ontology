@@ -22,6 +22,10 @@
 
 [发布处理器](postgres_publication.go)已通过 PostgreSQL 17.11 新库的首次发布、激活及原操作重试测试。[建表计划](postgres_managed_ddl.go)与[物理目录复核](postgres_managed_catalog.go)共用同一表结构描述。规则见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管表首次发布)。[隔离测试](../../docs/开发指南.md#postgresql-托管表首次发布复验)使用模拟 Metadata 和真实数据库，未开放 PostgreSQL 普通启动。[手册](../../docs/帮助/performance.md#data-managed)记录各轮耗时。
 
+## PostgreSQL 托管单表退役与移除
+
+[变更计划](postgres_retirement_plan.go)分开处理标记退役和物理删列，预览与准备均检查依赖。适用范围、锁及回滚边界见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管单表退役与移除)、[复验命令](../../docs/开发指南.md#postgresql-托管单表退役与移除复验)与[手册](../../docs/帮助/performance.md#data-retirement)。
+
 ## PostgreSQL 托管单表扩型与索引切换
 
 [变更计划](postgres_alteration_plan.go)与追加共用发布事务。Data 的 PostgreSQL 连接池使用 `postgresql.RegisterDynamicSchema`，允许已连接的读取方在扩型后重新确认列类型。范围及限制见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管单表扩型与索引切换)、[专项复验](../../docs/开发指南.md#postgresql-托管单表扩型与索引切换复验)和[实测耗时](../../docs/帮助/performance.md#data-alteration)。

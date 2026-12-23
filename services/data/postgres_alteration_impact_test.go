@@ -14,15 +14,41 @@ import (
 // chunks of an import whose first target is an unrelated model.
 func TestPostgreSQLManagedAlterationImpact(t *testing.T) {
 	for _, name := range []string{"SavedAfterPreview", "CSVRemainingChunks", "UnreadableCSVPlan", "CSVScanBudget"} {
-		t.Run(name, func(t *testing.T) { runPGAlterationImpact(t, name) })
+		t.Run(name, func(t *testing.T) { runPGAlterationImpact(t, name, "widen") })
 	}
 }
 
-func runPGAlterationImpact(t *testing.T, name string) {
+func TestPostgreSQLRetirementImpact(t *testing.T) {
+	for _, phase := range []string{"retire", "remove"} {
+		t.Run(phase, func(t *testing.T) {
+			for _, name := range []string{"SavedAfterPreview", "CSVRemainingChunks", "UnreadableCSVPlan", "CSVScanBudget"} {
+				t.Run(name, func(t *testing.T) { runPGAlterationImpact(t, name, phase) })
+			}
+		})
+	}
+	t.Run("catalog", func(t *testing.T) { runPGAlterationImpact(t, "ViewAfterPreview", "remove") })
+	t.Run("statistics", func(t *testing.T) { runPGAlterationImpact(t, "StatisticsAfterPreview", "remove") })
+	t.Run("markers", func(t *testing.T) {
+		engine := isolatedPlatformTestEngine(t, "postgresql", "DATA_POSTGRES_MANAGED_TEST_DSN")
+		d := testDefinition()
+		d.ID, d.TenantID, d.CategoryID, d.GroupID = c.NewID(), c.NewID(), c.NewID(), c.NewID()
+		d.Schema.DroppedFieldIDs = []string{c.NewID()}
+		f := newPGAdditionClient(t, engine, d)
+		req := c.PrepareRequest{OperationID: c.NewID(), Definition: d, Digest: digest(d)}
+		for _, phase := range []string{"preview", "prepare"} {
+			f.publish(phase, req, 422, "invalid_schema_backfill")
+		}
+	})
+}
+
+func runPGAlterationImpact(t *testing.T, name, phase string) {
 	engine := isolatedPlatformTestEngine(t, "postgresql", "DATA_POSTGRES_MANAGED_TEST_DSN")
 	db, ctx := engine.DB(), t.Context()
 	d := testDefinition()
 	d.ID, d.TenantID, d.CategoryID, d.GroupID = c.NewID(), c.NewID(), c.NewID(), c.NewID()
+	if phase == "remove" {
+		familyRetireField(&d, testFieldPrice)
+	}
 	f := newPGAdditionClient(t, engine, d)
 	original := c.PrepareRequest{OperationID: c.NewID(), Definition: d, Digest: digest(d)}
 	f.publish("prepare", original, 200, "prepared")
@@ -41,7 +67,14 @@ func runPGAlterationImpact(t *testing.T, name string) {
 	})
 	f.activate(original)
 	next := cloneMigrationDefinition(d)
-	next.Schema.Properties[1].Precision = 22
+	switch phase {
+	case "retire":
+		familyRetireField(&next, testFieldPrice)
+	case "remove":
+		familyRemoveField(&next, testFieldPrice)
+	default:
+		next.Schema.Properties[1].Precision = 22
+	}
 	req := c.PrepareRequest{OperationID: c.NewID(), Definition: next, Digest: digest(next), PreviousDigest: original.Digest}
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -54,7 +87,7 @@ func runPGAlterationImpact(t *testing.T, name string) {
 		want.FieldID = testFieldPrice
 		w := f.call("POST", "/internal/publications/preview", req, "", 200)
 		res := mutationDecode[c.PrepareResult](t, w)
-		if !slices.Equal(res.FieldRetirement, []c.FieldRetirementImpact{want}) || len(res.Statements) == 0 {
+		if !slices.Equal(res.FieldRetirement, []c.FieldRetirementImpact{want}) || (len(res.Statements) == 0) != (phase == "retire") {
 			t.Fatalf("preview impact %+v, want %+v and a migration plan", res.FieldRetirement, want)
 		}
 	}
@@ -79,6 +112,24 @@ func runPGAlterationImpact(t *testing.T, name string) {
 	}
 	purge := func() { exec("DELETE FROM af_data_csv_imports WHERE tenant_id=$1", d.TenantID) }
 	switch name {
+	case "StatisticsAfterPreview":
+		// PostgreSQL drops extended statistics automatically, even with RESTRICT.
+		stats := "public." + pgManagedIdent(physical("stats_", c.NewID()))
+		exec("CREATE STATISTICS " + stats + " ON " + pgManagedIdent(columnName(testFieldPrice)) + "," + pgManagedIdent(columnName(testFieldCode)) + " FROM public." + pgManagedIdent(tableName(d.ID)))
+		blocked()
+		f.publish("preview", req, 422, "field_retirement_blocked")
+		exec("DROP STATISTICS " + stats)
+	case "ViewAfterPreview":
+		view := "public." + pgManagedIdent(physical("dep_", c.NewID()))
+		exec("CREATE VIEW " + view + " AS SELECT " + pgManagedIdent(columnName(testFieldPrice)) + " FROM public." + pgManagedIdent(tableName(d.ID)))
+		t.Cleanup(func() {
+			if _, err := db.Exec("DROP VIEW IF EXISTS " + view); err != nil {
+				t.Error(err)
+			}
+		})
+		blocked()
+		f.publish("preview", req, 422, "field_retirement_blocked")
+		exec("DROP VIEW " + view)
 	case "SavedAfterPreview":
 		// Use a different owner in the same tenant and the same stable IDs in
 		// another tenant. Only the former is a dependency.

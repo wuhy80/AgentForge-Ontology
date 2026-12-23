@@ -223,7 +223,10 @@ func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c
 	var statements []string
 	var args [][]any
 	var err error
-	if len(d.Schema.Properties) > len(old.Schema.Properties) || len(d.Schema.Indexes) > len(old.Schema.Indexes) {
+	retirement := len(d.Schema.Properties) < len(old.Schema.Properties) || pgRetirementChanged(old.Schema, d.Schema)
+	if retirement {
+		alteration, statements, args, err = pgRetirementPlan(old, d)
+	} else if len(d.Schema.Properties) > len(old.Schema.Properties) || len(d.Schema.Indexes) > len(old.Schema.Indexes) {
 		addition, statements, args, err = pgAdditionPlan(old, d)
 	} else {
 		alteration, statements, args, err = pgAlterationPlan(old, d)
@@ -246,7 +249,12 @@ func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c
 	if err := preflightPGUnique(ctx, tx, old, alteration.Rebound, nil); err != nil {
 		return err
 	}
-	if len(alteration.Widened) != 0 {
+	if len(alteration.Dropped) > 0 {
+		if err := preflightPGRemoval(ctx, tx, old, alteration.Dropped, preview); err != nil {
+			return err
+		}
+	}
+	if retirement || len(alteration.Widened) != 0 {
 		budget := newFieldImpactBudget()
 		budget.strict = true
 		impact, err := scanFieldImpact(ctx, tx, old, d, budget, true)
@@ -258,7 +266,7 @@ func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c
 		} else {
 			for _, field := range impact {
 				if blocksFieldChange(field) {
-					return problem(422, "field_retirement_blocked", "字段扩型受阻，请重新预览存储计划")
+					return problem(422, "field_retirement_blocked", "字段变更受阻，请重新预览存储计划")
 				}
 			}
 		}

@@ -32,7 +32,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
-                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS +
+                         drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS)
         cases, mode, recovery = drill.selection("recovery")
@@ -338,6 +338,19 @@ class DataDrillTest(unittest.TestCase):
         self.assertIsNone(drill.routing_status(name, line.replace("204", "text")))
         with self.assertRaises(RuntimeError):
             drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
+
+    def test_retirement_requires_two_separate_dependency_scans_and_recovery(self):
+        required, flag, pattern = drill.selection("data-retirement")
+        self.assertEqual(flag, "-run")
+        for phase in ("retire", "remove"):
+            for case in ("SavedAfterPreview", "CSVRemainingChunks", "UnreadableCSVPlan", "CSVScanBudget"):
+                self.assertIn("TestPostgreSQLRetirementImpact/"+phase+"/"+case, required)
+        for name in ("Recovery", "Platform/MultipleColumns", "Impact/catalog", "Impact/markers"):
+            self.assertIn("TestPostgreSQLRetirement"+name, required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
 
     def test_approval_contention_requires_all_six_samples(self):
         with patch.object(drill, "lifecycle_repeat_suite") as suite:

@@ -248,7 +248,7 @@ func TestPostgreSQLManagedDDLRejectsUnsupportedDefinitions(t *testing.T) {
 			s.AncestorIDs = []string{id}
 		},
 		"backfill": func(s *c.Schema) { s.Properties[1].BackfillFromFieldID = s.Properties[0].ID },
-		"drop":     func(s *c.Schema) { s.DroppedFieldIDs = []string{c.NewID()} },
+		"reusedID": func(s *c.Schema) { s.DroppedFieldIDs = []string{s.Properties[0].ID} },
 		"decimal":  func(s *c.Schema) { s.Properties[1].DataType, s.Properties[1].Precision = "decimal", 39 },
 		"fulltext": func(s *c.Schema) {
 			s.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{s.Properties[0].ID}}}

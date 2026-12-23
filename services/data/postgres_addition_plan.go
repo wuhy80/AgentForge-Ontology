@@ -20,8 +20,8 @@ func pgAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, [][]any
 	}
 	// ValidateSchemaAddition ignores retirement for platforms that perform
 	// a separate dependency scan. Do not let an addition bypass that scan.
-	if len(c.AffectedSchemaFields(old.Schema, next.Schema)) != 0 {
-		return fail(problem(422, "unsupported_migration", "PostgreSQL 安全追加不能同时退役已有属性"))
+	if pgRetirementChanged(old.Schema, next.Schema) {
+		return fail(problem(422, "unsupported_migration", "PostgreSQL 安全追加不能同时改变已有属性的退役状态"))
 	}
 	before, err := postgresManagedTable(old)
 	if err != nil {

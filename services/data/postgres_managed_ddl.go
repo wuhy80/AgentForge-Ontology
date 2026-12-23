@@ -49,9 +49,6 @@ func postgresManagedTable(d c.Definition) (pgManagedTable, error) {
 		if err := validateSchema(d); err != nil {
 			return pgManagedTable{}, err
 		}
-		if len(s.DroppedFieldIDs) != 0 {
-			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 托管表暂不支持删除字段")
-		}
 		return pgInitialSchemaTable(tableName(d.ID), s)
 	case c.KindLink:
 		if err := validateLinkDefinition(d); err != nil {
