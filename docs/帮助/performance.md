@@ -58,7 +58,7 @@ related: query,automation,troubleshooting
 
 可直接查看[万行持续对照](performance#data-curve)、[四进程复验](performance#data-four-two)、[限流复查](performance#data-gate-waits)、[单条创建复测](performance#data-create-recheck)、[轮转对照](performance#data-rotating)、[创建与重放耗时](performance#data-create-timings)、[连续四个场景](performance#data-blocks)、[按在途请求数分配](performance#data-least)、[三轮长测](performance#data-least-steady)、[慢创建](performance#data-least-steady-slow)、[受阻查询对照](performance#data-routing-wait)、[文件等待对照](performance#file-waits)、[三类文件等待](performance#file-waits-types)、[调度与提交长测](performance#probe-long)、[慢创建明细](performance#probe-long-slow)、[调度与提交短测](performance#data-probe)、[事件写入与提交峰值](performance#data-probe-commit)、[独立采样复测](performance#data-schedule)、[独立采样操作耗时](performance#data-schedule-time)、[复杂关系属性交换](performance#complex-property-transfer)、[按上下文交换树与 DAG](performance#context-transfer)、[组合归属与顺序交换](performance#membership-transfer)、[树与 DAG 交换](performance#topology-transfer)、[级联删除](performance#cascade-limit)、[分批恢复耗时](performance#cascade-batch)、[写入长测](performance#worker-steady-recheck)、[后台写入提速](performance#worker-curve)、[排队与处理耗时](performance#worker-claim)、[分阶段耗时](performance#worker-stages)、[并行就绪复测](performance#worker-parallel-ready)、[六与八进程](performance#worker-scale)、[持续吞吐](performance#worker-sustained)、[完成速率与漏发](performance#worker-curve-throughput)、[任务分位数](performance#worker-curve-latency)、[进程资源](performance#worker-curve-process)、[数据库资源](performance#worker-curve-mysql)、[并发提交对照](performance#worker-parallel)、[慢请求](performance#worker-parallel-slow)、[队列与重试](performance#worker-parallel-queue)、[八进程计划与实发](performance#worker-schedule)、[任务延迟](performance#worker-schedule-latency)、[重试对账](performance#worker-schedule-queue)、[首次失败记录](performance#worker-schedule-failure)、[八进程三轮复测](performance#worker-eight-steady)、[队列与对账](performance#worker-eight-queue)和[限流与重试](performance#worker-busy)的具体数据。
 
-**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[快照后台刷新](performance#data-snapshot-worker)、[托管表首次发布](performance#data-managed)、[托管单表安全追加](performance#data-addition)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[关系写入](performance#data-edges)、[对象与关系事务](performance#data-transactions)、[组合归属](performance#data-composition)、[显式级联删除](performance#data-cascade)、[托管 CSV 导入](performance#data-csv)、[异常与恢复](performance#data-csv-recovery)、[双库分项复测](performance#data-csv-recheck)、[登录授权联调](performance#data-queue-http)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
+**存储、单进程和离线模型**  查看[存储事务与迁移](performance#storage-adapters)、[元数据控制表迁移](performance#metadata-migration)、[定义与发布](performance#metadata-definitions)、[元数据服务联调](performance#metadata-service)、[Data 控制表迁移](performance#data-migration)、[数据源登记与连接](performance#data-registry)、[保存查询与共享快照](performance#data-saved)、[快照后台刷新](performance#data-snapshot-worker)、[锁定订阅复测](performance#data-snapshot-locks)、[重复测试](performance#data-snapshot-repeat)、[托管表首次发布](performance#data-managed)、[托管单表安全追加](performance#data-addition)、[单模型读取和聚合](performance#data-reads)、[写入和历史恢复](performance#data-writes)、[关系查询](performance#data-relations)、[关系写入](performance#data-edges)、[对象与关系事务](performance#data-transactions)、[组合归属](performance#data-composition)、[显式级联删除](performance#data-cascade)、[托管 CSV 导入](performance#data-csv)、[异常与恢复](performance#data-csv-recovery)、[双库分项复测](performance#data-csv-recheck)、[登录授权联调](performance#data-queue-http)、[账号与会话](performance#identity-sessions)、[账号管理与策略](performance#identity-admin)、[执行服务双库验证](performance#execution-storage)、[独立进程](performance#execution-processes)、[双 Worker 清空队列](performance#execution-drain)、[常规回归历次用时](performance#data-runs)、[回归覆盖](performance#data-regression)、[真实数据库查询与写入](performance#handler-single)、[跨源查询](performance#handler-cross)、[并发限流](performance#handler-mixed)、[写入核对](performance#handler-receipts)、[限流后重试](performance#handler-retry)及[离线模型验证](performance#offline-models)。
 
 ## 本地四库备份与还原 {#backup-restore}
 
@@ -1631,9 +1631,37 @@ PostgreSQL 第二条变更等待表锁时取消，第一条变更和迁移记录
 
 **谁能看到数据**  订阅者开始能看到 1 条组内记录。新增 1 条后，后台沿用该订阅者的会话和行权限刷新，结果修订号从 1 变为 2。组外和其他租户的数据未进入快照。撤销订阅者权限后，后台清除其快照，模板所有者仍可查询自己有权读取的记录。
 
-**任务互不阻塞**  锁住最早到期的订阅时，另一个到期任务仍能被领取。参数损坏的任务清空结果并释放租约，至少 5 分钟后重试，下一个任务能正常领取。65 条过期订阅分三次清理，每批分别清除 32、32、1 条。其他租户同标识的订阅保持不变。
+**队列调度**  首两轮锁住最早到期的订阅时，另一个到期任务仍能被领取。后续回归中的等待超时和修复见[跳过行锁复验](performance#data-snapshot-locks)。参数损坏的任务清空结果并释放租约，至少 5 分钟后重试，下一个任务能正常领取。65 条过期订阅分三次清理，每批分别清除 32、32、1 条。其他租户同标识的订阅保持不变。
 
 **如何看用时**  末三行已计入队列检查。后台每 2 秒轮询一次，测试提前设置到期时间，包含等待轮询、授权检查、结果核对和退出。首项还包含 MySQL 测试库迁移，PostgreSQL 在计时前迁移。元数据、会话和授权使用模拟服务。单次查询延迟及吞吐需另测。另见[快照存储](performance#data-saved)和[历次回归](performance#data-runs)。
+
+## 共享快照跳过行锁复验 {#data-snapshot-locks}
+
+2026-12-23，常规回归中 MySQL 的一项测试等待 15 秒仍未领取下一条订阅。单独锁住一条过期订阅后，旧代码在 10 秒期限内未能清理其他条目，用例在 10.090 秒后报告超时。修复后，清理和领取都会跳过正在被其他事务修改的订阅，每批最多清理 32 条。解锁后，下一批可继续清理。其他租户的任务保持原样。
+
+本机 MySQL 26.7.0 和 PostgreSQL 17.11 两轮各通过 4 个顶层和 8 个子用例，零跳过。测试包分别用时 14.508、20.428 秒。队列合计包含下方四项。首项包含等待轮询和 MySQL 测试库迁移。
+
+| 验证内容 | MySQL 首轮（秒） | MySQL 复测（秒） | PostgreSQL 首轮（秒） | PostgreSQL 复测（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| 后台轮询、刷新与撤权 | 7.850 | 13.290 | 4.140 | 4.230 |
+| 队列检查合计 | 1.800 | 1.990 | 0.610 | 0.770 |
+| 领取时跳过锁定行 | 0.240 | 0.220 | 0.080 | 0.100 |
+| 清理时跳过锁定行 | 0.260 | 0.210 | 0.070 | 0.090 |
+| 分批清理过期订阅 | 1.110 | 1.300 | 0.360 | 0.490 |
+| 损坏参数与延迟重试 | 0.140 | 0.220 | 0.090 | 0.090 |
+
+## 共享快照锁等待重复测试 {#data-snapshot-repeat}
+
+另在同一对隔离库重复运行 20 轮。锁住待刷新订阅时，其他订阅仍可领取。锁住过期订阅时，另一条过期订阅可清理，正常订阅仍可刷新。4 组共 80 次场景检查通过，测试包用时 19.755 秒。每组按秒升序排列，中位数取第 10 和第 11 个数的平均值，P95 取第 19 个数。样本包含锁定、准备、检查和清理，不能用来估算单条 SQL 延迟。
+
+| 场景 | 次数 | 中位数（秒） | P95（秒） | 最长（秒） |
+| --- | ---: | ---: | ---: | ---: |
+| MySQL 领取 | 20 | 0.155 | 0.230 | 0.270 |
+| MySQL 清理 | 20 | 0.195 | 0.280 | 0.310 |
+| PostgreSQL 领取 | 20 | 0.080 | 0.110 | 0.110 |
+| PostgreSQL 清理 | 20 | 0.075 | 0.110 | 0.130 |
+
+[查看初次后台刷新测试](performance#data-snapshot-worker)。
 
 ## PostgreSQL 托管表首次发布 {#data-managed}
 

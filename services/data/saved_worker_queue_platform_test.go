@@ -204,6 +204,67 @@ func testManagedSnapshotQueue(t *testing.T, driver string) {
 		}
 	})
 
+	t.Run("LockedExpiry", func(t *testing.T) {
+		q := newQueue(t)
+		locked, expired, active := c.NewID(), c.NewID(), c.NewID()
+		due := q.now.Add(-4 * time.Hour)
+		q.enqueue(t, q.tenant, locked, due, q.now.Add(-2*time.Hour))
+		q.enqueue(t, q.tenant, expired, due, q.now.Add(-time.Hour))
+		activeFP := q.enqueue(t, q.tenant, active, q.now.Add(-time.Hour), q.now.Add(time.Hour))
+		q.enqueue(t, q.other, expired, due, q.now.Add(-3*time.Hour))
+		q.enqueue(t, q.other, active, due, q.now.Add(time.Hour))
+		initial := q.state(t, q.tenant, locked)
+		otherExpired, otherActive := q.state(t, q.other, expired), q.state(t, q.other, active)
+
+		// Keep the earliest expiry locked throughout the first bounded batch.
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		lock, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		var id string
+		const subscription = "SELECT config_id FROM af_data_saved_query_snapshots WHERE " + snapshotKey
+		if err := lock.QueryRowContext(ctx, h.platformBind(subscription+" FOR UPDATE"), q.tenant, locked, q.template).Scan(&id); err != nil {
+			t.Fatalf("lock expired subscription: %T", err)
+		}
+		checkPurged := func(user string) {
+			t.Helper()
+			err := db.QueryRowContext(ctx, h.platformBind(subscription), q.tenant, user, q.template).Scan(&id)
+			if !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("expected expired subscription to be purged: %T", err)
+			}
+		}
+		checks := 0
+		check := func(_ context.Context, session c.SessionCheck) (c.Session, error) {
+			checks++
+			if session.Method != http.MethodGet || session.SessionFingerprint != activeFP {
+				t.Fatal("worker claimed an expired subscription or crossed tenant boundary")
+			}
+			return c.Session{}, transient
+		}
+		q.run(t, check)
+		checkPurged(expired)
+		if checks != 1 || q.state(t, q.tenant, locked) != initial {
+			t.Fatal("worker did not process just the active subscription while expiry was locked")
+		}
+		q.checkRetry(t, active)
+		retry := q.state(t, q.tenant, active)
+
+		if err := lock.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		q.run(t, check)
+		checkPurged(locked)
+		if checks != 1 || q.state(t, q.tenant, active) != retry {
+			t.Fatal("purging the unlocked subscription disturbed the pending retry")
+		}
+		if q.state(t, q.other, expired) != otherExpired || q.state(t, q.other, active) != otherActive {
+			t.Fatal("expiry cleanup or refresh changed another tenant's subscription")
+		}
+	})
+
 	t.Run("BoundedPurge", func(t *testing.T) {
 		q := newQueue(t)
 		subject := c.NewID()

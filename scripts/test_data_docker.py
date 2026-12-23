@@ -207,7 +207,7 @@ class DataDrillTest(unittest.TestCase):
         required, flag, pattern = drill.selection("data-snapshot-worker")
         self.assertEqual(flag, "-run")
         for driver in ("MySQL", "PostgreSQL"):
-            for suffix in ("Worker", "Queue", "Queue/SkipLocked", "Queue/BoundedPurge", "Queue/CorruptParameters"):
+            for suffix in ("Worker", "Queue", "Queue/SkipLocked", "Queue/LockedExpiry", "Queue/BoundedPurge", "Queue/CorruptParameters"):
                 name = "Test"+driver+"ManagedSnapshot"+suffix
                 self.assertIn(name, required)
                 self.assertIn(name, drill.selection("regression")[0])

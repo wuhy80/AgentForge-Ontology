@@ -47,7 +47,14 @@ func (h *handler) refreshSnapshotBatch(ctx context.Context, tenant string) error
 	scope, args := queueTenantFilter(tenant)
 	now := h.platformNow()
 	expired := "expires_at<=" + now + scope + " ORDER BY expires_at LIMIT 32"
-	purge := "DELETE FROM af_data_saved_query_snapshots WHERE " + expired
+	// MySQL can wait on a locked row even before the claim if a plain
+	// DELETE scans it. Materialize at most 32 unlocked keys first (LIMIT
+	// prevents merging) and drive the delete by primary key in that order.
+	purge := `DELETE s FROM (
+		SELECT tenant_id,user_id,template_id FROM af_data_saved_query_snapshots
+		WHERE ` + expired + ` FOR UPDATE SKIP LOCKED
+	) AS e STRAIGHT_JOIN af_data_saved_query_snapshots AS s
+	ON s.tenant_id=e.tenant_id AND s.user_id=e.user_id AND s.template_id=e.template_id`
 	if h.cfg.Engine.Capabilities().Driver == "postgresql" {
 		purge = `WITH expired AS (
 			SELECT tenant_id,user_id,template_id FROM af_data_saved_query_snapshots

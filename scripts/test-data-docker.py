@@ -101,7 +101,7 @@ MANAGED_ADDITIONS += ["TestPostgreSQLManagedAdditionRecovery"+case for case in (
 
 SNAPSHOT_WORKERS = ["Test"+driver+"ManagedSnapshot"+case
                     for driver in ("MySQL", "PostgreSQL")
-                    for case in ("Worker", "Queue", "Queue/SkipLocked", "Queue/BoundedPurge", "Queue/CorruptParameters")]
+                    for case in ("Worker", "Queue", "Queue/SkipLocked", "Queue/LockedExpiry", "Queue/BoundedPurge", "Queue/CorruptParameters")]
 
 CSV_WORKERS = ["Test"+driver+"ManagedCSV"+case
                for driver in ("MySQL", "PostgreSQL")
