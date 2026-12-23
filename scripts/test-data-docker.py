@@ -106,6 +106,20 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+LIFECYCLE_COMPUTE = ["Test"+driver+"LifecycleCompute"+case
+                     for driver in ("MySQL", "PostgreSQL")
+                     for case in ("Enqueue", "Enqueue/RecordCreated", "Enqueue/RecordUpdated",
+                                  "Enqueue/LinkCreated", "Enqueue/LinkDeleted", "Enqueue/MissingSession",
+                                  "Enqueue/Rollback", "Delivery", "Delivery/InvalidEventsDoNotBlockOtherTenant",
+                                  "Delivery/UnconfirmedReceipt", "Delivery/DeliveryExpired", "Delivery/QueuedRunningSucceeded",
+                                  "Delivery/FailureRetainsFingerprint", "Delivery/InvalidFailureCodes", "Delivery/AdmissionRejected",
+                                  "Worker", "Worker/CancelAndRestart", "Worker/SlowDeliveryYieldsToNextTenant",
+                                  "Worker/LateReceiptRevision")]
+LIFECYCLE_COMPUTE += ["TestMySQL"+case for case in (
+    "MutationComputationsFollowCommittedStage", "RecordLifecycleTransitions",
+    "RecordLifecycleOutboxFailureRollsBackTransition", "DamagedLifecycleEventsDoNotBlockOtherTenants",
+    "UnconfirmedLifecycleReceipts", "SlowLifecycleDeliveryYieldsToNextTenant", "LifecycleComputeWorkerCancelAndRestart")]
+
 SNAPSHOT_WORKERS = ["Test"+driver+"ManagedSnapshot"+case
                     for driver in ("MySQL", "PostgreSQL")
                     for case in ("Worker", "Queue", "Queue/SkipLocked", "Queue/LockedExpiry", "Queue/BoundedPurge", "Queue/CorruptParameters")]
@@ -334,7 +348,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -472,11 +486,12 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS,
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
-                "data-collaboration": RECORD_COLLABORATION,
+                "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
-                              MANAGED_ALTERATIONS + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION}.get(suite, SOURCES)
+                              MANAGED_ALTERATIONS + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
+                              LIFECYCLE_COMPUTE}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1011,6 +1026,8 @@ def run(suite, model_root, go_image, http_driver="both"):
         if suite in ("data-snapshot-worker", "regression"):
             # Only the disposable databases are eligible for global queue polling.
             settings["DATA_TEST_SNAPSHOT_WORKER"] = "1"
+        if suite in ("data-lifecycle-compute", "regression"):
+            settings["DATA_TEST_LIFECYCLE_WORKER"] = "1"
         if suite in ("data-csv", "regression"):
             settings["DATA_TEST_CSV_WORKER"] = "1"
         env = isolated_environment(settings)
@@ -1024,7 +1041,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

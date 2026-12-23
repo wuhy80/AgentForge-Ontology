@@ -33,7 +33,8 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS +
-                         drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION)
+                         drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
+                         drill.LIFECYCLE_COMPUTE)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -290,6 +291,20 @@ class DataDrillTest(unittest.TestCase):
             self.assertIn(test, drill.selection("regression")[0])
         self.assertNotRegex("TestMySQLManagedCSVWorker", pattern)
 
+    def test_lifecycle_compute_requires_enqueuing_delivery_and_loop_on_both_platforms(self):
+        required, flag, pattern = drill.selection("data-lifecycle-compute")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("Enqueue/Rollback", "Enqueue/MissingSession", "Delivery/InvalidFailureCodes",
+                         "Delivery/InvalidEventsDoNotBlockOtherTenant", "Delivery/QueuedRunningSucceeded",
+                         "Worker/CancelAndRestart", "Worker/SlowDeliveryYieldsToNextTenant", "Worker/LateReceiptRevision"):
+                self.assertIn("Test"+driver+"LifecycleCompute"+case, required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
+        self.assertNotRegex("TestPostgreSQLManagedCSVWorker", pattern)
+
     def test_csv_worker_runs_on_both_platforms(self):
         required, flag, pattern = drill.selection("data-csv")
         self.assertEqual(flag, "-run")
@@ -320,7 +335,7 @@ class DataDrillTest(unittest.TestCase):
         self.assertNotRegex("TestPostgresMappedCSVImport", pattern)
 
     def test_no_inherited_databases_models_or_flags(self):
-        with patch.dict(os.environ, {"DATA_TEST_CSV_WORKER": "1", "DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
+        with patch.dict(os.environ, {"DATA_TEST_LIFECYCLE_WORKER": "1", "DATA_TEST_CSV_WORKER": "1", "DATA_TEST_SNAPSHOT_WORKER": "1", "MYSQL_TEST_DSN": "old", "POSTGRES_SOURCE_TEST_DSN": "old",
                                      "POSTGRES_STORAGE_TEST_DSN": "existing", "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": "old",
                                      "DATA_POSTGRES_SAVED_TEST_DSN": "old", "DATA_POSTGRES_MANAGED_TEST_DSN": "old",
                                      "DATA_POSTGRES_READ_TEST_DSN": "old",

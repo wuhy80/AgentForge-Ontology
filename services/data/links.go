@@ -748,13 +748,13 @@ func emitLink(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, ev
 	if event == "link.deleted" {
 		kind = c.LifecycleLinkDeleted
 	}
-	if err := emitLifecycleMutation(ctx, tx, p, plan.source, instance.SourceID, kind, instance.LinkID); err != nil {
+	if err := emitLifecycleMutation(ctx, tx, p, plan.source, instance.SourceID, kind, instance.LinkID, plan.postgres); err != nil {
 		return err
 	}
 	if plan.target.Definition.ID == plan.source.Definition.ID && instance.TargetID == instance.SourceID {
 		return nil
 	}
-	return emitLifecycleMutation(ctx, tx, p, plan.target, instance.TargetID, kind, instance.LinkID)
+	return emitLifecycleMutation(ctx, tx, p, plan.target, instance.TargetID, kind, instance.LinkID, plan.postgres)
 }
 
 func (h *handler) listLinkInstances(w http.ResponseWriter, r *http.Request) {

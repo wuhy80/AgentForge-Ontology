@@ -561,6 +561,8 @@ Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交
 
 ### 阶段计算
 
+2026-12-23 [阶段计算队列](lifecycle_compute.go)已在 MySQL 26.7.0 和 PostgreSQL 17.11 独立平台库验证。流转历史、事件与计算记录在同一事务落库，后台循环按数据库时间投递并以修订号核对回执。见[投递和恢复规则](../../docs/执行与调度.md#阶段计算后台投递双库复验)、[测试命令](../../docs/开发指南.md#阶段计算队列双库复验)及[实测数据](../../docs/帮助/performance.md#data-lifecycle-compute)。
+
 Data 服务在配置 Execution 地址和内部服务凭据后启动阶段计算投递。停机时会取消在途请求，等待投递循环和其他后台任务退出再关闭数据库。Execution 已接单但 Data 尚未保存回执时，重启后继续使用原流转 ID 核对。嵌入式调用可以使用 `NewHandler` 的 `WorkerContext`，若需显式等待退出，则将其留空，独立运行 `RunLifecycleComputeWorker(ctx, cfg)` 并等待返回。
 
 托管记录详情的 `history` 显示流转、已配置计算的创建及更新，以及显式请求 `?includeLinkEvents=true` 时本人建立或移除托管关系的阶段计算，最多 50 条。关系事件类型和计算授权见[关系触发](../../docs/执行与调度.md#托管关系的建立与移除)。创建和更新使用可选 `eventType`，查看结果与重试计算沿用原任务入口。启用前须显式迁移 Data 至 `034_data_lifecycle_run_event`。字段和部署顺序见[托管记录的创建与更新触发](../../docs/执行与调度.md#托管记录的创建与更新触发)。

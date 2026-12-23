@@ -354,7 +354,7 @@ func (s *platformMutationStore) Emit(ctx context.Context, event string, instance
 		eventType = c.LifecycleUpdated
 	}
 	if eventType != "" {
-		if err := emitLifecycleMutation(ctx, s.tx, s.p, s.current, instance.ID, eventType, ""); err != nil {
+		if err := emitLifecycleMutation(ctx, s.tx, s.p, s.current, instance.ID, eventType, "", s.postgres()); err != nil {
 			return err
 		}
 	}
@@ -364,7 +364,7 @@ func (s *platformMutationStore) Emit(ctx context.Context, event string, instance
 	return notifyRecordFollowers(ctx, s.tx, s.p, instance.SchemaID, instance.ID, c.NewID(), recordUpdateNoticeKind, s.postgres())
 }
 
-func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model c.CurrentDefinition, recordID, eventType, linkID string) error {
+func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model c.CurrentDefinition, recordID, eventType, linkID string, postgres bool) error {
 	l := model.Definition.Schema.Lifecycle
 	if l == nil {
 		return nil
@@ -377,7 +377,7 @@ func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model
 		}
 		// The writer holds the object lock. Read the latest stage, including
 		// for records created before this lifecycle was published.
-		err := tx.QueryRowContext(ctx, "SELECT stage_id FROM af_data_record_lifecycles WHERE "+lifecycleStageScope+" FOR UPDATE",
+		err := tx.QueryRowContext(ctx, managedSQL("SELECT stage_id FROM af_data_record_lifecycles WHERE "+lifecycleStageScope+" FOR UPDATE", postgres),
 			p.TenantID, model.Definition.ID, recordID).Scan(&stageID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -389,7 +389,7 @@ func emitLifecycleMutation(ctx context.Context, tx *sql.Tx, p c.Principal, model
 			event.RunID, event.ToStageID = c.NewID(), stage.ID
 			event.ComputeFunctionID, event.ComputeInputs = stage.ComputeFunctionID, stage.ComputeInputs
 			fingerprint, _ := ctx.Value(mutationFingerprintKey{}).(string)
-			return saveLifecycleRun(ctx, tx, p.TenantID, model.Definition.ID, recordID, event, "", fingerprint)
+			return saveLifecycleRun(ctx, tx, p.TenantID, model.Definition.ID, recordID, event, "", fingerprint, postgres)
 		}
 	}
 	return nil

@@ -42,14 +42,23 @@ func mutationContext(r *http.Request) context.Context {
 	return context.WithValue(r.Context(), mutationFingerprintKey{}, computeFingerprint(r))
 }
 
-func saveLifecycleCompute(ctx context.Context, tx *sql.Tx, fingerprint, id string) error {
+// The interval is bound in seconds. Use the platform clock for both
+// scheduling and admission, regardless of the execution service's clock.
+func lifecycleDueSQL(postgres bool) string {
+	if postgres {
+		return "statement_timestamp() + ? * interval '1 second'"
+	}
+	return "UTC_TIMESTAMP(6) + INTERVAL ? SECOND"
+}
+
+func saveManagedLifecycleCompute(ctx context.Context, tx *sql.Tx, fingerprint, id string, postgres bool) error {
 	status, code := "pending", ""
 	if fingerprint == "" {
 		status, code = "failed", "browser_session_required"
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_lifecycle_computations
-		(id,fingerprint,expires_at,status,failure_code) VALUES (?,?,UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,?,?)`,
-		id, fingerprint, status, code)
+	stmt := `INSERT INTO af_data_lifecycle_computations
+		(id,fingerprint,expires_at,status,failure_code) VALUES (?,?,` + lifecycleDueSQL(postgres) + `,?,?)`
+	_, err := tx.ExecContext(ctx, managedSQL(stmt, postgres), id, fingerprint, 15*60, status, code)
 	return err
 }
 
@@ -79,10 +88,13 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 	var delivery c.LifecycleComputeDelivery
 	var id, tenant, eventType, payload, invocationID string
 	var revision int
-	err := db.QueryRowContext(attemptCtx, `SELECT q.id,o.tenant_id,o.schema_id,o.event_type,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
+	postgres := h.platformPostgres()
+	due := lifecycleDueSQL(postgres)
+	lookup := `SELECT q.id,o.tenant_id,o.schema_id,o.event_type,o.payload,q.fingerprint,q.expires_at,q.revision,q.invocation_id,q.retry_generation
 		FROM af_data_lifecycle_computations q JOIN af_data_outbox o ON o.id=q.id
-		WHERE q.status IN ('pending','queued','running') AND q.retry_at<=UTC_TIMESTAMP(6)
-		ORDER BY q.retry_at,q.id LIMIT 1`).Scan(&id, &tenant, &delivery.SchemaID, &eventType, &payload, &delivery.SessionFingerprint,
+		WHERE q.status IN ('pending','queued','running') AND q.retry_at<=` + managedNow(postgres) + `
+		ORDER BY q.retry_at,q.id LIMIT 1`
+	err := db.QueryRowContext(attemptCtx, lookup).Scan(&id, &tenant, &delivery.SchemaID, &eventType, &payload, &delivery.SessionFingerprint,
 		&delivery.ExpiresAt, &revision, &invocationID, &delivery.Retry)
 	if err != nil {
 		return err
@@ -104,18 +116,19 @@ func (h *handler) deliverLifecycleComputation(ctx context.Context) error {
 		if time.Now().After(delivery.ExpiresAt.Add(time.Hour)) {
 			result = c.LifecycleComputeStatus{Status: "failed", FailureCode: "delivery_expired"}
 		} else {
-			_, updateErr := db.ExecContext(updateCtx, `UPDATE af_data_lifecycle_computations
-				SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 SECOND WHERE id=? AND revision=?`, id, revision)
+			backoff := "UPDATE af_data_lifecycle_computations SET retry_at=" + due + " WHERE id=? AND revision=?"
+			_, updateErr := db.ExecContext(updateCtx, h.platformBind(backoff), 5, id, revision)
 			return updateErr
 		}
 	}
 	if result.InvocationID == "" {
 		result.InvocationID = invocationID
 	}
-	_, err = db.ExecContext(updateCtx, `UPDATE af_data_lifecycle_computations SET status=?,invocation_id=?,failure_code=?,
-		fingerprint=IF(?='succeeded','',fingerprint),
-		retry_at=UTC_TIMESTAMP(6)+INTERVAL 3 SECOND,revision=revision+1 WHERE id=? AND revision=?`,
-		result.Status, result.InvocationID, result.FailureCode, result.Status, id, revision)
+	update := `UPDATE af_data_lifecycle_computations SET status=?,invocation_id=?,failure_code=?,
+		fingerprint=CASE WHEN ?='succeeded' THEN '' ELSE fingerprint END,
+		retry_at=` + due + `,revision=revision+1 WHERE id=? AND revision=?`
+	_, err = db.ExecContext(updateCtx, h.platformBind(update),
+		result.Status, result.InvocationID, result.FailureCode, result.Status, 3, id, revision)
 	return err
 }
 
@@ -149,13 +162,13 @@ func (h *handler) sendLifecycleComputation(ctx context.Context, tenant string, d
 		}
 		switch result.Status {
 		case "queued", "running", "succeeded", "failed", "timed_out", "canceled", "interrupted":
-			if result.InvocationID == delivery.Event.RunID && len(result.FailureCode) <= 64 {
+			if result.InvocationID == delivery.Event.RunID && len(result.FailureCode) <= 64 && !strings.ContainsRune(result.FailureCode, 0) {
 				return result, nil
 			}
 		}
 	case 401, 403, 404, 409, 422:
 		var failure c.Error
-		if json.Unmarshal(receipt, &failure) == nil && failure.Code != "" && failure.Code != "unauthorized" && len(failure.Code) <= 64 {
+		if json.Unmarshal(receipt, &failure) == nil && failure.Code != "" && failure.Code != "unauthorized" && len(failure.Code) <= 64 && !strings.ContainsRune(failure.Code, 0) {
 			return c.LifecycleComputeStatus{Status: "failed", FailureCode: failure.Code}, nil
 		}
 	}

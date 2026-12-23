@@ -316,7 +316,7 @@ func TestMySQLCascadeDriftAndPendingCalculation(t *testing.T) {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,'record.lifecycle.transitioned','{}')", run, f.p.TenantID, f.second.Definition.ID, f.edge.TargetID); err != nil {
 			return err
 		}
-		return saveLifecycleCompute(ctx, tx, f.session, run)
+		return saveManagedLifecycleCompute(ctx, tx, f.session, run, false)
 	}); err != nil {
 		t.Fatal(err)
 	}

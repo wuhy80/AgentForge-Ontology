@@ -162,7 +162,7 @@ func (h *handler) applyLifecycleTransition(ctx context.Context, tx *sql.Tx, r *h
 		if index > 0 {
 			stepNote = ""
 		}
-		if err := saveLifecycleRun(ctx, tx, p.TenantID, schemaID, recordID, event, stepNote, computeFingerprint(r)); err != nil {
+		if err := saveLifecycleRun(ctx, tx, p.TenantID, schemaID, recordID, event, stepNote, computeFingerprint(r), h.platformPostgres()); err != nil {
 			return err
 		}
 		if approval := lifecycleApprovalFor(l, move.To); approval != nil {
@@ -190,14 +190,15 @@ func matchesLifecycleEventType(stored, payload string) bool {
 	return false
 }
 
-func saveLifecycleRun(ctx context.Context, tx *sql.Tx, tenant, schema, record string, event c.RecordTransitionEvent, note, fingerprint string) error {
+func saveLifecycleRun(ctx context.Context, tx *sql.Tx, tenant, schema, record string, event c.RecordTransitionEvent, note, fingerprint string, postgres bool) error {
 	eventType := event.EventType
 	if eventType == "" {
 		eventType = c.LifecycleTransitioned
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO af_data_record_lifecycle_runs
+	stmt := `INSERT INTO af_data_record_lifecycle_runs
 		(tenant_id,schema_id,entity_id,id,event_type,transition_id,from_stage_id,to_stage_id,actor,note,automatic,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`, tenant, schema, record, event.RunID, eventType, event.TransitionID, event.FromStageID, event.ToStageID, event.ActorID, note, event.Automatic)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,` + managedNow(postgres) + `)`
+	_, err := tx.ExecContext(ctx, managedSQL(stmt, postgres), tenant, schema, record, event.RunID, eventType, event.TransitionID, event.FromStageID, event.ToStageID, event.ActorID, note, event.Automatic)
 	if err != nil {
 		return err
 	}
@@ -205,12 +206,13 @@ func saveLifecycleRun(ctx context.Context, tx *sql.Tx, tenant, schema, record st
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)",
+	const insert = "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)"
+	if _, err = tx.ExecContext(ctx, managedSQL(insert, postgres),
 		event.RunID, tenant, schema, record, eventType, string(payload)); err != nil {
 		return err
 	}
 	if event.ComputeFunctionID != "" {
-		return saveLifecycleCompute(ctx, tx, fingerprint, event.RunID)
+		return saveManagedLifecycleCompute(ctx, tx, fingerprint, event.RunID, postgres)
 	}
 	return nil
 }
