@@ -34,7 +34,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
-                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE)
+                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -324,6 +324,34 @@ class DataDrillTest(unittest.TestCase):
         with patch.object(drill, "managed_workflow_http_suite") as suite:
             drill.run("data-lifecycle-http", None, None)
         suite.assert_called_once_with(["GroupStageApprovals", "ConditionalLifecycle"])
+
+    def test_routing_repeat_requires_both_stores_and_only_logs_status_codes(self):
+        with patch.object(drill, "lifecycle_repeat_suite") as suite:
+            drill.run("data-routing-repeat", None, None)
+        suite.assert_called_once_with(routing=True)
+        self.assertEqual(len(set(drill.ROUTING_REPEAT)), 3)
+        name = "TestMySQLLifecycleRoutingPrecisionDefaultAndRollback"
+        line = "lifecycle_routing_mysql_test.go:97: concurrent route: map[204:1 409:1]"
+        self.assertEqual(drill.routing_status(name, line), "concurrent route: map[204:1 409:1]")
+        self.assertIsNone(drill.routing_status(name, line+" extra"))
+        self.assertIsNone(drill.routing_status("TestUnrelated", line))
+        self.assertIsNone(drill.routing_status(name, line.replace("204", "text")))
+        with self.assertRaises(RuntimeError):
+            drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
+
+    def test_routing_requires_every_branch_and_transaction_rechecks(self):
+        required, flag, pattern = drill.selection("data-routing")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("Platform/ExactBoundary", "Platform/NullDefault", "Platform/OrderedMultiHop",
+                         "Platform/ConcurrentTransitions", "Guards/LaterBranchUnreadable", "Guards/ReadRowFilter",
+                         "Guards/ReadRevoked", "Guards/PatchRevokedAfterWrites", "Guards/Cycle", "Guards/TransactionRollback"):
+                self.assertIn("Test"+driver+"LifecycleRouting"+case, required)
+        self.assertIn("TestPostgreSQLLifecycleAdmission", required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
 
     def test_lifecycle_requires_transitions_retries_and_notifications(self):
         required, flag, pattern = drill.selection("data-lifecycle")

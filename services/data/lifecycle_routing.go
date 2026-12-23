@@ -18,12 +18,35 @@ func lifecycleRoutingFor(l *c.SchemaLifecycle, id string) *c.LifecycleRouting {
 	return nil
 }
 
+// Check every exit, including ones the current record will not take.
+func validateRoutingStage(schema *c.Schema, stage string, routing *c.LifecycleRouting) error {
+	l := schema.Lifecycle
+	if _, err := c.LifecycleRoutingFields(schema, routing, true); err != nil {
+		return problem(422, "invalid_lifecycle_routing", "条件分支不合法")
+	}
+	for _, definition := range l.Stages {
+		if definition.ID == stage && (definition.Approval != nil || definition.ComputeFunctionID != "" || len(definition.NotifyAccountIDs) > 0 || stage == l.InitialStageID) {
+			return problem(422, "invalid_lifecycle_routing", "自动分支阶段包含不支持的配置")
+		}
+	}
+	ids := []string{routing.DefaultTransitionID}
+	for _, branch := range routing.Branches {
+		ids = append(ids, branch.TransitionID)
+	}
+	used := map[string]bool{}
+	for _, id := range ids {
+		move, ok := lifecycleTransition(l, id)
+		if !ok || move.From != stage || used[id] || !stageKnown(l, move.To) {
+			return problem(422, "invalid_lifecycle_routing", "自动分支需要不同的有效出站流转")
+		}
+		used[id] = true
+	}
+	return nil
+}
+
 // Compile every branch before matching so unreadable later conditions cannot
 // silently turn into a default route. Record values stay in the database.
 func (h *handler) selectLifecycleBranch(ctx context.Context, tx *sql.Tx, p c.Principal, d c.Definition, record string, routing *c.LifecycleRouting) (string, error) {
-	if _, err := c.LifecycleRoutingFields(d.Schema, routing, true); err != nil {
-		return "", problem(422, "invalid_lifecycle_routing", "条件分支不合法")
-	}
 	read, err := h.authorize(ctx, p, "instance.read", d.ID)
 	if err != nil {
 		return "", err
@@ -48,7 +71,8 @@ func (h *handler) selectLifecycleBranch(ctx context.Context, tx *sql.Tx, p c.Pri
 	args = append(args, p.TenantID, record)
 	args = append(args, authArgs...)
 	var matched int
-	err = tx.QueryRowContext(ctx, "SELECT "+strings.Join(clauses, " ")+" FROM "+quote(tableName(d.ID))+" WHERE tenant_id=? AND id=? AND ("+auth+")", args...).Scan(&matched)
+	query := "SELECT " + strings.Join(clauses, " ") + " FROM " + quote(tableName(d.ID)) + " WHERE tenant_id=? AND id=? AND (" + auth + ")"
+	err = tx.QueryRowContext(ctx, h.managedSQL(query), args...).Scan(&matched)
 	if err == sql.ErrNoRows {
 		return "", problem(404, "not_found", "记录不可访问")
 	}
@@ -77,22 +101,8 @@ func (h *handler) planLifecycleTransitions(ctx context.Context, tx *sql.Tx, p c.
 			return nil, problem(422, "lifecycle_routing_cycle", "连续自动分支循环或超过8层")
 		}
 		seen[stage] = true
-		for _, definition := range d.Schema.Lifecycle.Stages {
-			if definition.ID == stage && (definition.Approval != nil || definition.ComputeFunctionID != "" || len(definition.NotifyAccountIDs) > 0 || stage == d.Schema.Lifecycle.InitialStageID) {
-				return nil, problem(422, "invalid_lifecycle_routing", "自动分支阶段包含不支持的配置")
-			}
-		}
-		ids := []string{routing.DefaultTransitionID}
-		for _, branch := range routing.Branches {
-			ids = append(ids, branch.TransitionID)
-		}
-		used := map[string]bool{}
-		for _, id := range ids {
-			move, ok := lifecycleTransition(d.Schema.Lifecycle, id)
-			if !ok || move.From != stage || used[id] {
-				return nil, problem(422, "invalid_lifecycle_routing", "自动分支需要不同的有效出站流转")
-			}
-			used[id] = true
+		if err := validateRoutingStage(d.Schema, stage, routing); err != nil {
+			return nil, err
 		}
 		id, err := h.selectLifecycleBranch(ctx, tx, p, d, record, routing)
 		if err != nil {

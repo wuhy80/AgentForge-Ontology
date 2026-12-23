@@ -476,7 +476,8 @@ func (h *handler) upsertHTTP(w http.ResponseWriter, r *http.Request) {
 // PostgreSQL currently accepts writes only for the managed single-table layout.
 // The schema comes from Metadata. Check platform support for every stage,
 // including branches that may be reached only after several transitions.
-func validatePostgresLifecycle(l *c.SchemaLifecycle) error {
+func validatePostgresLifecycle(schema *c.Schema) error {
+	l := schema.Lifecycle
 	if l == nil {
 		return nil
 	}
@@ -484,8 +485,13 @@ func validatePostgresLifecycle(l *c.SchemaLifecycle) error {
 		return problem(422, "unsupported_lifecycle", "记录流程缺少有效的初始阶段")
 	}
 	for _, stage := range l.Stages {
-		if stage.Approval != nil || stage.Routing != nil {
-			return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批或条件分支")
+		if stage.Approval != nil {
+			return problem(422, "unsupported_lifecycle", "PostgreSQL 暂不支持阶段审批")
+		}
+		if stage.Routing != nil {
+			if err := validateRoutingStage(schema, stage.ID, stage.Routing); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -495,7 +501,7 @@ func validatePostgresMutation(d c.Definition) error {
 	if d.Schema == nil || d.Schema.StorageBinding != nil {
 		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
 	}
-	if err := validatePostgresLifecycle(d.Schema.Lifecycle); err != nil {
+	if err := validatePostgresLifecycle(d.Schema); err != nil {
 		return err
 	}
 	for _, field := range d.Schema.Properties {

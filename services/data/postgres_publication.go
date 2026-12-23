@@ -152,7 +152,7 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 				return pgPublicationConflict()
 			}
 			if d.Schema != nil {
-				if err := validatePostgresLifecycle(d.Schema.Lifecycle); err != nil {
+				if err := validatePostgresLifecycle(d.Schema); err != nil {
 					return err
 				}
 				if err := c.ValidateSchemaCopies(d.Schema, true); err != nil {

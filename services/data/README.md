@@ -543,7 +543,7 @@ Data 的独立 Worker 每分钟扫描最多16个到期计划，每次尝试最�
 
 ### 托管记录生命周期
 
-2026-12-23 基础流程已在 MySQL 26.7.0、PostgreSQL 17.11 隔离平台库复验。各平台可用范围见[托管记录流转](../../docs/数据读写.md#托管记录流转双库复验)。双库验证覆盖通知补发和计算重试，阶段审批和条件路由仅在 MySQL 验证。见[专项命令](../../docs/开发指南.md#托管记录流转双库复验)与[手册](../../docs/帮助/performance.md#data-lifecycle)。
+2026-12-23 基础流程已在 MySQL 26.7.0、PostgreSQL 17.11 隔离平台库复验。各平台可用范围见[托管记录流转](../../docs/数据读写.md#托管记录流转双库复验)。双库验证覆盖通知补发、计算重试与[条件分支](../../docs/帮助/performance.md#data-routing)，阶段审批仅在 MySQL 验证。见[专项命令](../../docs/开发指南.md#托管记录流转双库复验)与[手册](../../docs/帮助/performance.md#data-lifecycle)。
 
 Schema 当前定义声明 `lifecycle` 后，托管记录可读取阶段并提交受权流转。Data 能力 `recordLifecycle: true` 启用 `/data/schemas/{schemaId}/instances/{entityId}/lifecycle`。GET 返回声明的阶段与流转、当前阶段、本账号此刻可提交的流转 ID 及最近 50 条历史。当前阶段尚未落库时按声明的初始阶段返回 `persisted: false`；记录阶段已从当前定义移除时返回 `stageUnknown: true`，并拒绝继续流转。POST 到 `/lifecycle/transitions` 提交 `{transitionId,note}`，要求当前记录的读取与更新授权及行条件，并按读取到的阶段做一次条件更新，说明最多 500 字。成功返回 204；未知流转返回 422；阶段已变化、并发流转或重复提交返回 409。创建记录时写入初始阶段，删除记录时一并清理阶段与历史。
 

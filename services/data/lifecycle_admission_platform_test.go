@@ -36,22 +36,32 @@ func TestPostgreSQLLifecycleAdmission(t *testing.T) {
 	for _, kind := range []string{"approval", "routing"} {
 		t.Run(kind, func(t *testing.T) {
 			bad := cloneMigrationDefinition(d)
+			code := "unsupported_lifecycle"
 			if kind == "approval" {
 				bad.Schema.Lifecycle.Stages[1].Approval = &c.LifecycleApproval{}
 			} else {
+				code = "invalid_lifecycle_routing"
 				bad.Schema.Lifecycle.Stages[1].Routing = &c.LifecycleRouting{}
 			}
 			req := makeRequest(bad)
-			f.publish("preview", req, 422, "unsupported_lifecycle")
-			f.publish("prepare", req, 422, "unsupported_lifecycle")
+			f.publish("preview", req, 422, code)
+			f.publish("prepare", req, 422, code)
 			f.current.Store(&c.CurrentDefinition{Definition: bad, ETag: req.Digest, Status: "active"})
 			read := f.call("GET", base+"/instances/"+c.NewID()+"/lifecycle", nil, "", 422)
-			if mutationDecode[c.Error](t, read).Code != "unsupported_lifecycle" {
+			if mutationDecode[c.Error](t, read).Code != code {
 				t.Fatal("unavailable lifecycle reached record lookup")
 			}
-			capabilities("unsupported_lifecycle")
+			capabilities(code)
 		})
 	}
+	// Valid conditional branches can be published on the first managed table.
+	l := d.Schema.Lifecycle
+	back := c.NewID()
+	l.Stages[1].Routing = &c.LifecycleRouting{
+		Branches:            []c.LifecycleBranch{{When: c.Expression{Op: "eq", Field: testFieldDept, Value: raw("D1")}, TransitionID: lifecycleFinishMove}},
+		DefaultTransitionID: back,
+	}
+	l.Transitions = append(l.Transitions, c.LifecycleTransition{ID: back, Name: "退回", From: lifecycleReviewStage, To: lifecycleDraftStage})
 	req := makeRequest(d)
 	f.current.Store(&c.CurrentDefinition{Definition: d, ETag: req.Digest, Status: "active"})
 	capabilities("mapping_unavailable")

@@ -133,6 +133,14 @@ RECORD_LIFECYCLE += ["TestPostgreSQLLifecycleAdmission", "TestPostgreSQLLifecycl
                      "TestPostgreSQLManagedMutationGuards/reject/stageApproval",
                      "TestPostgreSQLManagedMutationGuards/reject/stageRouting"]
 
+LIFECYCLE_ROUTING = ["Test"+driver+"LifecycleRouting"+case for driver in ("MySQL", "PostgreSQL") for case in (
+    "Platform", "Platform/ExactBoundary", "Platform/NestedInAboveBoundary", "Platform/NestedMiss",
+    "Platform/NullDefault", "Platform/OrderedMultiHop", "Platform/ConcurrentTransitions",
+    "Guards", "Guards/LaterBranchUnreadable", "Guards/ReadRowFilter", "Guards/ReadRevoked",
+    "Guards/ReadFieldsChanged", "Guards/PatchRevokedAfterWrites", "Guards/Cycle", "Guards/TransactionRollback")]
+LIFECYCLE_ROUTING += ["TestMySQLLifecycleRoutingPrecisionDefaultAndRollback", "TestMySQLLifecycleRoutingOrderedMultiHopAndCycle"]
+ROUTING_ADMISSION = ["TestPostgreSQLLifecycleAdmission", "TestPostgreSQLManagedMutationGuards"]
+
 SNAPSHOT_WORKERS = ["Test"+driver+"ManagedSnapshot"+case
                     for driver in ("MySQL", "PostgreSQL")
                     for case in ("Worker", "Queue", "Queue/SkipLocked", "Queue/LockedExpiry", "Queue/BoundedPurge", "Queue/CorruptParameters")]
@@ -361,7 +369,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -422,6 +430,9 @@ def verify(events, required, capacity):
         line = event.get("Output", "").strip()
         # Print metrics only, never credentials, SQL, record values or response bodies.
         metric = re.fullmatch(r"[\w.]+_test\.go:\d+: (.+)", line)
+        status = routing_status(test, line)
+        if status:
+            print(test, status)
         if metric and capacity and metric[1].startswith("fixed path exceeded request budget"):
             failures.add(test+"/fixed_path")
         if metric and test.endswith("/SplitExecutionProcesses/MultiWorkerQueue") and re.fullmatch(
@@ -500,12 +511,12 @@ def selection(suite):
                 "data-alteration": MANAGED_ALTERATIONS,
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
-                "data-lifecycle": RECORD_LIFECYCLE,
+                "data-lifecycle": RECORD_LIFECYCLE, "data-routing": LIFECYCLE_ROUTING + ROUTING_ADMISSION,
                 "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1009,13 +1020,30 @@ LIFECYCLE_REPEAT = ["Test"+driver+"LifecycleComputeRetry/"+case
                     for case in ("IneligibleAndExpired", "ConcurrentActorRetry")]
 
 
-def lifecycle_repeat_metrics(events):
+ROUTING_REPEAT = ["TestMySQLLifecycleRoutingPrecisionDefaultAndRollback",
+                  "TestMySQLLifecycleRoutingPlatform/ConcurrentTransitions",
+                  "TestPostgreSQLLifecycleRoutingPlatform/ConcurrentTransitions"]
+
+
+def routing_status(test, line):
+    if test not in ROUTING_REPEAT:
+        return None
+    match = re.fullmatch(r"lifecycle_routing_(?:mysql|platform)_test[.]go:[0-9]+: "
+                         r"(concurrent route: map\[[1-5][0-9]{2}:[12](?: [1-5][0-9]{2}:1)?\]|"
+                         r"concurrent routing returned \[[1-5][0-9]{2} [1-5][0-9]{2}\])", line)
+    return match[1] if match else None
+
+
+def lifecycle_repeat_metrics(events, required=LIFECYCLE_REPEAT):
     # Parent tests passing does not prove every required subtest ran 20 times.
-    samples = {name: [] for name in LIFECYCLE_REPEAT}
+    samples = {name: [] for name in required}
     elapsed = None
     for event in events:
+        status = routing_status(event.get("Test"), event.get("Output", "").strip())
+        if status:
+            print(event["Test"], status, flush=True)
         if event["Action"] in ("fail", "skip"):
-            raise RuntimeError("lifecycle retry test failed or skipped")
+            raise RuntimeError("lifecycle test failed or skipped")
         if event["Action"] == "pass":
             name = event.get("Test")
             if name in samples:
@@ -1023,26 +1051,31 @@ def lifecycle_repeat_metrics(events):
             elif not name:
                 elapsed = event["Elapsed"]
     if elapsed is None or any(len(times) != 20 for times in samples.values()):
-        raise RuntimeError("missing lifecycle retry repetitions")
+        raise RuntimeError("missing lifecycle repetitions")
     for name, times in samples.items():
         times.sort()
         print(f"{name} count=20 median={(times[9]+times[10])/2:.3f}s p95={times[18]:.3f}s max={times[19]:.3f}s")
     print(f"package_time={elapsed:.3f}s")
 
 
-def lifecycle_repeat_suite():
+def lifecycle_repeat_suite(routing=False):
     with ExitStack() as cleanup:
         settings = fixtures(cleanup, "data-lifecycle")
         pattern = "^Test(MySQL|PostgreSQL)LifecycleComputeRetry$/^(IneligibleAndExpired|ConcurrentActorRetry)$"
+        if routing:
+            pattern = "^Test(MySQL|PostgreSQL)LifecycleRouting(PrecisionDefaultAndRollback|Platform)$/^ConcurrentTransitions$"
         result = subprocess.run(["go", "-C", "services/data", "test", "-json", "-count=20",
                                  "-timeout=3m", "-run", pattern, "."], cwd=ROOT,
                                 env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
+        lifecycle_repeat_metrics((json.loads(line) for line in result.stdout.splitlines()),
+                                 ROUTING_REPEAT if routing else LIFECYCLE_REPEAT)
         if result.returncode:
-            raise RuntimeError("lifecycle retry test process failed")
-        lifecycle_repeat_metrics(json.loads(line) for line in result.stdout.splitlines())
+            raise RuntimeError("lifecycle test process failed")
 
 
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "data-routing-repeat":
+        return lifecycle_repeat_suite(routing=True)
     if suite == "data-lifecycle-repeat":
         return lifecycle_repeat_suite()
     if suite == "data-collaboration-http":
@@ -1099,7 +1132,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

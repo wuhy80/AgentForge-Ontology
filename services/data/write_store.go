@@ -49,7 +49,7 @@ func (s *platformMutationStore) bind(statement string) string {
 // Some transaction paths construct a store directly, outside admission.
 func (s *platformMutationStore) checkLifecycle() error {
 	if s.postgres() {
-		return validatePostgresLifecycle(s.current.Definition.Schema.Lifecycle)
+		return validatePostgresLifecycle(s.current.Definition.Schema)
 	}
 	return nil
 }
