@@ -111,27 +111,59 @@ func closeMappedTables(tables []*mappedTable) {
 	}
 }
 
-// The PostgreSQL control store admits only single-table mappings. Reject
-// other plans before opening a source or attempting a source publication.
+// PostgreSQL uses the shared source planner for projection. Source writes
+// still require one table and are validated separately before discovery.
 func validatePostgresMappedSchema(d c.Definition) error {
 	s := d.Schema
 	if d.Kind != c.KindSchema || s == nil || s.StorageBinding == nil || d.Link != nil || d.Enum != nil || d.Action != nil || d.Function != nil ||
 		s.StorageLayout != "single" || s.Abstract || s.BaseSchemaRef != nil || len(s.AncestorIDs) != 0 || len(s.InheritedDroppedFields) != 0 ||
 		len(s.RetainedDeclarations) != 0 || s.Lifecycle != nil || hasFulltext(s) {
-		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库只支持普通单表来源映射")
+		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库只支持普通来源映射")
 	}
 	if err := validateSchema(d); err != nil {
 		return err
 	}
+	// Count the minimum number of tables without opening any sources.
+	// The actual namespace (including defaults) is checked by mappedTables.
 	b := s.StorageBinding
+	tables := map[[2]string]bool{{b.DataSourceID, b.Table}: true}
 	for _, field := range s.Properties {
 		m := field.Mapping
-		if field.Calculation != nil || m == nil || m.DataSourceID != b.DataSourceID || m.Table != "" && m.Table != b.Table ||
-			m.Namespace != "" && b.Namespace != "" && m.Namespace != b.Namespace {
-			return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库不支持多表映射或计算属性")
+		if field.Calculation != nil || field.FileKind != "" || m == nil {
+			return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库不支持映射计算属性或文件属性")
+		}
+		if m.DataSourceID != b.DataSourceID || m.Table != "" && m.Table != b.Table {
+			if !field.Nullable {
+				return problem(422, "nullable_mapping_required", "其他来源可能没有对应行，跨来源属性必须允许空值")
+			}
+			tables[[2]string{m.DataSourceID, m.Table}] = true
+			if len(tables) > maxMappedTables {
+				return problem(422, "budget_exceeded", "每个 Schema 最多映射8张来源表")
+			}
 		}
 	}
 	return nil
+}
+
+// Reject explicit secondary tables before looking up the source. Defaults
+// for namespaces are resolved by mappedTables and checked again on open.
+func singleMappedDefinition(s *c.Schema) bool {
+	b := s.StorageBinding
+	for _, field := range s.Properties {
+		m := field.Mapping
+		if m == nil || m.DataSourceID != b.DataSourceID || m.Table != "" && m.Table != b.Table ||
+			m.Namespace != "" && b.Namespace != "" && m.Namespace != b.Namespace {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *handler) mappedTablesForWrite(ctx context.Context, d c.Definition) ([]*mappedTable, error) {
+	if h.platformPostgres() && d.Schema != nil && d.Schema.StorageBinding != nil && !singleMappedDefinition(d.Schema) {
+		return nil, problem(422, "mapped_writes_unsupported", "跨表映射仅支持读取")
+	}
+	return h.mappedTables(ctx, d, false)
 }
 
 func (h *handler) mappedTables(ctx context.Context, d c.Definition, allowMissing bool) ([]*mappedTable, error) {
@@ -226,9 +258,6 @@ func (h *handler) mappedTables(ctx context.Context, d c.Definition, allowMissing
 			if m.KeyColumn != "" && m.KeyColumn != key || m.TenantColumn != "" && m.TenantColumn != tenant {
 				return fail(problem(422, "inconsistent_mapping", "主表属性的关联键和租户列必须服从主表绑定"))
 			}
-		}
-		if h.platformPostgres() && namespace != primary.namespace {
-			return fail(problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库不支持跨命名空间映射"))
 		}
 		table, err := open(m.DataSourceID, namespace, name, key, tenant, false)
 		if err != nil {

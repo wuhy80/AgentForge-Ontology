@@ -30,6 +30,29 @@ func mappedFixture() (c.Definition, []*mappedTable) {
 	return d, []*mappedTable{primary, secondary}
 }
 
+func TestPostgreSQLMappedProjectionLimits(t *testing.T) {
+	d, _ := mappedFixture()
+	if err := validatePostgresMappedSchema(d); err != nil || singleMappedDefinition(d.Schema) {
+		t.Fatalf("valid read-only projection: %v", err)
+	}
+	d.Schema.Properties[1].Nullable = false
+	assertImportProblem(t, validatePostgresMappedSchema(d), "nullable_mapping_required")
+	d.Schema.Properties[1].Nullable = true
+	for i := 2; i <= maxMappedTables; i++ {
+		f := d.Schema.Properties[1]
+		m := *f.Mapping
+		m.Table += string(rune('a' + i))
+		f.ID, f.Name, f.Mapping = c.NewID(), m.Table, &m
+		d.Schema.Properties = append(d.Schema.Properties, f)
+		err := validatePostgresMappedSchema(d)
+		if i == maxMappedTables {
+			assertImportProblem(t, err, "budget_exceeded")
+		} else if err != nil {
+			t.Fatalf("projection with %d tables: %v", i+1, err)
+		}
+	}
+}
+
 func TestMappedQueryKeepsAuthorizationAndTenantInPrimarySQL(t *testing.T) {
 	d, tables := mappedFixture()
 	if err := validateMappedDefinition(d); err != nil {

@@ -8,6 +8,38 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+// An additive mapping keeps its primary table. A multi-table candidate is
+// read-only, but its primary may still own a single-table write gate. Check
+// that identity without changing it. Preparation holds the same platform
+// gate lock as InitializeMappedWrites, so initialization cannot race the check.
+func checkPostgresProjectionGate(ctx context.Context, d c.Definition, tables []*mappedTable, fromSingle bool) error {
+	if len(tables) < 2 {
+		return nil
+	}
+	// New and already read-only projections can use business-only accounts.
+	// On a single-to-multi change, lost SELECT privileges must not be taken
+	// as evidence that a previously initialized gate is absent.
+	if !fromSingle {
+		if visible, err := hasMappedWriteControls(ctx, tables[:1]); err != nil || !visible {
+			return err
+		}
+	}
+	primary := tables[0]
+	const lookup = "SELECT status FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"
+	var status string
+	err := primary.db.QueryRowContext(ctx, sourceControlSQL(primary.source.Driver, lookup), d.TenantID, d.ID).Scan(&status)
+	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if status != "ready" {
+		return problem(409, "mapped_write_recovery_required", "主表写入尚未恢复，不能切换为多表映射")
+	}
+	return problem(422, "unsupported_migration", "已初始化写入的单表模型不能直接切换为只读多表映射")
+}
+
 // Source mutations hold this same source-local gate lock until their commit.
 // Closing it drains admitted source transactions before any physical DDL or
 // definition switch. Platform gate locks alone cannot provide that guarantee.

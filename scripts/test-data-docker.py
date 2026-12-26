@@ -182,6 +182,21 @@ MAPPED_CSV += ["TestPostgreSQLManagedCSVReconciliationDelay", "TestPostgreSQLMan
 MAPPED_CSV_CONTROL = ["TestPostgresMappedCSVImport/"+mode for mode in ("dedicated", "column")]
 MAPPED_CSV_CONTROL += ["TestMySQLManagedCSVReconciliationDelay", "TestMySQLManagedCSVMissingMappedChunk"]
 
+MAPPED_PROJECTION = ["Test"+platform+"Mapped"+case+"/mysql_to_"+driver
+                     for platform in ("", "PostgreSQL")
+                     for case in ("SourceIntegration", "ForwardPublicationAndInterruptedMultiTableResume")
+                     for driver in ("mysql", "postgresql")]
+MAPPED_PROJECTION += ["Test"+platform+"MappedPreflightRejectsBeforeClosingAdmission/"+case
+                      for platform in ("", "PostgreSQL")
+                      for case in ("missing_table", "missing_source", "source_drift",
+                                   "source_disabled", "unmanaged_forward_table")]
+
+MAPPED_PROJECTION += ["TestPostgreSQLMappedProjectionLimits"]
+MAPPED_PROJECTION += ["TestPostgreSQLMappedStepOwnership/"+case
+                      for case in ("mysql_to_mysql", "mysql_to_postgresql", "mysql", "postgresql")]
+MAPPED_PROJECTION += ["TestPostgreSQLMappedStepValidation/"+case
+                      for case in ("complete", "recover", "pending", "missing", "foreign", "wrong-key", "extra", "blocked")]
+
 MAPPED_COMMAND = ["TestPostgreSQLMappedWriteCommand/"+driver+"/"+mode
                   for driver in ("mysql", "postgresql") for mode in ("dedicated", "column")]
 MAPPED_PLATFORM = ["TestPostgreSQLPlatformMappedWrites/"+driver+"/"+mode
@@ -647,6 +662,7 @@ def selection(suite):
                 "data-runtime": RUNTIME_READS, "data-inheritance": INHERITANCE,
                 "data-quality": PLATFORM_QUALITY + QUALITY_CONTROL,
                 "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
+                "data-projection": MAPPED_PROJECTION,
                 "data-mapped-command": MAPPED_COMMAND,
                 "data-mapped": MAPPED_PLATFORM + ["TestPostgresMappedWritesAndPublication"],
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
@@ -657,7 +673,8 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS +
+                              [case for case in MAPPED_PROJECTION if case not in SOURCES]}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1319,6 +1336,10 @@ def subtype_latency_metrics(events):
     return page_latency_metrics(events, "subtype", "TestDataSubtypeLatency", "rows=120", ("/page", "/aggregate"))
 
 
+def projection_latency_metrics(events):
+    return page_latency_metrics(events, "projection", "TestDataProjectionLatency", "rows=120 page=50", ("",))
+
+
 def process_latency_metrics(events):
     return page_latency_metrics(events, "process", "TestDataServerProcess", "rows=1", ("",),
                                 drivers=("MySQL", "PostgreSQL"), source="data_server_process_test.go")
@@ -1347,17 +1368,19 @@ def page_latency_metrics(events, kind, root, fixture, modes, drivers=("mysql", "
     return samples
 
 
-def page_latency_suite(subtypes):
-    tag = "subtypebench" if subtypes else "qualitybench"
-    test = "TestDataSubtypeLatency" if subtypes else "TestDataQualityPageLatency"
-    fixture = "rows=120" if subtypes else "rows=100 issues=15"
+def page_latency_suite(suite):
+    tag, test, fixture, metrics = {
+        "data-quality-latency": ("qualitybench", "TestDataQualityPageLatency", "rows=100 issues=15", quality_latency_metrics),
+        "data-subtype-latency": ("subtypebench", "TestDataSubtypeLatency", "rows=120", subtype_latency_metrics),
+        "data-projection-latency": ("projectionbench", "TestDataProjectionLatency", "rows=120 page=50", projection_latency_metrics),
+    }[suite]
     with ExitStack() as cleanup:
-        settings = fixtures(cleanup, "data-reads")
+        settings = fixtures(cleanup, "data-registry" if tag == "projectionbench" else "data-reads")
         result = subprocess.run(["go", "-C", "services/data", "test", "-tags="+tag, "-json",
                                  "-run=^"+test+"$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
                                 env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
         events = [json.loads(line) for line in result.stdout.splitlines()]
-        samples = subtype_latency_metrics(events) if subtypes else quality_latency_metrics(events)
+        samples = metrics(events)
         if result.returncode:
             raise RuntimeError(f"{test} failed")
         for name, (p50, p95, p99) in samples.items():
@@ -1365,8 +1388,8 @@ def page_latency_suite(subtypes):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-quality-latency", "data-subtype-latency"):
-        return page_latency_suite(suite == "data-subtype-latency")
+    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency"):
+        return page_latency_suite(suite)
     if suite == "data-readiness-latency":
         return readiness_benchmark()
     if suite in ("data-lifecycle-repeat", "data-routing-repeat", "data-approvals-repeat", "data-files-repeat"):
@@ -1433,7 +1456,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

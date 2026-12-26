@@ -51,9 +51,9 @@ func TestDataPlatformCapabilities(t *testing.T) {
 			for _, name := range []string{"savedQuerySnapshots", "mappedCSVImports", "multiSourceCSVImports", "semanticSearch", "knowledgeAnswers"} {
 				expect(name, false)
 			}
-			for _, name := range []string{"crossSourceProjection", "mappedRelationFilter"} {
-				expect(name, driver == "mysql")
-			}
+			expect("crossSourceProjection", true)
+			expect("maxMappedTables", float64(maxMappedTables))
+			expect("mappedRelationFilter", driver == "mysql")
 			if driver == "postgresql" {
 				expect("linkStorageModes", []any{"managed"})
 				expect("schemaFamilyChanges", []any{"safe-additions", c.SchemaFamilyMetadataV1, c.SchemaFamilyAlterationV1, c.SchemaFamilyRetirementV1, c.SchemaFamilyRemovalV1, c.SchemaFamilyCopyV1, c.SchemaFamilyAbstractV1, c.SchemaFamilyReparentV1})
@@ -65,7 +65,6 @@ func TestDataPlatformCapabilities(t *testing.T) {
 			if driver == "mysql" {
 				mysqlShape = fields
 			} else {
-				expect("maxMappedTables", float64(1))
 				expect("crossSourceRowQueries", map[string]any{"joinTypes": []any{}, "maxJoins": float64(0), "aggregates": false,
 					"maxEdgesPerJoin": float64(0), "maxIntermediateRows": float64(0), "maxAggregateIntermediateRows": float64(0), "maxInputBytes": float64(0)})
 				if mysqlShape != nil {

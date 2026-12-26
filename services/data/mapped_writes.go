@@ -238,6 +238,9 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 
 func (h *handler) mappedMutationReadiness(ctx context.Context, current c.CurrentDefinition) (bool, string, error) {
 	if h.platformPostgres() {
+		if current.Definition.Schema != nil && current.Definition.Schema.StorageBinding != nil && !singleMappedDefinition(current.Definition.Schema) {
+			return false, "mapped_writes_unsupported", nil
+		}
 		var ready bool
 		const gate = "SELECT EXISTS(SELECT 1 FROM af_data_gates WHERE tenant_id=$1 AND definition_id=$2 AND digest=$3 AND status='ready')"
 		if err := h.cfg.Engine.DB().QueryRowContext(ctx, gate, current.Definition.TenantID, current.Definition.ID, current.ETag).Scan(&ready); err != nil {
@@ -250,7 +253,7 @@ func (h *handler) mappedMutationReadiness(ctx context.Context, current c.Current
 	if h.cfg.Engine == nil {
 		return false, "storage_unavailable", nil
 	}
-	tables, err := h.mappedTables(ctx, current.Definition, false)
+	tables, err := h.mappedTablesForWrite(ctx, current.Definition)
 	if err != nil {
 		return false, "mapped_write_unavailable", err
 	}
@@ -299,7 +302,7 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 	if err != nil {
 		return err
 	}
-	tables, err := h.mappedTables(ctx, current.Definition, false)
+	tables, err := h.mappedTablesForWrite(ctx, current.Definition)
 	if err != nil {
 		return err
 	}

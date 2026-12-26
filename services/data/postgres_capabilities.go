@@ -7,11 +7,6 @@ import c "github.com/wuhy80/AgentForge-Ontology/contracts"
 func (h *handler) limitPostgresCapabilities(caps map[string]any) {
 	caps["backend"] = h.cfg.Engine.Capabilities().Driver
 
-	// Each mapping has one table. CSV chunks can still target different
-	// mappings, subject to the existing session and per-schema checks.
-	caps["maxMappedTables"] = 1
-	caps["crossSourceProjection"] = false
-
 	// Managed links retain navigation, filters, row joins and aggregates.
 	caps["linkStorageModes"] = []string{"managed"}
 	caps["mappedLinkOperations"] = []string{}

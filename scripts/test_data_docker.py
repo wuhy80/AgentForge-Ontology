@@ -36,7 +36,8 @@ class DataDrillTest(unittest.TestCase):
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
                          drill.MAPPED_COMMAND + drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
-                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS)
+                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS +
+                         [case for case in drill.MAPPED_PROJECTION if case not in drill.SOURCES])
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -363,6 +364,19 @@ class DataDrillTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 drill.process_latency_metrics(invalid)
 
+    def test_projection_latency_requires_two_full_pages(self):
+        events = []
+        for driver in ("mysql", "postgresql"):
+            name = "TestDataProjectionLatency/"+driver
+            events.extend([{"Action": "output", "Test": name,
+                            "Output": "projection_latency_test.go:60: samples=100 rows=120 page=50 p50_ns=2 p95_ns=4 p99_ns=5"},
+                           {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.projection_latency_metrics(events)), 2)
+        for invalid in (events[:2], events[:-1], events + [events[0]], events + [{"Action": "fail"}],
+                        [dict(events[0], Output=events[0]["Output"].replace("page=50", "page=49"))]+events[1:]):
+            with self.assertRaises(RuntimeError):
+                drill.projection_latency_metrics(invalid)
+
     def test_quality_latency_uses_only_validated_pages(self):
         events = []
         for driver in ("mysql", "postgresql"):
@@ -388,6 +402,17 @@ class DataDrillTest(unittest.TestCase):
                         [dict(events[0], Output=events[0]["Output"].replace("p95_ns=4", "p95_ns=6"))] + events[1:]):
             with self.assertRaises(RuntimeError):
                 drill.subtype_latency_metrics(invalid)
+
+    def test_projection_requires_both_platforms_and_both_sources(self):
+        required, flag, pattern = drill.selection("data-projection")
+        self.assertEqual(flag, "-run")
+        for platform in ("", "PostgreSQL"):
+            for driver in ("mysql", "postgresql"):
+                for prefix in ("SourceIntegration", "ForwardPublicationAndInterruptedMultiTableResume"):
+                    self.assertIn("Test"+platform+"Mapped"+prefix+"/mysql_to_"+driver, required)
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            self.assertEqual(drill.selection("regression")[0].count(case), 1)
 
     def test_mapped_command_requires_both_sources_and_own_binary(self):
         required, flag, pattern = drill.selection("data-mapped-command")

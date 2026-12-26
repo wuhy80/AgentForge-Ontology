@@ -50,7 +50,7 @@ func (h *handler) withMappedMutationStore(ctx context.Context, p c.Principal, cu
 // A CSV worker supplies its own platform transaction so that the job row and
 // mapping gate remain locked until after the source transaction commits.
 func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, p c.Principal, current c.CurrentDefinition, fn func(*mappedMutationStore) error) error {
-	tables, err := h.mappedTables(ctx, current.Definition, false)
+	tables, err := h.mappedTablesForWrite(ctx, current.Definition)
 	if err != nil {
 		return err
 	}

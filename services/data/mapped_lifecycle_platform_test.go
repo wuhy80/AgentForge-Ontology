@@ -39,7 +39,7 @@ func (f *mappedWriteFixture) rejectUnsupportedStorageImpacts() {
 	split := cloneMigrationDefinition(f.current.Definition)
 	split.ID = c.NewID()
 	m := split.Schema.Properties[2].Mapping
-	m.Table, m.KeyColumn, m.TenantColumn = "other_table", "id", split.Schema.StorageBinding.TenantColumn
+	m.Table, m.KeyColumn, m.TenantColumn = "other_table", "", split.Schema.StorageBinding.TenantColumn
 	link := pgDDLTestLink("1:1")
 	link.TenantID = f.source.TenantID
 	external := cloneMigrationDefinition(link)

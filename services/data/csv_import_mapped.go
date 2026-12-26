@@ -16,7 +16,7 @@ type mappedCSVTarget struct {
 }
 
 func (h *handler) mappedCSVTarget(ctx context.Context, current c.CurrentDefinition) (*mappedCSVTarget, error) {
-	tables, err := h.mappedTables(ctx, current.Definition, false)
+	tables, err := h.mappedTablesForWrite(ctx, current.Definition)
 	if err != nil {
 		return nil, err
 	}

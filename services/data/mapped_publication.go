@@ -264,8 +264,8 @@ func validateReverseIndexes(d c.Definition, tables []*mappedTable) error {
 	return nil
 }
 
-// The source commits independently. Verify the prepared platform record and
-// its single source step before making the source writable, even on replay.
+// Sources commit independently. Check every step under the platform gate
+// lock before opening admission, including on an already active replay.
 func (h *handler) activatePostgresMapping(ctx context.Context, current c.CurrentDefinition, req c.ActivateRequest) error {
 	d := current.Definition
 	if d.ID != req.DefinitionID || !uuidPattern.MatchString(req.OperationID) {
@@ -292,13 +292,17 @@ func (h *handler) activatePostgresMapping(ctx context.Context, current c.Current
 			return err
 		}
 		defer closeMappedTables(tables)
-		if err := h.reserveMappedStep(ctx, tx, c.PrepareRequest{Definition: d, OperationID: req.OperationID}, tables[0], true, true); err != nil {
+		if err := h.verifyPostgresMappedSteps(ctx, tx, d, req.OperationID, tables, false); err != nil {
 			return err
 		}
 		if err := validateCurrentMappedCatalog(ctx, current, tables); err != nil {
 			return err
 		}
-		if err := activateSourceWriteGate(ctx, current, req, tables); err != nil {
+		if len(tables) > 1 {
+			if err := checkPostgresProjectionGate(ctx, d, tables, false); err != nil {
+				return err
+			}
+		} else if err := activateSourceWriteGate(ctx, current, req, tables); err != nil {
 			return err
 		}
 		const ready = "UPDATE af_data_gates SET status='ready' WHERE tenant_id=? AND definition_id=? AND operation_id=? AND digest=?"
@@ -308,6 +312,7 @@ func (h *handler) activatePostgresMapping(ctx context.Context, current c.Current
 
 type mappedPublicationGate struct {
 	operation, status, digest, previous, raw, signature string
+	baseline                                            *c.Definition
 }
 
 // The platform transaction owns admission. A preview never locks a gate or
@@ -367,19 +372,56 @@ func (g *mappedPublicationGate) check(req c.PrepareRequest, preview, postgres bo
 		digest(old) != g.digest || storageSignature(old) != g.signature) {
 		return problem(500, "mapping_corrupt", "无法核对当前映射")
 	}
-	return mappedCompatibleUpdate(old, req.Definition)
+	if err := mappedCompatibleUpdate(old, req.Definition); err != nil {
+		return err
+	}
+	g.baseline = &old
+	return nil
+}
+
+// mappedCompatibleUpdate preserves the primary binding and each existing
+// field's location. Select those tables from the resolved candidate so newly
+// appended tables don't need steps in the previous operation.
+func (h *handler) checkPostgresMappedChange(ctx context.Context, tx *sql.Tx, g *mappedPublicationGate, d c.Definition, tables []*mappedTable) error {
+	fromSingle := false
+	if g != nil && g.baseline != nil {
+		fields := make(map[string]bool, len(g.baseline.Schema.Properties))
+		for _, p := range g.baseline.Schema.Properties {
+			fields[p.ID] = true
+		}
+		previous := []*mappedTable{tables[0]}
+		for _, table := range tables[1:] {
+			for _, p := range table.properties {
+				if fields[p.ID] {
+					previous = append(previous, table)
+					break
+				}
+			}
+		}
+		if err := h.verifyPostgresMappedSteps(ctx, tx, d, g.operation, previous, false); err != nil {
+			return err
+		}
+		for _, table := range previous {
+			if !table.exists {
+				return problem(409, "source_drift", "已发布的来源表缺失，不能通过模型变更重新建表")
+			}
+		}
+		fromSingle = len(previous) == 1
+	}
+	return checkPostgresProjectionGate(ctx, d, tables, fromSingle)
 }
 
 func (h *handler) previewMapped(ctx context.Context, req c.PrepareRequest) (c.PrepareResult, error) {
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
+	var g *mappedPublicationGate
+	var err error
 	check := func(tx *sql.Tx) error {
-		g, err := h.readMappedPublicationGate(ctx, tx, req.Definition, false)
+		g, err = h.readMappedPublicationGate(ctx, tx, req.Definition, false)
 		if err != nil {
 			return err
 		}
 		return g.check(req, true, h.platformPostgres())
 	}
-	var err error
 	if h.platformPostgres() {
 		err = h.cfg.Engine.WithTx(ctx, check)
 	} else {
@@ -393,6 +435,11 @@ func (h *handler) previewMapped(ctx context.Context, req c.PrepareRequest) (c.Pr
 		return result, err
 	}
 	defer closeMappedTables(tables)
+	if h.platformPostgres() {
+		if err := h.checkPostgresMappedChange(ctx, nil, g, req.Definition, tables); err != nil {
+			return result, err
+		}
+	}
 	if err := h.verifyForwardFulltextBaseline(ctx, req, tables, false, ""); err != nil {
 		return result, err
 	}
@@ -553,6 +600,11 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		if err := g.check(req, false, postgres); err != nil {
 			return err
 		}
+		if postgres {
+			if err := h.checkPostgresMappedChange(ctx, tx, g, req.Definition, tables); err != nil {
+				return err
+			}
+		}
 		replay := g != nil && g.operation == req.OperationID
 		switch {
 		case g == nil:
@@ -571,10 +623,8 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		if err != nil {
 			return err
 		}
-		for _, table := range tables {
-			if err := h.reserveMappedStep(ctx, tx, req, table, replay, completed != ""); err != nil {
-				return err
-			}
+		if err := h.reserveMappedSteps(ctx, tx, req, tables, replay, completed != ""); err != nil {
+			return err
 		}
 		// PostgreSQL checks all claims, including operation ID conflicts,
 		// before draining the source. No source DDL runs until commit.
@@ -610,6 +660,11 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		if err := g.check(req, false, true); err != nil {
 			return err
 		}
+		// The reservation transaction released its locks. Recheck the entire
+		// operation before the first independent source commit or replay.
+		if err := h.verifyPostgresMappedSteps(ctx, tx, req.Definition, req.OperationID, tables, g.status == "preparing"); err != nil {
+			return err
+		}
 		if g.status != "preparing" {
 			result.Status = g.status
 			return nil
@@ -620,39 +675,61 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 	return result, err
 }
 
-func (h *handler) reserveMappedStep(ctx context.Context, tx *sql.Tx, req c.PrepareRequest, table *mappedTable, replay, completed bool) error {
+func (h *handler) reserveMappedSteps(ctx context.Context, tx *sql.Tx, req c.PrepareRequest, tables []*mappedTable, replay, completed bool) error {
 	const step = " INTO af_data_mapped_steps (tenant_id,operation_id,table_key,definition_id,status) VALUES (?,?,?,?,'pending')"
-	key := digest(table.locator())
-	if !h.platformPostgres() {
-		_, err := tx.ExecContext(ctx, "INSERT IGNORE"+step, req.Definition.TenantID, req.OperationID, key, req.Definition.ID)
-		return err
-	}
-	if !completed {
-		insert := "INSERT" + step + " ON CONFLICT (tenant_id,operation_id,table_key) DO NOTHING"
-		result, err := tx.ExecContext(ctx, h.platformBind(insert), req.Definition.TenantID, req.OperationID, key, req.Definition.ID)
-		if err != nil {
-			return err
+	postgres := h.platformPostgres()
+	// PostgreSQL creates the gate and all pending steps atomically. A retry
+	// must never recreate a missing step, even while the gate is preparing.
+	if !postgres || !replay {
+		insert := "INSERT IGNORE" + step
+		if postgres {
+			insert = "INSERT" + step + " ON CONFLICT (tenant_id,operation_id,table_key) DO NOTHING"
 		}
-		n, err := result.RowsAffected()
-		if err != nil || n == 1 {
-			return err
-		}
-		if !replay {
-			return pgPublicationConflict()
+		for _, table := range tables {
+			if err := h.recordMappedProgress(ctx, tx, insert, req.Definition.TenantID, req.OperationID, digest(table.locator()), req.Definition.ID); err != nil {
+				return err
+			}
 		}
 	}
-	// The primary key omits definition_id. Never adopt another definition's
-	// progress or replace a completed step with a pending one.
-	var definition, status string
-	const lookup = "SELECT definition_id,status FROM af_data_mapped_steps WHERE tenant_id=? AND operation_id=? AND table_key=? FOR UPDATE"
-	err := tx.QueryRowContext(ctx, h.platformBind(lookup), req.Definition.TenantID, req.OperationID, key).Scan(&definition, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return pgPublicationConflict()
+	if !postgres {
+		return nil
 	}
+	return h.verifyPostgresMappedSteps(ctx, tx, req.Definition, req.OperationID, tables, !completed)
+}
+
+// The step primary key omits definition_id. Match the exact set of resolved
+// source, namespace and table identities, not just the number of rows.
+func (h *handler) verifyPostgresMappedSteps(ctx context.Context, tx *sql.Tx, d c.Definition, operation string, tables []*mappedTable, preparing bool) error {
+	expected := make(map[string]bool, len(tables))
+	for _, table := range tables {
+		expected[digest(table.locator())] = true
+	}
+	lookup := "SELECT table_key,definition_id,status FROM af_data_mapped_steps WHERE tenant_id=$1 AND operation_id=$2"
+	var reader relocationQueryer = tx
+	if tx == nil {
+		reader = h.cfg.Engine.DB() // Preview never locks or reserves steps.
+	} else {
+		lookup += " FOR UPDATE"
+	}
+	rows, err := reader.QueryContext(ctx, lookup, d.TenantID, operation)
 	if err != nil {
 		return err
 	}
-	if definition != req.Definition.ID || status != "prepared" && (completed || status != "pending") {
+	defer rows.Close()
+	for rows.Next() {
+		var key, definition, status string
+		if err := rows.Scan(&key, &definition, &status); err != nil {
+			return err
+		}
+		if !expected[key] || definition != d.ID || status != "prepared" && !(preparing && status == "pending") {
+			return pgPublicationConflict()
+		}
+		delete(expected, key)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(expected) != 0 {
 		return pgPublicationConflict()
 	}
 	return nil

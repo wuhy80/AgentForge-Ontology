@@ -12,7 +12,7 @@
 2. 首次使用时，配置与 MySQL 相同的服务凭据、OPA、Data、工作台来源及管理员环境变量，运行 `go run ./cmd/server -bootstrap-admin`。完成后移除初始化账号和密码变量。
 3. 保持驱动、数据库地址及服务配置一致，运行 `go run ./cmd/server`。普通启动和管理员初始化都先在同一只读快照中核对全部 38 项迁移的标识、状态、校验和以及两条初始化记录。空库或记录不匹配时退出。检查不自动补表、重置限流密钥或修复迁移记录。
 
-实际验证范围见[独立进程和 HTTP 联调](../../docs/帮助/performance.md#metadata-service)。Data 平台仍使用 MySQL。部署和恢复边界见[运维说明](../../docs/部署与运维.md#metadata-选择独立控制库)。
+实际验证范围见[独立进程和 HTTP 联调](../../docs/帮助/performance.md#metadata-service)。另已验证[两种平台的 Data 独立进程](../../docs/帮助/performance.md#data-process)，Metadata 与 Data 分别连接自己的独立数据库。部署和恢复边界见[运维说明](../../docs/部署与运维.md#metadata-选择独立控制库)。
 
 ## 定义与发布双库测试
 

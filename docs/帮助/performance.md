@@ -16,9 +16,9 @@ related: query,automation,troubleshooting
 
 **2026-12-26 双库测试速查**
 
-- 查接口耗时可直接看[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
+- 查接口耗时可直接看[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
-- 查业务验证可看[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查业务验证可看[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -2100,6 +2100,48 @@ PostgreSQL 17.11 临时平台库，使用合成记录及模拟的定义和授权
 
 测试包分别用时 88.107、100.545 秒。整包还包含登录、发布和环境准备。不同测试在本机同时运行，耗时只供复验参考。PostgreSQL 平台本轮只测 Data 处理器，未验真实登录全流程或生产导入容量。
 
+## 跨来源首屏延迟 {#data-projection-latency}
+
+2026-12-26，平台库分别使用 MySQL 26.7.0 和 PostgreSQL 17.11。两组都从 MySQL 主表读取编号，再从 PostgreSQL 表按唯一键查询价格。主表有 120 条合成记录，首屏 50 条。其中 16 条只有其他租户的同键价格，当前租户应看到空值。单位为毫秒。
+
+| 平台与轮次 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| MySQL 首轮 | 40.2991 | 44.3104 | 45.8059 |
+| PostgreSQL 首轮 | 43.7581 | 48.0695 | 63.8471 |
+| MySQL 复测 | 42.1192 | 46.0595 | 47.2078 |
+| PostgreSQL 复测 | 43.9868 | 49.7847 | 52.8436 |
+
+每轮每个平台先预热 10 次，再串行测量 100 次，两轮共 400 个有效样本。计时包含构造请求、执行 Data 处理器、访问本机数据库和模拟 Metadata、解码响应及检查字段描述。计时后逐项核对顺序、字段、精确小数、空值和续页标记。使用模拟身份及授权，未测真实登录、网关、并发吞吐或跨主机网络。
+
+## 跨来源只读查询 {#data-projection}
+
+以下各行是完整用例用时，单位为秒。每组使用 MySQL 主表，第二张表的数据库列在首列。反向登记已有表，正向发布建表后增加两列，并模拟主表变更已提交、第二张表尚未完成时的重试。
+
+| 方式及第二张表 | MySQL 平台首轮 | MySQL 平台复测 | PostgreSQL 平台首轮 | PostgreSQL 平台复测 |
+| --- | ---: | ---: | ---: | ---: |
+| 反向 MySQL | 6.570 | 6.390 | 0.970 | 0.780 |
+| 反向 PostgreSQL | 1.300 | 2.670 | 1.140 | 1.020 |
+| 正向 MySQL | 1.320 | 1.020 | 1.130 | 0.920 |
+| 正向 PostgreSQL | 1.330 | 1.040 | 1.240 | 1.270 |
+
+## 跨来源发布与恢复 {#data-projection-recovery}
+
+首次连接 MySQL 平台库的用例还包含显式迁移。不同平台的单条业务请求耗时请看[首屏延迟](performance#data-projection-latency)。下表单位为秒，含测试准备、校验与清理。
+
+| 覆盖范围 | 首轮 | 复测 |
+| --- | ---: | ---: |
+| MySQL 发布前检查 | 0.490 | 0.360 |
+| PostgreSQL 发布前检查 | 0.330 | 0.280 |
+| MySQL 副表的步骤归属 | 1.540 | 1.410 |
+| PostgreSQL 副表的步骤归属 | 1.850 | 1.910 |
+| MySQL 来源已启用写入 | 1.640 | 1.150 |
+| PostgreSQL 来源已启用写入 | 1.020 | 1.030 |
+| 测试包合计 | 22.043 | 21.482 |
+
+- 初次调试时，PostgreSQL 平台的两组正向恢复用例失败。模拟中断只写入准备状态，遗漏了同一事务应登记的两条步骤记录。补齐测试数据后，8 个顶层、30 个子用例通过，用时 16.862 秒。生产校验继续拒绝缺少步骤、额外步骤、状态无效或归属错误的操作。
+- 加入映射表数与允许空值检查后，表内两轮均通过 9 个顶层和 30 个子用例，零跳过。每次恢复只追加第二张表尚缺的列。已启用单表写入或因发布暂停时，切换到多表只读会被拒绝。另验单表写入与恢复，4 个顶层和 8 个子用例通过，用时 31.406 秒。
+- 此处只验证按主表分页读取其他来源的属性。跨来源关联查询、分布式一致快照和多表写入不在测量范围内。
+
 ## 来源写入初始化 {#data-mapped-command}
 
 2026-12-26，PostgreSQL 17.11 独立平台库搭配两种临时来源，分别验证专用库和按租户列共享的单表。使用真实 Data 维护命令、真实数据库与模拟 Metadata。表中每行是完整用例的秒数，含发布、失败检查、初始化、写入、重放、更新、删除和清理，并非一次命令或写入的耗时。
@@ -3029,6 +3071,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 继承族与子类型 | 664 | 1644 | 643.538 |
 | Data 独立进程与运行路径 | 682 | 1651 | 662.212 |
 | 来源写入初始化命令 | 683 | 1657 | 730.824 |
+| 跨来源只读投影 | 690 | 1683 | 599.093 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

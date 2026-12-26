@@ -77,8 +77,8 @@ func (f *mappedWriteFixture) rejectUnsupportedMappedPreviews() {
 	}
 	split := cloneMigrationDefinition(f.current.Definition)
 	m := split.Schema.Properties[2].Mapping
-	m.Table, m.KeyColumn, m.TenantColumn = "extra_"+strings.ReplaceAll(c.NewID(), "-", ""), "id", split.Schema.StorageBinding.TenantColumn
-	reject("multi-table mapping", split)
+	m.Table, m.KeyColumn, m.TenantColumn = "extra_"+strings.ReplaceAll(c.NewID(), "-", ""), "", split.Schema.StorageBinding.TenantColumn
+	reject("missing association key", split)
 	fulltext := cloneMigrationDefinition(f.current.Definition)
 	forwardFulltextDefinition(&fulltext)
 	reject("fulltext mapping", fulltext)
