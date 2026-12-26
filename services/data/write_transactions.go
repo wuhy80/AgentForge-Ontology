@@ -179,17 +179,21 @@ func (h *handler) executeWriteTransactionWithProgress(ctx context.Context, p c.P
 				return txErr
 			}
 			saved := transactionSaved{Status: "committed", Items: make([]mutationSaved, len(operations))}
-			deleted, deleteErr := applyTransactionLinkDeletes(ctx, tx, p, links, &saved)
+			writeCtx := ctx
+			if !h.platformPostgres() && len(operations)+len(links) > 1 {
+				writeCtx = withWriteStatements(ctx, tx)
+			}
+			deleted, deleteErr := applyTransactionLinkDeletes(writeCtx, tx, p, links, &saved)
 			txErr = deleteErr
 			if txErr == nil {
-				result, txErr = h.applyWriteTransaction(ctx, tx, p, operations, &saved)
+				result, txErr = h.applyWriteTransaction(writeCtx, tx, p, operations, &saved)
 				if h.platformPostgres() && postgresErrorCode(txErr) == "23503" {
 					txErr = managedMutationError(txErr)
 				}
 			}
 			result.LinkDeleteResults = deleted
 			if txErr == nil {
-				result.LinkResults, txErr = applyTransactionLinks(ctx, tx, p, links, &saved)
+				result.LinkResults, txErr = applyTransactionLinks(writeCtx, tx, p, links, &saved)
 				if h.platformPostgres() && postgresErrorCode(txErr) == "23503" {
 					txErr = problem(409, "link_endpoint_conflict", "关系端点已改变或不存在，请重新读取")
 				}

@@ -514,7 +514,8 @@ func (h *handler) createLinkInstance(w http.ResponseWriter, r *http.Request) {
 		if _, err := selectManagedInstance(r.Context(), tx, plan.target.Definition, p.TenantID, request.TargetID, targetDecision.RowFilter, true, plan.postgres); err != nil {
 			return err
 		}
-		if err := preparePlatformEdge(r.Context(), tx, p, plan, out); err != nil {
+		var claims compositionClaims
+		if err := claims.preparePlatformEdge(r.Context(), tx, p, plan, out); err != nil {
 			return err
 		}
 		if err := insertPlatformEdge(r.Context(), tx, p, out, current.Definition.Link.Ordered, 0, plan.postgres); err != nil {
@@ -740,7 +741,7 @@ func (h *handler) changeLinkInstance(w http.ResponseWriter, r *http.Request) {
 func emitLink(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, event string, instance c.LinkInstance) error {
 	instance.Values = nil // Outbox events carry edge identity only.
 	payload, _ := json.Marshal(instance)
-	_, err := tx.ExecContext(ctx, managedSQL("INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", plan.postgres), c.NewID(), p.TenantID, instance.LinkID, instance.ID, event, string(payload))
+	_, err := execWrite(ctx, tx, managedSQL("INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", plan.postgres), c.NewID(), p.TenantID, instance.LinkID, instance.ID, event, string(payload))
 	if err != nil {
 		return err
 	}

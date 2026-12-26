@@ -373,7 +373,9 @@ func testManagedCascade(t *testing.T, driver string) {
 				Source: c.TransactionEndpoint{ID: f.root.ID}, Target: c.TransactionEndpoint{ClientKey: key},
 			})
 		}
+		started := time.Now()
 		commitMixedTransaction(t, f.managedRelationFixture, add)
+		t.Logf("batch_create objects=49 links=49 elapsed_ms=%.3f", float64(time.Since(started))/float64(time.Millisecond))
 		f.reject("/preview", struct{}{}, 422, "cascade_budget")
 		req, all := f.preview("/batch", 51)
 		f.reject("", req, 422, "invalid_cascade_confirmation")

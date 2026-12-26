@@ -278,7 +278,7 @@ func cascadeComputation(ctx context.Context, tx *sql.Tx, tenant string, d c.Defi
 	const query = `SELECT EXISTS(SELECT 1 FROM af_data_lifecycle_computations q
  JOIN af_data_outbox o ON o.id=q.id WHERE o.tenant_id=? AND o.schema_id=? AND o.entity_id=?
  AND q.status NOT IN ('succeeded','failed','timed_out','canceled','interrupted'))`
-	if err := tx.QueryRowContext(ctx, managedSQL(query, postgres), tenant, d.ID, id).Scan(&busy); err != nil {
+	if err := scanWrite(ctx, tx, managedSQL(query, postgres), []any{tenant, d.ID, id}, &busy); err != nil {
 		return err
 	}
 	if busy {

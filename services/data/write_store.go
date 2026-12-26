@@ -172,7 +172,7 @@ func (s *platformMutationStore) Insert(ctx context.Context, out c.Instance) erro
 	timing := createTiming(ctx)
 	endInsert := timing.stage(createInsert)
 	insert := "INSERT INTO " + quote(tableName(out.SchemaID)) + " (" + strings.Join(cols, ",") + ") VALUES (" + strings.Join(marks, ",") + ")"
-	_, err := s.tx.ExecContext(ctx, s.bind(insert), args...)
+	_, err := execWrite(ctx, s.tx, s.bind(insert), args...)
 	endInsert()
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (s *platformMutationStore) Delete(ctx context.Context, old c.Instance) erro
 		return err
 	}
 	remove := "DELETE FROM " + quote(tableName(old.SchemaID)) + " WHERE tenant_id=? AND id=? AND etag=?"
-	result, err := s.tx.ExecContext(ctx, s.bind(remove), s.p.TenantID, old.ID, old.ETag)
+	result, err := execWrite(ctx, s.tx, s.bind(remove), s.p.TenantID, old.ID, old.ETag)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func (s *platformMutationStore) Delete(ctx context.Context, old c.Instance) erro
 		}
 	}
 	for _, table := range tables {
-		if _, err := s.tx.ExecContext(ctx, s.bind("DELETE FROM "+table+" WHERE "+commentScope), s.p.TenantID, old.SchemaID, old.ID); err != nil {
+		if _, err := execWrite(ctx, s.tx, s.bind("DELETE FROM "+table+" WHERE "+commentScope), s.p.TenantID, old.SchemaID, old.ID); err != nil {
 			return err
 		}
 	}

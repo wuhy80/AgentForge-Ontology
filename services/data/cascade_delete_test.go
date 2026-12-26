@@ -64,9 +64,11 @@ func TestMySQLCascadeBatchRecoveryAndRollback(t *testing.T) {
 		body.Links = append(body.Links, c.TransactionLinkCreate{LinkID: f.edge.LinkID, ClientKey: "edge-" + key,
 			Source: c.TransactionEndpoint{ID: f.root.ID}, Target: c.TransactionEndpoint{ClientKey: key}})
 	}
+	started := time.Now()
 	if out := f.transaction(body, false, 200); !out.Committed {
 		t.Fatalf("fixture: %v", out.Error)
 	}
+	t.Logf("batch_create objects=49 links=49 elapsed_ms=%.3f", float64(time.Since(started))/float64(time.Millisecond))
 	before := f.counts(t)
 	_, err = f.core.previewCascade(ctx, f.p, f.session, f.root, f.etag)
 	expectOwnerError(t, err, "cascade_budget")

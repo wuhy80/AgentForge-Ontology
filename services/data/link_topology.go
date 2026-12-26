@@ -13,10 +13,10 @@ type topologyEdge struct{ source, target string }
 
 // Both write paths hold the endpoint and Link gates. A composition needs
 // the tenant-wide claim before inserting the edge in the same transaction.
-func preparePlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, edge c.LinkInstance) error {
+func (claims *compositionClaims) preparePlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, edge c.LinkInstance) error {
 	d := plan.definition
 	if d.Link.Composition {
-		return claimComposition(ctx, tx, d, edge, plan.postgres)
+		return claims.claim(ctx, tx, d, edge, plan.postgres)
 	}
 	proposed := &topologyEdge{edge.SourceID, edge.TargetID}
 	if err := checkPlatformTopology(ctx, tx, d, edge.ContextID, proposed, true, plan.postgres); err != nil {

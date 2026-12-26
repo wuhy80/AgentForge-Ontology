@@ -24,7 +24,7 @@ func lockComposition(ctx context.Context, tx *sql.Tx, tenant string) error {
 func lockPlatformComposition(ctx context.Context, tx *sql.Tx, tenant string, postgres bool) error {
 	const insert = "INSERT INTO af_data_composition_locks (tenant_id) VALUES (?)"
 	if !postgres {
-		_, err := tx.ExecContext(ctx, insert+" ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenant)
+		_, err := execWrite(ctx, tx, insert+" ON DUPLICATE KEY UPDATE tenant_id=tenant_id", tenant)
 		return err
 	}
 	// DO NOTHING leaves an existing row unlocked. Lock it in a separate
@@ -109,23 +109,38 @@ func verifyPlatformComposition(ctx context.Context, db compositionReader, d c.De
 	return nil
 }
 
-func claimComposition(ctx context.Context, tx *sql.Tx, d c.Definition, edge c.LinkInstance, postgres bool) error {
-	if !d.Link.Composition {
-		return nil
+// A single applyTransactionLinks pass only adds owners. Load the graph after
+// any deletes, under the tenant lock, then validate every proposed prefix.
+// Discard the graph with the attempt, including on savepoint rollback.
+type compositionClaims struct {
+	tenant string
+	edges  []topologyEdge
+}
+
+func (claims *compositionClaims) claim(ctx context.Context, tx *sql.Tx, d c.Definition, edge c.LinkInstance, postgres bool) error {
+	if claims.edges == nil {
+		if err := lockPlatformComposition(ctx, tx, d.TenantID, postgres); err != nil {
+			return err
+		}
+		edges, _, err := readOwners(ctx, tx, d, true, postgres)
+		if err != nil {
+			return err
+		}
+		claims.tenant, claims.edges = d.TenantID, edges
+	} else if claims.tenant != d.TenantID {
+		return ownershipDrift()
 	}
-	if err := lockPlatformComposition(ctx, tx, d.TenantID, postgres); err != nil {
-		return err
-	}
-	edges, _, err := readOwners(ctx, tx, d, true, postgres)
-	if err != nil {
-		return err
-	}
-	if err = validateTopologyEdges(append(edges, compositionEdge(d.Link, edge.SourceID, edge.TargetID)), true); err != nil {
+	next := append(claims.edges, compositionEdge(d.Link, edge.SourceID, edge.TargetID))
+	if err := validateTopologyEdges(next, true); err != nil {
 		return err
 	}
 	const insert = `INSERT INTO af_data_composition_owners
  (tenant_id,part_schema,part_id,whole_schema,whole_id,link_id,edge_id) VALUES (?,?,?,?,?,?,?)`
-	return writeCompositionOwner(ctx, tx, d, edge, managedSQL(insert, postgres))
+	if err := writeCompositionOwner(ctx, tx, d, edge, managedSQL(insert, postgres)); err != nil {
+		return err
+	}
+	claims.edges = next
+	return nil
 }
 
 func releaseComposition(ctx context.Context, tx *sql.Tx, d c.Definition, edge c.LinkInstance, postgres bool) error {
@@ -141,7 +156,7 @@ func releaseComposition(ctx context.Context, tx *sql.Tx, d c.Definition, edge c.
 }
 
 func writeCompositionOwner(ctx context.Context, tx *sql.Tx, d c.Definition, edge c.LinkInstance, statement string) error {
-	result, err := tx.ExecContext(ctx, statement,
+	result, err := execWrite(ctx, tx, statement,
 		d.TenantID, d.Link.TargetSchemaID, edge.TargetID, d.Link.SourceSchemaID, edge.SourceID, d.ID, edge.ID)
 	if err != nil {
 		return err

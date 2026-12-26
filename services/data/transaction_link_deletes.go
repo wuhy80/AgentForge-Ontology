@@ -49,7 +49,7 @@ func applyTransactionLinkDeletes(ctx context.Context, tx *sql.Tx, p c.Principal,
 			return nil, err
 		}
 		remove := "DELETE FROM " + quote(linkTableName(out.LinkID)) + " WHERE tenant_id=? AND id=? AND etag=?"
-		deleted, err := tx.ExecContext(ctx, managedSQL(remove, postgres), p.TenantID, out.ID, out.ETag)
+		deleted, err := execWrite(ctx, tx, managedSQL(remove, postgres), p.TenantID, out.ID, out.ETag)
 		if err != nil {
 			return nil, err
 		}

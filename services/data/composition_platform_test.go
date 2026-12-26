@@ -88,6 +88,33 @@ func testManagedComposition(t *testing.T, driver string) {
 		}
 	}
 
+	t.Run("BatchOwnership", func(t *testing.T) {
+		f, first := setup(t, false)
+		other := addLink(t, f, true)
+		a, b, x, y := c.NewID(), c.NewID(), c.NewID(), c.NewID()
+		f.add(t, f.left, a, "A", "D1", nil)
+		f.add(t, f.left, b, "B", "D1", nil)
+		f.add(t, f.right, x, "X", "D1", nil)
+		f.add(t, f.right, y, "Y", "D1", nil)
+		// Separate physical tables have no shared uniqueness constraint.
+		// The second claim must see the first one in the same attempt.
+		body := c.WriteTransactionRequest{IdempotencyKey: c.NewID(), Links: []c.TransactionLinkCreate{
+			{LinkID: f.edge.ID, ClientKey: "left", Source: c.TransactionEndpoint{ID: a}, Target: c.TransactionEndpoint{ID: x}},
+			{LinkID: other.edge.ID, ClientKey: "right", Source: c.TransactionEndpoint{ID: b}, Target: c.TransactionEndpoint{ID: x}},
+		}}
+		failMixedTransaction(t, f, body, "link_topology_conflict")
+		owners(t, f)
+		first.facts(a, "")
+		other.facts(b, "")
+		body.IdempotencyKey = c.NewID()
+		body.Links[1].Target.ID = y
+		out := commitMixedTransaction(t, f, body)
+		replayMixedTransaction(t, f, body, out)
+		owners(t, f, out.LinkResults[0].Instance, out.LinkResults[1].Instance)
+		first.facts(a, "", out.LinkResults[0].Instance)
+		other.facts(b, "", out.LinkResults[1].Instance)
+	})
+
 	t.Run("UniqueOwnership", func(t *testing.T) {
 		f, first := setup(t, false)
 		other := addLink(t, f, true)

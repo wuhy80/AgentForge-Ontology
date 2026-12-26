@@ -79,7 +79,7 @@ func selectManagedFields(ctx context.Context, tx *sql.Tx, d c.Definition, fields
 	for i := range values {
 		dest[i] = &values[i]
 	}
-	err = tx.QueryRowContext(ctx, managedSQL(query, postgres), allArgs...).Scan(dest...)
+	err = scanWrite(ctx, tx, managedSQL(query, postgres), allArgs, dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, problem(404, "not_found", "实例不存在或不可访问")
 	}
@@ -360,7 +360,7 @@ func emitPlatformEvent(ctx context.Context, tx *sql.Tx, tenant, event string, in
 	payload, _ := json.Marshal(instance)
 	id, body := c.NewID(), string(payload)
 	defer createTiming(ctx).stage(createEventSQL)()
-	_, err := tx.ExecContext(ctx, managedSQL("INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", postgres), id, tenant, instance.SchemaID, instance.ID, event, body)
+	_, err := execWrite(ctx, tx, managedSQL("INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", postgres), id, tenant, instance.SchemaID, instance.ID, event, body)
 	return err
 }
 

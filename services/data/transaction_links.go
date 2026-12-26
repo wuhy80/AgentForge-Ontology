@@ -297,6 +297,7 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 			completed[mutation.Items[0].ClientKey] = mutation.Items[0].Instance
 		}
 	}
+	var claims compositionClaims
 	results := make([]c.TransactionLinkResult, 0, len(links))
 	for _, link := range links {
 		if link.deletion != nil {
@@ -324,7 +325,7 @@ func applyTransactionLinks(ctx context.Context, tx *sql.Tx, p c.Principal, links
 			return nil, err
 		}
 		out := c.LinkInstance{ValidFrom: link.request.ValidFrom, ValidTo: link.request.ValidTo, ID: c.NewID(), LinkID: link.current.Definition.ID, SourceID: sourceID, TargetID: targetID, ContextID: contextID, ETag: c.NewID()}
-		if err = preparePlatformEdge(ctx, tx, p, link.plan, out); err != nil {
+		if err = claims.preparePlatformEdge(ctx, tx, p, link.plan, out); err != nil {
 			return nil, &transactionFieldError{cause: err, clientKey: link.request.ClientKey}
 		}
 		// Only the storage write receives values. Receipts and events expose

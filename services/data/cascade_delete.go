@@ -210,7 +210,11 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 			if plan.Expires <= time.Now().Unix() {
 				return problem(409, "cascade_expired", "级联删除确认已过期，请重新预览")
 			}
-			inspected, err := inspectCascade(ctx, tx, p, access, plan, plan.Objects[0])
+			writeCtx := ctx
+			if !postgres && len(plan.Nodes) > 1 {
+				writeCtx = withWriteStatements(ctx, tx)
+			}
+			inspected, err := inspectCascade(writeCtx, tx, p, access, plan, plan.Objects[0])
 			if err != nil {
 				return err
 			}
@@ -221,9 +225,9 @@ func (h *handler) executeCascade(ctx context.Context, p c.Principal, session str
 				return err
 			}
 			saved = transactionSaved{Status: "committed", Items: make([]mutationSaved, len(writes.operations))}
-			_, err = applyTransactionLinkDeletes(ctx, tx, p, writes.links, &saved)
+			_, err = applyTransactionLinkDeletes(writeCtx, tx, p, writes.links, &saved)
 			if err == nil {
-				_, err = h.applyWriteTransaction(ctx, tx, p, writes.operations, &saved)
+				_, err = h.applyWriteTransaction(writeCtx, tx, p, writes.operations, &saved)
 			}
 			// Map only deterministic SQL constraints before classifying failures.
 			// Deadlocks and serialization errors must abort the entire transaction.

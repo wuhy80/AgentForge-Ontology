@@ -410,7 +410,7 @@ MANAGED_TRANSACTIONS += ["TestPostgreSQLManagedCompositionRejection"+case
 
 MANAGED_COMPOSITION = ["Test"+driver+"ManagedComposition"+case
                        for driver in ("MySQL", "PostgreSQL")
-                       for case in ("", "/UniqueOwnership", "/ConcurrentCycle", "/TransferAndRollback",
+                       for case in ("", "/UniqueOwnership", "/BatchOwnership", "/ConcurrentCycle", "/TransferAndRollback",
                                     "/RequiredOwnerCreation", "/RequiredOwnerFinalState")]
 MANAGED_COMPOSITION.append("TestPostgreSQLManagedCompositionPublication")
 
@@ -418,7 +418,7 @@ MANAGED_CASCADE = ["Test"+driver+"ManagedCascade"+case
                    for driver in ("MySQL", "PostgreSQL")
                    for case in ("", "HTTP", "/PreviewConfirmReplay", "/Authorization", "/ETagChanges",
                                 "/SessionRollback", "/AdditionalReferences", "/BatchRecovery", "/CorruptReceipt")]
-MANAGED_CASCADE.append("TestPostgreSQLManagedCascadeSavepoint")
+MANAGED_CASCADE += ["TestPostgreSQLManagedCascadeSavepoint", "TestMySQLCascadeBatchRecoveryAndRollback"]
 MANAGED_CASCADE += ["TestPostgreSQLManagedCascadeReferences"+case
                     for case in ("", "/Valid", "/MissingTreeFK", "/MissingUnrelatedFK", "/WrongColumn",
                                  "/WrongTarget", "/ReversedColumns", "/SingleColumn", "/DeleteCascade", "/UpdateNoAction",
@@ -656,6 +656,10 @@ def verify(events, required, capacity):
         if (metric and test == "TestPostgreSQLSchemaFamilyAdditionAndRecovery" and
                 re.fullmatch(r"prepares=4 admitted=[1-4] limited=[0-3] applied=1", metric[1])):
             print(test, metric[1])
+        elif (metric and test in ("TestMySQLCascadeBatchRecoveryAndRollback", "TestMySQLManagedCascade/BatchRecovery",
+                                  "TestPostgreSQLManagedCascade/BatchRecovery") and
+              re.fullmatch(r"batch_create objects=49 links=49 elapsed_ms=\d+\.\d{3}", metric[1])):
+            print(test, metric[1])
         elif metric and test.endswith("/SplitExecutionProcesses/MultiWorkerQueue") and re.fullmatch(
                 r"jobs=32 limited=1 worker_claims=\[\d+ \d+\] queue_P95_ms=\d+ queue_P99_ms=\d+ "
                 r"drain_s=\d+\.\d{2} jobs_per_s=\d+\.\d{2}", metric[1]):
@@ -750,7 +754,7 @@ def selection(suite):
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
                 "data-lifecycle": RECORD_LIFECYCLE, "data-routing": LIFECYCLE_ROUTING + ROUTING_ADMISSION,
                 "data-approvals": STAGE_APPROVALS + APPROVAL_ROUTES + ROUTING_ADMISSION,
-                "regression": SOURCES + SQLITE_REGRESSION + ["TestCloudDirectEndpoint"] + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
+                "regression": SOURCES + SQLITE_REGRESSION + ["TestCloudDirectEndpoint", "TestWriteStatementsAttemptScope"] + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +

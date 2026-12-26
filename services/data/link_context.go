@@ -192,7 +192,7 @@ func insertPlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, edge c.L
 		marks += ",?"
 		args = append(args, edge.ContextID)
 	}
-	_, err := tx.ExecContext(ctx, managedSQL("INSERT INTO "+quote(linkTableName(edge.LinkID))+" ("+fields+") VALUES ("+marks+")", postgres), args...)
+	_, err := execWrite(ctx, tx, managedSQL("INSERT INTO "+quote(linkTableName(edge.LinkID))+" ("+fields+") VALUES ("+marks+")", postgres), args...)
 	return err
 }
 
@@ -208,7 +208,7 @@ func lockedPlatformEdge(ctx context.Context, tx *sql.Tx, p c.Principal, linkID, 
 		statement += " AND context_id=?"
 		args = append(args, contextID)
 	}
-	err := tx.QueryRowContext(ctx, managedSQL(statement+" FOR UPDATE", postgres), args...).Scan(&out.ID, &out.SourceID, &out.TargetID, &out.ETag)
+	err := scanWrite(ctx, tx, managedSQL(statement+" FOR UPDATE", postgres), args, &out.ID, &out.SourceID, &out.TargetID, &out.ETag)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(404, "not_found", "关系实例不存在或不可访问")
 	}

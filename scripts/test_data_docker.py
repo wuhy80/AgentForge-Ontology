@@ -28,7 +28,7 @@ class DataDrillTest(unittest.TestCase):
     def test_suite_selection_separates_capacity_and_models(self):
         required, flag, pattern = drill.selection("regression")
         self.assertEqual(flag, "-skip")
-        self.assertEqual(required, drill.SOURCES + drill.SQLITE_REGRESSION + ["TestCloudDirectEndpoint"] +
+        self.assertEqual(required, drill.SOURCES + drill.SQLITE_REGRESSION + ["TestCloudDirectEndpoint", "TestWriteStatementsAttemptScope"] +
                          drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
@@ -210,7 +210,7 @@ class DataDrillTest(unittest.TestCase):
         self.assertEqual(flag, "-run")
         self.assertIn("TestPostgreSQLManagedCompositionPublication", required)
         for driver in ("MySQL", "PostgreSQL"):
-            for case in ("UniqueOwnership", "ConcurrentCycle", "TransferAndRollback", "RequiredOwnerCreation", "RequiredOwnerFinalState"):
+            for case in ("UniqueOwnership", "BatchOwnership", "ConcurrentCycle", "TransferAndRollback", "RequiredOwnerCreation", "RequiredOwnerFinalState"):
                 self.assertIn("Test"+driver+"ManagedComposition/"+case, required)
         self.assertEqual(len(required), len(set(required)))
         for name in required:
@@ -227,6 +227,7 @@ class DataDrillTest(unittest.TestCase):
         self.assertIn("TestPostgreSQLManagedCascadeReferences/ContextOnly", required)
         self.assertIn("TestPostgreSQLManagedCascadeReferences/CorruptGateAndMissingFKs", required)
         self.assertIn("TestPostgreSQLManagedCascadeSavepoint", required)
+        self.assertIn("TestMySQLCascadeBatchRecoveryAndRollback", required)
         self.assertEqual(flag, "-run")
         for driver in ("MySQL", "PostgreSQL"):
             for case in ("HTTP", "/PreviewConfirmReplay", "/Authorization", "/ETagChanges",
@@ -954,6 +955,19 @@ class DataDrillTest(unittest.TestCase):
             drill.verify([{"Action": "output", "Test": "TestData",
                            "Output": "capacity_mysql_test.go:234: fixed path exceeded request budget after 5s"},
                           {"Action": "pass", "Test": "TestData", "Elapsed": 5}], ["TestData"], True)
+
+    def test_cascade_timing_outputs_only_expected_counts_and_elapsed_time(self):
+        metric = "batch_create objects=49 links=49 elapsed_ms=740.057"
+        for test in ("TestMySQLCascadeBatchRecoveryAndRollback", "TestMySQLManagedCascade/BatchRecovery",
+                     "TestPostgreSQLManagedCascade/BatchRecovery", "TestUnrelated"):
+            output = StringIO()
+            with redirect_stdout(output):
+                drill.verify([{"Action": "output", "Test": test, "Output": "cascade_test.go:1: "+line}
+                              for line in (metric, metric+" private value", metric.replace("49", "48"))] +
+                             [{"Action": "pass", "Test": test, "Elapsed": 1.25}], [test], False)
+            self.assertEqual(output.getvalue().count(metric), int(test != "TestUnrelated"))
+            self.assertNotIn("private value", output.getvalue())
+            self.assertNotIn("objects=48", output.getvalue())
 
     def test_worker_metric_requires_only_numeric_output(self):
         test = "TestExecution/SplitExecutionProcesses/MultiWorkerQueue"

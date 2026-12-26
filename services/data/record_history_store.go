@@ -72,7 +72,7 @@ func savePlatformRevision(ctx context.Context, tx *sql.Tx, p c.Principal, curren
 		operation, restoredFrom = c.RecordHistoryRestore, id
 	}
 	var ordinal uint64
-	if err := tx.QueryRowContext(ctx, managedSQL("SELECT COALESCE(MAX(ordinal),0) FROM af_data_record_history WHERE tenant_id=? AND schema_id=? AND entity_id=?", postgres), p.TenantID, current.Definition.ID, recordID).Scan(&ordinal); err != nil {
+	if err := scanWrite(ctx, tx, managedSQL("SELECT COALESCE(MAX(ordinal),0) FROM af_data_record_history WHERE tenant_id=? AND schema_id=? AND entity_id=?", postgres), []any{p.TenantID, current.Definition.ID, recordID}, &ordinal); err != nil {
 		return err
 	}
 	if ordinal == math.MaxUint64 {
@@ -81,7 +81,7 @@ func savePlatformRevision(ctx context.Context, tx *sql.Tx, p c.Principal, curren
 	insert := `INSERT INTO af_data_record_history
 (tenant_id,schema_id,entity_id,id,ordinal,operation,actor_id,schema_digest,before_json,after_json,restored_from,created_at)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,` + managedNow(postgres) + `)`
-	_, err = tx.ExecContext(ctx, managedSQL(insert, postgres), p.TenantID, current.Definition.ID, recordID, c.NewID(), strconv.FormatUint(ordinal+1, 10),
+	_, err = execWrite(ctx, tx, managedSQL(insert, postgres), p.TenantID, current.Definition.ID, recordID, c.NewID(), strconv.FormatUint(ordinal+1, 10),
 		operation, p.Subject, current.ETag, beforeRaw, afterRaw, restoredFrom)
 	return err
 }

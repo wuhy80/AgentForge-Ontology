@@ -290,7 +290,7 @@ func inspectCascade(ctx context.Context, tx *sql.Tx, p c.Principal, a cascadeAcc
 			}
 			var source, target, tag string
 			lookup := "SELECT source_id,target_id,etag FROM " + quote(linkTableName(n.LinkID)) + " WHERE tenant_id=? AND id=?"
-			err = tx.QueryRowContext(ctx, managedSQL(lookup, postgres), p.TenantID, n.EdgeID).Scan(&source, &target, &tag)
+			err = scanWrite(ctx, tx, managedSQL(lookup, postgres), []any{p.TenantID, n.EdgeID}, &source, &target, &tag)
 			if errors.Is(err, sql.ErrNoRows) || err == nil && (source != n.ParentID || target != n.ID) {
 				return plan, cascadeBlocked()
 			}
@@ -332,7 +332,11 @@ func (h *handler) previewCascadeMode(ctx context.Context, p c.Principal, session
 		if err := h.cascadeGates(ctx, tx, p, a, true); err != nil {
 			return err
 		}
-		inspected, err := inspectCascade(ctx, tx, p, a, plan, etag)
+		inspectCtx := ctx
+		if !h.platformPostgres() && len(nodes) > 1 {
+			inspectCtx = withWriteStatements(ctx, tx)
+		}
+		inspected, err := inspectCascade(inspectCtx, tx, p, a, plan, etag)
 		if err != nil {
 			return err
 		}
