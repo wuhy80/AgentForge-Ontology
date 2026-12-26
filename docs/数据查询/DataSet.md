@@ -28,7 +28,10 @@
 
 2026-12-26，[Data 独立进程](../../services/data/README.md#postgresql-独立进程)使用 PostgreSQL 平台库时，`GET /data/capabilities` 返回 `backend=postgresql`。托管模型支持单跳导航、存在性筛选、INNER／LEFT 关联行和聚合。实例详情及单模型明细可读取[关系汇总属性](../模块/Schema.md#单跳跨关系汇总属性)，按每个根对象去重终点。下文[关联行汇总](#同库关联计数)的数值指标仍按路径累计。
 
-外部 MySQL 或 PostgreSQL 来源的实例详情及查询明细可读取[跨来源映射属性](../模块/Schema.md#属性跨源映射2026-11-07-已确认)。主表决定可见对象、顺序和游标，再按本页对象的唯一键批量投影。非主表属性不能用于筛选、排序或行授权条件。映射聚合和外部 Link 查询仍未开放。见[两轮实测](../帮助/performance.md#data-projection)。业务目录与路径候选过滤不支持的定义，公共绑定、保存查询和 OntologySQL 编译也按平台能力校验。绑定不连接外部来源，执行时再核对物理映射。
+外部 MySQL 或 PostgreSQL 来源的实例详情及查询明细可读取[跨来源映射属性](../模块/Schema.md#属性跨源映射2026-11-07-已确认)。主表决定可见对象、顺序和游标，再按本页对象的唯一键批量投影。非主表属性不能用于筛选、排序或行授权条件。单模型映射聚合仍未开放。见[两轮实测](../帮助/performance.md#data-projection)。业务目录与路径候选过滤不支持的定义，公共绑定、保存查询和 OntologySQL 编译也按平台能力校验。绑定不连接外部来源，执行时再核对物理映射。
+
+[同源外部关系](../模块/Link.md#postgresql-平台同源外部关系)支持正反向 `via` 导航、`exists`／`not_exists` 筛选、INNER／LEFT 关联行与关联计数。
+目录、查询绑定和执行都检查端点来源是否相同。查询在外部来源执行，沿用字段与行授权、租户隔离和游标复核。平台库事务检查来源配置和存储门，不提供与外部来源之间的一致性快照。跨来源关系导航、筛选和关联行仍关闭。查看[首屏延迟](../帮助/performance.md#data-mapped-links-latency)。
 
 平台托管单表已支持[全文检索及重建](全文检索.md#postgresql-托管单表)。可读的已索引字段可返回 `searchable`。符合[语义检索条件](语义检索.md#双库托管单表)的字段还可返回 `semanticSearchable`。是否已配置向量及问答服务分别查看 `semanticSearch` 和 `knowledgeAnswers`。
 

@@ -82,8 +82,8 @@ func (f *mappedWriteFixture) rejectUnsupportedMappedPreviews() {
 	fulltext := cloneMigrationDefinition(f.current.Definition)
 	forwardFulltextDefinition(&fulltext)
 	reject("fulltext mapping", fulltext)
-	reject("external Link", c.Definition{ID: c.NewID(), TenantID: f.source.TenantID, Kind: c.KindLink, Name: "外部关联",
-		Link: &c.Link{SourceSchemaID: f.current.Definition.ID, TargetSchemaID: c.NewID(), Cardinality: "N:1", OnDelete: "restrict",
+	reject("foreign key with wrong cardinality", c.Definition{ID: c.NewID(), TenantID: f.source.TenantID, Kind: c.KindLink, Name: "外部关联",
+		Link: &c.Link{SourceSchemaID: f.current.Definition.ID, TargetSchemaID: c.NewID(), Cardinality: "N:M", OnDelete: "restrict",
 			ForwardName: "归属", ReverseName: "包含", StorageBinding: &c.LinkStorageBinding{
 				Mode: "foreign_key", DataSourceID: f.source.ID, ForeignKeySide: "source", ForeignKeyColumn: "parent_id"}}})
 }

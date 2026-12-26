@@ -479,6 +479,29 @@ class DataDrillTest(unittest.TestCase):
                 self.assertEqual(env["ONTOLOGY_TEST_DATA_BINARY"], "isolated")
                 self.assertNotIn("ONTOLOGY_DATA_POSTGRES_DSN", env)
 
+    def test_mapped_link_latency_requires_four_driver_pairs(self):
+        events = []
+        for platform in ("mysql", "postgresql"):
+            for driver in ("mysql", "postgresql"):
+                name = "TestDataMappedLinksLatency/"+platform+"/"+driver
+                events.extend([{"Action": "output", "Test": name,
+                                "Output": "mapped_links_latency_test.go:80: samples=100 edges=120 page=25 p50_ns=2 p95_ns=4 p99_ns=5"},
+                               {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.mapped_links_latency_metrics(events)), 4)
+        for bad in (events[:-2], events[:-1], events+[events[0]], events+[{"Action": "skip"}]):
+            with self.assertRaises(RuntimeError):
+                drill.mapped_links_latency_metrics(bad)
+
+    def test_mapped_links_cover_both_platforms_and_sources(self):
+        required, flag, pattern = drill.selection("data-mapped-links")
+        self.assertEqual(flag, "-run")
+        for root in ("TestMappedLinksExecuteDatabaseJoinsAndPermissions", "TestPostgreSQLPlatformMappedLinks", "TestPostgreSQLMappedLinkLifecycle"):
+            self.assertRegex(root, pattern)
+            for suffix in ("", "/mysql", "/postgresql"):
+                for suite in ("sources", "regression", "data-mapped-links"):
+                    self.assertEqual(drill.selection(suite)[0].count(root+suffix), 1)
+        self.assertEqual(len(required), 9)
+
     def test_semantic_includes_postgres_and_mysql_controls(self):
         required, flag, pattern = drill.selection("data-semantic")
         self.assertEqual(flag, "-run")

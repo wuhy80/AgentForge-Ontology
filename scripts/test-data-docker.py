@@ -35,7 +35,6 @@ TestMappedEnumReadQueryAndContinuation/postgresql
 TestMappedForwardPublicationAndInterruptedMultiTableResume/mysql_to_postgresql
 TestMappedImportMatchExactIdentity/mysql
 TestMappedImportMatchExactIdentity/postgresql
-TestMappedLinksExecuteDatabaseJoinsAndPermissions/postgresql
 TestMappedSourceIntegration/mysql_to_postgresql
 TestMySQLCrossSourceLinkNavigation
 TestMySQLMappedWritesAndSourcePublication/cross_schema_cascade_visible_with_global_references
@@ -71,7 +70,10 @@ TestSourceHTTPConnectionAndCatalogRealDrivers/postgresql
 TestPostgreSQLSourceHTTPConnectionAndCatalogRealDrivers/mysql
 TestPostgreSQLSourceHTTPConnectionAndCatalogRealDrivers/postgresql
 """.split()
-SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY))
+MAPPED_LINKS = [name+suffix for name in (
+    "TestMappedLinksExecuteDatabaseJoinsAndPermissions", "TestPostgreSQLPlatformMappedLinks", "TestPostgreSQLMappedLinkLifecycle")
+    for suffix in ("", "/mysql", "/postgresql")]
+SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY + MAPPED_LINKS))
 
 SAVED_STORES = ["Test"+driver+case
                 for driver in ("MySQL", "PostgreSQL")
@@ -569,7 +571,7 @@ def fixtures(cleanup, suite):
                 "MAPPED_POSTGRES_WRITE_TEST_DSN": pg.dsn("dedicated"),
                 "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN": pg.dsn("shared")}
 
-    if suite in ("data-registry", "data-semantic"):
+    if suite in ("data-registry", "data-semantic", "data-mapped-links"):
         mysql.setup(["platform", "source"])
         pg.setup(["registry", "source"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
@@ -709,6 +711,7 @@ def storage_suite():
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
+                "data-mapped-links": MAPPED_LINKS,
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
@@ -1441,16 +1444,22 @@ def page_latency_metrics(events, kind, root, fixture, modes, drivers=("mysql", "
     return samples
 
 
+def mapped_links_latency_metrics(events):
+    return page_latency_metrics(events, "mapped_links", "TestDataMappedLinksLatency",
+                                "edges=120 page=25", ("/mysql", "/postgresql"))
+
+
 def page_latency_suite(suite):
     tag, test, fixture, metrics = {
         "data-quality-latency": ("qualitybench", "TestDataQualityPageLatency", "rows=100 issues=15", quality_latency_metrics),
         "data-subtype-latency": ("subtypebench", "TestDataSubtypeLatency", "rows=120", subtype_latency_metrics),
+        "data-mapped-links-latency": ("mappedlinksbench", "TestDataMappedLinksLatency", "edges=120 page=25", mapped_links_latency_metrics),
         "data-semantic-latency": ("semanticbench", "TestDataSemanticLatency", "rows=40 visible=32", semantic_latency_metrics),
         "data-fulltext-latency": ("fulltextbench", "TestDataFulltextLatency", "rows=120 page=25", fulltext_latency_metrics),
         "data-projection-latency": ("projectionbench", "TestDataProjectionLatency", "rows=120 page=50", projection_latency_metrics),
     }[suite]
     with ExitStack() as cleanup:
-        settings = fixtures(cleanup, "data-registry" if tag == "projectionbench" else "data-reads")
+        settings = fixtures(cleanup, "data-registry" if tag in ("projectionbench", "mappedlinksbench") else "data-reads")
         result = subprocess.run(["go", "-C", "services/data", "test", "-tags="+tag, "-json",
                                  "-run=^"+test+"$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
                                 env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
@@ -1463,7 +1472,7 @@ def page_latency_suite(suite):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency"):
+    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency", "data-mapped-links-latency"):
         return page_latency_suite(suite)
     if suite == "data-readiness-latency":
         return readiness_benchmark()
@@ -1531,7 +1540,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

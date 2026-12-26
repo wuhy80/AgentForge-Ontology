@@ -80,7 +80,7 @@ func (h *handler) resolveRowBinding(ctx context.Context, p c.Principal, q c.Quer
 		if origin.node.SchemaID != from || target.node.SchemaID != to {
 			return nil, problem(422, "invalid_link_endpoint", "关联方向或关系端点与对象节点不一致")
 		}
-		if err := validateLinkSources(link.StorageBinding, origin.current.Definition.Schema.StorageBinding, target.current.Definition.Schema.StorageBinding); err != nil {
+		if err := h.validateLinkEndpoints(link.StorageBinding, origin.current.Definition.Schema, target.current.Definition.Schema); err != nil {
 			return nil, err
 		}
 		plan.edges = append(plan.edges, rowQueryEdge{join: join, current: current, definitionDecision: discovery, decision: decision})

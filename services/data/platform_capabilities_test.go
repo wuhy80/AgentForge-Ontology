@@ -53,14 +53,14 @@ func TestDataPlatformCapabilities(t *testing.T) {
 			}
 			expect("crossSourceProjection", true)
 			expect("maxMappedTables", float64(maxMappedTables))
-			expect("mappedRelationFilter", driver == "mysql")
+			expect("mappedRelationFilter", true)
+			expect("linkStorageModes", []any{"managed", "junction", "foreign_key"})
+			expect("mappedLinkOperations", []any{"query"})
 			if driver == "postgresql" {
-				expect("linkStorageModes", []any{"managed"})
+				expect("crossSourceLinkNavigation", "")
+				expect("crossSourceRelationFilter", "")
+				expect("maxCrossSourceLinkKeys", float64(0))
 				expect("schemaFamilyChanges", []any{"safe-additions", c.SchemaFamilyMetadataV1, c.SchemaFamilyAlterationV1, c.SchemaFamilyRetirementV1, c.SchemaFamilyRemovalV1, c.SchemaFamilyCopyV1, c.SchemaFamilyAbstractV1, c.SchemaFamilyReparentV1})
-				expect("mappedLinkOperations", []any{})
-			} else {
-				expect("linkStorageModes", []any{"managed", "junction", "foreign_key"})
-				expect("mappedLinkOperations", []any{"query"})
 			}
 			if driver == "mysql" {
 				mysqlShape = fields

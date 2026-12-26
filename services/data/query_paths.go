@@ -143,9 +143,9 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 			}
 			// Reuse the authorized model snapshots; execution checks physical
 			// key types, indexes and current definitions again.
-			from := modelDefinitions[source.SchemaID].Definition.Schema.StorageBinding
-			to := modelDefinitions[target.SchemaID].Definition.Schema.StorageBinding
-			if validateLinkSources(d.Link.StorageBinding, from, to) != nil {
+			from := modelDefinitions[source.SchemaID].Definition.Schema
+			to := modelDefinitions[target.SchemaID].Definition.Schema
+			if h.validateLinkEndpoints(d.Link.StorageBinding, from, to) != nil {
 				continue
 			}
 			result = append(result, sqlAuthorizedLink{ReadFields: grant.ReadFields, Current: current, Category: categories[d.CategoryID], Source: *source, Target: *target})

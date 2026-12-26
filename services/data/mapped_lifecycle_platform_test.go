@@ -40,12 +40,10 @@ func (f *mappedWriteFixture) rejectUnsupportedStorageImpacts() {
 	split.ID = c.NewID()
 	m := split.Schema.Properties[2].Mapping
 	m.Table, m.KeyColumn, m.TenantColumn = "other_table", "", split.Schema.StorageBinding.TenantColumn
-	link := pgDDLTestLink("1:1")
-	link.TenantID = f.source.TenantID
-	external := cloneMigrationDefinition(link)
-	external.ID = c.NewID()
-	external.Link.StorageBinding = &c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: f.source.ID, ForeignKeySide: "source", ForeignKeyColumn: "parent_id"}
-	definitions := []c.Definition{split, external}
+	missingColumn := pgDDLTestLink("1:1")
+	missingColumn.TenantID = f.source.TenantID
+	missingColumn.Link.StorageBinding = &c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: f.source.ID, ForeignKeySide: "source"}
+	definitions := []c.Definition{split, missingColumn}
 	f.mu.Lock()
 	f.extra = make(map[string]c.CurrentDefinition)
 	for _, d := range definitions {

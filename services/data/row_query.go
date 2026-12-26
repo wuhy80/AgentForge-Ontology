@@ -142,7 +142,7 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		if current.Definition.ID != node.SchemaID {
 			return fail(problem(503, "metadata_unavailable", "对象定义的权威标识不一致"))
 		}
-		if err = validateSchema(current.Definition); err != nil {
+		if err = h.validateQuerySchema(current.Definition); err != nil {
 			return fail(err)
 		}
 		definitionDecision, e := h.authorize(ctx, p, "definition.read", node.SchemaID)
@@ -155,9 +155,6 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		decision, e := h.authorize(ctx, p, "instance.query", node.SchemaID)
 		if e != nil {
 			return fail(e)
-		}
-		if postgres && current.Definition.Schema.StorageBinding != nil {
-			return fail(problem(422, "unsupported_link_mapping", "PostgreSQL 平台关联行查询仅支持托管模型"))
 		}
 		plan.nodes = append(plan.nodes, rowQueryNode{node: node, current: current, definitionDecision: definitionDecision, decision: decision})
 	}
@@ -176,11 +173,6 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		decision, e := h.authorizeLink(ctx, p, "link.query", join.LinkID)
 		if e != nil {
 			return fail(e)
-		}
-		// Reject external mappings before planLink can open a source.
-		link := current.Definition.Link
-		if postgres && link.StorageBinding.Mode != "managed" {
-			return fail(problem(422, "unsupported_link_mapping", "PostgreSQL 平台关联行查询仅支持托管关系"))
 		}
 		key := [2]string{join.LinkID, current.ETag}
 		physical := plan.physicalLinks[key]
@@ -912,7 +904,7 @@ func (h *handler) rowQueryGates(ctx context.Context, tx *sql.Tx, p c.Principal, 
 		}
 		for _, id := range slices.Sorted(maps.Keys(sources)) {
 			var etag string
-			if err := tx.QueryRowContext(ctx, "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR SHARE", p.TenantID, id).Scan(&etag); err != nil {
+			if err := tx.QueryRowContext(ctx, h.platformBind("SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR SHARE"), p.TenantID, id).Scan(&etag); err != nil {
 				return err
 			}
 			if etag != sources[id] {

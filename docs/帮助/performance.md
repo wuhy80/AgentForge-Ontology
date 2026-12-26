@@ -16,9 +16,9 @@ related: query,automation,troubleshooting
 
 **2026-12-26 双库测试速查**
 
-- 查接口耗时可直接看[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
+- 查接口耗时可直接看[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
-- 查业务验证可看[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查业务验证可看[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -2100,6 +2100,47 @@ PostgreSQL 17.11 临时平台库，使用合成记录及模拟的定义和授权
 
 测试包分别用时 88.107、100.545 秒。整包还包含登录、发布和环境准备。不同测试在本机同时运行，耗时只供复验参考。PostgreSQL 平台本轮只测 Data 处理器，未验真实登录全流程或生产导入容量。
 
+## 外部关系首屏延迟 {#data-mapped-links-latency}
+
+2026-12-26，使用本机临时 MySQL 26.7.0 和 PostgreSQL 17.11。下表左侧先列 Data 平台库，再列存放端点和关联表的外部来源。每次从一个起点读取 25 条可见记录，单位为毫秒。
+
+| 平台、来源及轮次 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| MySQL → MySQL 首轮 | 12.9950 | 14.0934 | 14.3519 |
+| MySQL → PostgreSQL 首轮 | 61.1696 | 64.3110 | 65.4572 |
+| PostgreSQL → MySQL 首轮 | 18.1832 | 22.4678 | 25.5943 |
+| PostgreSQL → PostgreSQL 首轮 | 69.2568 | 76.5533 | 95.1833 |
+| MySQL → MySQL 复测 | 11.4713 | 12.6534 | 12.9898 |
+| MySQL → PostgreSQL 复测 | 58.1373 | 61.1246 | 61.8838 |
+| PostgreSQL → MySQL 复测 | 29.2559 | 62.4620 | 109.4079 |
+| PostgreSQL → PostgreSQL 复测 | 77.2142 | 209.5543 | 489.2731 |
+| MySQL → MySQL 单独运行 | 10.8045 | 11.6441 | 12.1952 |
+| MySQL → PostgreSQL 单独运行 | 56.5253 | 58.3759 | 61.7337 |
+| PostgreSQL → MySQL 单独运行 | 14.0378 | 16.0440 | 16.0995 |
+| PostgreSQL → PostgreSQL 单独运行 | 60.1033 | 62.1614 | 64.1440 |
+
+PostgreSQL 平台读取 PostgreSQL 来源时，前两轮 P95 分别为 76.55、209.55 毫秒，回归结束后单独运行的 P95 为 62.16 毫秒。每组只有 100 次测量，P99 是其中第二慢的请求。建议在自己的数据量和并发条件下复测后再确定响应目标。
+
+- 120 条合成关联中，40 条属于其他租户，40 条被行权限排除，剩余 40 条可见。每次核对首屏记录的顺序、可读字段和续页游标。每种组合预热 10 次，再串行测量 100 次，三轮共 1,200 个有效样本。
+- 计时包含请求构造、Data 处理器、回环模拟 Metadata、平台库与来源库访问、响应解码和字段元数据检查。记录值在计时后核对。账号与策略由测试程序模拟，没有测量公网、跨来源关联或真实业务流量。
+- 首次采集误用了 PostgreSQL 来源的环境变量名，缺少两组样本，脚本判定失败。修正后重新采集。前两轮与其他数据库回归并行，第三轮在这些回归退出后单独运行。主机还有其他活动，结果会受负载和缓存状态影响。
+
+## 同源外部关系 {#data-mapped-links}
+
+以下为完整用例时间，包含建表、发布、核对和清理，单位为秒。每轮均通过 3 个顶层和 6 个子用例，零跳过。各行按平台与来源分别列出。
+
+| 平台与来源 | 首轮 | 复测 |
+| --- | ---: | ---: |
+| MySQL → MySQL | 11.610 | 13.640 |
+| MySQL → PostgreSQL | 4.160 | 5.270 |
+| PostgreSQL → MySQL | 1.840 | 3.890 |
+| PostgreSQL → PostgreSQL | 4.500 | 5.810 |
+| PostgreSQL 生命周期 → MySQL | 1.330 | 2.170 |
+| PostgreSQL 生命周期 → PostgreSQL | 3.310 | 3.500 |
+
+- 导航和关联行用例覆盖正反方向、分页、权限、租户隔离、关联计数、外键持有端、基数不符、约束丢失后按原操作恢复。复测增加同一操作重复激活、旧操作拒绝、展示名修改和未建平台关系表的检查。
+- 生命周期专项分别验证关联表和两种方向的外键。存在当前租户的关系数据时不能停用，停用后重新出现的关系会阻止删除。来源登记不同，即使指向同一个物理库，PostgreSQL 平台也拒绝跨来源关系。
+
 ## 语义检索与问答延迟 {#data-semantic-latency}
 
 2026-12-26，在本机独立 Linux 测试环境中验证 40 条合成记录。行权限排除 8 条，剩下 32 条各有一个可读正文块，备注不可读。语义和混合检索取前 5 条，问答使用混合检索并返回 1 条引用。模型服务使用本机模拟响应。下表为向量缓存已预热时的请求耗时，单位为毫秒。
@@ -3163,6 +3204,8 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 
 补齐证书后的全文回归通过 709 个顶层、1,716 个子用例，用时 710.50 秒，其中真实来源 TLS 用例 0.030 秒。表内采用这一轮完整回归的计数。增加锁冲突校验后再跑，锁冲突用例通过，PostgreSQL 数据源配额并发测试在核对最后一个名额的第二个请求时失败。降低同期测试数量，单独重跑三次均通过，分别用时 0.570、0.500、0.580 秒。未确定失败原因。
 
+合入同源外部关系后，首次完整回归通过 721 个顶层和 1,723 个子用例，耗时 736.59 秒。此前并行复测失败的 PostgreSQL 租户配额和 MySQL 语义检索用例均通过，分别用时 0.670 和 1.060 秒。锁冲突与索引缺失检查分别用时 0.140 和 0.150 秒。表内的同源外部关系一轮还包括 SQLite 单表只读映射改动。
+
 从托管全文检索开始，回归以 Linux 测试进程运行的时间为准，使用单调时钟计时，包含启动、输出传输和结果转换。不同轮次的主机负载及并行任务不同，用时只用于估算本机复测时间。
 
 托管关系写入和共享查询快照后台刷新均有一次回归因环境中断，只记录到数据库启动版本。表中列出相应代码重新运行的完整结果。记录协作首次回归时，MySQL 快照轮询等待行锁超时。修复及复验见[跳过行锁复验](performance#data-snapshot-locks)。表中列出修复后的完整回归。记录流转调整重试期限前的回归也通过了 600 个顶层、1164 个子用例，用时 544.100 秒。表内采用[统一期限判断](performance#data-lifecycle-repeat)后的结果。
@@ -3204,6 +3247,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 跨来源只读投影 | 690 | 1683 | 599.093 |
 | 托管全文检索 | 709 | 1716 | 710.50 |
 | 语义检索与问答 | 718 | 1719 | 714.89 |
+| 同源外部关系 | 725 | 1738 | 521.61 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

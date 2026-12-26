@@ -39,17 +39,14 @@ func (h *handler) storageImpact(r *http.Request) (c.StorageDefinitionImpact, err
 	if d.ID != id {
 		return out, problem(503, "metadata_unavailable", "当前定义与请求不一致")
 	}
-	if h.platformPostgres() && !supportsPostgresStorageImpact(d) {
-		return out, problem(422, "unsupported_storage_impact", "PostgreSQL 平台库仅支持普通托管或映射 Schema 及托管 Link 的存储影响检查")
+	if h.platformPostgres() && !h.supportsPostgresStorageImpact(d) {
+		return out, problem(422, "unsupported_storage_impact", "PostgreSQL 平台库仅支持普通托管或映射 Schema、托管 Link 及同一来源映射 Link 的存储影响检查")
 	}
 	if d.Kind == c.KindSchema && d.Schema != nil && d.Schema.StorageLayout == "single" && d.Schema.StorageBinding != nil {
 		return h.mappedStorageImpact(ctx, tenant, current)
 	}
-	if d.Kind == c.KindLink && d.Link != nil && d.Link.StorageBinding != nil {
-		switch d.Link.StorageBinding.Mode {
-		case "junction", "foreign_key":
-			return h.mappedLinkStorageImpact(ctx, tenant, current)
-		}
+	if isMappedStorageLink(d) {
+		return h.mappedLinkStorageImpact(ctx, tenant, current)
 	}
 	var table string
 	switch {
@@ -81,13 +78,22 @@ func (h *handler) storageImpact(r *http.Request) (c.StorageDefinitionImpact, err
 	return out, tx.Commit()
 }
 
-// Reject unsupported definitions before looking up a gate or opening a source.
-func supportsPostgresStorageImpact(d c.Definition) bool {
-	if d.Kind == c.KindSchema && d.Schema != nil && d.Schema.StorageBinding != nil {
-		return validatePostgresMappedSchema(d) == nil
+func isMappedStorageLink(d c.Definition) bool {
+	return d.Kind == c.KindLink && d.Link != nil && d.Link.StorageBinding != nil &&
+		(d.Link.StorageBinding.Mode == "junction" || d.Link.StorageBinding.Mode == "foreign_key")
+}
+
+// Check the definition shape here. logicalLinkPlan resolves both endpoint
+// sources before mappedLinkStorageImpact locks gates or opens a connection.
+func (h *handler) supportsPostgresStorageImpact(d c.Definition) bool {
+	switch d.Kind {
+	case c.KindSchema:
+		return h.validateQuerySchema(d) == nil
+	case c.KindLink:
+		return h.validateQueryLink(d) == nil
+	default:
+		return false
 	}
-	_, err := postgresManagedTable(d)
-	return err == nil
 }
 
 func (h *handler) mappedStorageImpact(ctx context.Context, tenant string, current c.CurrentDefinition) (c.StorageDefinitionImpact, error) {

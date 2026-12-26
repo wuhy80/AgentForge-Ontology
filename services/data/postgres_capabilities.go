@@ -7,10 +7,8 @@ import c "github.com/wuhy80/AgentForge-Ontology/contracts"
 func (h *handler) limitPostgresCapabilities(caps map[string]any) {
 	caps["backend"] = h.cfg.Engine.Capabilities().Driver
 
-	// Managed links retain navigation, filters, row joins and aggregates.
-	caps["linkStorageModes"] = []string{"managed"}
-	caps["mappedLinkOperations"] = []string{}
-	caps["mappedRelationFilter"] = false
+	// Same-source mappings run on the source driver. Federated relation
+	// plans still require a separate platform-side execution path.
 	caps["crossSourceRelationFilter"] = ""
 	caps["maxCrossSourceRelationEdges"] = 0
 	caps["crossSourceLinkNavigation"] = ""
@@ -42,9 +40,8 @@ func (h *handler) validateQuerySchema(d c.Definition) error {
 }
 
 func (h *handler) validateQueryLink(d c.Definition) error {
-	if !h.platformPostgres() {
-		return validateLinkDefinition(d)
+	if h.platformPostgres() && (len(d.TenantID) > 128 || d.Enum != nil || d.Action != nil || d.Function != nil || d.Schema != nil) {
+		return problem(422, "invalid_link", "平台关系必须是单个有效的 Link 定义")
 	}
-	_, err := postgresManagedTable(d)
-	return err
+	return validateLinkDefinition(d)
 }

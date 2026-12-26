@@ -19,6 +19,13 @@ func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan
 }
 
 func (h *handler) lockLinkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, link *c.CurrentDefinition, readOnly bool) error {
+	// The two endpoints are opened separately. Lock the source revision
+	// before taking endpoint gates so a change cannot mix two catalogs.
+	if readOnly && plan.postgres && link != nil && link.Definition.Link.StorageBinding.Mode != "managed" {
+		if err := h.lockPostgresLinkSource(ctx, tx, plan, false); err != nil {
+			return err
+		}
+	}
 	shared := readOnly && link != nil && link.Definition.Link.StorageBinding.Mode == "managed"
 	endpoints := []c.CurrentDefinition{plan.source, plan.target}
 	if plan.contextModel != nil {
@@ -109,36 +116,63 @@ func (h *handler) previewLink(ctx context.Context, req c.PrepareRequest) (c.Prep
 	return result, nil
 }
 
+// A failed replay must not let Metadata release its guard while the original
+// operation still owns a closed gate. Also handle an ambiguous commit result.
+func (h *handler) linkPreparationError(ctx context.Context, req c.PrepareRequest, closed bool, failure error) error {
+	if failure == nil {
+		return nil
+	}
+	if !closed {
+		var operation, status, sum string
+		const lookup = "SELECT operation_id,status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+		err := h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind(lookup), req.Definition.TenantID, req.Definition.ID).Scan(&operation, &status, &sum)
+		closed = err == nil && operation == req.OperationID && sum == req.Digest && (status == "preparing" || status == "prepared")
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			closed = true
+		}
+	}
+	if closed {
+		// writeError follows wrapped apiErrors. Keep a closed operation resumable.
+		return fmt.Errorf("resume closed link publication: %v", failure)
+	}
+	return failure
+}
+
+func linkPreflightError(err error) error {
+	var rejected *apiError
+	if errors.As(err, &rejected) && (rejected.status == 403 || rejected.status == 404 || (rejected.status == 409 && rejected.code != "publication_conflict" && rejected.code != "publication_busy")) {
+		return problem(422, rejected.code, rejected.message)
+	}
+	return err
+}
+
+// Only an unbound current Link with the same structure may acquire a first
+// mapping when Metadata declares a previous digest but Data has no gate.
+func (h *handler) validateLinkUpgrade(ctx context.Context, req c.PrepareRequest) error {
+	previous, err := h.current(ctx, req.Definition.TenantID, req.Definition.ID)
+	if err != nil {
+		return err
+	}
+	if previous.ETag != req.PreviousDigest || previous.Definition.Kind != c.KindLink || previous.Definition.ID != req.Definition.ID || previous.Definition.Link == nil || previous.Definition.Link.StorageBinding != nil {
+		return problem(409, "publication_conflict", "原关系定义并非可升级的未绑定当前定义")
+	}
+	before, after := *previous.Definition.Link, *req.Definition.Link
+	before.ForwardName, before.ReverseName = "", ""
+	after.ForwardName, after.ReverseName = "", ""
+	after.StorageBinding = nil
+	if digest(before) != digest(after) {
+		return problem(422, "unsupported_migration", "补充映射不能同时改变原关系结构")
+	}
+	return nil
+}
+
 func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result c.PrepareResult, failure error) {
 	result = c.PrepareResult{OperationID: req.OperationID, Status: "prepared", Statements: []string{}}
 	closed := false
-	defer func() {
-		if failure == nil {
-			return
-		}
-		if !closed {
-			var operation, status, digest string
-			err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT operation_id,status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &status, &digest)
-			closed = err == nil && operation == req.OperationID && digest == req.Digest && (status == "preparing" || status == "prepared")
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				// Failure to establish that the gate is absent is not evidence that
-				// rejecting the operation and releasing Metadata's guard is safe.
-				closed = true
-			}
-		}
-		if closed {
-			// Do not wrap apiError with %%w: writeError deliberately inspects its
-			// chain. A closed publication must remain a 5xx resumable operation.
-			failure = fmt.Errorf("resume closed link publication: %v", failure)
-		}
-	}()
+	defer func() { failure = h.linkPreparationError(ctx, req, closed, failure) }()
 	plan, err := h.publicationLinkPlan(ctx, req.Definition)
 	if err != nil {
-		var rejected *apiError
-		if errors.As(err, &rejected) && (rejected.status == 403 || rejected.status == 404 || (rejected.status == 409 && rejected.code != "publication_conflict" && rejected.code != "publication_busy")) {
-			err = problem(422, rejected.code, rejected.message)
-		}
-		return result, err
+		return result, linkPreflightError(err)
 	}
 	defer plan.close()
 	// Upgrading a metadata-only active Link has a previous digest but no gate.
@@ -150,19 +184,8 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 			return result, err
 		}
 		if present == 0 {
-			previous, e := h.current(ctx, req.Definition.TenantID, req.Definition.ID)
-			if e != nil {
-				return result, e
-			}
-			if previous.ETag != req.PreviousDigest || previous.Definition.Link == nil || previous.Definition.Link.StorageBinding != nil {
-				return result, problem(409, "publication_conflict", "原关系定义并非可升级的未绑定当前定义")
-			}
-			before, after := *previous.Definition.Link, *req.Definition.Link
-			before.ForwardName, before.ReverseName = "", ""
-			after.ForwardName, after.ReverseName = "", ""
-			after.StorageBinding = nil
-			if digest(before) != digest(after) {
-				return result, problem(422, "unsupported_migration", "补充映射不能同时改变原关系结构")
+			if err = h.validateLinkUpgrade(ctx, req); err != nil {
+				return result, err
 			}
 			upgrade = true
 		}

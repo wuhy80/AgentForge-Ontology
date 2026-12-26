@@ -76,13 +76,12 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			return err
 		}
 		link := definition.Kind == c.KindLink && definition.Link != nil && definition.Link.StorageBinding != nil && definition.Link.StorageBinding.Mode == "managed"
-		mappedLink := definition.Kind == c.KindLink && definition.Link != nil && definition.Link.StorageBinding != nil &&
-			(definition.Link.StorageBinding.Mode == "junction" || definition.Link.StorageBinding.Mode == "foreign_key")
+		mappedLink := isMappedStorageLink(definition)
 		schema := definition.Kind == c.KindSchema && definition.Schema != nil && definition.Schema.Mode == "schema_2_db" &&
 			definition.Schema.StorageLayout == "single" && definition.Schema.StorageBinding == nil
 		mappedSchema := definition.Kind == c.KindSchema && definition.Schema != nil && (definition.Schema.Mode == "db_2_schema" || definition.Schema.Mode == "schema_2_db") &&
 			definition.Schema.StorageLayout == "single" && definition.Schema.StorageBinding != nil
-		if definition.ID != id || definition.TenantID != tenant || (!link && !schema && !mappedLink && !mappedSchema) || postgres && mappedLink {
+		if definition.ID != id || definition.TenantID != tenant || (!link && !schema && !mappedLink && !mappedSchema) {
 			return problem(422, "unsupported_lifecycle", "定义存储不支持当前生命周期操作")
 		}
 		var hasData bool

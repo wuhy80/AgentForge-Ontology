@@ -53,8 +53,26 @@ func TestPostgreSQLRuntimeSearchGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	link.Link.StorageBinding = &c.LinkStorageBinding{Mode: "junction", DataSourceID: c.NewID(), Table: "edges", SourceColumn: "src", TargetColumn: "dst"}
-	if err := handler.validateQueryLink(link); err == nil {
-		t.Fatal("exposed mapped Link")
+	if err := handler.validateQueryLink(link); err != nil {
+		t.Fatal(err)
+	}
+	binding := link.Link.StorageBinding
+	endpoint := func(id string) *c.Schema {
+		return &c.Schema{StorageBinding: &c.StorageBinding{DataSourceID: id, Table: "source_table"}}
+	}
+	a, b := endpoint(binding.DataSourceID), endpoint(binding.DataSourceID)
+	if err := handler.validateLinkEndpoints(binding, a, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.validateLinkEndpoints(binding, a, endpoint(c.NewID())); err == nil {
+		t.Fatal("exposed cross-source relationship")
+	}
+	if err := handler.validateLinkEndpoints(binding, a, &c.Schema{}); err == nil {
+		t.Fatal("accepted mixed storage")
+	}
+	b.Properties = []c.Property{{Mapping: &c.PropertyMapping{DataSourceID: binding.DataSourceID, Table: "other_table"}}}
+	if err := handler.validateLinkEndpoints(binding, a, b); err == nil {
+		t.Fatal("accepted multi-table endpoint")
 	}
 }
 

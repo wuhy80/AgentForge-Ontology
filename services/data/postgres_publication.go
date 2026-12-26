@@ -116,6 +116,12 @@ func (h *handler) pgPublicationEndpoints(ctx context.Context, tx *sql.Tx, d c.De
 func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest, step pgPublicationStep) (c.PrepareResult, error) {
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
 	d := req.Definition
+	if d.Kind == c.KindLink && d.Link != nil && d.Link.StorageBinding != nil {
+		switch d.Link.StorageBinding.Mode {
+		case "junction", "foreign_key":
+			return h.postgresMappedLinkPublication(ctx, req, step)
+		}
+	}
 	spec, err := postgresManagedTable(d)
 	if err != nil {
 		return result, err

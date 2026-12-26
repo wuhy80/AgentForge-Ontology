@@ -77,15 +77,10 @@ func (p *linkPlan) close() {
 }
 
 func (h *handler) logicalLinkPlan(ctx context.Context, definition c.Definition) (*linkPlan, error) {
-	if err := validateLinkDefinition(definition); err != nil {
+	if err := h.validateQueryLink(definition); err != nil {
 		return nil, err
 	}
 	p := &linkPlan{definition: definition, postgres: h.platformPostgres()}
-	if p.postgres {
-		if _, err := postgresManagedTable(definition); err != nil {
-			return nil, err
-		}
-	}
 	if id := definition.Link.ContextSchemaID; id != "" {
 		model, err := h.current(ctx, definition.TenantID, id)
 		if err != nil {
@@ -106,17 +101,35 @@ func (h *handler) logicalLinkPlan(ctx context.Context, definition c.Definition) 
 		return nil, err
 	}
 	for _, current := range []c.CurrentDefinition{p.source, p.target} {
-		if err = validateSchema(current.Definition); err != nil {
+		if err = h.validateQuerySchema(current.Definition); err != nil {
 			return nil, err
 		}
 	}
 	if p.source.Definition.ID != definition.Link.SourceSchemaID || p.target.Definition.ID != definition.Link.TargetSchemaID {
 		return nil, problem(503, "metadata_unavailable", "关系端点权威响应标识不匹配")
 	}
-	if err := validateLinkSources(definition.Link.StorageBinding, p.source.Definition.Schema.StorageBinding, p.target.Definition.Schema.StorageBinding); err != nil {
+	if err := h.validateLinkEndpoints(definition.Link.StorageBinding, p.source.Definition.Schema, p.target.Definition.Schema); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// Apply the same logical restrictions to discovery, binding, publication and
+// execution before opening either endpoint or the junction table.
+func (h *handler) validateLinkEndpoints(link *c.LinkStorageBinding, source, target *c.Schema) error {
+	from, to := source.StorageBinding, target.StorageBinding
+	if err := validateLinkSources(link, from, to); err != nil {
+		return err
+	}
+	if h.platformPostgres() && link.Mode != "managed" {
+		if from.DataSourceID != to.DataSourceID {
+			return problem(422, "cross_source_link_unsupported", "PostgreSQL 平台的外部关系要求两端属于同一数据源")
+		}
+		if !singleMappedDefinition(source) || !singleMappedDefinition(target) {
+			return problem(422, "unsupported_link_mapping", "PostgreSQL 平台的外部关系仅支持单表映射端点")
+		}
+	}
+	return nil
 }
 
 func validateLinkSources(link *c.LinkStorageBinding, from, to *c.StorageBinding) error {
@@ -159,6 +172,9 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 	p.targetTables, err = h.mappedTables(ctx, p.target.Definition, false)
 	if err != nil {
 		return fail(err)
+	}
+	if p.postgres && (len(p.sourceTables) != 1 || len(p.targetTables) != 1) {
+		return fail(problem(422, "unsupported_link_mapping", "PostgreSQL 平台的外部关系仅支持单表映射端点"))
 	}
 	if err = validateMappedCatalog(p.sourceTables); err != nil {
 		return fail(err)
