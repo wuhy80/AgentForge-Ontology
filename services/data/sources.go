@@ -446,13 +446,9 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 
 func (h *handler) openSource(ctx context.Context, tenant, id string) (*sql.DB, c.DataSource, error) {
 	if strings.HasPrefix(id, "sqlite:") {
-		if h.cfg.SQLiteSources != nil {
-			for _, s := range h.cfg.SQLiteSources.sources {
-				if s.AllowMapping && s.Tenant == tenant && "sqlite:"+s.ID == id {
-					db, err := s.openMode(ctx, s.AllowWrites)
-					return db, s.mappingSource(), err
-				}
-			}
+		if s, ok := h.sqliteMappingSource(tenant, id); ok {
+			db, err := s.openMode(ctx, s.AllowWrites)
+			return db, s.mappingSource(), err
 		}
 		return nil, c.DataSource{}, problem(404, "source_not_found", "当前租户没有此数据源")
 	}

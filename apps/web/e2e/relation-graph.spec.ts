@@ -225,7 +225,7 @@ for (const theme of ['deep', 'light']) {
       const tab = editor.getByRole('tab', { name: '数据映射', exact: true })
       await tab.focus()
       await page.keyboard.press('Enter')
-      const hint = editor.getByText(/只读 SQLite 来源的整数外键/)
+      const hint = editor.getByText(/MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键/)
       await hint.scrollIntoViewIfNeeded()
       await expect(hint).toBeInViewport()
       await expect(editor.getByLabel('外键列', { exact: true })).toHaveValue('source_note_id')

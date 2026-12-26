@@ -102,16 +102,23 @@ func (s sqliteSource) mappingSource() c.DataSource {
 func (s sqliteSource) open(ctx context.Context) (*sql.DB, error) {
 	return s.openMode(ctx, false)
 }
-func (h *handler) sqliteWritable(tenant, id string) bool {
+
+func (h *handler) sqliteMappingSource(tenant, id string) (sqliteSource, bool) {
 	if h != nil && h.cfg.SQLiteSources != nil {
 		for _, s := range h.cfg.SQLiteSources.sources {
-			if s.Tenant == tenant && "sqlite:"+s.ID == id {
-				return s.AllowMapping && s.AllowWrites
+			if s.AllowMapping && s.Tenant == tenant && "sqlite:"+s.ID == id {
+				return s, true
 			}
 		}
 	}
-	return false
+	return sqliteSource{}, false
 }
+
+func (h *handler) sqliteWritable(tenant, id string) bool {
+	s, ok := h.sqliteMappingSource(tenant, id)
+	return ok && s.AllowWrites
+}
+
 func (s sqliteSource) openMode(ctx context.Context, writable bool) (*sql.DB, error) {
 	unavailable := problem(503, "sqlite_unavailable", "SQLite 文件已更换或无法读取，请联系部署方核对")
 	if !s.current() {

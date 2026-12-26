@@ -159,8 +159,8 @@ func (h *handler) planLink(ctx context.Context, definition c.Definition) (*linkP
 }
 
 func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, error) {
-	if sqliteBinding(p.source.Definition.Schema) && (p.postgres || h.sqliteWritable(p.definition.TenantID, p.definition.Link.StorageBinding.DataSourceID)) {
-		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 关系仅支持 MySQL 平台上的只读来源")
+	if sqliteBinding(p.source.Definition.Schema) && h.sqliteWritable(p.definition.TenantID, p.definition.Link.StorageBinding.DataSourceID) {
+		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 关系仅支持只读来源")
 	}
 	definition := p.definition
 	b := definition.Link.StorageBinding

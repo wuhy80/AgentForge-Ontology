@@ -10,9 +10,13 @@ import (
 )
 
 func TestSQLiteLinkNavigation(t *testing.T) {
-	f := newMappedRegistryFixture(t, "mysql")
+	for _, platform := range []string{"mysql", "postgresql"} {
+		t.Run(platform, func(t *testing.T) { testSQLiteLinkNavigation(t, newMappedRegistryFixture(t, platform)) })
+	}
+}
+func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture) {
 	t.Cleanup(func() {
-		if _, err := f.engine.DB().Exec("DELETE FROM af_data_outbox WHERE tenant_id=?", f.tenant); err != nil {
+		if _, err := f.engine.DB().Exec(newDataHandler(f.config).platformBind("DELETE FROM af_data_outbox WHERE tenant_id=?"), f.tenant); err != nil {
 			t.Error(err)
 		}
 	})
@@ -52,7 +56,19 @@ func TestSQLiteLinkNavigation(t *testing.T) {
 	}
 	parent, child := model("parents"), model("children")
 	link := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: category, GroupID: group, Kind: c.KindLink, Name: "父子关系", Link: &c.Link{SourceSchemaID: parent.ID, TargetSchemaID: child.ID, ForwardName: "子项", ReverseName: "父项", Cardinality: "1:N", OnDelete: "restrict", StorageBinding: &c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: source, ForeignKeySide: "target", ForeignKeyColumn: "parent_id"}}}
+	if w := f.request("POST", "/internal/publications/preview", c.PrepareRequest{Definition: link}, true); w.Code != 200 {
+		t.Fatalf("preview: %d %s", w.Code, w.Body)
+	}
 	publish(link)
+	link.Name = "父子关系新名称"
+	op := c.NewID()
+	prev := f.current[link.ID].ETag
+	for range 2 {
+		if w := f.prepare(link, prev, op); w.Code != 200 {
+			t.Fatalf("rename: %d %s", w.Code, w.Body)
+		}
+	}
+	f.activate(link, op)
 	if w := f.request("POST", "/data/links/"+link.ID+"/instances", c.LinkWriteRequest{SourceID: c.NewID(), TargetID: c.NewID()}, false); w.Code != 422 || mutationDecode[c.Error](t, w).Code != "mapped_link_writes_unsupported" {
 		t.Fatalf("write: %d %s", w.Code, w.Body)
 	}
@@ -83,6 +99,20 @@ func TestSQLiteLinkNavigation(t *testing.T) {
 	q.Via.InstanceID = "10"
 	if result := f.query(q, 200); len(result.Data) != 1 || result.Data[0].ID != "1" {
 		t.Fatal("reverse lookup failed")
+	}
+	h := newDataHandler(f.config)
+	plan, err := h.planLink(f.ctx, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.close()
+	plan.targetTables[0].source.ETag = "stale"
+	if err := h.lockLinkSources(f.ctx, nil, f.tenant, false, plan); err == nil {
+		t.Fatal("accepted stale target registration")
+	}
+	plan.targetTables[0].source.ETag = plan.sourceTables[0].source.ETag
+	if err := h.lockLinkSources(f.ctx, nil, "other", true, plan); err == nil {
+		t.Fatal("accepted wrong tenant")
 	}
 	f.config.SQLiteSources.sources[0].AllowWrites = true
 	f.app = NewHandler(f.config)

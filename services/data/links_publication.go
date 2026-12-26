@@ -25,6 +25,15 @@ func (h *handler) lockLinkSources(ctx context.Context, tx *sql.Tx, tenant string
 				if prior, ok := sources[id]; ok && prior != etag {
 					return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
 				}
+				// SQLite registrations are immutable for the lifetime of Data
+				// and have no af_data_sources row. Recheck the registered file.
+				if table.source.Driver == "sqlite" {
+					s, ok := h.sqliteMappingSource(tenant, id)
+					if !ok || s.AllowWrites || !s.current() || s.mappingSource().ETag != etag {
+						return problem(409, "source_changed", "SQLite 关系来源已改变，请重新核对")
+					}
+					continue
+				}
 				sources[id] = etag
 			}
 		}
@@ -59,7 +68,7 @@ func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan
 func (h *handler) lockLinkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, link *c.CurrentDefinition, readOnly bool) error {
 	// The two endpoints are opened separately. Lock all source revisions
 	// before taking endpoint gates so a change cannot mix two catalogs.
-	if readOnly && plan.postgres && link != nil && link.Definition.Link.StorageBinding.Mode != "managed" {
+	if readOnly && (plan.postgres || sqliteBinding(plan.source.Definition.Schema)) && link != nil && link.Definition.Link.StorageBinding.Mode != "managed" {
 		if err := h.lockLinkSources(ctx, tx, p.TenantID, false, plan); err != nil {
 			return err
 		}
@@ -233,7 +242,11 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		// Source configuration updates lock this same row before checking gates.
 		// Persisting the binding under it closes the concurrent retargeting gap.
-		if len(plan.sourceTables) != 0 && plan.sourceTables[0].source.Driver != "sqlite" {
+		if sqliteBinding(plan.source.Definition.Schema) {
+			if err := h.lockLinkSources(ctx, tx, req.Definition.TenantID, true, plan); err != nil {
+				return err
+			}
+		} else if len(plan.sourceTables) != 0 {
 			var etag string
 			if err := tx.QueryRowContext(ctx, "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE", req.Definition.TenantID, plan.sourceTables[0].source.ID).Scan(&etag); err != nil {
 				return err
