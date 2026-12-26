@@ -33,7 +33,7 @@ func (h *handler) resolveRowBinding(ctx context.Context, p c.Principal, q c.Quer
 		if current.Definition.ID != node.SchemaID {
 			return nil, problem(503, "metadata_unavailable", "对象定义的权威标识不一致")
 		}
-		if err := validateSchema(current.Definition); err != nil {
+		if err := h.validateQuerySchema(current.Definition); err != nil {
 			return nil, err
 		}
 		discovery, err := h.authorize(ctx, p, "definition.read", node.SchemaID)
@@ -68,7 +68,7 @@ func (h *handler) resolveRowBinding(ctx context.Context, p c.Principal, q c.Quer
 		if err != nil {
 			return nil, err
 		}
-		if err := validateLinkDefinition(current.Definition); err != nil {
+		if err := h.validateQueryLink(current.Definition); err != nil {
 			return nil, err
 		}
 		origin, target := rowNodeByID(plan, join.From), rowNodeByID(plan, join.To)

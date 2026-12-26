@@ -442,6 +442,10 @@ func (h *handler) semanticHTTP(w http.ResponseWriter, r *http.Request, answer bo
 		writeError(w, err)
 		return
 	}
+	if h.platformPostgres() {
+		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
+		return
+	}
 	if h.cfg.Semantic == nil || h.cfg.Engine == nil {
 		writeError(w, problem(503, "semantic_unconfigured", "语义检索未配置，请联系管理员或使用普通全文检索"))
 		return
@@ -518,6 +522,10 @@ func (h *handler) semanticRebuildHTTP(w http.ResponseWriter, r *http.Request) {
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if h.platformPostgres() {
+		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
 		return
 	}
 	if h.cfg.Semantic == nil || h.cfg.Engine == nil {

@@ -167,7 +167,7 @@ func (h *handler) analyzeOntologySQL(r *http.Request, p c.Principal, req c.Ontol
 		return out, err
 	}
 	definition := current.Definition
-	if err := validateSchema(definition); err != nil {
+	if err := h.validateQuerySchema(definition); err != nil {
 		return out, err
 	}
 	filteredSchema := *definition.Schema
@@ -543,7 +543,7 @@ func (h *handler) ontologySQLContext(r *http.Request, p c.Principal, categoryID,
 			if entry.Current.Status != "active" || d.Kind != c.KindSchema || d.Schema == nil || schemaID != "" && d.ID != schemaID || categoryID != "" && d.CategoryID != categoryID {
 				return out, problem(503, "metadata_unavailable", "业务目录模型响应无效")
 			}
-			if validateSchema(d) != nil {
+			if h.validateQuerySchema(d) != nil {
 				continue
 			}
 			if e = validateOntologySQLDecision(d, decision); e != nil {

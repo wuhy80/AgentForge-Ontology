@@ -47,7 +47,7 @@ func (h *handler) storageMappingHTTP(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if out.Managed {
-			if err := defaultStorageMapping(r.Context(), tx, current.Definition, &out); err != nil {
+			if err := defaultStorageMapping(r.Context(), tx, h.cfg.Engine.Capabilities().Driver, current.Definition, &out); err != nil {
 				return err
 			}
 			return h.recheck(r.Context(), p, "definition.edit", current.Definition.ID, decision)
@@ -104,12 +104,32 @@ func mappedStorageTable(table *mappedTable) c.StorageMappingTable {
 	}
 }
 
-func defaultStorageMapping(ctx context.Context, tx *sql.Tx, d c.Definition, out *c.SchemaStorageMapping) error {
-	primary := c.StorageMappingTable{DataSourceName: "平台默认存储", Driver: "mysql", Table: tableName(d.ID), KeyColumn: "id", TenantColumn: "tenant_id"}
-	if err := tx.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&primary.Namespace); err != nil {
-		return err
+func defaultStorageMapping(ctx context.Context, tx *sql.Tx, driver string, d c.Definition, out *c.SchemaStorageMapping) error {
+	primary := c.StorageMappingTable{
+		DataSourceName: "平台默认存储", Driver: driver, Table: tableName(d.ID),
+		KeyColumn: "id", TenantColumn: "tenant_id",
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT column_name,column_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position", primary.Table)
+	var rows *sql.Rows
+	var err error
+	switch driver {
+	case "postgresql":
+		// Inspect the published namespace directly, independent of search_path.
+		// Missing columns are diagnostic results, not publication failures.
+		primary.Namespace = "public"
+		rows, err = tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod)
+			FROM pg_catalog.pg_class r
+			JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
+			JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid
+			WHERE n.nspname=$1 AND r.relname=$2 AND r.relkind='r' AND r.relpersistence='p' AND NOT r.relispartition
+			AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, primary.Namespace, primary.Table)
+	case "mysql":
+		if err := tx.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&primary.Namespace); err != nil {
+			return err
+		}
+		rows, err = tx.QueryContext(ctx, "SELECT column_name,column_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position", primary.Table)
+	default:
+		return problem(422, "unsupported_driver", "当前平台存储不支持读取物理映射")
+	}
 	if err != nil {
 		return err
 	}

@@ -103,7 +103,7 @@ func (h *handler) routes() *http.ServeMux {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if h.cfg.Engine == nil || h.cfg.Engine.DB().PingContext(ctx) != nil ||
-			h.platformPostgres() && postgresDataReady(ctx, h.cfg.Engine.DB()) != nil {
+			h.platformPostgres() && CheckPostgreSQLReady(ctx, h.cfg.Engine.DB()) != nil {
 			writeError(w, problem(503, "not_ready", "数据存储未就绪"))
 			return
 		}

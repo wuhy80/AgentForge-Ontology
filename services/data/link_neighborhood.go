@@ -101,7 +101,7 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 			return err
 		}
 		for _, filter := range []*c.Expression{read.RowFilter, query.RowFilter} {
-			if _, err := selectInstanceFields(ctx, tx, schema, nil, p.TenantID, anchor, filter, false); err != nil {
+			if _, err := selectManagedFields(ctx, tx, schema, nil, p.TenantID, anchor, filter, false, firstPlan.postgres); err != nil {
 				return err
 			}
 		}
@@ -110,7 +110,7 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 			if err := h.gate(ctx, tx, p, current); err != nil {
 				return err
 			}
-			part, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, read, query, maxTopologyEdges-len(edges), contextID)
+			part, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, read, query, maxTopologyEdges-len(edges), contextID, firstPlan.postgres)
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 	return out, err
 }
 
-func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, read, query c.Decision, remaining int, contextID string) ([]c.LinkNeighborhoodEdge, error) {
+func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, read, query c.Decision, remaining int, contextID string, postgres bool) ([]c.LinkNeighborhoodEdge, error) {
 	filters := []*c.Expression{read.RowFilter, query.RowFilter}
 	table := quote(tableName(schema.ID))
 	statement := "SELECT e.source_id,e.target_id FROM " + quote(linkTableName(link.ID)) +
@@ -162,7 +162,8 @@ func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Defini
 			args = append(args, values...)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, statement+" ORDER BY e.source_id,e.target_id LIMIT ?", append(args, remaining+1)...)
+	statement += " ORDER BY e.source_id,e.target_id LIMIT ?"
+	rows, err := tx.QueryContext(ctx, managedSQL(statement, postgres), append(args, remaining+1)...)
 	if err != nil {
 		return nil, err
 	}

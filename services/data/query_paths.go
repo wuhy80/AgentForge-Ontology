@@ -49,7 +49,7 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 		if d.ID != id || d.Kind != c.KindSchema || categories[d.CategoryID] == "" {
 			return nil, nil
 		}
-		if e = validateSchema(d); e != nil {
+		if e = h.validateQuerySchema(d); e != nil {
 			return nil, nil
 		}
 		definition, e := h.authorize(r.Context(), p, "definition.read", id)
@@ -103,7 +103,7 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 			if d.Kind != c.KindLink || current.Status != "active" || categories[d.CategoryID] == "" {
 				continue
 			}
-			if validateLinkDefinition(d) != nil {
+			if h.validateQueryLink(d) != nil {
 				continue
 			}
 			discovery, e := h.authorizeKind(r.Context(), p, "definition.read", d.ID, c.KindLink)

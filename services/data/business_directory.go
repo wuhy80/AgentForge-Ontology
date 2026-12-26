@@ -134,7 +134,7 @@ func (h *handler) formDefinitionHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := current.Definition
-	if err = validateSchema(d); err != nil {
+	if err = h.validateQuerySchema(d); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -182,6 +182,12 @@ func (h *handler) formDefinitionHTTP(w http.ResponseWriter, r *http.Request) {
 				writeError(w, err)
 				return
 			}
+		}
+	} else if h.platformPostgres() {
+		storageReady, _, err = h.mutationReadiness(r.Context(), current)
+		if err != nil {
+			writeError(w, err)
+			return
 		}
 	}
 	canWrite := func(permission string) bool {

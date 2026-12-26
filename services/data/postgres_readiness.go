@@ -9,9 +9,9 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
-// postgresDataReady checks the platform tables and migration journal in one
+// CheckPostgreSQLReady checks the platform tables and migration journal in one
 // read-only snapshot. It does not inspect columns, indexes or business tables.
-func postgresDataReady(ctx context.Context, db *sql.DB) error {
+func CheckPostgreSQLReady(ctx context.Context, db *sql.DB) error {
 	if db == nil || len(PostgreSQLMigrations) == 0 {
 		return errors.New("PostgreSQL Data store or migration list unavailable")
 	}

@@ -1,12 +1,20 @@
 # Data 服务
 
-平台存储当前使用 MySQL。无 `storageBinding` 的默认 Schema 保留有类型实体表、受控发布、八种内置写操作和单Schema QuerySpec；显式绑定的数据源增加 `schema_2_db` / `db_2_schema`、MySQL/PostgreSQL 连接目录及按唯一键聚合的跨来源属性投影。Data 支持 PostgreSQL 外部来源，另有独立的[平台空库迁移](#postgresql-平台空库迁移)。服务通过 Metadata HTTP 接口核对会话、获取当前授权及读取权威当前定义，不读取 Metadata 私有表。本地账号和会话协议见 [Metadata identity](../metadata/identity/README.md)，公共权限规则见[权限设计](../../docs/权限/权限设计.md)；连接配置见[数据源](../../docs/数据源.md)，建模及映射规则以[Schema](../../docs/模块/Schema.md)为主要说明，查询规则仍见[数据读写](../../docs/数据读写.md)及[DataSet](../../docs/数据查询/DataSet.md)。
+平台存储默认使用 MySQL，也可为新建的独立库显式选择 [PostgreSQL 17.11](#postgresql-独立进程)。无 `storageBinding` 的默认 Schema 保留有类型实体表、受控发布、八种内置写操作和单Schema QuerySpec；显式绑定的数据源增加 `schema_2_db` / `db_2_schema`、MySQL/PostgreSQL 连接目录及按唯一键聚合的跨来源属性投影。Data 支持 PostgreSQL 外部来源，另有独立的[平台空库迁移](#postgresql-平台空库迁移)。服务通过 Metadata HTTP 接口核对会话、获取当前授权及读取权威当前定义，不读取 Metadata 私有表。本地账号和会话协议见 [Metadata identity](../metadata/identity/README.md)，公共权限规则见[权限设计](../../docs/权限/权限设计.md)；连接配置见[数据源](../../docs/数据源.md)，建模及映射规则以[Schema](../../docs/模块/Schema.md)为主要说明，查询规则仍见[数据读写](../../docs/数据读写.md)及[DataSet](../../docs/数据查询/DataSet.md)。
 
 ## PostgreSQL 平台空库迁移
 
-默认及 `ONTOLOGY_DATA_DB_DRIVER=mysql` 仍沿用 MySQL。仅在新建的独立 PostgreSQL 17.11 测试库上，设置 `ONTOLOGY_DATA_DB_DRIVER=postgresql` 和 `ONTOLOGY_DATA_POSTGRES_DSN`，在本目录运行 `go run ./cmd/server -migrate`。专用连接配置见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。普通启动、来源写入初始化和地址缺失时均拒绝继续，不回落到 MySQL。
+默认及 `ONTOLOGY_DATA_DB_DRIVER=mysql` 仍沿用 MySQL。仅在新建的独立 PostgreSQL 17.11 测试库上，设置 `ONTOLOGY_DATA_DB_DRIVER=postgresql` 和 `ONTOLOGY_DATA_POSTGRES_DSN`，在本目录运行 `go run ./cmd/server -migrate`。专用连接配置见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。缺少专用连接配置或指定未知驱动时拒绝继续，不回落到 MySQL。
 
-迁移仅准备 34 张平台控制表及相应索引。56 项 PostgreSQL 语句直接建立当前所需结构，独立登记校验和。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。Data 服务普通启动使用 MySQL，PostgreSQL 平台的分项验证通过处理器和显式维护函数完成。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-migration)。
+迁移仅准备 34 张平台控制表及相应索引。56 项 PostgreSQL 语句直接建立当前所需结构，独立登记校验和。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-migration)。
+
+## PostgreSQL 独立进程
+
+完成[显式迁移](#postgresql-平台空库迁移)后，保留相同的驱动和专用连接配置。按下文配置 Metadata 地址、服务密钥及独立游标密钥，在本目录运行 `go run ./cmd/server`。建立连接和启动自检共用 15 秒期限。自检复用[就绪检查](#data-平台能力发现与就绪检查)的只读核对，未通过时进程退出，不开始监听，也不启动快照、通知、阶段计算、CSV 导入或审批催办工作器。启动和业务请求均不执行平台迁移。
+
+2026-12-26，已在本机隔离环境用真实 OPA、Metadata 和 Data 验证[双库进程启动和重启](../../docs/帮助/performance.md#data-process)，两服务分别使用同种驱动的不同库。覆盖登录、发布、写入、子类型读取、整族追加、字段授权与注销。另见[运行路径复验](../../docs/帮助/performance.md#data-runtime)，包括权限对象取值、执行当前记录、物理映射、邻域与关系汇总。目录、表单和查询绑定按平台支持的模型及关系形状校验，托管表单还复查存储就绪状态以决定写提示。
+
+PostgreSQL 平台不接受语义检索或知识问答模型配置。全文检索、语义检索、知识问答以及两种索引重建在身份检查后返回 `422 search_unavailable`。已验证单表来源读写处理器，当前独立进程拒绝 `-initialize-mapped-writes` 维护命令。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
 
 ## Data 平台能力发现与就绪检查
 
@@ -14,21 +22,21 @@
 
 `GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
 
-两库[专项](../../docs/开发指南.md#data-平台能力发现与就绪检查)使用临时测试库，见[实测数据](../../docs/帮助/performance.md#data-capabilities)。普通启动仍限 MySQL。
+两库[专项](../../docs/开发指南.md#data-平台能力发现与就绪检查)使用临时测试库，见[实测数据](../../docs/帮助/performance.md#data-capabilities)。
 
 ## 数据源登记双库复验
 
-数据源配置仓储已按平台库选择参数绑定、租户与专属目标锁、引用检查及兼容性信息写回。平台库驱动与来源驱动分别选择。MySQL 26.7.0 和 PostgreSQL 17.11 的四种组合通过了[独立测试](../../docs/开发指南.md#数据源登记双库复验)。范围限 HTTP 处理器和真实库，未开放 PostgreSQL 平台普通启动。见[耗时与并发结果](../../docs/帮助/performance.md#data-registry)。
+数据源配置仓储已按平台库选择参数绑定、租户与专属目标锁、引用检查及兼容性信息写回。平台库驱动与来源驱动分别选择。MySQL 26.7.0 和 PostgreSQL 17.11 的四种组合通过了[独立测试](../../docs/开发指南.md#数据源登记双库复验)。本专项使用 HTTP 处理器和真实库。见[耗时与并发结果](../../docs/帮助/performance.md#data-registry)。
 
 ## 保存查询与共享快照双库复验
 
 [后台刷新](saved_snapshot_worker.go)在两个平台库通过实际轮询、并发领取、撤权、分批清理和损坏参数恢复复验。全局队列测试仅在空的专用临时库运行。见[开发指南](../../docs/开发指南.md#共享查询快照后台刷新复验)及[手册](../../docs/帮助/performance.md#data-snapshot-worker)。
 
-已在 MySQL 26.7.0 和 PostgreSQL 17.11 验证模板保存、强更新条件、列表筛选、原子字段替换、组共享、定义引用检查和用户配额。快照覆盖订阅存储、租约接管、过期清理和撤权处理。测试使用真实数据库和模拟身份，快照的成功结果直接传入持久化层。普通启动和业务查询执行仍使用 MySQL。[复验命令](../../docs/开发指南.md#保存查询与共享快照双库复验)和[各轮耗时](../../docs/帮助/performance.md#data-saved)分别记录。
+已在 MySQL 26.7.0 和 PostgreSQL 17.11 验证模板保存、强更新条件、列表筛选、原子字段替换、组共享、定义引用检查和用户配额。快照覆盖订阅存储、租约接管、过期清理和撤权处理。测试使用真实数据库和模拟身份，快照的成功结果直接传入持久化层。[复验命令](../../docs/开发指南.md#保存查询与共享快照双库复验)和[各轮耗时](../../docs/帮助/performance.md#data-saved)分别记录。
 
 ## PostgreSQL 托管表首次发布
 
-[发布处理器](postgres_publication.go)已通过 PostgreSQL 17.11 新库的首次发布、激活及原操作重试测试。[建表计划](postgres_managed_ddl.go)与[物理目录复核](postgres_managed_catalog.go)共用同一表结构描述。规则见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管表首次发布)。[隔离测试](../../docs/开发指南.md#postgresql-托管表首次发布复验)使用模拟 Metadata 和真实数据库，未开放 PostgreSQL 普通启动。[手册](../../docs/帮助/performance.md#data-managed)记录各轮耗时。
+[发布处理器](postgres_publication.go)已通过 PostgreSQL 17.11 新库的首次发布、激活及原操作重试测试。[建表计划](postgres_managed_ddl.go)与[物理目录复核](postgres_managed_catalog.go)共用同一表结构描述。规则见[定义生效与迁移](../../docs/发布与迁移.md#postgresql-托管表首次发布)。[隔离测试](../../docs/开发指南.md#postgresql-托管表首次发布复验)使用模拟 Metadata 和真实数据库。[手册](../../docs/帮助/performance.md#data-managed)记录各轮耗时。
 
 ## PostgreSQL 托管单表退役与移除
 
@@ -44,15 +52,15 @@
 
 ## 托管单模型读取双库复验
 
-[单模型读取](../../docs/数据查询/DataSet.md#托管平台双库读取)在 MySQL 26.7.0 和 PostgreSQL 17.11 通过 HTTP 处理器及真实平台业务表验证。覆盖详情、投影、筛选、续页、聚合、保存查询执行及共享快照刷新和撤权。直接装入合成数据，未通过公开写入接口建数。普通启动仍为 MySQL。见[隔离复验](../../docs/开发指南.md#托管单模型读取双库复验)和[手册数据](../../docs/帮助/performance.md#data-reads)。
+[单模型读取](../../docs/数据查询/DataSet.md#托管平台双库读取)在 MySQL 26.7.0 和 PostgreSQL 17.11 通过 HTTP 处理器及真实平台业务表验证。覆盖详情、投影、筛选、续页、聚合、保存查询执行及共享快照刷新和撤权。直接装入合成数据，未通过公开写入接口建数。见[隔离复验](../../docs/开发指南.md#托管单模型读取双库复验)和[手册数据](../../docs/帮助/performance.md#data-reads)。
 
 ## 托管记录写入双库复验
 
-[单模型写入与历史恢复](../../docs/数据读写.md#托管记录双库写入)通过双库处理器验证。覆盖单条及批量创建、修改、删除和 upsert、幂等回放、历史、恢复、关注与提及通知。普通启动仍使用 MySQL。见[隔离复验](../../docs/开发指南.md#托管记录写入双库复验)和[分项用时](../../docs/帮助/performance.md#data-write-details)。
+[单模型写入与历史恢复](../../docs/数据读写.md#托管记录双库写入)通过双库处理器验证。覆盖单条及批量创建、修改、删除和 upsert、幂等回放、历史、恢复、关注与提及通知。见[隔离复验](../../docs/开发指南.md#托管记录写入双库复验)和[分项用时](../../docs/帮助/performance.md#data-write-details)。
 
 ## 托管关系读取双库复验
 
-[托管关系查询](../../docs/数据查询/DataSet.md#托管关系双库读取)通过本机真实平台库验证。覆盖双向导航、事实列表、可见邻居筛选、关联行和分组聚合。普通启动仍使用 MySQL。见[隔离复验](../../docs/开发指南.md#托管关系读取双库复验)和[分项耗时](../../docs/帮助/performance.md#data-relation-details)。
+[托管关系查询](../../docs/数据查询/DataSet.md#托管关系双库读取)通过本机真实平台库验证。覆盖双向导航、事实列表、可见邻居筛选、关联行和分组聚合。见[隔离复验](../../docs/开发指南.md#托管关系读取双库复验)和[分项耗时](../../docs/帮助/performance.md#data-relation-details)。
 
 ## 托管关系写入双库复验
 
@@ -236,7 +244,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 ## 持久 CSV 导入
 
-2026-12-22 [托管任务处理器](csv_import_jobs.go)已在 MySQL 26.7.0 和 PostgreSQL 17.11 隔离平台库验证。PostgreSQL 适配包含租户内的配额和查询、一次最多 16 条过期清理、事务进度及普通和时态关联清理。2026-12-26 另验[映射 CSV 导入](../../docs/数据读写.md#映射-csv-导入双库复验)与[未决回执恢复](../../docs/帮助/performance.md#data-mapped-csv)。PostgreSQL 平台未开放 Data 普通启动。进程内可通过 `Config.ImportAndSnapshotTenantID` 同时限制 CSV 和快照工作器的领取与清理租户。默认留空，由独立服务处理所有租户。见[支持范围](../../docs/数据读写.md#托管-csv-导入双库复验)、[复验入口](../../docs/开发指南.md#托管-csv-导入双库复验)及[用户手册](../../docs/帮助/performance.md#data-csv)。
+2026-12-22 [托管任务处理器](csv_import_jobs.go)已在 MySQL 26.7.0 和 PostgreSQL 17.11 隔离平台库验证。PostgreSQL 适配包含租户内的配额和查询、一次最多 16 条过期清理、事务进度及普通和时态关联清理。2026-12-26 另验[映射 CSV 导入](../../docs/数据读写.md#映射-csv-导入双库复验)与[未决回执恢复](../../docs/帮助/performance.md#data-mapped-csv)。进程内可通过 `Config.ImportAndSnapshotTenantID` 同时限制 CSV 和快照工作器的领取与清理租户。默认留空，由独立服务处理所有租户。见[支持范围](../../docs/数据读写.md#托管-csv-导入双库复验)、[复验入口](../../docs/开发指南.md#托管-csv-导入双库复验)及[用户手册](../../docs/帮助/performance.md#data-csv)。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -442,7 +450,7 @@ MySQL 升级须显式应用 `011_data_property_files` 与 `012_data_property_fil
 事务实体校验失败并回滚时，失败回执可包含 `error.fieldId` 和原操作的 `error.clientKey`，用于定位客户端输入。并发冲突仍返回事务级错误。
 ## 记录评论
 
-2026-12-23 [普通托管单表的记录协作](../../docs/数据读写.md#托管记录协作双库复验)已完成 MySQL 与 PostgreSQL 的处理器验证。包括评论、回复、已读状态、记录关注、收件箱和普通审批。PostgreSQL 已另验[基础记录流程](#托管记录生命周期)，[阶段审批](#阶段审批)已单独验证，Data 普通启动仍限 MySQL。见[复验入口](../../docs/开发指南.md#托管记录协作双库复验)及[性能手册](../../docs/帮助/performance.md#data-collaboration)。
+2026-12-23 [普通托管单表的记录协作](../../docs/数据读写.md#托管记录协作双库复验)已完成 MySQL 与 PostgreSQL 的处理器验证。包括评论、回复、已读状态、记录关注、收件箱和普通审批。PostgreSQL 已另验[基础记录流程](#托管记录生命周期)，[阶段审批](#阶段审批)已单独验证。见[复验入口](../../docs/开发指南.md#托管记录协作双库复验)及[性能手册](../../docs/帮助/performance.md#data-collaboration)。
 
 `GET /data/inbox/comment-replies` 按当前会话选取每页最多 50 条未读回复候选，逐项按最新模型和行权限复核。可用 nextCursor 继续读取，游标加密且绑定租户和接收人，15 分钟后失效。权限过滤后可能返回带游标的空页。响应仅含可访问记录的模型 ID、记录 ID、回复 ID 和时间。需要显式应用 `015_data_comment_inbox_indexes` 索引迁移。
 

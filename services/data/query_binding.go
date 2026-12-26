@@ -137,6 +137,11 @@ func (h *handler) compileBoundQuery(ctx context.Context, p c.Principal, q c.Quer
 	if err != nil {
 		return out, err
 	}
+	if h.platformPostgres() {
+		if err = h.validateQuerySchema(current.Definition); err != nil {
+			return out, err
+		}
+	}
 	var fields []c.Property
 	if q.Aggregate != nil {
 		compiled, err := compileAggregateQuery(current.Definition, current.ETag, p, dec, q, h.cfg.CursorSecret)

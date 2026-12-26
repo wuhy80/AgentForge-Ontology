@@ -18,6 +18,10 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if h.platformPostgres() {
+		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
+		return
+	}
 	var input struct{}
 	if err = decode(w, r, &input); err != nil {
 		writeError(w, err)

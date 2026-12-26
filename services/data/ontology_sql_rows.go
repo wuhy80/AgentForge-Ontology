@@ -53,7 +53,7 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 	if err != nil {
 		return nil, err
 	}
-	if err = validateSchema(current.Definition); err != nil {
+	if err = h.validateQuerySchema(current.Definition); err != nil {
 		return nil, err
 	}
 	if err = validateOntologySQLDecision(current.Definition, decision); err != nil {
@@ -96,6 +96,9 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 		matches := []match{}
 		for _, candidate := range links {
 			link := candidate.Current.Definition
+			if h.platformPostgres() && h.validateQueryLink(link) != nil {
+				continue
+			}
 			if join.Name != "" {
 				if nameKey(link.Name) != nameKey(join.Name) {
 					continue
@@ -143,7 +146,7 @@ func (h *handler) rowSQLScope(r *http.Request, p c.Principal, stmt *ontologySQLS
 		if err != nil {
 			return nil, err
 		}
-		if err = validateSchema(target.Definition); err != nil {
+		if err = h.validateQuerySchema(target.Definition); err != nil {
 			return nil, err
 		}
 		if err = validateOntologySQLDecision(target.Definition, targetDecision); err != nil {

@@ -36,7 +36,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
                          drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
-                         drill.PLATFORM_QUALITY + drill.INHERITANCE)
+                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -350,6 +350,19 @@ class DataDrillTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 drill.readiness_metrics(mysql+"\n"+bad)
 
+    def test_process_latency_requires_complete_valid_pairs(self):
+        events = []
+        for driver in ("MySQL", "PostgreSQL"):
+            name = "TestDataServerProcess/"+driver
+            events.extend([{"Action": "output", "Test": name,
+                            "Output": "data_server_process_test.go:80: samples=100 rows=1 p50_ns=2 p95_ns=4 p99_ns=5"},
+                           {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.process_latency_metrics(events)), 2)
+        for invalid in (events[:2], events[:-1], events + [events[0]], events + [{"Action": "fail"}],
+                        [dict(events[0], Output=events[0]["Output"].replace("p95_ns=4", "p95_ns=1"))]+events[1:]):
+            with self.assertRaises(RuntimeError):
+                drill.process_latency_metrics(invalid)
+
     def test_quality_latency_uses_only_validated_pages(self):
         events = []
         for driver in ("mysql", "postgresql"):
@@ -375,6 +388,20 @@ class DataDrillTest(unittest.TestCase):
                         [dict(events[0], Output=events[0]["Output"].replace("p95_ns=4", "p95_ns=6"))] + events[1:]):
             with self.assertRaises(RuntimeError):
                 drill.subtype_latency_metrics(invalid)
+
+    def test_runtime_and_process_require_separate_backends(self):
+        required, flag, pattern = drill.selection("data-runtime")
+        self.assertEqual(flag, "-run")
+        for name in ("InternalObjectValue", "InternalCurrentRecord", "NeighborhoodTraversal",
+                     "RelationCalculationReads", "RelationCalculationMultiHop", "RuntimeFormGate",
+                     "RuntimeSearchGuards", "StorageMappingCatalog"):
+            self.assertIn("TestPostgreSQL"+name, required)
+        for case in required:
+            self.assertRegex(case, pattern)
+            self.assertIn(case, drill.selection("regression")[0])
+        with patch.object(drill, "data_process_suite") as process:
+            drill.run("data-process", None, None)
+            process.assert_called_once_with()
 
     def test_inheritance_covers_both_drivers_and_first_publication(self):
         required, flag, pattern = drill.selection("data-inheritance")

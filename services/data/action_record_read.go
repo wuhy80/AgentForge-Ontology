@@ -109,7 +109,7 @@ func (h *handler) readActionRecord(ctx context.Context, p c.Principal, request c
 		if err := h.gate(ctx, tx, p, schema); err != nil {
 			return err
 		}
-		instance, err := selectInstanceFields(ctx, tx, schema.Definition, fields, p.TenantID, request.InstanceID, decision.RowFilter, false)
+		instance, err := selectManagedFields(ctx, tx, schema.Definition, fields, p.TenantID, request.InstanceID, decision.RowFilter, false, h.platformPostgres())
 		if err != nil {
 			return err
 		}

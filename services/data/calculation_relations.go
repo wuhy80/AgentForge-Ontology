@@ -15,6 +15,7 @@ import (
 type relationCalculation struct {
 	property c.Property
 	scopes   []*relationFilterPlan
+	input    *c.Property // Authorized terminal numeric field, nil for count.
 }
 
 func isRelationCalculation(f c.Property) bool {
@@ -38,6 +39,7 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 			return nil, err
 		}
 		scope := scopes[len(scopes)-1]
+		plan := relationCalculation{property: f, scopes: scopes}
 		if ref.FieldID != "" {
 			input, ok := findProperty(scope.neighbor.Definition.Schema, ref.FieldID)
 			if !ok || input.ID != ref.FieldID || input.Deprecated || input.Calculation != nil || (input.DataType != "int64" && input.DataType != "decimal") {
@@ -49,8 +51,9 @@ func (h *handler) planRelationCalculations(ctx context.Context, p c.Principal, r
 				}
 				return nil, problem(403, "forbidden_field", "无权读取关联汇总的输入字段")
 			}
+			plan.input = &input
 		}
-		plans = append(plans, relationCalculation{f, scopes})
+		plans = append(plans, plan)
 	}
 	return plans, nil
 }
@@ -161,12 +164,12 @@ func applyRelationCalculation(ctx context.Context, tx *sql.Tx, items []c.Instanc
 		if len(frontier) == 0 {
 			break
 		}
-		fieldID := ""
+		var input *c.Property
 		if i == len(plan.scopes)-1 {
-			fieldID = ref.FieldID
+			input = plan.input
 		}
 		var err error
-		frontier, err = readCalculationStep(ctx, tx, plan.scopes[i], step, fieldID, frontier, remaining)
+		frontier, err = readCalculationStep(ctx, tx, plan.scopes[i], step, input, frontier, remaining)
 		if err != nil {
 			return err
 		}
@@ -212,7 +215,7 @@ type calculationVertex struct {
 
 // Every visible root-edge expansion consumes budget before deduplication.
 // Keeping a distinct frontier per root avoids multiplying paths at later hops.
-func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan, step c.CalculationRelationStep, fieldID string, frontier map[string]*calculationVertex, remaining *int) (map[string]*calculationVertex, error) {
+func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan, step c.CalculationRelationStep, input *c.Property, frontier map[string]*calculationVertex, remaining *int) (map[string]*calculationVertex, error) {
 	anchor, other := "source_id", "target_id"
 	if step.Direction == "in" {
 		anchor, other = other, anchor
@@ -228,8 +231,8 @@ func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan,
 		return nil, err
 	}
 	column := "1"
-	if fieldID != "" {
-		column = "n." + quote(columnName(fieldID))
+	if input != nil {
+		column = "n." + quote(columnName(input.ID))
 	}
 	params := []any{s.root.Definition.TenantID}
 	ids := make([]string, 0, len(frontier))
@@ -250,7 +253,8 @@ func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan,
 	params = append(params, *remaining+1)
 	statement := "SELECT e." + anchor + ",n.id," + column + " FROM " + quote(linkTableName(s.link.Definition.ID)) + " e JOIN " + quote(tableName(s.neighbor.Definition.ID)) +
 		" n ON e.tenant_id=n.tenant_id AND e." + other + "=n.id WHERE e.tenant_id=? AND e." + anchor + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ") AND (" + filter + ") AND (" + condition + ")" + temporal + " LIMIT ?"
-	rows, err := tx.QueryContext(ctx, statement, params...)
+	postgres := s.linkPlan.postgres
+	rows, err := tx.QueryContext(ctx, managedSQL(statement, postgres), params...)
 	if err != nil {
 		return nil, err
 	}
@@ -261,6 +265,12 @@ func readCalculationStep(ctx context.Context, tx *sql.Tx, s *relationFilterPlan,
 		var value sql.NullString
 		if err := rows.Scan(&id, &neighborID, &value); err != nil {
 			return nil, err
+		}
+		// PostgreSQL NUMERIC can contain NaN even with a declared precision.
+		if postgres && input != nil && input.DataType == "decimal" && value.Valid {
+			if _, err := managedReadValue(*input, value.String, postgres); err != nil {
+				return nil, err
+			}
 		}
 		for rootID := range frontier[id].roots {
 			if *remaining == 0 {

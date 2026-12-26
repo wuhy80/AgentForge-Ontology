@@ -105,9 +105,9 @@ func dataReadyBaseline(t *testing.T, db *sql.DB) []string {
 
 func checkDataReady(t *testing.T, engine *storage.Engine, ready bool) {
 	t.Helper()
-	err := postgresDataReady(t.Context(), engine.DB())
+	err := CheckPostgreSQLReady(t.Context(), engine.DB())
 	if (err == nil) != ready {
-		t.Errorf("postgresDataReady returned error type %T, want ready=%t", err, ready)
+		t.Errorf("CheckPostgreSQLReady returned error type %T, want ready=%t", err, ready)
 	}
 	w := httptest.NewRecorder()
 	NewHandler(Config{Engine: engine}).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))

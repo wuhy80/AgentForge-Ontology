@@ -61,6 +61,10 @@ func objectContextUnavailable() error {
 }
 
 func objectContextSelection(d c.Definition, input c.ObjectContextRequest) (c.Property, string, []any, int, error) {
+	return managedObjectContextSelection(d, input, false)
+}
+
+func managedObjectContextSelection(d c.Definition, input c.ObjectContextRequest, postgres bool) (c.Property, string, []any, int, error) {
 	bad := func() (c.Property, string, []any, int, error) {
 		return c.Property{}, "", nil, 0, objectContextUnavailable()
 	}
@@ -94,16 +98,17 @@ func objectContextSelection(d c.Definition, input c.ObjectContextRequest) (c.Pro
 			return bad()
 		}
 	}
-	value, err := typedValue(match, input.MatchValue)
+	value, err := managedFieldValue(match, input.MatchValue, postgres)
 	if err != nil || value == nil {
 		return bad()
 	}
 	return property, quote(columnName(match.ID)) + "=" + parameter(match), []any{value}, limit, nil
 }
 
-func objectContextGate(ctx context.Context, tx *sql.Tx, tenant string, current c.CurrentDefinition) error {
+func (h *handler) objectContextGate(ctx context.Context, tx *sql.Tx, tenant string, current c.CurrentDefinition) error {
 	var status, actual string
-	if err := tx.QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", tenant, current.Definition.ID).Scan(&status, &actual); err != nil {
+	const lookup = "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+	if err := tx.QueryRowContext(ctx, h.platformBind(lookup), tenant, current.Definition.ID).Scan(&status, &actual); err != nil {
 		return objectContextUnavailable()
 	}
 	if status != "ready" || actual != current.ETag {
@@ -121,7 +126,8 @@ func (h *handler) objectContextValue(ctx context.Context, tenant string, input c
 	if err != nil || current.Definition.TenantID != tenant || validateSchema(current.Definition) != nil {
 		return result, objectContextUnavailable()
 	}
-	property, condition, args, limit, err := objectContextSelection(current.Definition, input)
+	postgres := h.platformPostgres()
+	property, condition, args, limit, err := managedObjectContextSelection(current.Definition, input, postgres)
 	if err != nil {
 		return result, err
 	}
@@ -133,13 +139,13 @@ func (h *handler) objectContextValue(ctx context.Context, tenant string, input c
 		return result, err
 	}
 	defer tx.Rollback()
-	if err = objectContextGate(ctx, tx, tenant, current); err != nil {
+	if err = h.objectContextGate(ctx, tx, tenant, current); err != nil {
 		return result, err
 	}
 	query := "SELECT `id`,`etag`," + quote(columnName(property.ID)) + " FROM " + quote(tableName(input.SchemaID)) + " WHERE `tenant_id`=? AND (" + condition + ") ORDER BY `id` ASC LIMIT ?"
 	args = append([]any{tenant}, args...)
 	args = append(args, limit)
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, managedSQL(query, postgres), args...)
 	if err != nil {
 		return result, err
 	}
@@ -160,7 +166,7 @@ func (h *handler) objectContextValue(ctx context.Context, tenant string, input c
 			err = objectContextUnavailable()
 			break
 		}
-		raw, conversionErr := rawDatabaseValue(property, value)
+		raw, conversionErr := managedReadValue(property, value, postgres)
 		if conversionErr != nil || len(raw) > maxObjectContextBytes || string(raw) == "null" {
 			err = objectContextUnavailable()
 			break
@@ -202,7 +208,7 @@ func (h *handler) objectContextValue(ctx context.Context, tenant string, input c
 	if err != nil || latest.ETag != current.ETag || digest(latest.Definition) != digest(current.Definition) {
 		return c.ObjectContextResult{}, objectContextUnavailable()
 	}
-	if err = objectContextGate(ctx, tx, tenant, current); err != nil {
+	if err = h.objectContextGate(ctx, tx, tenant, current); err != nil {
 		return c.ObjectContextResult{}, err
 	}
 	result.Digest = digest(struct {

@@ -9,22 +9,25 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/services/data"
 )
 
-// PostgreSQL platform DDL is separate from mapped-source initialization.
-// Keep the MySQL-only runtime unreachable until its repositories are ported.
-func migratePostgreSQL(ctx context.Context, migrate bool, dsn string) error {
-	if !migrate {
-		return errors.New("Data PostgreSQL 当前仅支持显式迁移")
-	}
+func openPostgreSQL(ctx context.Context, dsn string, maxOpen, maxIdle int) (*storage.Engine, error) {
 	if dsn == "" {
-		return errors.New("须配置 ONTOLOGY_DATA_POSTGRES_DSN")
+		return nil, errors.New("须配置 ONTOLOGY_DATA_POSTGRES_DSN")
 	}
 	registry := storage.NewRegistry()
 	if err := postgresql.RegisterDynamicSchema(registry); err != nil {
-		return err
+		return nil, err
 	}
-	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: 2, MaxIdle: 1})
+	engine, err := registry.Open(ctx, storage.Config{Driver: "postgresql", DSN: dsn, MaxOpen: maxOpen, MaxIdle: maxIdle})
 	if err != nil {
-		return errors.New("Data PostgreSQL 存储连接失败")
+		return nil, errors.New("Data PostgreSQL 存储连接失败")
+	}
+	return engine, nil
+}
+
+func migratePostgreSQL(ctx context.Context, dsn string) error {
+	engine, err := openPostgreSQL(ctx, dsn, 2, 1)
+	if err != nil {
+		return err
 	}
 	defer engine.Close()
 	if err := postgresql.Migrate(ctx, engine, "data", data.PostgreSQLMigrations); err != nil {

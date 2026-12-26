@@ -37,22 +37,36 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	switch os.Getenv("ONTOLOGY_DATA_DB_DRIVER") {
-	case "", "mysql":
-	case "postgresql":
-		return migratePostgreSQL(ctx, *migrate, os.Getenv("ONTOLOGY_DATA_POSTGRES_DSN"))
-	default:
+	driver := os.Getenv("ONTOLOGY_DATA_DB_DRIVER")
+	if driver != "" && driver != "mysql" && driver != "postgresql" {
 		return fmt.Errorf("不支持的 Data 存储驱动")
+	}
+	if driver == "postgresql" && *initializeMapped {
+		return fmt.Errorf("PostgreSQL 平台暂不支持此来源写入初始化命令")
 	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	e, err := storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})
+	var e *storage.Engine
+	var err error
+	if driver == "postgresql" {
+		dsn := os.Getenv("ONTOLOGY_DATA_POSTGRES_DSN")
+		if *migrate {
+			return migratePostgreSQL(ctx, dsn)
+		}
+		e, err = openPostgreSQL(start, dsn, 10, 5)
+	} else {
+		e, err = storage.Open(start, storage.Config{Driver: "mysql", DSN: os.Getenv("ONTOLOGY_MYSQL_DSN"), MaxOpen: 10, MaxIdle: 5})
+	}
 	if err != nil {
 		return fmt.Errorf("Data 存储连接失败: %w", err)
 	}
 	defer e.Close()
 	if *migrate {
 		return storage.Migrate(ctx, e.DB(), "data", data.Migrations)
+	}
+	// Fail before listening or starting any worker. Never apply migrations here.
+	if driver == "postgresql" && data.CheckPostgreSQLReady(start, e.DB()) != nil {
+		return fmt.Errorf("Data PostgreSQL 存储未就绪，请检查显式迁移")
 	}
 	service, cursor := os.Getenv("ONTOLOGY_SERVICE_TOKEN"), os.Getenv("ONTOLOGY_CURSOR_SECRET")
 	if len(service) < 32 || len(cursor) < 32 || service == cursor {
@@ -81,6 +95,9 @@ func run() error {
 	config.Semantic, err = data.SemanticConfigFromEnv(os.Getenv)
 	if err != nil {
 		return err
+	}
+	if driver == "postgresql" && config.Semantic != nil {
+		return fmt.Errorf("PostgreSQL 平台不支持语义检索或知识问答模型配置")
 	}
 	app := data.NewHandler(config)
 	addr := os.Getenv("ONTOLOGY_LISTEN")

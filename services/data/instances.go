@@ -292,10 +292,6 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 			projected = append(projected, f)
 		}
 	}
-	if h.platformPostgres() && len(projected) > 0 {
-		writeError(w, problem(422, "unsupported_calculation", "PostgreSQL 暂不支持关系汇总属性"))
-		return
-	}
 	rollups, err := h.planRelationCalculations(r.Context(), p, current, projected, true)
 	if err != nil {
 		writeError(w, err)
@@ -460,9 +456,6 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 	}
 	if len(projected) > 8 {
 		return c.QueryResult{}, problem(422, "calculation_relation_budget", "单次查询最多投影8个关系汇总")
-	}
-	if postgres && len(projected) > 0 {
-		return c.QueryResult{}, problem(422, "unsupported_calculation", "PostgreSQL 暂不支持关系汇总属性")
 	}
 	rollups, err := h.planRelationCalculations(ctx, p, current, projected, false)
 	if err != nil {
