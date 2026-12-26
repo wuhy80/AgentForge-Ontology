@@ -2,6 +2,14 @@ import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { DefinitionRecord, QueryContextModel, QuerySpec, SavedQuery, SavedQueryInput, SavedQueryTemplate } from '../src/lib/types';
 
+const sqliteGroupedSQL = [
+  'SELECT "订单"."状态", SUM("订单"."金额") AS "金额合计"',
+  'FROM "业务"."订单" AS "订单"',
+  'GROUP BY "订单"."状态"',
+  'LIMIT 25;',
+];
+const sqliteTotalSQL = ['SELECT SUM("订单"."金额") AS "金额合计"', 'FROM "业务"."订单" AS "订单"', 'LIMIT 25;'];
+
 // Browser verification uses only in-memory HTTP fixtures, never business data.
 async function fixture(page: Page, sqlite = false) {
   const tenantId = 'saved-query-browser';
@@ -36,6 +44,12 @@ async function fixture(page: Page, sqlite = false) {
     if (path === '/api/data/query' && method === 'POST') { const query = request.postDataJSON() as QuerySpec; state.queries.push(query); return reply(result(query)); }
     if (path === '/api/data/query/ontology-sql/analyze') {
       const body = request.postDataJSON();
+      const grouped = body.text === sqliteGroupedSQL.join('\n');
+      if (sqlite && state.queries[0]?.aggregate && (grouped || body.text === sqliteTotalSQL.join('\n'))) {
+        const query = grouped ? state.queries[0] : { ...state.queries[0], aggregate: { ...state.queries[0].aggregate, groupBy: [] } };
+        const fields = result(query).fields;
+        return reply({ requestId: body.requestId, textHash: createHash('sha256').update(body.text).digest('hex'), diagnostics: [], parameters: [], fields: grouped ? fields : fields.slice(1), ready: true, query });
+      }
       return reply({ requestId: body.requestId, textHash: createHash('sha256').update(body.text).digest('hex'), diagnostics: [], parameters: [{ ...template.parameters[0], ranges: [], provided: !!body.parameters?.最低金额 }], fields: [model.fields[1]], ready: !!body.parameters?.最低金额, query: { ...template.query, where: { op: 'gte', field: 'amount', value: body.parameters?.最低金额 ?? '0' } } });
     }
     if (path === '/api/data/query/ontology-sql/complete') { const body = request.postDataJSON(); return reply({ requestId: body.requestId, textHash: createHash('sha256').update(body.text).digest('hex'), items: [] }); }
@@ -234,7 +248,7 @@ for (const width of [1440, 390]) test(`团队模板共享与撤回 ${width}px`, 
   }
   expect(groupId).toBe('');
   await page.getByRole('button', { name: '共享给我的' }).click();
-  await expect(page.getByRole('button', { name: '共享订单' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '共享订单', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /重命名查询/ })).toHaveCount(0);
 });
 
@@ -401,25 +415,44 @@ for (const width of [1440, 390]) test(`团队快照订阅与撤销 ${width}px`, 
 });
 
 for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
-  test(`SQLite 分组汇总 ${theme} ${width}`, async ({ page }) => {
+  test(`SQLite 分组汇总与纯聚合转 SQL ${theme} ${width}`, async ({ page }) => {
     const state = await fixture(page, true);
     await page.setViewportSize({ width, height: 900 });
     await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme);
     await page.goto('/#query');
-    await page.getByRole('tab', { name: '可视化查询', exact: true }).click();
+    const visual = page.getByRole('tab', { name: '可视化查询', exact: true });
+    const sql = page.getByRole('tab', { name: 'OntologySQL', exact: true });
+    const lines = page.getByLabel('OntologySQL 编辑器', { exact: true }).locator('.cm-line');
+    await visual.click();
     const mode = page.getByRole('combobox', { name: '查询结果类型', exact: true });
     await mode.focus();
     await expect(mode).toBeFocused();
+    await expect(page.getByText('已选 0 项', { exact: true })).toBeVisible();
     await mode.selectOption('aggregate');
     const config = page.getByRole('region', { name: '分组汇总配置' });
-    await config.getByRole('checkbox', { name: '状态', exact: true }).check();
+    const group = config.getByRole('checkbox', { name: '状态', exact: true });
+    await group.check();
     await config.getByLabel('指标1汇总方式').selectOption('sum');
     await config.getByLabel('指标1计算属性').selectOption('amount');
+    await config.getByLabel('指标1显示名称').fill('金额合计');
     await page.getByRole('button', { name: '运行查询', exact: true }).click();
     const value = page.getByText('18446744073709551613', { exact: true });
     await value.scrollIntoViewIfNeeded();
     await expect(value).toBeInViewport();
-    expect(state.queries[0].aggregate).toMatchObject({ groupBy: ['state'], measures: [{ op: 'sum', field: 'amount' }] });
+    expect(state.queries[0]).toEqual({
+      from: { schemaId: 'orders' }, select: [], page: { limit: 25 },
+      aggregate: { groupBy: ['state'], measures: [{ id: 'm0', op: 'sum', field: 'amount', name: '金额合计' }] },
+    });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+    await sql.click();
+    await expect(lines).toHaveText(sqliteGroupedSQL);
+    await visual.click();
+    await expect(group).toBeChecked();
+    await group.uncheck();
+    await sql.click();
+    await expect(lines).toHaveText(sqliteTotalSQL);
+    expect(state.queries).toHaveLength(1);
+    expect(state.errors).toEqual([]); expect(state.unexpected).toEqual([]);
   });
 }

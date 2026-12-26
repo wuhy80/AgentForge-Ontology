@@ -586,6 +586,7 @@ test('可视化配置左关联去重计数并续页与切换 SQL', async ({ page
   await expect(page.getByRole('option', { name: '对象去重计数', exact: true })).toBeAttached()
   await expect(page.getByRole('option', { name: '路径计数', exact: true })).toBeAttached()
   await page.getByLabel('指标1计数对象').selectOption('n1')
+  await expect(page.getByLabel('指标1显示名称')).toHaveValue('')
   await page.getByLabel('指标1显示名称').fill('客户数')
   await expect(page.getByLabel('排序字段')).toHaveCount(0)
   await page.getByRole('button', { name: '运行查询', exact: true }).click()
@@ -618,7 +619,7 @@ for (const width of [1440, 390]) test(`关联行求和在 ${width}px 下可配�
     await operation.selectOption(op)
     await page.getByLabel('指标1计算属性').selectOption('n0.amount')
     await page.getByRole('button', { name: '运行查询', exact: true }).click()
-    await expect.poll(() => state.queries.at(-1)?.aggregate?.measures[0]).toMatchObject({ op, field: 'n0.amount' })
+    await expect.poll(() => state.queries.at(-1)?.aggregate?.measures[0]).toEqual({ id: 'm0', op, field: 'n0.amount' })
   }
   isolated(state)
 })

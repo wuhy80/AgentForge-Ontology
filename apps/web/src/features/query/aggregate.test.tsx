@@ -26,6 +26,29 @@ describe('公共分组汇总', () => {
     expect(queryToEditor(ungrouped, model).aggregate?.measures[0].op).toBe('count');
   });
 
+  it('未填写显示名称时由服务端生成指标标题，切换汇总方式保留手填名称', async () => {
+    const query = vi.fn().mockResolvedValue({
+      aggregateMode: true, aggregateRows: [{ values: { m0: '42' } }],
+      fields: [{ ...properties[1], id: 'm0', name: 'SUM(金额)' }], data: [], hasMore: false,
+    });
+    const api = { query, dataCapabilities: vi.fn().mockResolvedValue({ aggregates: true }), writeCapabilities: vi.fn().mockResolvedValue({ operations: [] }) } as unknown as ApiClient;
+    render(<VisualQueryPage api={api} categoryId="category" schemas={[schema]} onModel={vi.fn()} />);
+    const mode = screen.getByLabelText('查询结果类型');
+    await waitFor(() => expect(within(mode).getByRole('option', { name: '分组汇总' }).matches(':disabled')).toBe(false));
+    fireEvent.change(mode, { target: { value: 'aggregate' } });
+    const operation = screen.getByLabelText('指标1汇总方式');
+    const name = screen.getByLabelText('指标1显示名称') as HTMLInputElement;
+    expect(name.value).toBe('');
+    fireEvent.change(operation, { target: { value: 'sum' } });
+    fireEvent.change(screen.getByLabelText('指标1计算属性'), { target: { value: 'amount' } });
+    fireEvent.click(screen.getByRole('button', { name: '运行查询' }));
+    await screen.findByRole('columnheader', { name: /^SUM\(金额\)/ });
+    expect(query.mock.calls[0][0].aggregate.measures).toEqual([{ id: 'm0', op: 'sum', field: 'amount' }]);
+    fireEvent.change(name, { target: { value: '每单金额' } });
+    fireEvent.change(operation, { target: { value: 'avg' } });
+    expect(name.value).toBe('每单金额');
+  });
+
   it('能力开放后按组求和，精确结果无实例操作且分页沿用原请求', async () => {
     const response = { aggregateMode: true, aggregateRows: [{ values: { state: 'READY', m0: '9007199254740993.000001' } }], fields: [properties[0], { ...properties[1], id: 'm0', name: '金额合计' }], data: [], hasMore: true, nextCursor: 'signed-cursor' };
     const query = vi.fn().mockResolvedValue(response);

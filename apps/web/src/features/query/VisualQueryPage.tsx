@@ -283,7 +283,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
     <div className="card query-builder">
       <div className="query-section-heading"><div><Filter size={18} /><h2>构建查询</h2></div><span className="muted">更改配置后，点击运行应用</span></div>
       <div className="query-builder-content">
-        <label className="query-result-mode">结果类型<select aria-label="查询结果类型" value={editor.aggregate ? 'aggregate' : 'detail'} onChange={(event) => { change({ aggregate: event.target.value === 'aggregate' ? { groupBy: [], measures: [{ id: 'm0', op: 'count', name: '记录数量' }] } : undefined, sort: '' }); setDialog(undefined); setRelatedId(undefined); }}><option value="detail">明细记录</option><option value="aggregate" disabled={!canAggregate || !!editor.relation}>分组汇总</option></select></label>
+        <label className="query-result-mode">结果类型<select aria-label="查询结果类型" value={editor.aggregate ? 'aggregate' : 'detail'} onChange={(event) => { change({ aggregate: event.target.value === 'aggregate' ? { groupBy: [], measures: [{ id: 'm0', op: 'count' }] } : undefined, sort: '' }); setDialog(undefined); setRelatedId(undefined); }}><option value="detail">明细记录</option><option value="aggregate" disabled={!canAggregate || !!editor.relation}>分组汇总</option></select></label>
         {!canAggregate && <p className="muted">当前服务或查询范围尚不支持分组汇总。</p>}
         {aggregateCapabilityError && <p className="notice notice-error">汇总能力读取失败：{aggregateCapabilityError}</p>}
         {(temporalAvailable || editor.asOf !== undefined) && <QueryTime value={editor.asOf} onChange={asOf => change({ asOf })} />}
