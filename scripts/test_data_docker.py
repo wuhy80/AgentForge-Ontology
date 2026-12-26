@@ -34,7 +34,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
-                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS)
+                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -338,6 +338,35 @@ class DataDrillTest(unittest.TestCase):
         self.assertIsNone(drill.routing_status(name, line.replace("204", "text")))
         with self.assertRaises(RuntimeError):
             drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
+
+    def test_files_http_uses_session_and_opa_fixture(self):
+        with patch.object(drill, "managed_workflow_http_suite") as suite:
+            drill.run("data-files-http", None, None)
+        suite.assert_called_once_with(["PropertyFiles"])
+
+    def test_files_require_twenty_races_per_driver(self):
+        with patch.object(drill, "lifecycle_repeat_suite") as suite:
+            drill.run("data-files-repeat", None, None)
+        suite.assert_called_once_with("data-files-repeat")
+        self.assertEqual(len(set(drill.FILE_RACE_REPEAT)), 2)
+        self.assertTrue(set(drill.FILE_RACE_REPEAT) <= set(drill.PROPERTY_FILES))
+        status = "concurrent replacements returned HTTP 204 and 429, want one 204 and one 412"
+        line = "property_files_race_test.go:89: "+status
+        self.assertEqual(drill.routing_status(drill.FILE_RACE_REPEAT[0], line), status)
+        self.assertIsNone(drill.routing_status(drill.FILE_RACE_REPEAT[0], line+" extra"))
+
+    def test_files_cover_all_four_kinds_and_both_platforms(self):
+        required, flag, pattern = drill.selection("data-files")
+        self.assertEqual(flag, "-run")
+        for driver in ("mysql", "postgresql"):
+            for case in ("Authorization", "List", "Race", "Image"):
+                self.assertIn("TestPlatformPropertyFile"+case+"/"+driver, required)
+            for kind in ("image", "image-list"):
+                self.assertIn("TestPlatformPropertyFileImage/"+driver+"/"+kind, required)
+        self.assertEqual(len(required), len(set(required)))
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
 
     def test_retirement_requires_two_separate_dependency_scans_and_recovery(self):
         required, flag, pattern = drill.selection("data-retirement")

@@ -106,6 +106,13 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+PROPERTY_FILES = ["TestFilePropertyRequiresDedicatedWrite", "TestParsePropertyFileList",
+                  "TestMySQLPropertyFileUsesPatchAuthorization", "TestMySQLDataQualityFileWritesUseEnforcement"]
+PROPERTY_FILES += ["TestPlatformPropertyFile"+case+"/"+driver+suffix
+                   for driver in ("mysql", "postgresql")
+                   for case in ("Authorization", "List", "Race", "Image")
+                   for suffix in (("", "/image", "/image-list") if case == "Image" else ("",))]
+
 MANAGED_RETIREMENT = ["TestPostgreSQLRetirement"+case for case in (
     "Plan", "Plan/retire", "Plan/multipleColumns", "Plan/firstRemoval",
     "Platform", "Platform/SingleColumn", "Platform/MultipleColumns", "Recovery",
@@ -388,7 +395,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing", "data-approvals"):
+    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing", "data-approvals", "data-files"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -528,6 +535,7 @@ def selection(suite):
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
+                "data-files": PROPERTY_FILES,
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
                 "data-lifecycle": RECORD_LIFECYCLE, "data-routing": LIFECYCLE_ROUTING + ROUTING_ADMISSION,
@@ -536,7 +544,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1048,7 +1056,13 @@ APPROVAL_REPEAT = ["Test"+driver+case for driver in ("MySQL", "PostgreSQL") for 
     "AnyApprovalConcurrentDecisions", "ApprovalDelegationExpiryAtomicityAndReminder", "ApprovalTransferReceiptsAndAudit")]
 
 
+FILE_RACE_REPEAT = ["TestPlatformPropertyFileRace/"+driver for driver in ("mysql", "postgresql")]
+
+
 def routing_status(test, line):
+    if test in FILE_RACE_REPEAT:
+        conflict = re.fullmatch(r"property_files_race_test[.]go:[0-9]+: (concurrent replacements returned HTTP [1-5][0-9]{2} and [1-5][0-9]{2}, want one 204 and one 412)", line)
+        return conflict[1] if conflict else None
     if test in ("TestMySQLApprovalDelegationExpiryAtomicityAndReminder", "TestPostgreSQLApprovalDelegationExpiryAtomicityAndReminder"):
         conflict = re.fullmatch(r"approval_delegation_mysql_test[.]go:[0-9]+: (conflicting delegation/decision returned [1-5][0-9]{2} and [1-5][0-9]{2})", line)
         return conflict[1] if conflict else None
@@ -1069,7 +1083,7 @@ def lifecycle_repeat_metrics(events, required=LIFECYCLE_REPEAT):
         if status:
             print(event["Test"], status, flush=True)
         if event["Action"] in ("fail", "skip"):
-            raise RuntimeError("lifecycle test failed or skipped")
+            raise RuntimeError("repeat test failed or skipped: " + str(event.get("Test", "package")))
         if event["Action"] == "pass":
             name = event.get("Test")
             if name in samples:
@@ -1077,7 +1091,7 @@ def lifecycle_repeat_metrics(events, required=LIFECYCLE_REPEAT):
             elif not name:
                 elapsed = event["Elapsed"]
     if elapsed is None or any(len(times) != 20 for times in samples.values()):
-        raise RuntimeError("missing lifecycle repetitions")
+        raise RuntimeError("missing test repetitions")
     for name, times in samples.items():
         times.sort()
         print(f"{name} count=20 median={(times[9]+times[10])/2:.3f}s p95={times[18]:.3f}s max={times[19]:.3f}s")
@@ -1092,6 +1106,9 @@ def lifecycle_repeat_suite(suite="data-lifecycle-repeat"):
         if suite == "data-routing-repeat":
             required = ROUTING_REPEAT
             pattern = "^Test(MySQL|PostgreSQL)LifecycleRouting(PrecisionDefaultAndRollback|Platform)$/^ConcurrentTransitions$"
+        elif suite == "data-files-repeat":
+            required = FILE_RACE_REPEAT
+            pattern = "^TestPlatformPropertyFileRace$"
         elif suite == "data-approvals-repeat":
             required = APPROVAL_REPEAT
             pattern = "^(" + "|".join(required) + ")$"
@@ -1105,8 +1122,10 @@ def lifecycle_repeat_suite(suite="data-lifecycle-repeat"):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-lifecycle-repeat", "data-routing-repeat", "data-approvals-repeat"):
+    if suite in ("data-lifecycle-repeat", "data-routing-repeat", "data-approvals-repeat", "data-files-repeat"):
         return lifecycle_repeat_suite(suite)
+    if suite == "data-files-http":
+        return managed_workflow_http_suite(["PropertyFiles"])
     if suite == "data-collaboration-http":
         return managed_workflow_http_suite(["RecordCollaboration", "RecordCommentReplies"])
     if suite == "data-lifecycle-http":
@@ -1163,7 +1182,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

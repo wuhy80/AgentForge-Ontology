@@ -1529,6 +1529,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		verifyBrowser(t, revoked, "revoked")
 	})
 	admin = login(tenant, "admin")
+	t.Run("PropertyFiles", func(t *testing.T) {
+		client, other := *admin, *outsider
+		client.t, other.t = t, t
+		verifyPropertyFiles(t, &client, &other, dataServer.URL, policyURL, tenant, role.ID, login, publish)
+		admin, reader = login(tenant, "admin"), login(tenant, "workflow")
+	})
 	t.Run("RecordCollaboration", func(t *testing.T) {
 		title := c.NewID()
 		model := publish(c.Definition{Kind: c.KindSchema, Name: "RecordCollaboration", Schema: &c.Schema{

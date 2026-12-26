@@ -416,13 +416,13 @@ OntologySQL编译器和HTTP测试覆盖残缺文本与fuzz seeds、有界嵌套�
 
 `attachment-list` 和 `image-list` 使用同一接口。每次 PUT 追加一个文件，列表最多保留 10 个文件。GET 和 DELETE 使用 `fileId` 查询参数指定列表内服务端生成的稳定文件 ID。查询与实例读取返回 JSON 字符串形式的有序摘要数组，每项包含 `id`、`name`、`mediaType` 和 `size`。最后一个文件删除后属性恢复为 null。文件字节、摘要与实例 ETag 在同一事务内修改。连续上传使用前一次成功回执的新 ETag。
 
-升级须显式应用 `012_data_property_file_lists`。该迁移保留现有单文件记录及原有接口语义。模块单元测试覆盖摘要校验及普通写接口限制，真实 MySQL 文件联调待验收。
+MySQL 升级须显式应用 `011_data_property_files` 与 `012_data_property_file_lists`，保留现有单文件记录及原有接口语义。PostgreSQL 17.11 在显式空库迁移时创建含列表键的文件表，不迁移已有库。
 
 平台托管对象的 `fileKind` 属性通过 `/data/schemas/{schemaId}/instances/{entityId}/files/{fieldId}` 管理。GET 下载，图片可用 `?preview=1` 内联预览。PUT 请求体为文件字节，`name` 查询参数传文件名，DELETE 清除。PUT 和 DELETE 须携带单个强 `If-Match`，成功返回 204 和新 ETag。网关沿用当前会话及 CSRF 校验，服务端重查授权。
 
 文件修改使用 `instance.patch` 的写字段授权。2026-11-22 云上验收发现旧制品使用错误的权限键拒绝上传，修复后隔离 MySQL 验证无写字段授权返回 403、授权上传刷新 ETag、下载内容一致及按列表文件 ID 删除成功。
 
-单文件上限 4 MiB。图片接受 PNG、JPEG、GIF，最大边长 4096 像素。普通实例写接口拒绝直接修改文件属性。先创建记录，再上传文件。安装或升级时显式应用 `011_data_property_files`。目前覆盖模块测试，真实 MySQL 文件往返与权限联合测试待验收。
+单文件上限 4 MiB。图片接受 PNG、JPEG、GIF，最大边长 4096 像素。普通实例写接口拒绝直接修改文件属性。先创建记录，再上传文件。见[双库读写与 MySQL 登录联调](../../docs/数据读写.md#托管附件与图片双库复验)和[测试耗时](../../docs/帮助/performance.md#data-files)。
 普通实体写入的属性类型、枚举值或可写必填属性校验失败时，Data 可在 HTTP 422 错误中返回稳定 `fieldId`。缺少未授权字段时保留通用错误。
 
 事务实体校验失败并回滚时，失败回执可包含 `error.fieldId` 和原操作的 `error.clientKey`，用于定位客户端输入。并发冲突仍返回事务级错误。

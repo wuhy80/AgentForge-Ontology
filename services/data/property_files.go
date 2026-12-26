@@ -52,6 +52,8 @@ func propertyFileField(d c.Definition, id string) (c.Property, error) {
 	return c.Property{}, problem(404, "file_property_not_found", "文件属性不存在或不可访问")
 }
 
+const propertyFileKey = "tenant_id=? AND schema_id=? AND entity_id=? AND field_id=? AND file_id=?"
+
 func (h *handler) readPropertyFile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, err := h.principal(r)
@@ -90,7 +92,7 @@ func (h *handler) readPropertyFile(w http.ResponseWriter, r *http.Request) {
 		if err := h.gate(ctx, tx, p, current); err != nil {
 			return err
 		}
-		row, err := selectInstanceFields(ctx, tx, d, []c.Property{field}, p.TenantID, r.PathValue("entityId"), dec.RowFilter, false)
+		row, err := selectManagedFields(ctx, tx, d, []c.Property{field}, p.TenantID, r.PathValue("entityId"), dec.RowFilter, false, h.platformPostgres())
 		if err != nil {
 			return err
 		}
@@ -117,7 +119,7 @@ func (h *handler) readPropertyFile(w http.ResponseWriter, r *http.Request) {
 				return problem(500, "invalid_file_summary", "文件摘要无效")
 			}
 		}
-		err = tx.QueryRowContext(ctx, "SELECT content FROM af_data_property_files WHERE tenant_id=? AND schema_id=? AND entity_id=? AND field_id=? AND file_id=?", p.TenantID, d.ID, row.ID, field.ID, fileID).Scan(&file)
+		err = tx.QueryRowContext(ctx, h.platformBind("SELECT content FROM af_data_property_files WHERE "+propertyFileKey), p.TenantID, d.ID, row.ID, field.ID, fileID).Scan(&file)
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(404, "not_found", "文件不存在或不可访问")
 		}
@@ -268,7 +270,7 @@ func (h *handler) writePropertyFile(w http.ResponseWriter, r *http.Request) {
 		next.Values = projectInstance(old, []string{"*"}).Values
 		next.Values[field.ID] = raw
 		for _, dec := range relevant {
-			if err = checkNewRow(ctx, store.Tx(), d.Schema, next.Values, dec); err != nil {
+			if err = checkMutationNewRow(ctx, store, d.Schema, next.Values, dec); err != nil {
 				return err
 			}
 		}
@@ -278,13 +280,21 @@ func (h *handler) writePropertyFile(w http.ResponseWriter, r *http.Request) {
 		if err = store.Update(ctx, old, next, []string{field.ID}); err != nil {
 			return err
 		}
-		if file == nil {
-			_, err = store.Tx().ExecContext(ctx, "DELETE FROM af_data_property_files WHERE tenant_id=? AND schema_id=? AND entity_id=? AND field_id=? AND file_id=?", p.TenantID, d.ID, id, field.ID, fileID)
-		} else if field.FileKind.Multiple() {
-			_, err = store.Tx().ExecContext(ctx, "INSERT INTO af_data_property_files (tenant_id,schema_id,entity_id,field_id,file_id,content) VALUES (?,?,?,?,?,?)", p.TenantID, d.ID, id, field.ID, fileID, file)
-		} else {
-			_, err = store.Tx().ExecContext(ctx, "INSERT INTO af_data_property_files (tenant_id,schema_id,entity_id,field_id,file_id,content) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE content=?", p.TenantID, d.ID, id, field.ID, fileID, file, file)
+		args := []any{p.TenantID, d.ID, id, field.ID, fileID}
+		statement := "DELETE FROM af_data_property_files WHERE " + propertyFileKey
+		if file != nil {
+			args = append(args, file)
+			statement = "INSERT INTO af_data_property_files (tenant_id,schema_id,entity_id,field_id,file_id,content) VALUES (?,?,?,?,?,?)"
+			if !field.FileKind.Multiple() {
+				if h.platformPostgres() {
+					statement += " ON CONFLICT (tenant_id,schema_id,entity_id,field_id,file_id) DO UPDATE SET content=EXCLUDED.content"
+				} else {
+					statement += " ON DUPLICATE KEY UPDATE content=?"
+					args = append(args, file)
+				}
+			}
 		}
+		_, err = store.Tx().ExecContext(ctx, h.platformBind(statement), args...)
 		if err != nil {
 			return err
 		}

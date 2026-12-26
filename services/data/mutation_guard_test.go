@@ -73,9 +73,9 @@ func TestPostgreSQLManagedMutationGuards(t *testing.T) {
 			d.Schema.Lifecycle = lifecycleDeclaration()
 			d.Schema.Lifecycle.Stages[2].Routing = &c.LifecycleRouting{}
 		}, "invalid_lifecycle_routing"},
-		{"file on later field", func(d *c.Definition) {
-			d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: "附件", DataType: "longtext", Nullable: true, FileKind: c.FilePropertyAttachmentList})
-		}, "unsupported"},
+		{"invalid file on later field", func(d *c.Definition) {
+			d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: "附件", DataType: "longtext", Nullable: false, FileKind: c.FilePropertyAttachmentList})
+		}, "invalid_file_property"},
 		{"field mapping without binding", func(d *c.Definition) {
 			d.Schema.Properties[1].Mapping = &c.PropertyMapping{DataSourceID: c.NewID(), Column: "quantity"}
 		}, "unsupported"},

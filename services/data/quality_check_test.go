@@ -33,7 +33,7 @@ func setFixtureQuality(t *testing.T, f *mutationFixture, rules []c.DataQualityRu
 	f.current.Definition.Schema.QualityRules = rules
 	f.current.ETag = digest(f.current.Definition)
 	encoded, _ := json.Marshal(f.current.Definition)
-	if _, err := f.engine.DB().Exec("UPDATE af_data_gates SET digest=?,definition=? WHERE tenant_id=? AND definition_id=?", f.current.ETag, string(encoded), f.p.TenantID, f.current.Definition.ID); err != nil {
+	if _, err := f.engine.DB().Exec(f.core.platformBind("UPDATE af_data_gates SET digest=?,definition=? WHERE tenant_id=? AND definition_id=?"), f.current.ETag, string(encoded), f.p.TenantID, f.current.Definition.ID); err != nil {
 		t.Fatal(err)
 	}
 }

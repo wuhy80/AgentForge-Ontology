@@ -506,11 +506,6 @@ func validatePostgresMutation(d c.Definition) error {
 	if err := validatePostgresLifecycle(d.Schema); err != nil {
 		return err
 	}
-	for _, field := range d.Schema.Properties {
-		if field.FileKind != "" {
-			return problem(422, "unsupported", "PostgreSQL 平台库暂不支持带文件属性的模型写入")
-		}
-	}
 	_, err := postgresManagedTable(d)
 	return err
 }
