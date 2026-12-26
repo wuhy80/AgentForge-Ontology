@@ -39,6 +39,4 @@ func (h *handler) limitPostgresCapabilities(caps map[string]any) {
 	caps["semanticSearch"] = false
 	caps["knowledgeAnswers"] = false
 
-	// Write assertions work, but managed quality scans still use MySQL syntax.
-	caps["dataQuality"] = false
 }

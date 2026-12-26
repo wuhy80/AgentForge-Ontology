@@ -203,6 +203,9 @@ func (s qualitySource) tenant(alias string, p c.Principal) (string, []any) {
 
 func (s qualitySource) fingerprint() string {
 	if s.table == nil {
+		if s.driver == "postgresql" {
+			return "platform:postgresql"
+		}
 		return "platform"
 	}
 	t := s.table
@@ -282,6 +285,11 @@ func compileQualityQuery(source qualitySource, p c.Principal, decision c.Decisio
 	args = append(args, whereArgs...)
 	args = append(args, request.Limit+1)
 	query := "SELECT " + strings.Join(columns, ",") + " FROM " + source.name + " AS a WHERE " + strings.Join(conditions, " AND ") + " ORDER BY " + idColumn + " ASC LIMIT ?"
+	// Only generated platform identifiers use backticks. The source
+	// compiler has already quoted any external catalog names.
+	if source.table == nil {
+		return managedSQL(query, source.driver == "postgresql"), args, fingerprint, nil
+	}
 	return sourceBind(source.driver, query), args, fingerprint, nil
 }
 
@@ -391,7 +399,7 @@ func (h *handler) dataQualityCheck(w http.ResponseWriter, r *http.Request) {
 			}
 			return h.recheckQuality(ctx, p, current, decision)
 		}
-		source := qualitySource{name: quote(tableName(current.Definition.ID)), driver: "mysql", current: current}
+		source := qualitySource{name: quote(tableName(current.Definition.ID)), driver: h.cfg.Engine.Capabilities().Driver, current: current}
 		var tables []*mappedTable
 		if current.Definition.Schema.StorageBinding != nil {
 			var err error

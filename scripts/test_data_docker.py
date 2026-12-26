@@ -35,7 +35,8 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
-                         drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES)
+                         drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
+                         drill.PLATFORM_QUALITY)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -348,6 +349,34 @@ class DataDrillTest(unittest.TestCase):
         for bad in ("", pg.replace("500 ", "499 "), pg.replace("98000", "300001"), pg+"\n"+pg):
             with self.assertRaises(RuntimeError):
                 drill.readiness_metrics(mysql+"\n"+bad)
+
+    def test_quality_latency_uses_only_validated_pages(self):
+        events = []
+        for driver in ("mysql", "postgresql"):
+            name = "TestDataQualityPageLatency/"+driver
+            events.extend([{"Action": "output", "Test": name,
+                            "Output": "quality_latency_test.go:80: samples=100 rows=100 issues=15 p50_ns=2 p95_ns=4 p99_ns=5"},
+                           {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.quality_latency_metrics(events)), 2)
+        for invalid in (events[:2], events[:-1], events + [events[0]], events + [{"Action": "skip"}]):
+            with self.assertRaises(RuntimeError):
+                drill.quality_latency_metrics(invalid)
+
+    def test_data_quality_includes_managed_and_mapped_sources(self):
+        required, flag, pattern = drill.selection("data-quality")
+        self.assertEqual(flag, "-run")
+        for driver in ("mysql", "postgresql"):
+            for mode in ("dedicated", "column"):
+                self.assertIn("TestPostgreSQLMappedDataQuality/"+driver+"/"+mode, required)
+            for key in ("int64", "uuid"):
+                self.assertIn("TestMappedDataQualityExactDuplicatesAndPages/"+driver+"/"+key, required)
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("ScopePrecisionAndCorrection", "HiddenRulesRowsAndCursor",
+                         "EnforcementRollbackReplayAndDelete", "RechecksAuthorization"):
+                self.assertIn("Test"+driver+"DataQuality"+case, required)
+        for case in required:
+            self.assertIn(case, drill.selection("regression")[0])
+            self.assertRegex(case.split("/")[0], pattern)
 
     def test_readiness_uses_separate_postgres_database(self):
         required, flag, pattern = drill.selection("data-capabilities")

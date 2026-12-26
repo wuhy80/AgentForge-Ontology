@@ -106,6 +106,16 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+PLATFORM_QUALITY = ["Test"+driver+"DataQuality"+scenario
+                    for driver in ("MySQL", "PostgreSQL")
+                    for scenario in ("ScopePrecisionAndCorrection", "HiddenRulesRowsAndCursor",
+                                     "EnforcementRollbackReplayAndDelete", "RechecksAuthorization")]
+PLATFORM_QUALITY += ["TestPostgreSQLMappedDataQuality/"+driver+"/"+mode
+                     for driver in ("mysql", "postgresql") for mode in ("dedicated", "column")]
+PLATFORM_QUALITY += ["TestDataQualityBudgetCountsValidScannedRows", "TestDataQualityCursorBindsRulesAndAuthority",
+                     "TestMappedDataQualityEnforcesWrites/mysql"]
+QUALITY_CONTROL = [case for case in SOURCES if case.startswith("TestMappedDataQuality")]
+
 PLATFORM_CAPABILITIES = ["TestPostgreSQLDataReadiness", "TestDataPlatformCapabilities/mysql",
                          "TestDataPlatformCapabilities/postgresql"]
 
@@ -573,6 +583,7 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
                 "data-files": PROPERTY_FILES, "data-mapped-csv": MAPPED_CSV + MAPPED_CSV_CONTROL,
+                "data-quality": PLATFORM_QUALITY + QUALITY_CONTROL,
                 "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
                 "data-mapped": MAPPED_PLATFORM + ["TestPostgresMappedWritesAndPublication"],
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
@@ -583,7 +594,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1189,7 +1200,45 @@ def readiness_benchmark():
             print(f"{driver} samples=500 p50_ns={p50} p95_ns={p95} p99_ns={p99}")
 
 
+def quality_latency_metrics(events):
+    samples = {}
+    passed = set()
+    for event in events:
+        if event["Action"] in ("skip", "fail"):
+            raise RuntimeError("quality latency sample failed or skipped")
+        name = event.get("Test", "")
+        if event["Action"] == "pass":
+            passed.add(name)
+        match = re.fullmatch(r"quality_latency_test\.go:\d+: samples=100 rows=100 issues=15 "
+                             r"p50_ns=(\d+) p95_ns=(\d+) p99_ns=(\d+)", event.get("Output", "").strip())
+        if match:
+            ranks = [int(x) for x in match.groups()]
+            if name in samples or ranks[0] <= 0 or ranks != sorted(ranks):
+                raise RuntimeError("invalid quality latency samples")
+            samples[name] = ranks
+    required = {"TestDataQualityPageLatency/"+driver for driver in ("mysql", "postgresql")}
+    if set(samples) != required or not required.issubset(passed):
+        raise RuntimeError("missing quality latency samples")
+    return samples
+
+
+def quality_latency_suite():
+    with ExitStack() as cleanup:
+        settings = fixtures(cleanup, "data-reads")
+        result = subprocess.run(["go", "-C", "services/data", "test", "-tags=qualitybench", "-json",
+                                 "-run=^TestDataQualityPageLatency$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
+                                env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        samples = quality_latency_metrics(events)
+        if result.returncode:
+            raise RuntimeError("quality latency tests failed")
+        for name, (p50, p95, p99) in samples.items():
+            print(f"{name.split('/')[-1]} samples=100 rows=100 issues=15 p50_ns={p50} p95_ns={p95} p99_ns={p99}")
+
+
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "data-quality-latency":
+        return quality_latency_suite()
     if suite == "data-readiness-latency":
         return readiness_benchmark()
     if suite in ("data-lifecycle-repeat", "data-routing-repeat", "data-approvals-repeat", "data-files-repeat"):
@@ -1252,7 +1301,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

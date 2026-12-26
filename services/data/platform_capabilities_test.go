@@ -44,6 +44,7 @@ func TestDataPlatformCapabilities(t *testing.T) {
 				}
 			}
 			expect("backend", driver)
+			expect("dataQuality", true)
 			for _, name := range []string{"recordApprovals", "recordLifecycle", "savedQueries", "aggregates", "transactions", "links", "transactionValueRefs", "perSchemaWriteCapabilities"} {
 				expect(name, true)
 			}
@@ -86,7 +87,7 @@ func TestDataPlatformCapabilities(t *testing.T) {
 			for _, name := range []string{"savedQuerySnapshots", "mappedCSVImports", "multiSourceCSVImports"} {
 				expect(name, true)
 			}
-			for _, name := range []string{"semanticSearch", "knowledgeAnswers", "dataQuality"} {
+			for _, name := range []string{"semanticSearch", "knowledgeAnswers"} {
 				expect(name, driver == "mysql")
 			}
 			if err := engine.Close(); err != nil {
