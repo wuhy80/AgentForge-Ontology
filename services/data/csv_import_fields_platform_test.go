@@ -22,6 +22,40 @@ func TestPostgreSQLManagedCSVFields(t *testing.T) {
 	testManagedCSVFields(t, "postgresql")
 }
 
+func TestCSVFieldReplacementInvalidInput(t *testing.T) {
+	var revision int
+	valid := c.CSVImportFieldReplacement{SchemaID: c.NewID(), SchemaETag: digest(c.NewID()), FromFieldID: c.NewID(), ToFieldID: c.NewID(),
+		Revision: &revision, ControlRevision: &revision}
+	for name, invalidate := range map[string]func(*c.CSVImportFieldReplacement){
+		"same field":       func(r *c.CSVImportFieldReplacement) { r.ToFieldID = r.FromFieldID },
+		"field name":       func(r *c.CSVImportFieldReplacement) { r.FromFieldID = "原值" },
+		"missing digest":   func(r *c.CSVImportFieldReplacement) { r.SchemaETag = "" },
+		"missing revision": func(r *c.CSVImportFieldReplacement) { r.Revision = nil },
+		"missing control":  func(r *c.CSVImportFieldReplacement) { r.ControlRevision = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			input := valid
+			invalidate(&input)
+			_, err := new(handler).replaceCSVImportField(t.Context(), c.Principal{}, c.NewID(), input)
+			assertImportProblem(t, err, "invalid_import_binding")
+		})
+	}
+}
+
+func TestCSVImportContinuationRejectsMappedLinks(t *testing.T) {
+	p := c.Principal{TenantID: c.NewID(), Subject: c.NewID()}
+	selected := csvChunkTarget{SchemaID: c.NewID(), ETag: digest(c.NewID()),
+		Mapped: &mappedCSVTarget{SourceID: c.NewID(), Identity: digest(c.NewID())},
+		Links:  []c.TransactionLinkCreate{{LinkID: c.NewID(), ClientKey: "edge", Source: c.TransactionEndpoint{ClientKey: "row"}, Target: c.TransactionEndpoint{ID: c.NewID()}}},
+	}
+	h := new(handler)
+	h.cfg.SessionChecker = csvTestSessionChecker(func(context.Context, c.SessionCheck) (c.Session, error) {
+		return c.Session{User: c.User{ID: p.Subject, TenantID: p.TenantID, Enabled: true}, ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
+	})
+	err := h.checkCSVImportContinuation(t.Context(), nil, p, selected, digest(c.NewID()))
+	assertImportProblem(t, err, "import_links_unsupported")
+}
+
 func TestCSVFieldReplacementBudget(t *testing.T) {
 	const limit = c.MaxDataRequestBytes - 1024
 	raw := make([]byte, limit+1)
@@ -106,15 +140,15 @@ func testManagedCSVFields(t *testing.T, driver string) {
 		return item
 	}
 	input := c.CSVImportRequest{SchemaID: d.ID, ETag: etag, Chunks: [][]c.TransactionOperation{{row("done")}, {row("pending")}}}
-	submit := func(id string) error {
+	submit := func(id string, input c.CSVImportRequest) error {
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/data/csv-imports", bytes.NewReader(mustMutationJSON(t, input)))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Idempotency-Key", id)
 		_, err := h.createCSVImport(httptest.NewRecorder(), r, p, fingerprint)
 		return err
 	}
-	plain, linked := c.NewID(), c.NewID()
-	if err := submit(plain); err != nil {
+	plain, linked, mixed := c.NewID(), c.NewID(), c.NewID()
+	if err := submit(plain, input); err != nil {
 		t.Fatalf("submit plain import: %v", err)
 	}
 	input.Links = [][]c.TransactionLinkCreate{nil, {{
@@ -128,15 +162,38 @@ func testManagedCSVFields(t *testing.T, driver string) {
 		}
 		return decision
 	}
-	assertImportProblem(t, submit(linked), "not_found")
+	assertImportProblem(t, submit(linked, input), "not_found")
 	f.authorize = allow
-	if err := submit(linked); err != nil {
+	if err := submit(linked, input); err != nil {
 		t.Fatalf("submit linked import: %v", err)
 	}
 
+	// Model a later source block without opening an external database. A
+	// replacement for d must neither resolve nor rewrite that block.
+	later := transactionCreate(other.ID, "later", "later")
+	later.SchemaETag = digest(other)
+	multi := input
+	multi.MultiSource, multi.Links = true, nil
+	multi.Chunks = append(multi.Chunks, []c.TransactionOperation{later})
+	if err := submit(mixed, multi); err != nil {
+		t.Fatalf("submit multi-model import: %v", err)
+	}
+	setTarget := func(t *testing.T, id string, target []byte, pending string) {
+		t.Helper()
+		const update = "UPDATE af_data_csv_imports SET mapped_target=?,mapped_pending=? WHERE tenant_id=? AND subject_id=? AND id=?"
+		if _, err := engine.DB().ExecContext(t.Context(), h.platformBind(update), target, pending, p.TenantID, p.Subject, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mapped := mappedCSVTarget{SourceID: c.NewID(), Identity: digest(c.NewID())}
+	source := csvChunkTarget{SchemaID: other.ID, ETag: later.SchemaETag, Mapped: &mapped}
+	setTarget(t, mixed, mustMutationJSON(t, csvTargetPlan{Chunks: []csvChunkTarget{
+		{SchemaID: d.ID, ETag: etag}, {SchemaID: d.ID, ETag: etag}, source,
+	}}), "")
+
 	// Model a completed first chunk without advancing the global CSV queue.
 	const progress = "UPDATE af_data_csv_imports SET next_chunk=1 WHERE tenant_id=? AND subject_id=? AND id=?"
-	for _, id := range []string{plain, linked} {
+	for _, id := range []string{plain, linked, mixed} {
 		if _, err := engine.DB().ExecContext(ctx, h.platformBind(progress), p.TenantID, p.Subject, id); err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +206,7 @@ func testManagedCSVFields(t *testing.T, driver string) {
 	if _, err := engine.DB().ExecContext(ctx, h.platformBind(rename), current, string(mustMutationJSON(t, d)), p.TenantID, d.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, id string }{{"plain", plain}, {"linked", linked}} {
+	for _, tc := range []struct{ name, id string }{{"plain", plain}, {"linked", linked}, {"mixed", mixed}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			pause := c.CSVImportPause{Paused: true}
@@ -163,21 +220,6 @@ func testManagedCSVFields(t *testing.T, driver string) {
 			change := c.CSVImportFieldReplacement{SchemaID: d.ID, SchemaETag: current, FromFieldID: from, ToFieldID: to,
 				Revision: &paused.Revision, ControlRevision: &paused.ControlRevision}
 			resume := c.CSVImportPause{ControlRevision: paused.ControlRevision}
-			if driver == "postgresql" && tc.id == plain {
-				// A stored external source identity must never be treated as a managed target.
-				const target = "UPDATE af_data_csv_imports SET mapped_target=? WHERE tenant_id=? AND subject_id=? AND id=?"
-				mapped := mappedCSVTarget{SourceID: c.NewID(), Identity: digest(c.NewID())}
-				if _, err := engine.DB().ExecContext(ctx, h.platformBind(target), mustMutationJSON(t, mapped), p.TenantID, p.Subject, tc.id); err != nil {
-					t.Fatal(err)
-				}
-				_, err = h.replaceCSVImportField(ctx, p, tc.id, change)
-				assertImportProblem(t, err, "mapped_writes_unsupported")
-				_, err = h.pauseCSVImport(ctx, p, tc.id, resume)
-				assertImportProblem(t, err, "mapped_writes_unsupported")
-				if _, err := engine.DB().ExecContext(ctx, h.platformBind(target), nil, p.TenantID, p.Subject, tc.id); err != nil {
-					t.Fatal(err)
-				}
-			}
 			_, err = h.pauseCSVImport(ctx, p, tc.id, resume)
 			assertImportProblem(t, err, "invalid_import_schema")
 			f.authorize = func(req c.AuthorizationRequest) c.Decision {
@@ -209,20 +251,46 @@ func testManagedCSVFields(t *testing.T, driver string) {
 			pending := row("pending")
 			pending.SchemaETag, pending.Values[to] = current, pending.Values[from]
 			delete(pending.Values, from)
-			if tag != current || json.Unmarshal(chunksRaw, &chunks) != nil || !reflect.DeepEqual(chunks, [][]c.TransactionOperation{{row("done")}, {pending}}) {
+			wantChunks := [][]c.TransactionOperation{{row("done")}, {pending}}
+			wantPlan := []csvChunkTarget{{SchemaID: d.ID, ETag: etag}, {SchemaID: d.ID, ETag: current}}
+			switch tc.id {
+			case linked:
+				wantPlan[1].Links = input.Links[1]
+			case mixed:
+				wantChunks = append(wantChunks, []c.TransactionOperation{later})
+				wantPlan = append(wantPlan, source)
+			}
+			if tag != current || json.Unmarshal(chunksRaw, &chunks) != nil || !reflect.DeepEqual(chunks, wantChunks) {
 				t.Fatal("replacement must migrate only the pending row and its schema digest")
 			}
-			if tc.id == linked {
+			if tc.id != plain {
 				var plan csvTargetPlan
-				want := []csvChunkTarget{{SchemaID: d.ID, ETag: etag}, {SchemaID: d.ID, ETag: current, Links: input.Links[1]}}
-				if json.Unmarshal(planRaw, &plan) != nil || !reflect.DeepEqual(plan.Chunks, want) {
-					t.Fatal("replacement lost the original link or changed the completed target")
+				if json.Unmarshal(planRaw, &plan) != nil || !reflect.DeepEqual(plan.Chunks, wantPlan) {
+					t.Fatal("replacement changed a completed target, link or source binding")
 				}
 			} else if planRaw != nil {
 				t.Fatal("plain managed import must keep a NULL target plan")
 			}
 
 			resume.ControlRevision = updated.ControlRevision
+			if tc.id == plain {
+				// Use the current digest so a stale definition cannot mask a
+				// mismatch between a stored source and a managed model.
+				reverse := c.CSVImportFieldReplacement{SchemaID: d.ID, SchemaETag: current, FromFieldID: to, ToFieldID: from,
+					Revision: &updated.Revision, ControlRevision: &updated.ControlRevision}
+				setTarget(t, plain, mustMutationJSON(t, mapped), "")
+				_, err = h.replaceCSVImportField(ctx, p, plain, reverse)
+				assertImportProblem(t, err, "invalid_import_state")
+				_, err = h.pauseCSVImport(ctx, p, plain, resume)
+				assertImportProblem(t, err, "source_changed")
+
+				setTarget(t, plain, mustMutationJSON(t, mapped), digest(chunks[1]))
+				_, err = h.replaceCSVImportField(ctx, p, plain, reverse)
+				assertImportProblem(t, err, "invalid_import_state")
+				_, err = h.pauseCSVImport(ctx, p, plain, resume)
+				assertImportProblem(t, err, "invalid_import_state")
+				setTarget(t, plain, nil, "")
+			}
 			revoked = true
 			_, err = h.pauseCSVImport(ctx, p, tc.id, resume)
 			revoked = false

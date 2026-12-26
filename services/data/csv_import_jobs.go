@@ -358,7 +358,7 @@ func (h *handler) checkCSVImportTarget(ctx context.Context, tx *sql.Tx, p c.Prin
 	if current.Definition.ID != id || current.ETag != etag || schema == nil || schema.StorageLayout != "single" || schema.StorageBinding == nil && schema.Mode != "schema_2_db" {
 		return nil, problem(409, "invalid_import_schema", "导入需要提交时的当前可写单表 Schema")
 	}
-	if h.platformPostgres() {
+	if h.platformPostgres() && schema.StorageBinding == nil {
 		if err := validatePostgresMutation(current.Definition); err != nil {
 			return nil, err
 		}
@@ -583,16 +583,11 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	postgres := h.platformPostgres()
 	queued := "status='queued' AND expires_at>" + now
 	plan := "mapped_target"
-	var due string
+	due := "(" + queued + ") OR status IN ('pausing','canceling','expiring')"
 	if postgres {
 		// A JSON null is rejected by csvTargetAt. SQL NULL denotes a
 		// valid single-model job and must not be conflated with it.
 		plan = "CASE WHEN " + pgCSVInvalidTarget + " THEN 'null'::json ELSE mapped_target END"
-		// Only the MySQL platform reconciles pending external source receipts.
-		queued += " AND mapped_pending=''"
-		due = queued
-	} else {
-		due = "(" + queued + ") OR status IN ('pausing','canceling','expiring')"
 	}
 	var p c.Principal
 	var id, fingerprint, schemaID, schemaETag, pending string
@@ -623,10 +618,10 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	// pending source receipt as failed before reconciling its outcome.
 	corrupt := func() error {
 		if pending != "" {
-			// Only MySQL can own an unresolved external write. Preserve
-			// its intent and give other ready jobs a chance to advance.
-			_, retryErr := db.ExecContext(ctx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+
-				csvStepMatch+" AND mapped_pending=? AND status IN ('queued','pausing','canceling','expiring')", append(key, pending)...)
+			// Keep the intent while allowing other jobs to make progress.
+			stmt := "UPDATE af_data_csv_imports SET retry_at=" + h.csvRetryAtSQL() +
+				csvStepMatch + " AND mapped_pending=? AND status IN ('queued','pausing','canceling','expiring')"
+			_, retryErr := db.ExecContext(ctx, h.platformBind(stmt), append(key, pending)...)
 			return errors.Join(errors.New("invalid pending CSV import target"), retryErr)
 		}
 		return fail(&c.Error{Code: "invalid_csv_import", Message: "无法核对已保存的导入计划，请取消后重新提交"})
@@ -635,8 +630,8 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 	if err != nil || pending != "" && selected.Mapped == nil {
 		return corrupt()
 	}
-	if selected.Mapped != nil && postgres {
-		return fail(&c.Error{Code: "mapped_writes_unsupported", Message: "PostgreSQL 平台库暂不支持外部映射写入"})
+	if selected.Mapped != nil && len(selected.Links) != 0 && pending == "" {
+		return fail(&c.Error{Code: "import_links_unsupported", Message: "来源映射导入暂不支持附带托管关系"})
 	}
 	var chunks [][]c.TransactionOperation
 	valid := json.Unmarshal(raw, &chunks) == nil && len(chunks) == total && index >= 0 && index < total &&
@@ -690,11 +685,7 @@ func (h *handler) processCSVImport(ctx context.Context) error {
 		// PostgreSQL deadlocks and serialization conflicts can reach us as
 		// transaction_conflict after the bounded transaction retries.
 		if !errors.As(err, &detail) || detail.status >= 500 || detail.status == 429 || postgres && detail.code == "transaction_conflict" {
-			delay := "+INTERVAL 10 SECOND"
-			if postgres {
-				delay = " + INTERVAL '10 seconds'"
-			}
-			stmt := "UPDATE af_data_csv_imports SET retry_at=" + now + delay + match
+			stmt := "UPDATE af_data_csv_imports SET retry_at=" + h.csvRetryAtSQL() + match
 			_, retryErr := db.ExecContext(ctx, h.platformBind(stmt), key...)
 			return retryErr
 		}
@@ -717,10 +708,10 @@ func (h *handler) expireCSVImports(ctx context.Context, scope string, args []any
 		// update the same bounded set without shadowing the JSON expressions.
 		stmt = `WITH expired AS (
 			SELECT tenant_id,subject_id,id FROM af_data_csv_imports
-			WHERE status IN ('queued','failed','paused') AND mapped_pending='' AND expires_at<=` + now + scope + `
+			WHERE status IN ('queued','failed','pausing','paused') AND expires_at<=` + now + scope + `
 			ORDER BY expires_at,tenant_id,subject_id,id LIMIT 16 FOR UPDATE SKIP LOCKED
 		)
-		UPDATE af_data_csv_imports SET status='expired',` + clearInputs + `
+		UPDATE af_data_csv_imports SET status=CASE WHEN mapped_pending='' THEN 'expired' ELSE 'expiring' END,` + clearInputs + `
 		WHERE (tenant_id,subject_id,id) IN (SELECT tenant_id,subject_id,id FROM expired)`
 	}
 	_, err := h.cfg.Engine.DB().ExecContext(ctx, h.platformBind(stmt), args...)

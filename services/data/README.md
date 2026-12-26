@@ -228,7 +228,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 ## 持久 CSV 导入
 
-2026-12-22 [托管任务处理器](csv_import_jobs.go)已在 MySQL 26.7.0 和 PostgreSQL 17.11 隔离平台库验证。PostgreSQL 适配包含租户内的配额和查询、一次最多 16 条过期清理、事务进度及普通和时态关联清理。PostgreSQL 平台仍拒绝外部映射导入，未开放 Data 普通启动。进程内可通过 `Config.ImportAndSnapshotTenantID` 同时限制 CSV 和快照工作器的领取与清理租户。默认留空，由独立服务处理所有租户。见[支持范围](../../docs/数据读写.md#托管-csv-导入双库复验)、[复验入口](../../docs/开发指南.md#托管-csv-导入双库复验)及[用户手册](../../docs/帮助/performance.md#data-csv)。
+2026-12-22 [托管任务处理器](csv_import_jobs.go)已在 MySQL 26.7.0 和 PostgreSQL 17.11 隔离平台库验证。PostgreSQL 适配包含租户内的配额和查询、一次最多 16 条过期清理、事务进度及普通和时态关联清理。2026-12-26 另验[映射 CSV 导入](../../docs/数据读写.md#映射-csv-导入双库复验)与[未决回执恢复](../../docs/帮助/performance.md#data-mapped-csv)。PostgreSQL 平台未开放 Data 普通启动。进程内可通过 `Config.ImportAndSnapshotTenantID` 同时限制 CSV 和快照工作器的领取与清理租户。默认留空，由独立服务处理所有租户。见[支持范围](../../docs/数据读写.md#托管-csv-导入双库复验)、[复验入口](../../docs/开发指南.md#托管-csv-导入双库复验)及[用户手册](../../docs/帮助/performance.md#data-csv)。
 
 | 方法与路径 | 用途 |
 | --- | --- |

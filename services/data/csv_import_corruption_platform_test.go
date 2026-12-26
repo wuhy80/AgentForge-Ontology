@@ -23,15 +23,31 @@ func csvCorruptionTestEngine(t *testing.T, driver string) *storage.Engine {
 	return engine
 }
 
+func csvCorruptPast(h *handler) string {
+	if h.platformPostgres() {
+		return h.platformNow() + " - INTERVAL '1 hour'"
+	}
+	return h.platformNow() + "-INTERVAL 1 HOUR"
+}
+
 func TestMySQLManagedCSVReconciliationDelay(t *testing.T) {
-	f := newManagedCSVJob(t, csvCorruptionTestEngine(t, "mysql"))
+	testManagedCSVReconciliationDelay(t, "mysql")
+}
+
+func TestPostgreSQLManagedCSVReconciliationDelay(t *testing.T) {
+	testManagedCSVReconciliationDelay(t, "postgresql")
+}
+
+func testManagedCSVReconciliationDelay(t *testing.T, driver string) {
+	f := newManagedCSVJob(t, csvCorruptionTestEngine(t, driver))
+	h := newDataHandler(f.cfg)
 	f.submit(f.chunk("A"))
 	badID, pending := f.id, digest(f.input.Chunks[0])
 	db := f.cfg.Engine.DB()
-	const damage = `UPDATE af_data_csv_imports
-		SET status='canceling',mapped_pending=?,mapped_target='{"chunks":[]}',retry_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR
+	damage := `UPDATE af_data_csv_imports
+		SET status='canceling',mapped_pending=?,mapped_target='{"chunks":[]}',retry_at=` + csvCorruptPast(h) + `
 		WHERE tenant_id=? AND subject_id=? AND id=?`
-	if _, err := db.ExecContext(t.Context(), damage, pending, f.tenant, f.owner, badID); err != nil {
+	if _, err := db.ExecContext(t.Context(), h.platformBind(damage), pending, f.tenant, f.owner, badID); err != nil {
 		t.Fatalf("damage pending CSV plan: %T", err)
 	}
 	f.id = c.NewID()
@@ -41,15 +57,15 @@ func TestMySQLManagedCSVReconciliationDelay(t *testing.T) {
 	// needed to reconcile a possible source commit.
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	if err := newDataHandler(f.cfg).processCSVImport(ctx); err == nil {
+	if err := h.processCSVImport(ctx); err == nil {
 		t.Fatal("worker silently ignored a corrupt pending CSV plan")
 	}
-	const check = `SELECT status,fingerprint,mapped_pending,next_chunk,error_json IS NULL,retry_at>UTC_TIMESTAMP(6)
+	check := `SELECT status,fingerprint,mapped_pending,next_chunk,error_json IS NULL,retry_at>` + h.platformNow() + `
 		FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?`
 	var status, fingerprint, intent string
 	var completed int
 	var noFailure, delayed bool
-	if err := db.QueryRowContext(ctx, check, f.tenant, f.owner, badID).Scan(&status, &fingerprint, &intent, &completed, &noFailure, &delayed); err != nil {
+	if err := db.QueryRowContext(ctx, h.platformBind(check), f.tenant, f.owner, badID).Scan(&status, &fingerprint, &intent, &completed, &noFailure, &delayed); err != nil {
 		t.Fatalf("read pending CSV state: %T", err)
 	}
 	if status != "canceling" || fingerprint != sessionFingerprint(f.original) || intent != pending || completed != 0 || !noFailure {
@@ -66,17 +82,26 @@ func TestMySQLManagedCSVReconciliationDelay(t *testing.T) {
 }
 
 func TestMySQLManagedCSVMissingMappedChunk(t *testing.T) {
-	f := newManagedCSVJob(t, csvCorruptionTestEngine(t, "mysql"))
+	testManagedCSVMissingMappedChunk(t, "mysql")
+}
+
+func TestPostgreSQLManagedCSVMissingMappedChunk(t *testing.T) {
+	testManagedCSVMissingMappedChunk(t, "postgresql")
+}
+
+func testManagedCSVMissingMappedChunk(t *testing.T, driver string) {
+	f := newManagedCSVJob(t, csvCorruptionTestEngine(t, driver))
+	h := newDataHandler(f.cfg)
 	f.submit(f.chunk("A"))
 	badID := f.id
 	// A valid single-source target must not bypass the missing input check.
 	// There is no pending source receipt to reconcile.
 	target := mappedCSVTarget{SourceID: c.NewID(), Identity: digest(c.NewID())}
-	const damage = `UPDATE af_data_csv_imports
-		SET mapped_target=?,chunk_data=NULL,retry_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR
+	damage := `UPDATE af_data_csv_imports
+		SET mapped_target=?,chunk_data=NULL,retry_at=` + csvCorruptPast(h) + `
 		WHERE tenant_id=? AND subject_id=? AND id=? AND status='queued' AND mapped_pending=''`
 	db := f.cfg.Engine.DB()
-	if _, err := db.ExecContext(t.Context(), damage, string(mustMutationJSON(t, target)), f.tenant, f.owner, badID); err != nil {
+	if _, err := db.ExecContext(t.Context(), h.platformBind(damage), string(mustMutationJSON(t, target)), f.tenant, f.owner, badID); err != nil {
 		t.Fatalf("remove mapped CSV input: %T", err)
 	}
 	nextID := c.NewID()
@@ -90,7 +115,7 @@ func TestMySQLManagedCSVMissingMappedChunk(t *testing.T) {
 	}
 	var pending string
 	const check = "SELECT mapped_pending FROM af_data_csv_imports WHERE tenant_id=? AND subject_id=? AND id=?"
-	if err := db.QueryRowContext(t.Context(), check, f.tenant, f.owner, badID).Scan(&pending); err != nil || pending != "" {
+	if err := db.QueryRowContext(t.Context(), h.platformBind(check), f.tenant, f.owner, badID).Scan(&pending); err != nil || pending != "" {
 		t.Fatal("missing CSV input must not create a source write intent")
 	}
 	f.effects(0)

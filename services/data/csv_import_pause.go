@@ -29,8 +29,8 @@ func (h *handler) pauseCSVImport(ctx context.Context, p c.Principal, id string, 
 		if expired {
 			return problem(409, "invalid_import_state", "导入任务已到期")
 		}
-		if pending != "" && h.platformPostgres() {
-			return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
+		if pending != "" && job.Status == "paused" {
+			return problem(409, "invalid_import_state", "仍有待确认的来源回执")
 		}
 		atTarget := input.Paused && (job.Status == "paused" || job.Status == "pausing") || !input.Paused && job.Status == "queued"
 		// The immediately preceding command may have committed with its response lost.
@@ -44,6 +44,8 @@ func (h *handler) pauseCSVImport(ctx context.Context, p c.Principal, id string, 
 		case input.Paused && job.Status == "queued":
 			job.Status = "paused"
 			if pending != "" {
+				// Only the worker can settle the original receipt and advance
+				// the checkpoint, even if the submitting session has expired.
 				job.Status = "pausing"
 			}
 		case !input.Paused && job.Status == "paused":
@@ -81,8 +83,8 @@ func (h *handler) checkCSVImportContinuation(ctx context.Context, tx *sql.Tx, p 
 	if err := h.checkCSVImportSession(ctx, p, fingerprint); err != nil {
 		return err
 	}
-	if selected.Mapped != nil && h.platformPostgres() {
-		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
+	if selected.Mapped != nil && len(selected.Links) != 0 {
+		return problem(422, "import_links_unsupported", "来源映射导入暂不支持附带托管关系")
 	}
 	target, err := h.checkCSVImportTarget(ctx, tx, p, selected.SchemaID, selected.ETag)
 	if err != nil || target == nil && selected.Mapped == nil {

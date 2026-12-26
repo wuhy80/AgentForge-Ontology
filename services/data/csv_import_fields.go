@@ -51,7 +51,7 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 			return err
 		}
 		s := current.Definition.Schema
-		if current.ETag != input.SchemaETag || s == nil || s.StorageBinding != nil || s.StorageLayout != "single" || s.Mode != "schema_2_db" {
+		if current.Definition.ID != input.SchemaID || current.ETag != input.SchemaETag || s == nil || s.Abstract || s.StorageBinding != nil || s.StorageLayout != "single" || s.Mode != "schema_2_db" {
 			return problem(409, "invalid_import_schema", "字段迁移需要当前托管单表")
 		}
 		if h.platformPostgres() {
@@ -80,9 +80,11 @@ func (h *handler) replaceCSVImportField(ctx context.Context, p c.Principal, id s
 			if err != nil {
 				return err
 			}
-			if target.Mapped != nil && h.platformPostgres() {
-				return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
+			if target.Mapped != nil && len(target.Links) != 0 {
+				return problem(422, "import_links_unsupported", "来源映射导入暂不支持附带托管关系")
 			}
+			// A mixed plan can contain other mapped models. Keep their source
+			// identities and rows intact, and never rebind a mapped chunk.
 			if target.SchemaID != input.SchemaID {
 				continue
 			}

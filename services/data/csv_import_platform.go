@@ -7,6 +7,13 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func (h *handler) csvRetryAtSQL() string {
+	if h.platformPostgres() {
+		return h.platformNow() + " + INTERVAL '10 seconds'"
+	}
+	return h.platformNow() + "+INTERVAL 10 SECOND"
+}
+
 // Hold the owner's row until the transaction commits so two submissions
 // cannot both consume the last available import slot.
 func (h *handler) lockCSVImportOwner(ctx context.Context, tx *sql.Tx, p c.Principal) error {

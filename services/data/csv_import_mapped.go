@@ -39,6 +39,7 @@ type mappedCSVChunk struct {
 	schema, etag string
 	key, hash    string
 	rows         []c.TransactionOperation
+	hasLinks     bool
 }
 
 const csvStepMatch = " WHERE tenant_id=? AND subject_id=? AND id=? AND next_chunk=? AND revision=?"
@@ -87,14 +88,22 @@ func (h *handler) mappedCSVCommitted(ctx context.Context, p c.Principal, target 
 
 func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string, index, revision int, target csvChunkTarget, rows []c.TransactionOperation) error {
 	args := []any{p.TenantID, p.Subject, id, index, revision}
-	chunk := mappedCSVChunk{key: fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision), target: *target.Mapped, schema: target.SchemaID, etag: target.ETag}
+	chunk := mappedCSVChunk{
+		key:      fmt.Sprintf("csv-job:%s:%d:%d", id, index, revision),
+		target:   *target.Mapped,
+		schema:   target.SchemaID,
+		etag:     target.ETag,
+		hasLinks: len(target.Links) != 0,
+	}
 	process := func(ctx context.Context) error {
 		if len(rows) != 0 {
 			chunk.rows = rows
 			chunk.hash = digest(chunk.rows)
 			// Persist intent before writing. Cancellation can now discard the
 			// upload while retaining enough information to reconcile a commit.
-			_, err := h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_csv_imports SET mapped_pending=?"+csvStepMatch+" AND mapped_pending='' AND status='queued' AND expires_at>UTC_TIMESTAMP(6)", append([]any{chunk.hash}, args...)...)
+			intent := "UPDATE af_data_csv_imports SET mapped_pending=?" + csvStepMatch +
+				" AND mapped_pending='' AND status='queued' AND expires_at>" + h.platformNow()
+			_, err := h.cfg.Engine.DB().ExecContext(ctx, h.platformBind(intent), append([]any{chunk.hash}, args...)...)
 			if err != nil {
 				return err
 			}
@@ -110,7 +119,9 @@ func (h *handler) processMappedCSV(ctx context.Context, p c.Principal, id string
 		// Keep the intent on uncertainty and let other jobs make progress.
 		retryCtx, stopRetry := context.WithTimeout(ctx, dataRequestTimeout)
 		defer stopRetry()
-		_, retryErr := h.cfg.Engine.DB().ExecContext(retryCtx, "UPDATE af_data_csv_imports SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND"+csvStepMatch+" AND status IN ('queued','pausing','canceling','expiring')", args...)
+		retry := "UPDATE af_data_csv_imports SET retry_at=" + h.csvRetryAtSQL() + csvStepMatch +
+			" AND status IN ('queued','pausing','canceling','expiring')"
+		_, retryErr := h.cfg.Engine.DB().ExecContext(retryCtx, h.platformBind(retry), args...)
 		return errors.Join(err, retryErr)
 	}
 	return nil
@@ -121,7 +132,10 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 	var total int
 	var expired bool
 	var primarySchema, primaryETag string
-	err := tx.QueryRowContext(ctx, "SELECT status,schema_id,schema_etag,fingerprint,mapped_pending,total_chunks,expires_at<=UTC_TIMESTAMP(6) FROM af_data_csv_imports"+csvStepMatch+" FOR UPDATE", args...).
+	now := h.platformNow()
+	lookup := "SELECT status,schema_id,schema_etag,fingerprint,mapped_pending,total_chunks,expires_at<=" + now +
+		" FROM af_data_csv_imports" + csvStepMatch + " FOR UPDATE"
+	err := tx.QueryRowContext(ctx, h.platformBind(lookup), args...).
 		Scan(&status, &primarySchema, &primaryETag, &fingerprint, &pending, &total, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -139,9 +153,13 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 	if err != nil {
 		return err
 	}
-	if committed || status != "queued" || expired {
+	// Reconciliation and a live write share the locked job's checkpoint.
+	// For a new write, stage it only after saving the source receipt.
+	needsWrite := !committed && status == "queued" && !expired
+	staged := false
+	checkpoint := func() error {
 		next, nextStatus := index, "queued"
-		if committed {
+		if committed || needsWrite {
 			next++
 		}
 		switch {
@@ -154,40 +172,50 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 		case status == "pausing":
 			nextStatus = "paused"
 		}
-		keepInput := nextStatus == "queued" || nextStatus == "paused"
-		_, err = tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET
- mapped_target=IF(?,IF(?,`+csvClearCurrentLinksSQL+`,mapped_target),`+csvClearAllLinksSQL+`),
- next_chunk=?,status=?,mapped_pending='',
- chunk_data=IF(?,chunk_data,NULL),fingerprint=IF(?,fingerprint,''),retry_at=UTC_TIMESTAMP(6)`+csvStepMatch, append([]any{keepInput, committed, next, nextStatus, keepInput, keepInput}, args...)...)
-		return err
+		stmt := "UPDATE af_data_csv_imports SET status=?,mapped_pending='',retry_at=" + now
+		switch {
+		case nextStatus != "queued" && nextStatus != "paused":
+			stmt += ",chunk_data=NULL,fingerprint='',mapped_target=" + h.csvClearAllLinksSQL()
+		case next != index:
+			stmt += ",mapped_target=" + h.csvClearCurrentLinksSQL()
+		}
+		// MySQL evaluates assignments left to right. Clear links at the old index.
+		stmt += ",next_chunk=?" + csvStepMatch + " AND mapped_pending=?"
+		if needsWrite {
+			stmt += " AND status='queued' AND expires_at>" + now
+		}
+		values := append([]any{nextStatus, next}, args...)
+		res, err := tx.ExecContext(ctx, h.platformBind(stmt), append(values, pending)...)
+		if err != nil {
+			return err
+		}
+		count, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return errors.New("mapped CSV step no longer current")
+		}
+		staged = true
+		return nil
+	}
+	if !needsWrite {
+		return checkpoint()
 	}
 	if pending != chunk.hash || len(chunk.rows) == 0 {
 		return errors.New("invalid mapped CSV intent")
 	}
 	guard := func() error { return h.checkCSVImportSession(ctx, p, fingerprint) }
-	staged := false
-	progress := func() error {
-		res, err := tx.ExecContext(ctx, `UPDATE af_data_csv_imports SET status=IF(next_chunk+1=total_chunks,'succeeded','queued'),
- mapped_target=IF(next_chunk+1=total_chunks,`+csvClearAllLinksSQL+`,`+csvClearCurrentLinksSQL+`),
- chunk_data=IF(next_chunk+1=total_chunks,NULL,chunk_data),fingerprint=IF(next_chunk+1=total_chunks,'',fingerprint),
- next_chunk=next_chunk+1,mapped_pending='',retry_at=UTC_TIMESTAMP(6)`+csvStepMatch+" AND status='queued' AND expires_at>UTC_TIMESTAMP(6) AND mapped_pending=?", append(args, pending)...)
-		if err != nil {
-			return err
-		}
-		count, err := res.RowsAffected()
-		if err == nil && count != 1 {
-			return errors.New("mapped CSV step no longer current")
-		}
-		staged = err == nil
-		return err
-	}
 	err = guard()
 	if err == nil {
-		err = h.writeMappedCSVChunk(ctx, tx, p, chunk, guard, progress)
+		err = h.writeMappedCSVChunk(ctx, tx, p, chunk, guard, checkpoint)
 	}
 	// A source COMMIT error after staging platform progress is uncertain.
+	if err == nil || staged {
+		return err
+	}
 	var api *apiError
-	if err == nil || staged || (errors.As(err, &api) && api.status == 429) {
+	if errors.As(err, &api) && (api.status == 429 || h.platformPostgres() && api.code == "transaction_conflict") {
 		return err
 	}
 	failure, safe := transactionFailure(err)
@@ -198,11 +226,16 @@ func (h *handler) advanceMappedCSV(ctx context.Context, tx *sql.Tx, p c.Principa
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE af_data_csv_imports SET status='failed',mapped_pending='',error_json=?"+csvStepMatch, append([]any{detail}, args...)...)
+	failed := "UPDATE af_data_csv_imports SET status='failed',mapped_pending='',error_json=?" + csvStepMatch + " AND mapped_pending=?"
+	values := append([]any{detail}, args...)
+	_, err = tx.ExecContext(ctx, h.platformBind(failed), append(values, pending)...)
 	return err
 }
 
 func (h *handler) writeMappedCSVChunk(ctx context.Context, platformTx *sql.Tx, p c.Principal, chunk mappedCSVChunk, guard, progress func() error) error {
+	if chunk.hasLinks {
+		return problem(422, "import_links_unsupported", "来源映射导入暂不支持附带托管关系")
+	}
 	if err := validateCSVChunk(chunk.schema, chunk.etag, chunk.rows); err != nil {
 		return err
 	}
