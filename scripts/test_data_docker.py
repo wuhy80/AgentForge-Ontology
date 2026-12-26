@@ -847,6 +847,29 @@ class DataDrillTest(unittest.TestCase):
             env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})
             self.assertEqual(env, {"MYSQL_TEST_DSN": "new", "GOWORK": "off", "GOMAXPROCS": "2"})
 
+    def test_postgres_workflow_requires_all_phases_and_clean_databases(self):
+        root = "TestPostgreSQLThreeServiceWorkflow"
+        with patch.object(drill, "require_local") as require, patch.object(drill, "Database") as db, \
+                patch.object(drill, "start_opa", return_value="http://127.0.0.1:45678"), \
+                patch.dict(os.environ, {"ONTOLOGY_TEST_DATA_DSN": "unrelated",
+                                        "ONTOLOGY_TEST_ALLPG_METADATA_DSN": "unrelated"}), \
+                patch.object(drill.subprocess, "run") as run, redirect_stdout(StringIO()):
+            db.return_value.dsn.side_effect = lambda name: "local/"+name
+            run.return_value.returncode = 0
+            run.return_value.stdout = '{"Test":"'+root+'","Action":"pass","Elapsed":0.1}'
+            with self.assertRaises(RuntimeError) as failure:
+                drill.run("postgres-workflow", None, None)
+            for phase in ("PublishRollbackAndQueue", "ResumeQueuedJob", "ReopenAndReplay"):
+                self.assertIn(root+"/"+phase, str(failure.exception))
+            require.assert_called_once_with([drill.POSTGRES, drill.OPA])
+            db.return_value.setup.assert_called_once_with(["allpg_metadata", "allpg_data", "allpg_execution"])
+            env = run.call_args.kwargs["env"]
+            self.assertNotIn("ONTOLOGY_TEST_DATA_DSN", env)
+            for service in ("metadata", "data", "execution"):
+                self.assertEqual(env["ONTOLOGY_TEST_ALLPG_"+service.upper()+"_DSN"], "local/allpg_"+service)
+            self.assertEqual(env["ONTOLOGY_TEST_OPA_URL"], "http://127.0.0.1:45678")
+            self.assertIn("^"+root+"$", run.call_args.args[0])
+
     def test_identity_requires_both_backends_and_nested_cases(self):
         for name in ("RegistrationSharedCapacityAndExpiry", "UserGroupDirectoryBudgets/memberships",
                      "IdentityLifecycle/concurrent_administrator_removal_retains_one_effective_administrator"):

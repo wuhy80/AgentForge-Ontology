@@ -1232,6 +1232,26 @@ def identity_suite():
             raise RuntimeError("identity tests failed")
 
 
+def postgres_workflow_suite():
+    require_local([POSTGRES, OPA])
+    with ExitStack() as cleanup:
+        pg = Database(cleanup, POSTGRES)
+        services = ("metadata", "data", "execution")
+        pg.setup(["allpg_"+service for service in services])
+        settings = {"ONTOLOGY_TEST_ALLPG_"+service.upper()+"_DSN": pg.dsn("allpg_"+service)
+                    for service in services}
+        settings["ONTOLOGY_TEST_OPA_URL"] = start_opa(cleanup)
+        root = "TestPostgreSQLThreeServiceWorkflow"
+        required = [root, root+"/PublishRollbackAndQueue", root+"/ResumeQueuedJob", root+"/ReopenAndReplay"]
+        result = subprocess.run(["go", "-C", "tests/integration", "test", "-json", "-count=1",
+                                 "-timeout=3m", "-run", "^"+root+"$", "."],
+                                cwd=ROOT, env=isolated_environment(settings), capture_output=True,
+                                encoding="utf-8", timeout=240)
+        verify((json.loads(line) for line in result.stdout.splitlines()), required, False)
+        if result.returncode:
+            raise RuntimeError("PostgreSQL three-service workflow failed")
+
+
 def execution_suite(go_image, http_driver="both"):
     python_image, node_image = "python:3.12-alpine", "node:22-alpine"
     require_local([MYSQL, POSTGRES, OPA, python_image, node_image, go_image])
@@ -1521,6 +1541,8 @@ def run(suite, model_root, go_image, http_driver="both"):
         return identity_suite()
     if suite == "metadata":
         return metadata_suite()
+    if suite == "postgres-workflow":
+        return postgres_workflow_suite()
     if suite == "execution":
         return execution_suite(go_image, http_driver)
     if suite == "storage":
@@ -1567,7 +1589,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-mapped-fulltext", "data-mapped-fulltext-latency", "data-cross-links-capacity", "data-cross-links", "data-cross-links-latency", "data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-mapped-fulltext", "data-mapped-fulltext-latency", "data-cross-links-capacity", "data-cross-links", "data-cross-links-latency", "data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "postgres-workflow", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

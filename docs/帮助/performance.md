@@ -20,6 +20,7 @@ related: query,automation,troubleshooting
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
 - 查业务验证可看[外部 MySQL 全文检索](performance#data-mapped-fulltext)、[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查本地文件统计可看[SQLite 十万行分组统计](performance#sqlite-grouped)，表中列出每轮平均耗时。
+- 查联调结果可看[PostgreSQL 三服务联调](performance#postgres-workflow)，包括事务回滚、任务恢复和重复提交。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -3275,6 +3276,23 @@ Metadata 共用参数绑定代码后，再次运行两库和真实 OPA。51 个�
 **登录保护与策略变更**  两库复测均验证 65,536 个未知账号限流桶填满后，已有账号仍能使用自己的限额。保护配置缺失时返回 HTTP 503。模拟审计写入失败后，策略草稿仍保留，重试成功且只新增一条丢弃记录。
 
 本次覆盖身份模块。后续独立进程验证见[元数据服务联调](performance#metadata-service)。
+
+## PostgreSQL 三服务联调 {#postgres-workflow}
+
+2026-12-26，在本机隔离容器中，每轮为元数据、数据、执行三个服务各建一个独立的 PostgreSQL 17.11 空库。三轮均通过全部三个阶段，零跳过。单位为秒。
+
+| 验证阶段 | 第一轮 | 第二轮 | 第三轮 |
+| --- | ---: | ---: | ---: |
+| 迁移、登录、发布、冲突回滚与任务入队 | 1.33 | 1.27 | 1.27 |
+| 重开服务并处理已入队的任务 | 2.18 | 3.24 | 3.22 |
+| 再次重开，核对结果并重放事务 | 0.45 | 0.45 | 0.45 |
+| 整个测试包 | 3.957 | 4.971 | 4.957 |
+
+- 为同一对象创建两条一对一关系时，第二条触发冲突。对象、关系和事件全部回滚，只保留失败回执。有效事务创建两个对象和一条关系，触发一次阶段计算。
+- 重开后用原会话读取对象和双向关系。核对发布事件、任务结果及成功和失败两种回执。重复提交没有多建对象、关系或任务。
+- 使用真实登录、OPA 和后台任务处理器，脚本计算由测试函数完成。每次重开都在同一测试进程内关闭并重建服务及连接池，未模拟主机掉电。整包耗时含迁移、等待和核对，不含容器启动，不能当作单次请求延迟。各阶段单独取整，合计可能略有差异。
+
+独立进程及三语言运行器另见[执行服务与独立进程](performance#execution-processes)。
 
 ## 执行服务双库验证 {#execution-storage}
 
