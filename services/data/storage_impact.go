@@ -39,6 +39,9 @@ func (h *handler) storageImpact(r *http.Request) (c.StorageDefinitionImpact, err
 	if d.ID != id {
 		return out, problem(503, "metadata_unavailable", "当前定义与请求不一致")
 	}
+	if h.platformPostgres() && !supportsPostgresStorageImpact(d) {
+		return out, problem(422, "unsupported_storage_impact", "PostgreSQL 平台库仅支持普通托管或映射单表 Schema 及托管 Link 的存储影响检查")
+	}
 	if d.Kind == c.KindSchema && d.Schema != nil && d.Schema.StorageLayout == "single" && d.Schema.StorageBinding != nil {
 		return h.mappedStorageImpact(ctx, tenant, current)
 	}
@@ -63,17 +66,28 @@ func (h *handler) storageImpact(r *http.Request) (c.StorageDefinitionImpact, err
 	}
 	defer tx.Rollback()
 	var status, digest string
-	err = tx.QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", tenant, id).Scan(&status, &digest)
+	const gate = "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+	err = tx.QueryRowContext(ctx, h.platformBind(gate), tenant, id).Scan(&status, &digest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	if err != nil || status != "ready" || digest != current.ETag {
 		return out, problem(409, "mapping_unavailable", "当前存储映射未就绪或已变化")
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+quote(table)+" WHERE tenant_id=?)", tenant).Scan(&out.HasData); err != nil {
+	exists := "SELECT EXISTS (SELECT 1 FROM " + quote(table) + " WHERE tenant_id=?)"
+	if err := tx.QueryRowContext(ctx, h.managedSQL(exists), tenant).Scan(&out.HasData); err != nil {
 		return out, err
 	}
 	return out, tx.Commit()
+}
+
+// Reject unsupported definitions before looking up a gate or opening a source.
+func supportsPostgresStorageImpact(d c.Definition) bool {
+	if d.Kind == c.KindSchema && d.Schema != nil && d.Schema.StorageBinding != nil {
+		return validatePostgresMappedSchema(d) == nil
+	}
+	_, err := postgresManagedTable(d)
+	return err == nil
 }
 
 func (h *handler) mappedStorageImpact(ctx context.Context, tenant string, current c.CurrentDefinition) (c.StorageDefinitionImpact, error) {

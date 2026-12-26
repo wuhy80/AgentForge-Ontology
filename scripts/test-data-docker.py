@@ -106,6 +106,13 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+DEFINITION_LIFECYCLE = ["TestMySQLManagedSchemaLifecycle", "TestMySQLStageComputationLifecycle",
+                        "TestMySQLManagedLinkLifecycleFencesWrites", "TestPostgreSQLManagedSchemaLifecycle",
+                        "TestPostgreSQLManagedLinkLifecycle/Link", "TestPostgreSQLManagedLinkLifecycle/Composition",
+                        "TestPostgreSQLManagedLinkLifecycle/EndpointDelivery"]
+DEFINITION_LIFECYCLE += ["TestPostgreSQLMappedSchemaLifecycle/"+driver+"/"+mode
+                         for driver in ("mysql", "postgresql") for mode in ("dedicated", "column")]
+
 MAPPED_CSV = ["TestPostgreSQLPlatformMappedCSVImport/"+driver+"/"+mode
               for driver in ("mysql", "postgresql") for mode in ("dedicated", "column")]
 MAPPED_CSV += ["TestMySQLMappedCSVImport/"+mode for mode in ("dedicated", "column")]
@@ -550,6 +557,7 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
                 "data-files": PROPERTY_FILES, "data-mapped-csv": MAPPED_CSV + MAPPED_CSV_CONTROL,
+                "data-definition-lifecycle": DEFINITION_LIFECYCLE,
                 "data-mapped": MAPPED_PLATFORM + ["TestPostgresMappedWritesAndPublication"],
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
@@ -559,7 +567,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1197,7 +1205,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

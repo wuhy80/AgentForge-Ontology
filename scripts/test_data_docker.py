@@ -34,7 +34,8 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
-                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM + drill.MAPPED_CSV)
+                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
+                         drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -338,6 +339,19 @@ class DataDrillTest(unittest.TestCase):
         self.assertIsNone(drill.routing_status(name, line.replace("204", "text")))
         with self.assertRaises(RuntimeError):
             drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
+
+    def test_data_definition_lifecycle_uses_both_platforms(self):
+        required, flag, pattern = drill.selection("data-definition-lifecycle")
+        self.assertEqual(flag, "-run")
+        expected = ["TestPostgreSQLManagedLinkLifecycle/"+case for case in ("Link", "Composition", "EndpointDelivery")]
+        for driver in ("mysql", "postgresql"):
+            for mode in ("dedicated", "column"):
+                expected.append("TestPostgreSQLMappedSchemaLifecycle/"+driver+"/"+mode)
+        for case in expected + ["TestMySQLManagedSchemaLifecycle", "TestMySQLStageComputationLifecycle",
+                                "TestMySQLManagedLinkLifecycleFencesWrites", "TestPostgreSQLManagedSchemaLifecycle"]:
+            self.assertIn(case, required)
+            self.assertIn(case, drill.selection("regression")[0])
+            self.assertRegex(case.split("/")[0], pattern)
 
     def test_mapped_csv_requires_both_platforms_and_queued_receipts(self):
         required, flag, pattern = drill.selection("data-mapped-csv")

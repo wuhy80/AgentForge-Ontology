@@ -34,17 +34,18 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := r.Context()
+	postgres := h.platformPostgres()
 	var storageStatus string
 	check := func(tx *sql.Tx) error {
 		statement := "SELECT definition,digest,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
 		if !command.Preview {
 			var candidate []byte
-			if e := tx.QueryRowContext(ctx, "SELECT definition FROM af_data_gates WHERE tenant_id=? AND definition_id=? AND digest=?", tenant, id, command.Digest).Scan(&candidate); e == nil {
+			if e := tx.QueryRowContext(ctx, h.platformBind("SELECT definition FROM af_data_gates WHERE tenant_id=? AND definition_id=? AND digest=?"), tenant, id, command.Digest).Scan(&candidate); e == nil {
 				var d c.Definition
 				if json.Unmarshal(candidate, &d) != nil || d.ID != id || d.TenantID != tenant {
 					return problem(409, "mapping_unavailable", "定义存储无法核对")
 				}
-				if e = lockOwnerTarget(ctx, tx, d); e != nil {
+				if e = lockPlatformOwnerTarget(ctx, tx, d, postgres); e != nil {
 					return e
 				}
 			} else if e == sql.ErrNoRows {
@@ -55,9 +56,9 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			statement += " FOR UPDATE"
 		}
 		var raw, digest, status string
-		err := tx.QueryRowContext(ctx, statement, tenant, id).Scan(&raw, &digest, &status)
+		err := tx.QueryRowContext(ctx, h.platformBind(statement), tenant, id).Scan(&raw, &digest, &status)
 		if err == nil {
-			if reserved := rejectFamilyReservation(ctx, tx, tenant, id); reserved != nil {
+			if reserved := rejectPlatformFamilyReservation(ctx, tx, tenant, id, postgres); reserved != nil {
 				return reserved
 			}
 		}
@@ -81,7 +82,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			definition.Schema.StorageLayout == "single" && definition.Schema.StorageBinding == nil
 		mappedSchema := definition.Kind == c.KindSchema && definition.Schema != nil && (definition.Schema.Mode == "db_2_schema" || definition.Schema.Mode == "schema_2_db") &&
 			definition.Schema.StorageLayout == "single" && definition.Schema.StorageBinding != nil
-		if definition.ID != id || definition.TenantID != tenant || (!link && !schema && !mappedLink && !mappedSchema) {
+		if definition.ID != id || definition.TenantID != tenant || (!link && !schema && !mappedLink && !mappedSchema) || postgres && mappedLink {
 			return problem(422, "unsupported_lifecycle", "定义存储不支持当前生命周期操作")
 		}
 		var hasData bool
@@ -116,9 +117,19 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 				table = linkTableName(id)
 				verify = func() error { return verifyLinkTable(ctx, tx, definition) }
 			}
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+quote(table)+" WHERE tenant_id=?)", tenant).Scan(&hasData); err != nil {
+			if postgres {
+				verify = func() error {
+					spec, err := postgresManagedTable(definition)
+					if err != nil {
+						return err
+					}
+					return verifyPostgresManagedTable(ctx, tx, spec)
+				}
+			}
+			lookup := "SELECT EXISTS(SELECT 1 FROM " + quote(table) + " WHERE tenant_id=?)"
+			if err := tx.QueryRowContext(ctx, h.managedSQL(lookup), tenant).Scan(&hasData); err != nil {
 				var mysqlErr *mysql.MySQLError
-				if errors.As(err, &mysqlErr) && (mysqlErr.Number == 1146 || mysqlErr.Number == 1054) {
+				if errors.As(err, &mysqlErr) && (mysqlErr.Number == 1146 || mysqlErr.Number == 1054) || postgres && (postgresErrorCode(err) == "42P01" || postgresErrorCode(err) == "42703") {
 					return problem(409, "mapping_unavailable", "物理结构无法确认")
 				}
 				return err
@@ -127,12 +138,12 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 				return problem(409, "mapping_unavailable", "物理结构无法确认")
 			}
 			if link && definition.Link.Composition && !deletionCheck {
-				if err := validateOwnerChange(ctx, tx, definition, !command.Restore, command.Preview); err != nil {
+				if err := validatePlatformOwnerChange(ctx, tx, definition, !command.Restore, command.Preview, postgres); err != nil {
 					return err
 				}
 			}
 			if link && (command.Restore || definition.Link.Composition) {
-				if err := checkLinkTopology(ctx, tx, definition, nil, !command.Preview); err != nil {
+				if err := checkPlatformTopology(ctx, tx, definition, "", nil, !command.Preview, postgres); err != nil {
 					return err
 				}
 			}
@@ -144,9 +155,16 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			}
 			if schema || mappedSchema {
 				var pending bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_data_csv_imports
-					WHERE tenant_id=? AND (schema_id=? OR JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?)))
-					AND (mapped_pending<>'' OR (status IN ('queued','failed','paused','pausing') AND expires_at>UTC_TIMESTAMP(6))))`, tenant, id, id).Scan(&pending); err != nil {
+				inPlan := "JSON_CONTAINS(JSON_EXTRACT(mapped_target,'$.chunks'),JSON_OBJECT('schemaId',?))"
+				if postgres {
+					// A damaged plan can hide a secondary model. Keep admission closed
+					// for this tenant until its job is resolved or its inputs expire.
+					inPlan = "CASE WHEN " + pgCSVInvalidTarget + " THEN TRUE ELSE " + pgCSVTargetContainsSchema + " END"
+				}
+				query := `SELECT EXISTS(SELECT 1 FROM af_data_csv_imports
+					WHERE tenant_id=? AND (schema_id=? OR ` + inPlan + `)
+					AND (mapped_pending<>'' OR (status IN ('queued','failed','paused','pausing') AND expires_at>` + h.platformNow() + ")))"
+				if err := tx.QueryRowContext(ctx, h.platformBind(query), tenant, id, id).Scan(&pending); err != nil {
 					return err
 				}
 				if pending {
@@ -164,11 +182,17 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
  CASE WHEN JSON_VALID(o.payload) THEN
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.linkId')) NOT REGEXP ?
  OR JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.linkId'))=?,TRUE) ELSE TRUE END`
+					if postgres {
+						scope = `o.schema_id IN (?,?) AND o.event_type IN (?,?) AND
+ CASE WHEN pg_input_is_valid(o.payload,'jsonb') THEN
+ COALESCE((o.payload::jsonb->>'linkId') COLLATE "C" !~ ?
+ OR (o.payload::jsonb->>'linkId')=?,TRUE) ELSE TRUE END`
+					}
 					args = []any{tenant, definition.Link.SourceSchemaID, definition.Link.TargetSchemaID, c.LifecycleLinkCreated, c.LifecycleLinkDeleted, uuidPattern.String(), id}
 				}
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM af_data_lifecycle_computations q
+				if err := tx.QueryRowContext(ctx, h.platformBind(`SELECT EXISTS(SELECT 1 FROM af_data_lifecycle_computations q
  JOIN af_data_outbox o ON o.id=q.id WHERE o.tenant_id=? AND q.status NOT IN ('succeeded','failed','timed_out','canceled','interrupted')
- AND `+scope+")", args...).Scan(&pending); err != nil {
+ AND `+scope+")"), args...).Scan(&pending); err != nil {
 					return err
 				}
 				if pending {
@@ -182,7 +206,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 					"af_data_record_lifecycle_runs",
 				} {
 					var retained bool
-					if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+" WHERE tenant_id=? AND schema_id=?)", tenant, id).Scan(&retained); err != nil {
+					if err := tx.QueryRowContext(ctx, h.platformBind("SELECT EXISTS(SELECT 1 FROM "+table+" WHERE tenant_id=? AND schema_id=?)"), tenant, id).Scan(&retained); err != nil {
 						return err
 					}
 					if retained {
@@ -200,7 +224,7 @@ func (h *handler) managedLinkLifecycleHTTP(w http.ResponseWriter, r *http.Reques
 			next = "lifecycle_paused"
 		}
 		if !deletionCheck && !command.Preview && status != next {
-			_, err = tx.ExecContext(ctx, "UPDATE af_data_gates SET status=? WHERE tenant_id=? AND definition_id=?", next, tenant, id)
+			_, err = tx.ExecContext(ctx, h.platformBind("UPDATE af_data_gates SET status=? WHERE tenant_id=? AND definition_id=?"), next, tenant, id)
 		}
 		storageStatus = status
 		if !command.Preview && !deletionCheck {

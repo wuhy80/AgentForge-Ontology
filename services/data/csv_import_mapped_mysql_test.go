@@ -201,14 +201,10 @@ func verifyMappedCSVImport(t *testing.T, f *mappedWriteFixture) {
 		if err := jobRow(jobID, "chunk_data IS NULL AND fingerprint='',mapped_pending").Scan(&discarded, &pending); err != nil || !discarded || pending != digest(input.Chunks[0]) {
 			t.Fatal("cancel must discard the input and retain the pending receipt")
 		}
-		// Definition lifecycle still uses MySQL platform SQL. CSV pause
-		// and pending receipt recovery below are exercised on both platforms.
-		if !f.h.platformPostgres() {
-			for _, preview := range []bool{true, false} {
-				w := f.request("POST", "/internal/definitions/"+schema+"/managed-storage-lifecycle", c.ManagedLinkLifecycle{Digest: etag, Preview: preview}, "")
-				if w.Code != 409 || mutationDecode[c.Error](t, w).Code != "definition_csv_import_in_use" {
-					t.Fatalf("pending receipt did not block pause: %d", w.Code)
-				}
+		for _, preview := range []bool{true, false} {
+			w := f.request("POST", "/internal/definitions/"+schema+"/managed-storage-lifecycle", c.ManagedLinkLifecycle{Digest: etag, Preview: preview}, "")
+			if w.Code != 409 || mutationDecode[c.Error](t, w).Code != "definition_csv_import_in_use" {
+				t.Fatalf("pending receipt did not block pause: %d", w.Code)
 			}
 		}
 		process(t)
