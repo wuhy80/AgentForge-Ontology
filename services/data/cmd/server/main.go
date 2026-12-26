@@ -78,7 +78,7 @@ func run() error {
 		return fmt.Errorf("数据源加密密钥至少32字节，且必须独立于服务及游标密钥")
 	}
 	checker := &platform.RemoteSessionChecker{URL: metadataURL, ServiceToken: service}
-	sourceNetwork, err := data.ParseSourceNetworkPolicy(os.Getenv("ONTOLOGY_SOURCE_NETWORK_RULES"))
+	sourceNetwork, err := data.NewSourceNetworkPolicy(os.Getenv("ONTOLOGY_SOURCE_NETWORK_RULES"), os.Getenv("ONTOLOGY_SOURCE_CA_FILES"))
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import { ApiError, type ApiClient } from '../../lib/api'
 import type { DataSource, DataSourceInput, SourceCompatibility, SourceTable, SourceTableInfo, SourceVersionOption } from '../../lib/types'
 import './sources.css'
 import { SourceManager } from './SourceManager'
+import { cloudProvider, parseCloudConnection } from './cloud-connection'
 
 const newSource = (): DataSourceInput => ({ name: '', driver: 'mysql', host: '', port: 3306, database: '', username: '', password: '', tlsMode: 'verify-full', enabled: true, tenantIsolation: 'column', versionPolicy: 'auto' })
 const driverNames = { mysql: 'MySQL', postgresql: 'PostgreSQL' }
@@ -31,6 +32,8 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   const [editing, setEditing] = useState<DataSource | 'new'>()
   const [managing, setManaging] = useState<DataSource>()
   const [form, setForm] = useState<DataSourceInput>(newSource)
+  const [importMessage, setImportMessage] = useState('')
+  const provider = cloudProvider(form.host)
   const [clearPassword, setClearPassword] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -66,6 +69,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   }, [api, active, administrator, revision])
 
   function edit(source: DataSource | 'new') {
+    setImportMessage('')
     sequence.current++
     setEditing(source); setTables([]); setTable(undefined); setClearPassword(false); setError(''); setMessage('')
     setCompatibility(source === 'new' ? undefined : source.compatibility); setCheckContext(source === 'new' ? '当前编辑配置' : '已保存配置')
@@ -95,6 +99,8 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
     finally { if (request === sequence.current) setBusy('') }
   }
   function changeConnection(patch: Partial<DataSourceInput>) {
+    setImportMessage('')
+    if (patch.host && cloudProvider(patch.host)) patch.tlsMode = 'verify-full'
     setForm((value) => ({ ...value, ...patch })); setCompatibility(undefined); setCheckContext('当前编辑配置'); setMessage(''); setError(''); setTables([]); setTable(undefined)
   }
   function input(): DataSourceInput {
@@ -162,15 +168,29 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
           </tbody></table></div>
         </section>
         {editing && <section className="card sources-editor" aria-label="数据源连接配置"><div className="sources-panel-heading"><h2>{editing === 'new' ? '添加数据源' : `编辑 ${editing.name}`}</h2><button type="button" className="button subtle" disabled={!!busy} aria-label="关闭连接编辑" onClick={closeEditor}><X size={16} />收起</button></div><form onSubmit={(event) => void save(event)}>
-          <fieldset disabled={!!busy} className="sources-fields"><label>数据源名称<input className="field" aria-label="数据源名称" required maxLength={128} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+          <fieldset disabled={!!busy} className="sources-fields">
+            {editing === 'new' && <label className="sources-wide">云数据库连接串（可选）
+              <input className="field" type="password" autoComplete="off" aria-label="云数据库连接串" placeholder="粘贴 PostgreSQL 或 MySQL 直连 URI" value="" onChange={() => {}} onPaste={(event) => {
+                event.preventDefault()
+                const parsed = parseCloudConnection(event.clipboardData.getData('text/plain'))
+                if ('error' in parsed) {
+                  setImportMessage('未导入，原配置保留。' + parsed.error)
+                  return
+                }
+                changeConnection({ ...parsed, versionPolicy: 'auto', expectedVersionLine: undefined })
+                setImportMessage('已在本机解析并填入连接信息。请核对主机、填写名称并测试当前配置。')
+              }} />
+              <small aria-live="polite">{importMessage || '可粘贴 Neon、Supabase、Aiven 等直连地址。自动填入下方字段，校验证书与主机。'}</small>
+            </label>}
+            <label>数据源名称<input className="field" aria-label="数据源名称" required maxLength={128} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
             <label>数据库类型<select className="field" aria-label="数据库类型" value={form.driver} onChange={(event) => { const driver = event.target.value as DataSourceInput['driver']; changeConnection({ driver, port: driver === 'mysql' ? 3306 : 5432, versionPolicy: 'auto', expectedVersionLine: undefined }) }}><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option></select></label>
             <label>数据库版本<select className="field" aria-label="数据库版本" value={form.versionPolicy === 'pinned' ? form.expectedVersionLine ?? '' : 'auto'} onChange={(event) => changeConnection({ versionPolicy: event.target.value === 'auto' ? 'auto' : 'pinned', expectedVersionLine: event.target.value === 'auto' ? undefined : event.target.value })}><option value="auto">自动识别</option>{form.versionPolicy === 'pinned' && !versions.some((option) => option.driver === form.driver && option.versionLine === form.expectedVersionLine) && <option value={form.expectedVersionLine ?? ''} disabled>{form.expectedVersionLine || '未指定版本'}（未登记）</option>}{versions.filter((option) => option.driver === form.driver).map((option) => <option key={option.versionLine} value={option.versionLine} disabled={option.status !== 'supported'}>{option.label}{option.status === 'pending' ? '（待适配）' : ''}</option>)}</select><small className="muted">指定版本会核对真实服务器；自动识别也仅开放已适配范围。</small></label>
-            <label>主机<input className="field" aria-label="数据库主机" required value={form.host} onChange={(event) => changeConnection({ host: event.target.value })} placeholder="数据库服务器地址" /></label>
+            <label>主机<input className="field" aria-label="数据库主机" required value={form.host} onChange={(event) => changeConnection({ host: event.target.value })} placeholder="数据库服务器地址" />{provider && <small>{provider} 域名 · 需部署方允许访问</small>}</label>
             <label>端口<input className="field" type="number" aria-label="数据库端口" required min={1} max={65535} value={form.port} onChange={(event) => changeConnection({ port: Number(event.target.value) })} /></label>
             <label>数据库<input className="field" aria-label="数据库名称" required value={form.database} onChange={(event) => changeConnection({ database: event.target.value })} /></label>
             <label>用户名<input className="field" aria-label="数据库用户名" autoComplete="off" required value={form.username} onChange={(event) => changeConnection({ username: event.target.value })} /></label>
             <label>密码<input className="field" aria-label="数据库密码" type="password" autoComplete="new-password" value={form.password ?? ''} disabled={!!busy || clearPassword} placeholder={editing !== 'new' && editing.passwordSet ? '已保存；留空保留原密码' : '连接密码'} onChange={(event) => changeConnection({ password: event.target.value })} /></label>
-            <label>TLS<select className="field" aria-label="连接加密" value={form.tlsMode} onChange={(event) => changeConnection({ tlsMode: event.target.value as DataSourceInput['tlsMode'] })}><option value="require">加密连接</option><option value="verify-full">加密并校验证书与主机</option><option value="disable">不使用 TLS（本地开发）</option></select></label>
+            <label>TLS<select className="field" aria-label="连接加密" disabled={!!provider && form.tlsMode === 'verify-full'} value={form.tlsMode} onChange={(event) => changeConnection({ tlsMode: event.target.value as DataSourceInput['tlsMode'] })}><option value="require">加密连接</option><option value="verify-full">加密并校验证书与主机</option><option value="disable">不使用 TLS（本地开发）</option></select></label>
             <label className="sources-wide">租户数据隔离<select className="field" aria-label="租户数据隔离" value={form.tenantIsolation} onChange={(event) => changeConnection({ tenantIsolation: event.target.value as DataSourceInput['tenantIsolation'] })}><option value="column">共享数据库，模型指定租户列</option><option value="dedicated">此数据库专属于当前租户</option></select><small className="muted">{form.tenantIsolation === 'dedicated' ? '确认该数据库中的业务表仅存放当前租户数据。' : '主表和每个属性来源表都必须配置租户列，查询始终带当前租户条件。'}</small></label>
             <label className="sources-checkbox"><input type="checkbox" checked={form.enabled} onChange={(event) => setForm({ ...form, enabled: event.target.checked })} />启用数据源</label>
             {editing !== 'new' && editing.passwordSet && <label className="sources-checkbox"><input type="checkbox" checked={clearPassword} onChange={(event) => { setClearPassword(event.target.checked); changeConnection({}) }} />清空已保存密码</label>}

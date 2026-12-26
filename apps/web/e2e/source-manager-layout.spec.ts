@@ -3,7 +3,7 @@ import type { DataSource, SourceOverview, SourceQueryResult, SourceTable, Source
 
 // All catalog, metric and row responses are isolated HTTP fixtures. This suite
 // verifies browser interactions without connecting to a developer database.
-async function fixture(page: Page, shared = false) {
+async function fixture(page: Page, shared = false, directoryOnly = false) {
   const tenantId = 'source-layout-fixture'
   const source: DataSource = { id: 'layout-source', tenantId, name: '订单业务库', driver: 'mysql', host: 'fixture.invalid', port: 3306, database: 'business', username: 'fixture_reader', tlsMode: 'require', tenantIsolation: shared ? 'column' : 'dedicated', enabled: true, passwordSet: true, etag: 'source-etag' }
   const tables: SourceTableInfo[] = Array.from({ length: 45 }, (_, index) => ({ namespace: 'business', name: `orders_${String(index + 1).padStart(2, '0')}`, type: 'table', columnCount: 3, primaryKeyCount: 1 }))
@@ -54,9 +54,44 @@ async function fixture(page: Page, shared = false) {
     return reply({ error: { code: 'unhandled_fixture_request', message: '未定义的数据库管理隔离接口' } }, 404)
   })
   await page.goto('/#sources')
+  if (directoryOnly) return state
   await page.getByRole('row', { name: /订单业务库/ }).getByRole('button', { name: '管理', exact: true }).click()
   await expect(page.getByRole('tabpanel', { name: '字段详情', exact: true }).getByRole('cell', { name: '订单金额', exact: true })).toBeVisible()
   return state
+}
+
+for (const theme of ['deep', 'light']) {
+  test('云数据库直连导入与键盘导航 ' + theme, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
+    const state = await fixture(page, false, true)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.getByRole('button', { name: '添加数据源' }).click()
+      const input = page.getByLabel('云数据库连接串', { exact: true })
+      await input.focus()
+      await expect(input).toBeFocused()
+      await input.evaluate(element => {
+        const clipboardData = new DataTransfer()
+        clipboardData.setData('text/plain', 'postgres://reader:sample@ep-test.example.neon.tech/notes?sslmode=require')
+        element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+      })
+      await expect(input).toHaveValue('')
+      await expect(page.getByLabel('数据库密码')).toHaveAttribute('type', 'password')
+      await expect(page.getByLabel('数据库主机')).toHaveValue('ep-test.example.neon.tech')
+      await expect(page.getByLabel('连接加密')).toBeDisabled()
+      await input.press('Tab')
+      await expect(page.getByLabel('数据源名称', { exact: true })).toBeFocused()
+      const save = page.getByRole('button', { name: '保存数据源' })
+      await save.focus()
+      await expect(save).toBeInViewport()
+      await save.press('Tab')
+      await expect(page.getByRole('button', { name: '测试当前配置' })).toBeFocused()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await page.getByRole('button', { name: '关闭连接编辑' }).click()
+    }
+    expect(state.unhandled).toEqual([])
+  })
 }
 
 test('数据库概览与双栏目录、分页搜索和字段详情，刷新与键盘 Tabs 在宽窄屏可用', async ({ page }) => {

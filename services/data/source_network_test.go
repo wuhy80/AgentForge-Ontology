@@ -96,3 +96,74 @@ func TestSourceNetworkPinsDNSAndChecksEveryDial(t *testing.T) {
 		t.Fatal("mixed DNS answers reached network")
 	}
 }
+
+func TestSourceNetworkExactHost(t *testing.T) {
+	for _, raw := range []string{
+		`[{"host":"*.example.com","ports":[5432]}]`,
+		`[{"host":"localhost","ports":[5432]}]`,
+		`[{"host":"127.0.0.1","ports":[5432]}]`,
+		`[{"host":"db.example","ports":[5432],"allowInsecureTLS":true}]`,
+		`[{"host":"db.example","cidr":"127.0.0.1/32","ports":[5432]}]`,
+		`[{"host":"db.example","ports":[5432]},{"host":"DB.example","ports":[3306]}]`,
+	} {
+		if _, err := ParseSourceNetworkPolicy(raw); err == nil {
+			t.Fatalf("accepted invalid policy %s", raw)
+		}
+	}
+	p, err := ParseSourceNetworkPolicy(`[{"host":"DB.example","ports":[5432]}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := []netip.Addr{netip.MustParseAddr("8.8.8.8")}
+	p.lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host != "db.example." {
+			t.Fatalf("unexpected DNS lookup %q", host)
+		}
+		return answers, nil
+	}
+	var dials []string
+	p.dial = func(_ context.Context, network, address string) (net.Conn, error) {
+		dials = append(dials, address)
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+	ctx := context.Background()
+	source := c.DataSource{Host: "Db.example", Port: 5432, TLSMode: "verify-full"}
+	for _, host := range []string{"other.db.example", "db.example.net", "8.8.8.8"} {
+		other := source
+		other.Host = host
+		if _, err := p.connect(ctx, other); err == nil {
+			t.Fatalf("accepted %s", host)
+		}
+	}
+	for _, ip := range []string{"8.8.8.8", "2606:4700:4700::1111"} {
+		answers[0] = netip.MustParseAddr(ip)
+		conn, err := p.connect(ctx, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+	// Existing CIDR rules may authorize local addresses but must not relax
+	// TLS, ports or public address checks on a configured hostname.
+	p.entries = testSourceNetworkPolicy(t).entries
+	for _, bad := range []c.DataSource{
+		{Host: "db.example.", Port: 5432, TLSMode: "require"},
+		{Host: "db.example", Port: 3306, TLSMode: "verify-full"},
+		{Host: "db.example", Port: 5432, TLSMode: "disable"},
+	} {
+		if _, err := p.connect(ctx, bad); err == nil {
+			t.Fatal("accepted wrong port or TLS mode")
+		}
+	}
+	for _, ip := range []string{"127.0.0.1", "::1", "::ffff:10.0.0.1", "100.64.1.1", "169.254.169.254", "198.18.0.1", "192.0.2.1", "fc00::1", "64:ff9b::a00:1", "2002::1", "2001:db8::1", "::", "224.0.0.1", "240.0.0.1"} {
+		answers = []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr(ip)}
+		if _, err := p.connect(ctx, source); err == nil {
+			t.Fatalf("accepted mixed answer %s", ip)
+		}
+	}
+	if !slices.Equal(dials, []string{"8.8.8.8:5432", "[2606:4700:4700::1111]:5432"}) {
+		t.Fatalf("unexpected dials: %v", dials)
+	}
+}

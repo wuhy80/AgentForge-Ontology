@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -40,6 +41,14 @@ func sourceVersionError(err error) error {
 	if errors.As(err, &apiErr) {
 		return err
 	}
+	var certErr *tls.CertificateVerificationError
+	var timeout net.Error
+	if errors.As(err, &certErr) {
+		return problem(422, "source_tls_failed", "证书验证失败，请检查主机名、证书有效期及部署方配置的 CA")
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
+		return problem(422, "source_connection_timeout", "连接或检查超时，云实例可能正在唤醒，请稍后重新测试")
+	}
 	return problem(422, "source_connection_failed", "无法连接数据源，请核对地址、凭据、TLS和数据库权限")
 }
 
@@ -52,16 +61,21 @@ func (h *handler) sourceVersions(w http.ResponseWriter, r *http.Request) error {
 }
 
 func sourceConnector(s c.DataSource, password string, policy *SourceNetworkPolicy) (driver.Connector, error) {
+	timeout := 5 * time.Second
+	host := sourceTLSHost(s.Host)
+	if policy != nil && policy.hosts[host] != nil {
+		timeout = 12 * time.Second
+	}
 	if s.Driver == "mysql" {
 		cfg := mysql.NewConfig()
 		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = s.Username, password, "ontology-source", net.JoinHostPort(s.Host, strconv.Itoa(s.Port)), s.Database
-		cfg.ParseTime, cfg.Loc, cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = true, time.UTC, 5*time.Second, 10*time.Second, 10*time.Second
+		cfg.ParseTime, cfg.Loc, cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = true, time.UTC, timeout, 10*time.Second, 10*time.Second
 		cfg.Params = map[string]string{"charset": "utf8mb4"}
 		switch s.TLSMode {
 		case "require":
 			cfg.TLSConfig = "skip-verify"
 		case "verify-full":
-			cfg.TLSConfig = "true"
+			cfg.TLS = policy.verifiedTLS(host)
 		}
 		base, err := mysql.NewConnector(cfg)
 		if err != nil {
@@ -71,11 +85,17 @@ func sourceConnector(s c.DataSource, password string, policy *SourceNetworkPolic
 	}
 	if s.Driver == "postgresql" {
 		u := url.URL{Scheme: "postgres", User: url.UserPassword(s.Username, password), Host: net.JoinHostPort(s.Host, strconv.Itoa(s.Port)), Path: "/" + s.Database}
-		u.RawQuery = (url.Values{"sslmode": {s.TLSMode}, "connect_timeout": {"5"}, "timezone": {"UTC"}, "application_name": {"ontology-data"}, "client_encoding": {"UTF8"}}).Encode()
+		u.RawQuery = (url.Values{"sslmode": {s.TLSMode}, "connect_timeout": {strconv.Itoa(int(timeout / time.Second))}, "timezone": {"UTC"}, "application_name": {"ontology-data"}, "client_encoding": {"UTF8"}}).Encode()
 		cfg, err := pgx.ParseConfig(u.String())
 		if err != nil {
 			return nil, sourceVersionError(err)
 		}
+		if s.TLSMode == "verify-full" {
+			cfg.TLSConfig = policy.verifiedTLS(host)
+			cfg.Fallbacks = nil
+		}
+		// The policy owns DNS and validates the entire answer on every dial.
+		cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
 		cfg.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) { return policy.connect(ctx, s) }
 		return stdlib.GetConnector(*cfg), nil
 	}
@@ -151,7 +171,12 @@ func connectSource(ctx context.Context, s c.DataSource, password string, policy 
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(time.Minute)
 	db.SetConnMaxIdleTime(15 * time.Second)
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	budget := 5 * time.Second
+	if policy.hosts[sourceTLSHost(s.Host)] != nil {
+		db.SetMaxOpenConns(2)
+		budget = 15 * time.Second
+	}
+	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	err = db.PingContext(probe)
 	connector.mu.Lock()

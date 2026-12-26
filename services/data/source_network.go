@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	mysql "github.com/go-sql-driver/mysql"
@@ -17,7 +19,8 @@ import (
 )
 
 type sourceNetworkRule struct {
-	CIDR             string `json:"cidr"`
+	CIDR             string `json:"cidr,omitempty"`
+	Host             string `json:"host,omitempty"`
 	Ports            []int  `json:"ports"`
 	AllowInsecureTLS bool   `json:"allowInsecureTLS"`
 }
@@ -30,13 +33,17 @@ type sourceNetworkEntry struct {
 // SourceNetworkPolicy is operator-owned. Tenant input cannot expand it.
 // An absent policy denies all external source connections.
 type SourceNetworkPolicy struct {
+	roots   sourceRootPools
 	entries []sourceNetworkEntry
+	hosts   map[string]map[int]bool
 	lookup  func(context.Context, string) ([]netip.Addr, error)
 	dial    func(context.Context, string, string) (net.Conn, error)
 }
 
+var sourceDNSName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
 func ParseSourceNetworkPolicy(raw string) (*SourceNetworkPolicy, error) {
-	p := &SourceNetworkPolicy{lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+	p := &SourceNetworkPolicy{hosts: make(map[string]map[int]bool), lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}, dial: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}
 	if raw == "" {
@@ -52,9 +59,8 @@ func ParseSourceNetworkPolicy(raw string) (*SourceNetworkPolicy, error) {
 		return nil, fmt.Errorf("数据源网络规则须为1至64项JSON数组")
 	}
 	for _, rule := range rules {
-		prefix, err := netip.ParsePrefix(rule.CIDR)
-		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || len(rule.Ports) == 0 || len(rule.Ports) > 32 {
-			return nil, fmt.Errorf("数据源网络规则须指定明确CIDR及1至32个端口")
+		if len(rule.Ports) == 0 || len(rule.Ports) > 32 {
+			return nil, fmt.Errorf("数据源网络规则须指定1至32个端口")
 		}
 		ports := map[int]bool{}
 		for _, port := range rule.Ports {
@@ -62,6 +68,18 @@ func ParseSourceNetworkPolicy(raw string) (*SourceNetworkPolicy, error) {
 				return nil, fmt.Errorf("数据源允许端口无效或重复")
 			}
 			ports[port] = true
+		}
+		if rule.Host != "" {
+			host := strings.ToLower(rule.Host)
+			if rule.CIDR != "" || rule.AllowInsecureTLS || len(host) > 253 || !sourceDNSName.MatchString(host) || p.hosts[host] != nil {
+				return nil, fmt.Errorf("域名规则须指定唯一完整域名，禁止同时指定CIDR或放宽TLS")
+			}
+			p.hosts[host] = ports
+			continue
+		}
+		prefix, err := netip.ParsePrefix(rule.CIDR)
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+			return nil, fmt.Errorf("数据源网络规则须指定明确CIDR或完整域名")
 		}
 		p.entries = append(p.entries, sourceNetworkEntry{prefix.Masked(), ports, rule.AllowInsecureTLS})
 	}
@@ -88,8 +106,45 @@ func (p *SourceNetworkPolicy) allowed(address netip.Addr, source c.DataSource) b
 	return false
 }
 
+// IsGlobalUnicast includes private and special-purpose ranges. DNS rules
+// intentionally exclude these, including IPv6 transition and translation space.
+var sourceV6Global = netip.MustParsePrefix("2000::/3")
+var sourceSpecialNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+func publicSourceAddress(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.Zone() != "" || (addr.Is6() && !sourceV6Global.Contains(addr)) {
+		return false
+	}
+	for _, prefix := range sourceSpecialNetworks {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *SourceNetworkPolicy) addresses(ctx context.Context, source c.DataSource) ([]netip.Addr, error) {
-	if p == nil || len(p.entries) == 0 {
+	if p == nil {
+		return nil, sourceNetworkDenied()
+	}
+	// A named endpoint must never inherit weaker permissions from a CIDR.
+	host := strings.ToLower(strings.TrimSuffix(source.Host, "."))
+	ports, named := p.hosts[host]
+	if named {
+		if !ports[source.Port] || source.TLSMode != "verify-full" {
+			return nil, sourceNetworkDenied()
+		}
+		source.Host = host + "." // absolute lookup, bypass DNS search suffixes
+	} else if len(p.entries) == 0 {
 		return nil, sourceNetworkDenied()
 	}
 	addresses := []netip.Addr{}
@@ -107,7 +162,7 @@ func (p *SourceNetworkPolicy) addresses(ctx context.Context, source c.DataSource
 	}
 	// Mixed allowed/denied DNS answers are rejected, including rebinding.
 	for _, address := range addresses {
-		if !p.allowed(address, source) {
+		if (named && !publicSourceAddress(address)) || (!named && !p.allowed(address, source)) {
 			return nil, sourceNetworkDenied()
 		}
 	}
