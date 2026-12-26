@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
-	"errors"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -15,63 +14,62 @@ import (
 // physical shape. A target-shaped index is recovery evidence only after this
 // exact operation has durably closed admission; it is not proof that an
 // operator-created index used the required stopword settings.
-func (h *handler) verifyForwardFulltextBaseline(ctx context.Context, req c.PrepareRequest, tables []*mappedTable, allowResume bool, expectedCatalog string) error {
+func verifyForwardFulltextBaseline(ctx context.Context, req c.PrepareRequest, tables []*mappedTable, gate *mappedPublicationGate, allowResume bool, expectedCatalog string) error {
 	if req.Definition.Schema.Mode != "schema_2_db" || !hasFulltext(req.Definition.Schema) {
 		return nil
 	}
 	bad := func() error {
 		return problem(422, "source_drift", "全文发布前的来源目录与原已纳管结构不一致，请核对漂移后重试")
 	}
-	var operation, signature, raw, status string
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT operation_id,digest,definition,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &signature, &raw, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		if req.PreviousDigest != "" {
+	if len(tables) != 1 || tables[0].source.Driver != "mysql" {
+		return bad()
+	}
+	if gate == nil {
+		if req.PreviousDigest != "" || tables[0].exists {
 			return bad()
 		}
-		for _, table := range tables {
-			if table.exists {
-				return bad()
-			}
-		}
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if allowResume && operation == req.OperationID && signature == req.Digest && raw == mappedDefinitionJSON(req.Definition) && (status == "preparing" || status == "prepared" || status == "ready") {
+	if allowResume && gate.operation == req.OperationID && gate.digest == req.Digest && gate.raw == mappedDefinitionJSON(req.Definition) &&
+		(gate.status == "preparing" || gate.status == "prepared" || gate.status == "ready") {
 		return nil
 	}
-	if status != "ready" || signature != req.PreviousDigest {
+	if gate.status != "ready" || gate.digest != req.PreviousDigest {
 		return bad()
 	}
 	var previous c.Definition
-	if json.Unmarshal([]byte(raw), &previous) != nil || previous.Schema == nil || previous.Schema.Mode != "schema_2_db" || digest(previous) != req.PreviousDigest {
+	if json.Unmarshal([]byte(gate.raw), &previous) != nil || previous.Schema == nil || previous.Schema.Mode != "schema_2_db" ||
+		previous.ID != req.Definition.ID || previous.TenantID != req.Definition.TenantID || digest(previous) != req.PreviousDigest {
 		return bad()
 	}
 	if err := mappedCompatibleUpdate(previous, req.Definition); err != nil {
 		return err
 	}
-	oldTables, err := h.mappedTables(ctx, previous, false)
+	// The primary binding and all previous field mappings are immutable.
+	// Refresh the catalog after draining writes, reusing this exact source:
+	// opening a second platform connection here could wait on our own gate.
+	old := *tables[0]
+	old.properties = previous.Schema.Properties
+	catalog, err := readSourceTable(ctx, old.db, old.source, old.namespace, old.name)
 	if err != nil {
 		return err
 	}
-	defer closeMappedTables(oldTables)
-	if len(oldTables) != len(tables) {
+	if expectedCatalog != "" && catalog.Signature != expectedCatalog {
 		return bad()
 	}
-	for index, table := range oldTables {
-		if table.locator() != tables[index].locator() || !table.exists || expectedCatalog != "" && table.catalog.Signature != expectedCatalog {
-			return bad()
-		}
-		plan, err := mappedTablePlan(ctx, previous, oldTables, table)
-		if err != nil {
-			return err
-		}
-		if len(plan) != 0 {
-			return bad()
-		}
+	old.catalog, old.exists = catalog, true
+	plan, err := mappedTablePlan(ctx, previous, []*mappedTable{&old}, &old)
+	if err != nil {
+		return err
+	}
+	if len(plan) != 0 {
+		return bad()
 	}
 	return nil
+}
+
+func mappedFulltextLockName(table *mappedTable) string {
+	return "af_mapped_ft_" + digest([]string{table.namespace, table.name})[:48]
 }
 
 // lockMappedFulltext uses the same source session for its named lock, parser
@@ -82,7 +80,7 @@ func lockMappedFulltext(ctx context.Context, table *mappedTable) (*sql.Conn, fun
 	if err != nil {
 		return nil, nil, err
 	}
-	name := "af_mapped_ft_" + digest([]string{table.namespace, table.name})[:48]
+	name := mappedFulltextLockName(table)
 	var acquired sql.NullInt64
 	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?,0)", name).Scan(&acquired); err != nil || !acquired.Valid || acquired.Int64 != 1 {
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })

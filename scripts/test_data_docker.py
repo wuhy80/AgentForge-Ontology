@@ -479,6 +479,36 @@ class DataDrillTest(unittest.TestCase):
                 self.assertEqual(env["ONTOLOGY_TEST_DATA_BINARY"], "isolated")
                 self.assertNotIn("ONTOLOGY_DATA_POSTGRES_DSN", env)
 
+    def test_mapped_fulltext_requires_both_platforms_and_directions(self):
+        required, flag, pattern = drill.selection("data-mapped-fulltext")
+        self.assertEqual(flag, "-run")
+        self.assertEqual(len(required), 39)
+        for platform in ("mysql", "postgresql"):
+            for mode in ("no_gate", "initialized"):
+                self.assertIn("TestForwardFulltextTwoConnectionPool/"+platform+"/"+mode, required)
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            for suite in ("sources", "regression", "data-mapped-fulltext"):
+                self.assertEqual(drill.selection(suite)[0].count(case), 1)
+        for platform in ("MySQL", "PostgreSQL"):
+            self.assertIn("Test"+platform+"MappedFulltextReadOnlyAndMixedPagination", required)
+            self.assertIn("Test"+platform+"ForwardFulltextPartialDDLOnlyResumesOriginalOperation", required)
+            self.assertIn("Test"+platform+"ForwardFulltextRejectsPreexistingTargetBeforeAdmission/initialized", required)
+        self.assertIn("TestPostgreSQLForwardFulltextStorageRequirements/wrong_ngram", required)
+
+    def test_mapped_fulltext_latency_requires_four_combinations(self):
+        events = []
+        for platform in ("mysql", "postgresql"):
+            for mode in ("forward", "reverse"):
+                name = "TestDataMappedFulltextLatency/"+platform+"/"+mode
+                events.extend([{"Action": "output", "Test": name,
+                                "Output": "mapped_fulltext_latency_test.go:91: samples=100 rows=120 page=25 p50_ns=2 p95_ns=4 p99_ns=5"},
+                               {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.mapped_fulltext_latency_metrics(events)), 4)
+        for bad in (events[:-2], events[:-1], events+[events[0]], events+[{"Action": "skip"}]):
+            with self.assertRaises(RuntimeError):
+                drill.mapped_fulltext_latency_metrics(bad)
+
     def test_mapped_link_latency_requires_four_driver_pairs(self):
         events = []
         for platform in ("mysql", "postgresql"):

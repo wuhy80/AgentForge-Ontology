@@ -81,7 +81,17 @@ func (f *mappedWriteFixture) rejectUnsupportedMappedPreviews() {
 	reject("missing association key", split)
 	fulltext := cloneMigrationDefinition(f.current.Definition)
 	forwardFulltextDefinition(&fulltext)
-	reject("fulltext mapping", fulltext)
+	if f.source.Driver == "mysql" {
+		w := f.request("POST", "/internal/publications/preview", c.PrepareRequest{Definition: fulltext}, "")
+		f.requireStatus(w, 200)
+		if !strings.Contains(w.Body.String(), "WITH PARSER ngram") {
+			f.t.Fatal("missing MySQL ngram DDL on PostgreSQL platform")
+		}
+	} else {
+		reject("fulltext mapping on a non-MySQL source", fulltext)
+	}
+	forwardFulltextDefinition(&split)
+	reject("multi-table fulltext mapping", split)
 	reject("foreign key with wrong cardinality", c.Definition{ID: c.NewID(), TenantID: f.source.TenantID, Kind: c.KindLink, Name: "外部关联",
 		Link: &c.Link{SourceSchemaID: f.current.Definition.ID, TargetSchemaID: c.NewID(), Cardinality: "N:M", OnDelete: "restrict",
 			ForwardName: "归属", ReverseName: "包含", StorageBinding: &c.LinkStorageBinding{

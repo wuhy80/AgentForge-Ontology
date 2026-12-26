@@ -145,7 +145,7 @@ func canonicalDefinition(d *contracts.Definition, assignIDs bool) error {
 					return problem(400, "invalid_index", "索引引用未知或重复属性")
 				}
 				if idx.Type != "fulltext" && (field.DataType == "text" || field.DataType == "longtext") {
-					return problem(422, "invalid_index", "text / longtext 属性不支持索引")
+					return problem(422, "invalid_index", "长文本和超长文本属性不支持普通索引或唯一索引")
 				}
 				seen[id] = true
 			}

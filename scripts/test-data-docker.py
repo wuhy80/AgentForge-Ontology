@@ -20,8 +20,6 @@ OPA = "openpolicyagent/opa:1.21.2-static"
 # of its children skipped because a fixture variable was missing.
 SOURCES = """
 TestSourceCloudPostgresTLS
-TestForwardFulltextStorageRequirements/postgresql
-TestForwardFulltextStorageRequirements/wrong_ngram
 TestMappedDataQualityEnforcesWrites/postgresql
 TestMappedDataQualityExactDuplicatesAndPages/mysql/int64
 TestMappedDataQualityExactDuplicatesAndPages/mysql/uuid
@@ -73,7 +71,20 @@ CROSS_LINKS = ["TestMySQLCrossSourceLinkNavigation", "TestPostgreSQLCrossSourceL
                "TestPostgreSQLCrossSourceLinkLifecycle/postgres_edges"]
 CROSS_LINKS += [name+suffix for name in ("TestCrossSourceNavigationKeyTypes", "TestPostgreSQLCrossSourceNavigationKeyTypes")
                 for suffix in ("", "/mysql_edges", "/postgres_edges", "/two_mysql_uuid", "/two_postgres_uuid")]
-SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY + MAPPED_LINKS + CROSS_LINKS))
+MAPPED_FULLTEXT = ["TestMappedFulltextSearchDispatch", "TestFulltextSessionRestoreFailureDiscardsConnection"]
+MAPPED_FULLTEXT += ["TestForwardFulltextTwoConnectionPool"+suffix for suffix in
+                    ("", "/mysql/no_gate", "/mysql/initialized", "/postgresql/no_gate", "/postgresql/initialized")]
+for platform in ("MySQL", "PostgreSQL"):
+    MAPPED_FULLTEXT.append("Test"+platform+"MappedFulltextReadOnlyAndMixedPagination")
+    MAPPED_FULLTEXT += ["Test"+platform+"ForwardFulltext"+case for case in (
+        "CreationCRUDAndAuthorization", "AppendPreparedFailureAndResume", "WrongTypeParserAndLockRejected",
+        "AppendDrainsSourceTransactions", "RestoresSourceSession", "RejectsStaleSourceSignature",
+        "PartialDDLOnlyResumesOriginalOperation")]
+    MAPPED_FULLTEXT += ["Test"+platform+"ForwardFulltextRejectsPreexistingTargetBeforeAdmission"+suffix
+                        for suffix in ("", "/first-publication", "/initialized", "/without-source-gate")]
+    MAPPED_FULLTEXT += [("Test" if platform == "MySQL" else "TestPostgreSQL")+"ForwardFulltextStorageRequirements"+suffix
+                        for suffix in ("", "/mapping_scope", "/wrong_ngram", "/postgresql")]
+SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY + MAPPED_LINKS + CROSS_LINKS + MAPPED_FULLTEXT))
 
 SAVED_STORES = ["Test"+driver+case
                 for driver in ("MySQL", "PostgreSQL")
@@ -715,7 +726,7 @@ def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
                 "data-mapped-links": MAPPED_LINKS, "data-cross-links": CROSS_LINKS,
-                "data-cross-links-capacity": CROSS_LINKS_CAPACITY,
+                "data-mapped-fulltext": MAPPED_FULLTEXT, "data-cross-links-capacity": CROSS_LINKS_CAPACITY,
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
@@ -1458,10 +1469,16 @@ def cross_source_links_latency_metrics(events):
                                 "edges=120 page=25", ("/source_edges", "/target_edges"))
 
 
+def mapped_fulltext_latency_metrics(events):
+    return page_latency_metrics(events, "mapped_fulltext", "TestDataMappedFulltextLatency",
+                                "rows=120 page=25", ("/forward", "/reverse"))
+
+
 def page_latency_suite(suite):
     tag, test, fixture, metrics = {
         "data-quality-latency": ("qualitybench", "TestDataQualityPageLatency", "rows=100 issues=15", quality_latency_metrics),
         "data-subtype-latency": ("subtypebench", "TestDataSubtypeLatency", "rows=120", subtype_latency_metrics),
+        "data-mapped-fulltext-latency": ("mappedfulltextbench", "TestDataMappedFulltextLatency", "rows=120 page=25", mapped_fulltext_latency_metrics),
         "data-cross-links-latency": ("crosslinksbench", "TestDataCrossSourceLinksLatency", "edges=120 page=25", cross_source_links_latency_metrics),
         "data-mapped-links-latency": ("mappedlinksbench", "TestDataMappedLinksLatency", "edges=120 page=25", mapped_links_latency_metrics),
         "data-semantic-latency": ("semanticbench", "TestDataSemanticLatency", "rows=40 visible=32", semantic_latency_metrics),
@@ -1469,7 +1486,7 @@ def page_latency_suite(suite):
         "data-projection-latency": ("projectionbench", "TestDataProjectionLatency", "rows=120 page=50", projection_latency_metrics),
     }[suite]
     with ExitStack() as cleanup:
-        settings = fixtures(cleanup, "data-registry" if tag in ("projectionbench", "mappedlinksbench", "crosslinksbench") else "data-reads")
+        settings = fixtures(cleanup, "data-registry" if tag in ("projectionbench", "mappedlinksbench", "crosslinksbench", "mappedfulltextbench") else "data-reads")
         result = subprocess.run(["go", "-C", "services/data", "test", "-tags="+tag, "-json",
                                  "-run=^"+test+"$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
                                 env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
@@ -1482,7 +1499,7 @@ def page_latency_suite(suite):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency", "data-mapped-links-latency", "data-cross-links-latency"):
+    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency", "data-mapped-links-latency", "data-cross-links-latency", "data-mapped-fulltext-latency"):
         return page_latency_suite(suite)
     if suite == "data-readiness-latency":
         return readiness_benchmark()
@@ -1550,7 +1567,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-cross-links-capacity", "data-cross-links", "data-cross-links-latency", "data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-mapped-fulltext", "data-mapped-fulltext-latency", "data-cross-links-capacity", "data-cross-links", "data-cross-links-latency", "data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -35,10 +36,146 @@ func fulltextSourceGateState(t *testing.T, f *mappedWriteFixture) string {
 	return digest + ":" + status + ":" + operation + ":" + signature
 }
 
+func newFulltextBaselineFixture(t *testing.T, platformDriver string) *mappedWriteFixture {
+	t.Helper()
+	f := newMappedWritePlatformFixture(t, platformDriver, "mysql", "dedicated", "")
+	req := c.PrepareRequest{Definition: f.current.Definition, Digest: f.current.ETag, OperationID: c.NewID()}
+	f.requireStatus(f.request("POST", "/internal/publications/prepare", req, ""), 200)
+	f.requireStatus(f.request("POST", "/internal/publications/activate", c.ActivateRequest{DefinitionID: req.Definition.ID, Digest: req.Digest, OperationID: req.OperationID}, ""), 200)
+	return f
+}
+
+type fulltextPublicationState struct {
+	operation, status, digest, previous, step string
+}
+
+func fulltextPlatformState(t *testing.T, f *mappedWriteFixture) fulltextPublicationState {
+	t.Helper()
+	const query = "SELECT g.operation_id,g.status,g.digest,g.previous_digest,s.status FROM af_data_gates g JOIN af_data_mapped_steps s USING (tenant_id,definition_id,operation_id) WHERE g.tenant_id=? AND g.definition_id=?"
+	var state fulltextPublicationState
+	if err := f.cfg.Engine.DB().QueryRowContext(f.ctx, f.h.platformBind(query), f.source.TenantID, f.current.Definition.ID).Scan(&state.operation, &state.status, &state.digest, &state.previous, &state.step); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func rejectFulltextBaselineDrift(t *testing.T, f *mappedWriteFixture, req c.PrepareRequest) {
+	t.Helper()
+	for _, call := range []func(context.Context, c.PrepareRequest) (c.PrepareResult, error){f.h.previewMapped, f.h.prepareMapped} {
+		_, err := call(f.ctx, req)
+		var failure *apiError
+		if !errors.As(err, &failure) || failure.status != 422 || failure.code != "source_drift" {
+			t.Fatal("expected source drift before fulltext admission", err)
+		}
+	}
+}
+
+func TestForwardFulltextTwoConnectionPool(t *testing.T) {
+	for _, platform := range []string{"mysql", "postgresql"} {
+		for _, initialized := range []bool{false, true} {
+			mode := "no_gate"
+			if initialized {
+				mode = "initialized"
+			}
+			t.Run(platform+"/"+mode, func(t *testing.T) {
+				f := newFulltextBaselineFixture(t, platform)
+				if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, f.current.Definition.ID); err != nil {
+					t.Fatal(err)
+				}
+				if !initialized {
+					if _, err := f.db.Exec("DELETE FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?", f.source.TenantID, f.current.Definition.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				req := fulltextAppendRequest(f)
+				gate, err := f.h.readMappedPublicationGate(f.ctx, nil, req.Definition, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tables, err := f.h.mappedTables(f.ctx, req.Definition, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeMappedTables(tables)
+				db := tables[0].db
+				db.SetMaxOpenConns(2)
+				ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+				defer cancel()
+				conn, release, err := lockMappedFulltext(ctx, tables[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				before := db.Stats().WaitCount
+				closed, err := f.h.blockMappedWriteGate(ctx, req, tables, gate, conn)
+				if err != nil || closed != initialized || db.Stats().WaitCount != before {
+					t.Fatalf("two connections must suffice for source admission: closed=%t, err=%v", closed, err)
+				}
+				// Check committed state from a different connection. The MySQL
+				// named lock must survive the gate transaction until DDL ends.
+				state := fulltextSourceGateState(t, f)
+				if initialized && !strings.HasPrefix(state, req.Digest+":blocked:"+req.OperationID+":") || !initialized && state != "absent" {
+					t.Fatal("unexpected source gate after commit")
+				}
+				var owns int
+				if err := conn.QueryRowContext(ctx, "SELECT IS_USED_LOCK(?)=CONNECTION_ID()", mappedFulltextLockName(tables[0])).Scan(&owns); err != nil || owns != 1 {
+					t.Fatalf("source session lost its named lock: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestMySQLForwardFulltextRejectsPreexistingTargetBeforeAdmission(t *testing.T) {
+	checkForwardFulltextPreexistingTarget(t, "mysql")
+}
+
+func TestPostgreSQLForwardFulltextRejectsPreexistingTargetBeforeAdmission(t *testing.T) {
+	checkForwardFulltextPreexistingTarget(t, "postgresql")
+}
+
+func checkForwardFulltextPreexistingTarget(t *testing.T, platformDriver string) {
+	t.Helper()
+	t.Run("first-publication", func(t *testing.T) {
+		f := newMappedWritePlatformFixture(t, platformDriver, "mysql", "dedicated", "", forwardFulltextDefinition)
+		d := f.current.Definition
+		req := c.PrepareRequest{Definition: d, Digest: f.current.ETag, OperationID: c.NewID()}
+		preview, err := f.h.previewMapped(f.ctx, req)
+		plan := preview.Statements
+		if err != nil || len(plan) < 2 || !strings.HasPrefix(plan[len(plan)-1], "CREATE FULLTEXT INDEX ") {
+			t.Fatal("expected initial table and fulltext DDL", err)
+		}
+		// Reproduce the managed owner and index names outside publication.
+		// Neither a partially built nor a complete table proves prior admission.
+		for i, statement := range plan {
+			if _, err := f.db.ExecContext(f.ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+			if i < len(plan)-2 {
+				continue
+			}
+			b := d.Schema.StorageBinding
+			before, err := readSourceTable(f.ctx, f.db, f.source, b.Namespace, b.Table)
+			if err != nil || before.Signature == "" {
+				t.Fatal("missing prebuilt source table", err)
+			}
+			rejectFulltextBaselineDrift(t, f, req)
+			after, err := readSourceTable(f.ctx, f.db, f.source, b.Namespace, b.Table)
+			if err != nil || after.Signature != before.Signature {
+				t.Fatal("first publication changed a prebuilt source table", err)
+			}
+			for _, table := range []string{"af_data_gates", "af_data_mapped_steps", "af_data_mapped_targets"} {
+				query := "SELECT COUNT(*) FROM " + table + " WHERE tenant_id=? AND definition_id=?"
+				var count int
+				if err := f.cfg.Engine.DB().QueryRowContext(f.ctx, f.h.platformBind(query), d.TenantID, d.ID).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("first publication left a reservation in %s: %v", table, err)
+				}
+			}
+		}
+	})
 	for _, sourceGate := range []bool{true, false} {
 		t.Run(map[bool]string{true: "initialized", false: "without-source-gate"}[sourceGate], func(t *testing.T) {
-			f := newMappedWriteFixture(t)
+			f := newFulltextBaselineFixture(t, platformDriver)
 			if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, f.current.Definition.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -75,21 +212,12 @@ func TestMySQLForwardFulltextRejectsPreexistingTargetBeforeAdmission(t *testing.
 				t.Fatal("could not create exact target index outside the publication")
 			}
 			gateBefore := fulltextSourceGateState(t, f)
-			var platformBefore, platformAfter string
-			if err := f.cfg.Engine.DB().QueryRow("SELECT CONCAT(operation_id,':',status,':',digest) FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&platformBefore); err != nil {
-				t.Fatal(err)
-			}
-			for _, call := range []func(context.Context, c.PrepareRequest) (c.PrepareResult, error){f.h.previewMapped, f.h.prepareMapped} {
-				_, err := call(f.ctx, req)
-				var failure *apiError
-				if !errors.As(err, &failure) || failure.code != "source_drift" {
-					t.Fatal("a new publication accepted an externally prebuilt target fulltext index", err)
-				}
-			}
+			platformBefore := fulltextPlatformState(t, f)
+			rejectFulltextBaselineDrift(t, f, req)
 			if fulltextSourceGateState(t, f) != gateBefore {
 				t.Fatal("rejected drift changed the source write identity")
 			}
-			if err := f.cfg.Engine.DB().QueryRow("SELECT CONCAT(operation_id,':',status,':',digest) FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&platformAfter); err != nil || platformAfter != platformBefore {
+			if fulltextPlatformState(t, f) != platformBefore {
 				t.Fatal("rejected drift replaced the platform operation")
 			}
 			var id, text string
@@ -108,10 +236,20 @@ func TestMySQLForwardFulltextRejectsPreexistingTargetBeforeAdmission(t *testing.
 }
 
 func TestMySQLForwardFulltextRejectsStaleSourceSignature(t *testing.T) {
-	f := newMappedWriteFixture(t)
+	checkForwardFulltextStaleSourceSignature(t, "mysql")
+}
+
+func TestPostgreSQLForwardFulltextRejectsStaleSourceSignature(t *testing.T) {
+	checkForwardFulltextStaleSourceSignature(t, "postgresql")
+}
+
+func checkForwardFulltextStaleSourceSignature(t *testing.T, platformDriver string) {
+	t.Helper()
+	f := newFulltextBaselineFixture(t, platformDriver)
 	if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, f.current.Definition.ID); err != nil {
 		t.Fatal(err)
 	}
+	platformBefore := fulltextPlatformState(t, f)
 	for _, invalid := range []string{strings.Repeat("0", 64), ""} {
 		if _, err := f.db.Exec("UPDATE af_source_write_gates SET catalog_signature=? WHERE tenant_id=? AND schema_id=?", invalid, f.source.TenantID, f.current.Definition.ID); err != nil {
 			t.Fatal(err)
@@ -119,14 +257,23 @@ func TestMySQLForwardFulltextRejectsStaleSourceSignature(t *testing.T) {
 		before := fulltextSourceGateState(t, f)
 		_, err := f.h.prepareMapped(f.ctx, fulltextAppendRequest(f))
 		var failure *apiError
-		if !errors.As(err, &failure) || failure.code != "source_drift" || fulltextSourceGateState(t, f) != before {
+		if !errors.As(err, &failure) || failure.status != 422 || failure.code != "source_drift" || fulltextSourceGateState(t, f) != before || fulltextPlatformState(t, f) != platformBefore {
 			t.Fatal("a new publication blessed an unrelated stale or empty source signature", err)
 		}
 	}
 }
 
 func TestMySQLForwardFulltextPartialDDLOnlyResumesOriginalOperation(t *testing.T) {
-	f := newMappedWriteFixture(t)
+	checkForwardFulltextPartialDDL(t, "mysql")
+}
+
+func TestPostgreSQLForwardFulltextPartialDDLOnlyResumesOriginalOperation(t *testing.T) {
+	checkForwardFulltextPartialDDL(t, "postgresql")
+}
+
+func checkForwardFulltextPartialDDL(t *testing.T, platformDriver string) {
+	t.Helper()
+	f := newFulltextBaselineFixture(t, platformDriver)
 	table := quote(f.current.Definition.Schema.StorageBinding.Table)
 	// MySQL rejects FULLTEXT on UTF16. The first ordinary text index can be
 	// created, while the second actually fails inside the database engine.
@@ -140,29 +287,48 @@ func TestMySQLForwardFulltextPartialDDLOnlyResumesOriginalOperation(t *testing.T
 	req := fulltextAppendRequest(f)
 	req.Definition.Schema.Indexes = append(req.Definition.Schema.Indexes, c.Index{ID: c.NewID(), Name: "业务键全文", Type: "fulltext", FieldIDs: []string{f.code}})
 	req.Digest = digest(req.Definition)
-	if _, err := f.h.prepareMapped(f.ctx, req); err == nil {
-		t.Fatal("actual second FULLTEXT CREATE should fail on UTF16")
+	indexes := req.Definition.Schema.Indexes
+	first := physical("ix_", indexes[len(indexes)-2].ID)
+	second := physical("ix_", indexes[len(indexes)-1].ID)
+	preview, err := f.h.previewMapped(f.ctx, req)
+	if err != nil || len(preview.Statements) != 2 || !strings.Contains(preview.Statements[0], first) || !strings.Contains(preview.Statements[1], second) {
+		t.Fatal("expected the UTF16 index to be the second fulltext DDL", err)
 	}
+	f.requireStatus(f.request("POST", "/internal/publications/prepare", req, ""), 500)
 	var count int
-	if err := f.db.QueryRow("SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema=? AND table_name=? AND index_type='FULLTEXT'", f.source.Database, req.Definition.Schema.StorageBinding.Table).Scan(&count); err != nil || count != 1 {
-		t.Fatal("test did not reach a real partially applied fulltext shape", err)
+	var name string
+	if err := f.db.QueryRow("SELECT COUNT(DISTINCT index_name),MIN(index_name) FROM information_schema.statistics WHERE table_schema=? AND table_name=? AND index_type='FULLTEXT'", f.source.Database, req.Definition.Schema.StorageBinding.Table).Scan(&count, &name); err != nil || count != 1 || name != first {
+		t.Fatal("expected only the first fulltext index after partial DDL", err)
 	}
-	var state string
-	if err := f.cfg.Engine.DB().QueryRow("SELECT CONCAT(operation_id,':',status,':',digest) FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&state); err != nil || !strings.HasPrefix(state, req.OperationID+":preparing:"+req.Digest) {
-		t.Fatal("partial DDL lost the durable original platform operation")
+	pending := fulltextPublicationState{operation: req.OperationID, status: "preparing", digest: req.Digest, previous: req.PreviousDigest, step: "pending"}
+	if fulltextPlatformState(t, f) != pending {
+		t.Fatal("partial DDL lost the durable original platform operation or pending step")
 	}
-	other := req
-	other.OperationID = c.NewID()
-	if _, err := f.h.prepareMapped(f.ctx, other); err == nil {
-		t.Fatal("a new operation took over partially prepared target indexes")
+	// PostgreSQL checks ownership before opening the source. MySQL checks
+	// the previous fulltext baseline before reserving the platform gate.
+	wantStatus, wantCode := 422, "source_drift"
+	if platformDriver == "postgresql" {
+		wantStatus, wantCode = 409, "publication_conflict"
 	}
-	// Repair only the test source's incompatible charset, preserving its old
-	// values. Recovery must create the missing index without rebuilding the first.
+	rejectTakeover := func() {
+		t.Helper()
+		other := req
+		other.OperationID = c.NewID()
+		_, err := f.h.prepareMapped(f.ctx, other)
+		var failure *apiError
+		if !errors.As(err, &failure) || failure.status != wantStatus || failure.code != wantCode || fulltextPlatformState(t, f) != pending {
+			t.Fatal("a different operation was not rejected before partial DDL recovery", err)
+		}
+	}
+	rejectTakeover()
+	// Repair only the incompatible charset. Repeat the ownership check when
+	// the missing CREATE can succeed, then resume the original operation.
 	if _, err := f.db.Exec("ALTER TABLE " + table + " MODIFY code varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL"); err != nil {
 		t.Fatal(err)
 	}
+	rejectTakeover()
 	prepared, err := f.h.prepareMapped(f.ctx, req)
-	if err != nil || len(prepared.Statements) != 1 || !strings.Contains(prepared.Statements[0], physical("ix_", req.Definition.Schema.Indexes[len(req.Definition.Schema.Indexes)-1].ID)) {
+	if err != nil || prepared.OperationID != req.OperationID || prepared.Status != "prepared" || len(prepared.Statements) != 1 || prepared.Statements[0] != preview.Statements[1] {
 		t.Fatal("original recovery did not complete only the missing fulltext index", err)
 	}
 	f.mu.Lock()

@@ -43,15 +43,34 @@ func checkPostgresProjectionGate(ctx context.Context, d c.Definition, tables []*
 // Source mutations hold this same source-local gate lock until their commit.
 // Closing it drains admitted source transactions before any physical DDL or
 // definition switch. Platform gate locks alone cannot provide that guarantee.
-func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest, tables []*mappedTable) (bool, error) {
+func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest, tables []*mappedTable, previous *mappedPublicationGate, fulltextConn *sql.Conn) (bool, error) {
+	checkBaseline := func(allowResume bool, catalog string) error {
+		// MySQL closes the source before reserving the platform gate. Reload
+		// after acquiring the source lock to observe a concurrent completion.
+		if !h.platformPostgres() && req.Definition.Schema.Mode == "schema_2_db" && hasFulltext(req.Definition.Schema) {
+			var err error
+			previous, err = h.readMappedPublicationGate(ctx, nil, req.Definition, false)
+			if err != nil {
+				return err
+			}
+		}
+		return verifyForwardFulltextBaseline(ctx, req, tables, previous, allowResume, catalog)
+	}
 	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
 		if err != nil {
 			return false, err
 		}
-		return false, h.verifyForwardFulltextBaseline(ctx, req, tables, true, "")
+		return false, checkBaseline(true, "")
 	}
 	t := tables[0]
-	tx, err := t.db.BeginTx(ctx, nil)
+	begin := t.db.BeginTx
+	if fulltextConn != nil {
+		// Named sources allow only two connections. Use the lock holder for
+		// this short transaction so the catalog can use the other connection.
+		// Commit the gate before running MySQL DDL on the same session.
+		begin = fulltextConn.BeginTx
+	}
+	tx, err := begin(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -64,7 +83,7 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 	var actual, status, operation, key, catalog string
 	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,status,operation_id,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), req.Definition.TenantID, req.Definition.ID).Scan(&actual, &status, &operation, &key, &catalog)
 	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
-		return false, h.verifyForwardFulltextBaseline(ctx, req, tables, true, "")
+		return false, checkBaseline(true, "")
 	}
 	if err != nil {
 		return false, err
@@ -92,7 +111,7 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 	if req.Definition.Schema.Mode == "schema_2_db" && hasFulltext(req.Definition.Schema) && len(catalog) != 64 {
 		return false, problem(422, "source_drift", "原来源目录签名不完整，不能登记新的全文发布")
 	}
-	if err := h.verifyForwardFulltextBaseline(ctx, req, tables, false, catalog); err != nil {
+	if err := checkBaseline(false, catalog); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, sourceControlSQL(t.source.Driver, "UPDATE af_source_write_gates SET status='blocked',definition_digest=?,operation_id=? WHERE tenant_id=? AND schema_id=?"), req.Digest, req.OperationID, req.Definition.TenantID, req.Definition.ID); err != nil {

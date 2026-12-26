@@ -33,7 +33,7 @@
 [同源外部关系](../模块/Link.md#postgresql-平台同源外部关系)和[跨来源关联表](../模块/Link.md#postgresql-平台跨来源关系)均支持正反向 `via` 导航、`exists`／`not_exists` 筛选、INNER／LEFT 关联行和分组汇总。
 目录、查询绑定和执行都检查来源组合与单表限制。单一来源直接执行，跨来源时按[有界路径](#有界跨源关联行)取回各端授权数据。平台事务检查来源配置和存储门，各端业务数据没有统一快照。查看[同源首屏延迟](../帮助/performance.md#data-mapped-links-latency)和[跨来源导航延迟](../帮助/performance.md#data-cross-links-latency)。
 
-平台托管单表已支持[全文检索及重建](全文检索.md#postgresql-托管单表)。可读的已索引字段可返回 `searchable`。符合[语义检索条件](语义检索.md#双库托管单表)的字段还可返回 `semanticSearchable`。是否已配置向量及问答服务分别查看 `semanticSearch` 和 `knowledgeAnswers`。
+平台托管单表已支持[全文检索及重建](全文检索.md#postgresql-托管单表)。[外部 MySQL 单主表](全文检索.md#外部-mysql-正向单表)支持正反向映射的关键词检索，可与托管模型一起分页。两种存储的可读全文索引字段都可返回 `searchable`，外部模型不支持重建或语义检索。符合[语义检索条件](语义检索.md#双库托管单表)的字段还可返回 `semanticSearchable`。是否已配置向量及问答服务分别查看 `semanticSearch` 和 `knowledgeAnswers`。
 
 ### 包含子类型的查询
 

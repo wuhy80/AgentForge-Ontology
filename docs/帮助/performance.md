@@ -16,9 +16,9 @@ related: query,automation,troubleshooting
 
 **2026-12-26 双库测试速查**
 
-- 查接口耗时可直接看[跨来源关系首屏延迟](performance#data-cross-links-latency)、[跨来源关联行容量](performance#data-cross-links-capacity)、[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。各表按轮次列出 P50、P95 和 P99。
+- 查接口耗时可直接看[外部全文首屏延迟](performance#data-mapped-fulltext-latency)、[跨来源关系首屏延迟](performance#data-cross-links-latency)、[跨来源关联行容量](performance#data-cross-links-capacity)、[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。各表按轮次列出 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
-- 查业务验证可看[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查业务验证可看[外部 MySQL 全文检索](performance#data-mapped-fulltext)、[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -2282,6 +2282,51 @@ PostgreSQL 平台读取 PostgreSQL 来源时，前两轮 P95 分别为 76.55、2
 
 Windows 组使用 Docker Desktop，Linux 组在 WSL 隔离网络内直连临时容器。同期主机负载和连接方式不同，不能据此比较操作系统性能。两次都未经过公网网关或 TLS。
 
+## 外部全文首屏延迟 {#data-mapped-fulltext-latency}
+
+2026-12-26，平台库分别使用 MySQL 26.7.0 和 PostgreSQL 17.11，业务表都在外部 MySQL 26.7.0。正向由平台建表并建立全文索引，反向登记来源已有索引。表中是搜索“知识图谱”并返回首页 25 条的耗时，单位为毫秒。
+
+| 平台、方向与轮次 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| MySQL 正向 首轮 | 7.6637 | 8.4059 | 8.7515 |
+| MySQL 反向 首轮 | 7.0561 | 7.9474 | 8.1268 |
+| PostgreSQL 正向 首轮 | 10.1038 | 11.9875 | 12.1503 |
+| PostgreSQL 反向 首轮 | 9.8384 | 11.8256 | 11.9097 |
+| MySQL 正向 复测 | 7.5388 | 8.2575 | 8.5480 |
+| MySQL 反向 复测 | 6.8071 | 7.6377 | 8.0099 |
+| PostgreSQL 正向 复测 | 11.5322 | 12.0893 | 12.4342 |
+| PostgreSQL 反向 复测 | 9.8836 | 11.7079 | 11.9140 |
+
+- 每组 120 条合成记录。60 条正文可见且命中，30 条受行权限限制，30 条只在无权查看的备注中命中。每次核对 25 个对象的顺序、可见字段、摘要高亮、禁止缓存标记与续页游标。
+- 每轮四组，各预热 10 次后串行采样 100 次，两轮共 800 次有效请求。每组独立排序，取第 50、95、99 项。计时从发起本机请求至 Data 处理器返回并解码响应，含真实库和模拟元数据服务调用，不含建表、建索引、造数及逐条断言。
+- 采样与常规回归错开。测试使用 WSL 临时容器与模拟身份、授权，未测真实登录、外网往返、并发容量或大规模知识库。[托管模型首屏延迟](performance#data-fulltext-latency)另列。
+
+## 外部 MySQL 全文检索 {#data-mapped-fulltext}
+
+2026-12-26，双平台专项两轮各通过 23 个顶层、16 个子用例，零跳过。下面列出关键用例和整包用时，单位为秒。计时包含准备、执行、校验与清理，不含容器启动。两连接用例包括 MySQL 平台库首次迁移，PostgreSQL 在测试前迁移。整包另有目录签名、锁竞争、分词器、会话恢复及拒绝路径等检查。同期有独立回归运行，不能用整包用时估算单次查询速度。
+
+| 平台与用例 | 首轮 | 复测 |
+| --- | ---: | ---: |
+| MySQL 创建与授权读写 | 1.120 | 1.870 |
+| MySQL 反向与托管续页 | 1.640 | 1.700 |
+| MySQL 追加前排空写入 | 0.900 | 1.130 |
+| MySQL 准备失败恢复 | 1.120 | 1.420 |
+| MySQL 部分建索引后恢复 | 1.560 | 2.470 |
+| MySQL 拒绝预建目标 | 2.190 | 3.680 |
+| PostgreSQL 创建与授权读写 | 0.900 | 1.130 |
+| PostgreSQL 反向与托管续页 | 1.180 | 1.300 |
+| PostgreSQL 追加前排空写入 | 0.880 | 0.990 |
+| PostgreSQL 准备失败恢复 | 1.080 | 1.070 |
+| PostgreSQL 部分建索引后恢复 | 1.440 | 2.400 |
+| PostgreSQL 拒绝预建目标 | 2.080 | 3.210 |
+| 双库两连接验证 | 4.730 | 7.510 |
+| 测试包合计 | 24.609 | 34.311 |
+
+- 正向在共享租户列模式验证创建与授权读写，在专用来源验证排空来源事务、追加及恢复。第一条索引已建而第二条失败时，只能由原操作补建缺项。平台准备回执失败后，重试保留原索引和写入回执。反向发布不执行建表或建索引语句，验证外部整数主键与托管模型一起分页、来源变化后旧游标失效。
+- 来源连接池上限设为 2，分别检查已有和没有写入门的情况。持有命名锁的连接执行写入门事务，另一连接核对旧目录。验证无额外连接等待且事务结束后仍持锁。该测试模拟连接数限制，未连接云数据库。
+- 外部 PostgreSQL、分词长度为 3 的 MySQL 真实库都拒绝发布。SQLite 和多表限制只验定义校验。未开放外部全文索引重建或语义检索。
+- 开发首轮 22 个顶层、12 个子用例用时 23.960 秒。补入两连接测试后，首次运行在空库中未准备来源控制表，MySQL 无写入门用例失败，进程用时 37.59 秒。改为先显式初始化，再为该场景移除单条测试门记录。上表采用修复后两次完整结果。另见[常规回归](performance#data-runs)。
+
 ## 全文检索首屏延迟 {#data-fulltext-latency}
 
 2026-12-26，搜索“知识图谱”，每页 25 条。每库 120 条合成记录中，60 条正文可见且命中，30 条受行权限限制，另 30 条只在不可读的备注中命中。每次都核对 25 个对象的顺序、正文字段、高亮片段和续页游标。单位为毫秒。
@@ -3275,6 +3320,8 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 
 合入同源外部关系后，首次完整回归通过 721 个顶层和 1,723 个子用例，耗时 736.59 秒。此前并行复测失败的 PostgreSQL 租户配额和 MySQL 语义检索用例均通过，分别用时 0.670 和 1.060 秒。锁冲突与索引缺失检查分别用时 0.140 和 0.150 秒。表内的同源外部关系一轮还包括 SQLite 单表只读映射改动。
 
+接入外部 MySQL 全文时，首轮回归用时 576.75 秒，映射 CSV 的四个来源与隔离组合仍要求统一拒绝全文。更新测试，分别核对缺少物理索引、不支持的来源以及已建全文索引的共享 MySQL 表导入。表中列出修正后的完整回归，包含双平台 SQLite 同文件外键改动。
+
 从托管全文检索开始，回归以 Linux 测试进程运行的时间为准，使用单调时钟计时，包含启动、输出传输和结果转换。不同轮次的主机负载及并行任务不同，用时只用于估算本机复测时间。
 
 托管关系写入和共享查询快照后台刷新均有一次回归因环境中断，只记录到数据库启动版本。表中列出相应代码重新运行的完整结果。记录协作首次回归时，MySQL 快照轮询等待行锁超时。修复及复验见[跳过行锁复验](performance#data-snapshot-locks)。表中列出修复后的完整回归。记录流转调整重试期限前的回归也通过了 600 个顶层、1164 个子用例，用时 544.100 秒。表内采用[统一期限判断](performance#data-lifecycle-repeat)后的结果。
@@ -3318,6 +3365,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 语义检索与问答 | 718 | 1719 | 714.89 |
 | 同源外部关系 | 725 | 1738 | 521.61 |
 | 跨来源只读关系 | 736 | 1761 | 519.52 |
+| 外部 MySQL 全文 | 749 | 1777 | 566.20 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

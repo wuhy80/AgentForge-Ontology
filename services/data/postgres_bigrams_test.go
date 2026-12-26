@@ -77,7 +77,27 @@ func TestPostgreSQLFulltextDiscovery(t *testing.T) {
 	if len(model.Fields) != 2 || model.Fields[0].Searchable || !model.Fields[1].Searchable || !model.Fields[1].SemanticSearchable {
 		t.Fatal("unexpected field capabilities")
 	}
+
+	// Discovery uses the declaration alone. The search endpoint checks the
+	// registered MySQL driver and physical ngram index when opening the source.
+	h := newDataHandler(Config{Engine: f.engine})
+	source := c.NewID()
+	m.Schema.StorageBinding = &c.StorageBinding{DataSourceID: source, Table: "notes", IDColumn: "id", TenantColumn: "tenant"}
+	for i, column := range []string{"title", "body", "secret"} {
+		m.Schema.Properties[i].Mapping = &c.PropertyMapping{DataSourceID: source, Column: column}
+	}
+	for _, mode := range []string{"schema_2_db", "db_2_schema"} {
+		m.Schema.Mode = mode
+		if err := h.validateQuerySchema(m.Definition); err != nil {
+			t.Fatalf("mapped fulltext discovery rejected %s: %v", mode, err)
+		}
+		model = queryContextModel(m.Definition, decision, "分类")
+		if len(model.Fields) != 2 || model.Fields[0].Searchable || model.Fields[1].ID != m.body || !model.Fields[1].Searchable || model.Fields[1].SemanticSearchable {
+			t.Fatalf("unexpected mapped field capabilities for %s", mode)
+		}
+	}
+
 	m.Schema.StorageBinding = &c.StorageBinding{}
 	f.setCurrent(m.Definition, "active")
-	f.reject(c.SearchRequest{SchemaIDs: []string{m.ID}, Text: "知识", Limit: 1}, 422, "search_storage_unsupported")
+	f.reject(c.SearchRequest{SchemaIDs: []string{m.ID}, Text: "知识", Limit: 1}, 422, "invalid_fulltext_index")
 }

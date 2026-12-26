@@ -125,12 +125,14 @@ func validatePostgresMappedSchema(d c.Definition) error {
 	s := d.Schema
 	if d.Kind != c.KindSchema || s == nil || s.StorageBinding == nil || d.Link != nil || d.Enum != nil || d.Action != nil || d.Function != nil ||
 		s.StorageLayout != "single" || s.Abstract || s.BaseSchemaRef != nil || len(s.AncestorIDs) != 0 || len(s.InheritedDroppedFields) != 0 ||
-		len(s.RetainedDeclarations) != 0 || s.Lifecycle != nil || hasFulltext(s) {
+		len(s.RetainedDeclarations) != 0 || s.Lifecycle != nil {
 		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库只支持普通来源映射")
 	}
 	if err := validateSchema(d); err != nil {
 		return err
 	}
+	// ValidateFulltextIndexes already requires all fields on the primary
+	// table. mappedTables checks the actual driver and resolved namespace.
 	// Count the minimum number of tables without opening any sources.
 	// The actual namespace (including defaults) is checked by mappedTables.
 	b := s.StorageBinding

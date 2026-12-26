@@ -12,13 +12,20 @@ function schema(properties = 1, indexes = 0) {
 }
 
 describe('可发布的对象模型范围', () => {
-  it('允许独立超长文本属性并拒绝文本索引', () => {
+  it('长文本和超长文本允许全文索引，拒绝普通和唯一索引', () => {
     for (const dataType of ['text', 'longtext'] as const) {
       const definition = schema(1);
       definition.schema!.properties[0].dataType = dataType;
       expect(validateDefinition(definition)).toBeUndefined();
       definition.schema!.indexes = [{ id: 'index', name: '正文索引', unique: false, fieldIds: ['field-0'] }];
-      expect(validateDefinition(definition)).toBe('长文本和超长文本属性不支持索引。');
+      const index = definition.schema!.indexes[0]
+      for (const unique of [false, true]) {
+        index.unique = unique
+        expect(validateDefinition(definition)).toBe('长文本和超长文本属性不支持普通索引或唯一索引。')
+      }
+      index.type = 'fulltext'
+      index.unique = false
+      expect(validateDefinition(definition)).toBeUndefined()
     }
   })
 

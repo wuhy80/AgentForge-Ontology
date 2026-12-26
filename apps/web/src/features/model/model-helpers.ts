@@ -163,7 +163,7 @@ export function validateDefinition(definition: Definition): string | undefined {
       if (index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && property.calculation))) return '计算属性不支持索引。'
       if (index.type === 'fulltext' && (schema.storageLayout !== 'single' || index.unique || index.fieldIds.length !== 1 || !schema.properties.some(field => field.id === index.fieldIds[0] && ['string', 'text', 'longtext'].includes(field.dataType) && !field.calculation && !field.fileKind && !field.deprecated))) return '全文索引需要单表模型的一个普通文本属性；外部来源仅支持MySQL。'
       if (index.type === 'fulltext' && binding && schema.properties.some(field => !field.mapping || field.mapping.dataSourceId !== binding.dataSourceId || field.mapping.table && field.mapping.table !== binding.table || field.mapping.namespace && binding.namespace && field.mapping.namespace !== binding.namespace)) return '外部全文检索仅支持所有属性映射到同一主表。'
-      if (index.type !== 'fulltext' && index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持索引。'
+      if (index.type !== 'fulltext' && index.fieldIds.some((id) => schema.properties.some((property) => property.id === id && (property.dataType === 'text' || property.dataType === 'longtext')))) return '长文本和超长文本属性不支持普通索引或唯一索引。'
     }
     const qualityError = validateQualityRules(schema)
     if (qualityError) return qualityError

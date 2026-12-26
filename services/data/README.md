@@ -14,7 +14,7 @@ PostgreSQL 平台迁移共 57 项，包含 34 张控制表、相应索引和[全
 
 2026-12-26，已在本机隔离环境用真实 OPA、Metadata 和 Data 验证[双库进程启动和重启](../../docs/帮助/performance.md#data-process)，两服务分别使用同种驱动的不同库。覆盖登录、发布、写入、子类型读取、整族追加、字段授权与注销。另见[运行路径复验](../../docs/帮助/performance.md#data-runtime)，包括权限对象取值、执行当前记录、物理映射、邻域与关系汇总。目录、表单和查询绑定按平台支持的模型及关系形状校验，托管表单还复查存储就绪状态以决定写提示。
 
-PostgreSQL 平台支持[托管全文检索与重建](#全文检索入口)，并可显式配置[语义检索及问答](#语义检索与知识问答)。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
+PostgreSQL 平台支持[托管全文检索与重建、外部 MySQL 单表全文检索](#全文检索入口)，并可显式配置[语义检索及问答](#语义检索与知识问答)。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
 
 ## Data 平台能力发现与就绪检查
 
@@ -614,4 +614,4 @@ Data 服务在配置 Execution 地址和内部服务凭据后启动阶段计算�
 
 ## 全文检索入口
 
-MySQL 与 PostgreSQL 托管单表及 MySQL 平台外部 MySQL 正向、反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明。正向单主表受控发布创建/追加真实 ngram 索引，排空源写门禁并核对实际目录签名；回执或审计失败沿原发布恢复。反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制、实测和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。PostgreSQL 需要上述函数迁移。全文接口未接入 QuerySpec 或 SDK；未执行现有业务库建索引或部署。
+MySQL 与 PostgreSQL 平台的托管单表及外部 MySQL 正向、反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明。正向单主表受控发布创建/追加真实 ngram 索引，排空源写门禁并核对实际目录签名；回执或审计失败沿原发布恢复。反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制、实测和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。PostgreSQL 需要上述函数迁移。全文接口未接入 QuerySpec 或 SDK；未执行现有业务库建索引或部署。

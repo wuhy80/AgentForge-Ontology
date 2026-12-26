@@ -440,7 +440,7 @@ func (h *handler) previewMapped(ctx context.Context, req c.PrepareRequest) (c.Pr
 			return result, err
 		}
 	}
-	if err := h.verifyForwardFulltextBaseline(ctx, req, tables, false, ""); err != nil {
+	if err := verifyForwardFulltextBaseline(ctx, req, tables, g, false, ""); err != nil {
 		return result, err
 	}
 	result.Statements, err = mappedPublicationPlan(ctx, req.Definition, tables)
@@ -525,13 +525,13 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 	if postgres && resuming && recorded.status != "preparing" && len(plan) != 0 {
 		return result, problem(409, "source_drift", "已完成的映射与来源结构不一致，不能通过重放重新执行迁移")
 	}
-	blockSource := func() error {
-		sourceClosed, err := h.blockMappedWriteGate(ctx, req, tables)
+	blockSource := func(previous *mappedPublicationGate) error {
+		sourceClosed, err := h.blockMappedWriteGate(ctx, req, tables, previous, fulltextConn)
 		closed = closed || sourceClosed
 		return err
 	}
 	if !postgres {
-		if err := blockSource(); err != nil {
+		if err := blockSource(recorded); err != nil {
 			return result, err
 		}
 	}
@@ -633,7 +633,9 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		// PostgreSQL checks all claims, including operation ID conflicts,
 		// before draining the source. No source DDL runs until commit.
 		if postgres && completed == "" {
-			return blockSource()
+			// Pass the locked pre-update gate. The transaction now sees the
+			// candidate, which cannot prove its own FULLTEXT baseline.
+			return blockSource(g)
 		}
 		return nil
 	})
@@ -673,7 +675,7 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 			result.Status = g.status
 			return nil
 		}
-		result, err = h.applyMappedPlan(ctx, tx, req, tables, nil, result)
+		result, err = h.applyMappedPlan(ctx, tx, req, tables, fulltextConn, result)
 		return err
 	})
 	return result, err
@@ -814,10 +816,10 @@ func (h *handler) applyMappedPlan(ctx context.Context, platform mappedPublicatio
 			if err != nil || len(remaining) != 0 {
 				return result, sourceStorageError("来源迁移尚未完整验证，请恢复同一发布")
 			}
-			if hasFulltext(req.Definition.Schema) {
-				if err := verifyMappedFulltext(ctx, table.db, req.Definition, table); err != nil {
-					return result, fmt.Errorf("verify managed fulltext: %w", err)
-				}
+		}
+		if hasFulltext(req.Definition.Schema) {
+			if err := verifyMappedFulltext(ctx, table.db, req.Definition, table); err != nil {
+				return result, fmt.Errorf("verify mapped fulltext: %w", err)
 			}
 		}
 		const progress = "UPDATE af_data_mapped_steps SET status='prepared' WHERE tenant_id=? AND operation_id=? AND table_key=? AND definition_id=? AND status IN ('pending','prepared')"

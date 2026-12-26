@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,13 @@ import (
 
 func forwardFulltextDefinition(d *c.Definition) {
 	d.Schema.Indexes = append(d.Schema.Indexes, c.Index{ID: c.NewID(), Name: "私有正文全文", Type: "fulltext", FieldIDs: []string{d.Schema.Properties[2].ID}})
+}
+
+func newPostgreSQLForwardFulltextFixture(t *testing.T, isolation string, transform ...func(*c.Definition)) *mappedWriteFixture {
+	t.Helper()
+	f := newMappedWritePlatformFixture(t, "postgresql", "mysql", isolation, "", transform...)
+	f.publishMappedWriteHTTP()
+	return f
 }
 
 func decodeForwardSearch(t *testing.T, f *mappedWriteFixture, text string) c.SearchResult {
@@ -29,7 +37,14 @@ func decodeForwardSearch(t *testing.T, f *mappedWriteFixture, text string) c.Sea
 }
 
 func TestMySQLForwardFulltextCreationCRUDAndAuthorization(t *testing.T) {
-	f := mappedWriteSourceFixture(t, "mysql", "column", "", forwardFulltextDefinition)
+	testForwardFulltextCreationCRUDAndAuthorization(t, mappedWriteSourceFixture(t, "mysql", "column", "", forwardFulltextDefinition))
+}
+
+func TestPostgreSQLForwardFulltextCreationCRUDAndAuthorization(t *testing.T) {
+	testForwardFulltextCreationCRUDAndAuthorization(t, newPostgreSQLForwardFulltextFixture(t, "column", forwardFulltextDefinition))
+}
+
+func testForwardFulltextCreationCRUDAndAuthorization(t *testing.T, f *mappedWriteFixture) {
 	if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, f.current.Definition.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +118,45 @@ func TestMySQLForwardFulltextCreationCRUDAndAuthorization(t *testing.T) {
 	}
 }
 
+// Fail only the final platform gate update, after MySQL has committed both
+// indexes. The PostgreSQL step update rolls back together with this gate.
+func failForwardFulltextPrepare(t *testing.T, f *mappedWriteFixture, req c.PrepareRequest) func() {
+	t.Helper()
+	if !uuidPattern.MatchString(req.OperationID) {
+		t.Fatal("invalid fixture operation")
+	}
+	db := f.cfg.Engine.DB()
+	name := physical("ft_prepare_", req.OperationID)
+	var install, drop string
+	if f.h.platformPostgres() {
+		const gates = "ALTER TABLE public.af_data_gates "
+		install = gates + "ADD CONSTRAINT " + pgManagedIdent(name) + " CHECK (operation_id <> '" + req.OperationID + "' OR status <> 'prepared') NOT VALID"
+		drop = gates + "DROP CONSTRAINT IF EXISTS " + pgManagedIdent(name)
+	} else {
+		install = "CREATE TRIGGER " + quote(name) + " BEFORE UPDATE ON af_data_gates FOR EACH ROW BEGIN IF NEW.operation_id='" + req.OperationID + "' AND NEW.status='prepared' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic fulltext prepared receipt failure'; END IF; END"
+		drop = "DROP TRIGGER IF EXISTS " + quote(name)
+	}
+	if _, err := db.ExecContext(f.ctx, install); err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		if _, err := db.Exec(drop); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(release)
+	return release
+}
+
 func TestMySQLForwardFulltextAppendPreparedFailureAndResume(t *testing.T) {
-	f := newMappedWriteFixture(t)
+	testForwardFulltextAppendPreparedFailureAndResume(t, newMappedWriteFixture(t))
+}
+
+func TestPostgreSQLForwardFulltextAppendPreparedFailureAndResume(t *testing.T) {
+	testForwardFulltextAppendPreparedFailureAndResume(t, newPostgreSQLForwardFulltextFixture(t, "dedicated"))
+}
+
+func testForwardFulltextAppendPreparedFailureAndResume(t *testing.T, f *mappedWriteFixture) {
 	if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, f.current.Definition.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -114,29 +166,31 @@ func TestMySQLForwardFulltextAppendPreparedFailureAndResume(t *testing.T) {
 	created := f.request("POST", f.base(), write, "")
 	f.requireStatus(created, 201)
 	var row c.Instance
-	_ = json.Unmarshal(created.Body.Bytes(), &row)
-	previous := f.current
-	encoded, _ := json.Marshal(previous.Definition)
-	var next c.Definition
-	_ = json.Unmarshal(encoded, &next)
-	forwardFulltextDefinition(&next)
-	next.Schema.Indexes = append(next.Schema.Indexes, c.Index{ID: c.NewID(), Name: "业务键全文", Type: "fulltext", FieldIDs: []string{f.code}})
-	req := c.PrepareRequest{Definition: next, Digest: digest(next), PreviousDigest: previous.ETag, OperationID: c.NewID()}
+	if err := json.Unmarshal(created.Body.Bytes(), &row); err != nil || row.ID == "" || row.ETag == "" {
+		t.Fatal("missing original source row or ETag", err)
+	}
+	req := fulltextAppendRequest(f)
+	req.Definition.Schema.Indexes = append(req.Definition.Schema.Indexes, c.Index{ID: c.NewID(), Name: "业务键全文", Type: "fulltext", FieldIDs: []string{f.code}})
+	next := req.Definition
+	req.Digest = digest(next)
 	preview, err := f.h.previewMapped(f.ctx, req)
 	if err != nil || len(preview.Statements) != 2 || !strings.Contains(strings.Join(preview.Statements, "\n"), "CREATE FULLTEXT INDEX") || !strings.Contains(strings.Join(preview.Statements, "\n"), "WITH PARSER ngram") {
 		t.Fatal("forward preview missing exact fulltext DDL", err)
 	}
-	trigger := "ft_prepare_" + strings.ReplaceAll(c.NewID(), "-", "")[:16]
-	if _, err := f.cfg.Engine.DB().Exec("CREATE TRIGGER " + quote(trigger) + " BEFORE UPDATE ON af_data_gates FOR EACH ROW BEGIN IF NEW.definition_id='" + next.ID + "' AND NEW.status='prepared' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic fulltext prepared receipt failure'; END IF; END"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = f.cfg.Engine.DB().Exec("DROP TRIGGER IF EXISTS " + quote(trigger)) })
+	release := failForwardFulltextPrepare(t, f, req)
 	if _, err = f.h.prepareMapped(f.ctx, req); err == nil {
 		t.Fatal("prepared evidence fault did not interrupt publication")
 	}
-	var gate, sourceGate, sourceDigest string
-	if err := f.cfg.Engine.DB().QueryRow("SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", next.TenantID, next.ID).Scan(&gate); err != nil || gate == "ready" {
-		t.Fatal("failed forward prepare exposed platform gate")
+	const state = `SELECT g.status,s.status FROM af_data_gates g
+		JOIN af_data_mapped_steps s USING (tenant_id,definition_id,operation_id)
+		WHERE g.tenant_id=? AND g.definition_id=? AND g.operation_id=? AND g.digest=?`
+	wantStep := "prepared"
+	if f.h.platformPostgres() {
+		wantStep = "pending"
+	}
+	var gate, step, sourceGate, sourceDigest string
+	if err := f.cfg.Engine.DB().QueryRowContext(f.ctx, f.h.platformBind(state), next.TenantID, next.ID, req.OperationID, req.Digest).Scan(&gate, &step); err != nil || gate != "preparing" || step != wantStep {
+		t.Fatalf("failed forward prepare: gate=%q step=%q, want preparing/%s: %v", gate, step, wantStep, err)
 	}
 	if err := f.db.QueryRow("SELECT status,definition_digest FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?", next.TenantID, next.ID).Scan(&sourceGate, &sourceDigest); err != nil || sourceGate != "blocked" || sourceDigest != req.Digest {
 		t.Fatal("failed forward prepare exposed source writes")
@@ -145,11 +199,9 @@ func TestMySQLForwardFulltextAppendPreparedFailureAndResume(t *testing.T) {
 	if err := f.db.QueryRow("SHOW CREATE TABLE "+quote(next.Schema.StorageBinding.Table)).Scan(&name, &shape); err != nil || strings.Count(shape, "FULLTEXT KEY") != 2 {
 		t.Fatal("fulltext DDL was not completed before receipt failure")
 	}
-	if _, err := f.cfg.Engine.DB().Exec("DROP TRIGGER " + quote(trigger)); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	recovered, err := f.h.prepareMapped(f.ctx, req)
-	if err != nil || len(recovered.Statements) != 0 {
+	if err != nil || recovered.Status != "prepared" || len(recovered.Statements) != 0 {
 		t.Fatal("resume reapplied already complete source fulltext DDL", err)
 	}
 	f.mu.Lock()
@@ -185,7 +237,14 @@ func TestMySQLForwardFulltextAppendPreparedFailureAndResume(t *testing.T) {
 }
 
 func TestMySQLForwardFulltextWrongTypeParserAndLockRejected(t *testing.T) {
-	f := mappedWriteSourceFixture(t, "mysql", "dedicated", "", forwardFulltextDefinition)
+	testForwardFulltextWrongTypeParserAndLockRejected(t, mappedWriteSourceFixture(t, "mysql", "dedicated", "", forwardFulltextDefinition))
+}
+
+func TestPostgreSQLForwardFulltextWrongTypeParserAndLockRejected(t *testing.T) {
+	testForwardFulltextWrongTypeParserAndLockRejected(t, newPostgreSQLForwardFulltextFixture(t, "dedicated", forwardFulltextDefinition))
+}
+
+func testForwardFulltextWrongTypeParserAndLockRejected(t *testing.T, f *mappedWriteFixture) {
 	d := f.current.Definition
 	table := quote(d.Schema.StorageBinding.Table)
 	index := d.Schema.Indexes[len(d.Schema.Indexes)-1]
@@ -237,8 +296,10 @@ func TestMySQLForwardFulltextWrongTypeParserAndLockRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.ExecContext(context.Background(), "SELECT RELEASE_LOCK(?)", lock)
-	if _, err := f.h.prepareMapped(f.ctx, c.PrepareRequest{Definition: d, Digest: f.current.ETag, PreviousDigest: f.current.ETag, OperationID: c.NewID()}); err == nil {
-		t.Fatal("source fulltext lock bypassed")
+	_, err = f.h.prepareMapped(f.ctx, c.PrepareRequest{Definition: d, Digest: f.current.ETag, PreviousDigest: f.current.ETag, OperationID: c.NewID()})
+	var busy *apiError
+	if !errors.As(err, &busy) || busy.status != 409 || busy.code != "publication_busy" {
+		t.Fatal("expected source fulltext lock conflict", err)
 	}
 	if _, err := f.db.Exec("ALTER TABLE " + table + " RENAME COLUMN private_value TO moved_value"); err != nil {
 		t.Fatal(err)
@@ -247,16 +308,20 @@ func TestMySQLForwardFulltextWrongTypeParserAndLockRejected(t *testing.T) {
 }
 
 func TestMySQLForwardFulltextAppendDrainsSourceTransactions(t *testing.T) {
-	f := newMappedWriteFixture(t)
+	testForwardFulltextAppendDrainsSourceTransactions(t, newMappedWriteFixture(t))
+}
+
+func TestPostgreSQLForwardFulltextAppendDrainsSourceTransactions(t *testing.T) {
+	testForwardFulltextAppendDrainsSourceTransactions(t, newPostgreSQLForwardFulltextFixture(t, "dedicated"))
+}
+
+func testForwardFulltextAppendDrainsSourceTransactions(t *testing.T, f *mappedWriteFixture) {
 	if err := InitializeMappedWrites(f.ctx, f.cfg, f.source.TenantID, f.current.Definition.ID); err != nil {
 		t.Fatal(err)
 	}
 	previous := f.current
-	encoded, _ := json.Marshal(previous.Definition)
-	var next c.Definition
-	_ = json.Unmarshal(encoded, &next)
-	forwardFulltextDefinition(&next)
-	req := c.PrepareRequest{Definition: next, Digest: digest(next), PreviousDigest: previous.ETag, OperationID: c.NewID()}
+	req := fulltextAppendRequest(f)
+	next := req.Definition
 	entered, release := make(chan struct{}), make(chan struct{})
 	writerDone := make(chan error, 1)
 	go func() {
@@ -266,7 +331,14 @@ func TestMySQLForwardFulltextAppendDrainsSourceTransactions(t *testing.T) {
 			return nil
 		})
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-writerDone:
+		t.Fatal("source writer failed before admission", err)
+	case <-f.ctx.Done():
+		close(release)
+		t.Fatal("source writer admission timed out")
+	}
 	prepared := make(chan error, 1)
 	go func() { _, err := f.h.prepareMapped(f.ctx, req); prepared <- err }()
 	select {
@@ -301,7 +373,14 @@ func TestMySQLForwardFulltextAppendDrainsSourceTransactions(t *testing.T) {
 }
 
 func TestMySQLForwardFulltextRestoresSourceSession(t *testing.T) {
-	f := mappedWriteSourceFixture(t, "mysql", "dedicated", "", forwardFulltextDefinition)
+	testForwardFulltextRestoresSourceSession(t, mappedWriteSourceFixture(t, "mysql", "dedicated", "", forwardFulltextDefinition))
+}
+
+func TestPostgreSQLForwardFulltextRestoresSourceSession(t *testing.T) {
+	testForwardFulltextRestoresSourceSession(t, newPostgreSQLForwardFulltextFixture(t, "dedicated", forwardFulltextDefinition))
+}
+
+func testForwardFulltextRestoresSourceSession(t *testing.T, f *mappedWriteFixture) {
 	tables, err := f.h.mappedTables(f.ctx, f.current.Definition, false)
 	if err != nil {
 		t.Fatal(err)
@@ -339,12 +418,40 @@ func TestMySQLForwardFulltextRestoresSourceSession(t *testing.T) {
 }
 
 func TestForwardFulltextStorageRequirements(t *testing.T) {
+	testForwardFulltextStorageRequirements(t, "mysql")
+}
+
+func TestPostgreSQLForwardFulltextStorageRequirements(t *testing.T) {
+	testForwardFulltextStorageRequirements(t, "postgresql")
+}
+
+func testForwardFulltextStorageRequirements(t *testing.T, platformDriver string) {
+	t.Run("mapping_scope", func(t *testing.T) {
+		validate := validateMappedDefinition
+		if platformDriver == "postgresql" {
+			validate = validatePostgresMappedSchema
+		}
+		f := &mappedWriteFixture{source: c.DataSource{ID: c.NewID(), TenantID: "forward-test", Driver: "mysql", TenantIsolation: "dedicated"}}
+		f.setMappedWriteDefinition("", forwardFulltextDefinition)
+		d := f.current.Definition
+		if err := validate(d); err != nil {
+			t.Fatal("single-table forward fulltext rejected", err)
+		}
+		m := d.Schema.Properties[2].Mapping
+		m.Table, m.KeyColumn = "details", "parent_id"
+		assertImportProblem(t, validate(d), "invalid_fulltext_index")
+
+		f.source.ID, f.source.Driver = "sqlite:notes", "sqlite"
+		f.setMappedWriteDefinition("", forwardFulltextDefinition)
+		assertImportProblem(t, validate(f.current.Definition), "sqlite_mapping_unsupported")
+	})
 	for _, backend := range []struct{ name, driver, environment, code string }{
 		{"wrong_ngram", "mysql", "MYSQL_INCOMPATIBLE_NGRAM_TEST_DSN", "unsupported_fulltext_parser"},
 		{"postgresql", "postgresql", "FULLTEXT_POSTGRES_TEST_DSN", "search_storage_unsupported"},
 	} {
 		t.Run(backend.name, func(t *testing.T) {
-			f := newMappedSourcePair(t, backend.driver, os.Getenv(backend.environment), "mysql", os.Getenv("MYSQL_TEST_DSN"))
+			dsn := os.Getenv(backend.environment)
+			f := newMappedPlatformSourcePair(t, platformDriver, backend.driver, dsn, backend.driver, dsn)
 			name := "unsupported_ft_" + strings.ReplaceAll(c.NewID(), "-", "")[:16]
 			d := f.definition(name, name, "schema_2_db")
 			for i := range d.Schema.Properties {
@@ -361,7 +468,7 @@ func TestForwardFulltextStorageRequirements(t *testing.T) {
 				}
 			}
 			var count int
-			if err := f.engine.DB().QueryRow("SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=? AND definition_id=?", d.TenantID, d.ID).Scan(&count); err != nil || count != 0 {
+			if err := f.platformRow("SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=? AND definition_id=?", d.TenantID, d.ID).Scan(&count); err != nil || count != 0 {
 				t.Fatal("unsupported fulltext backend acquired a publication gate", err)
 			}
 		})

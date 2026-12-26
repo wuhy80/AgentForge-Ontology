@@ -92,6 +92,19 @@ func searchFields(d c.Definition, decision c.Decision) []c.Property {
 	return fields
 }
 
+// Only managed tables use the platform dialect. Mapped full-text indexes
+// always run on the MySQL source, including in a mixed PostgreSQL page.
+func (model searchModel) compile(platformPostgres bool, tenant string, terms []string, lastID string, limit int) (string, []any, error) {
+	if model.current.Definition.Schema.StorageBinding != nil {
+		if len(model.tables) != 1 || model.tables[0].source.Driver != "mysql" {
+			return "", nil, problem(422, "search_storage_unsupported", "外部全文检索仅支持MySQL单主表")
+		}
+	} else if platformPostgres {
+		return compilePostgresSearch(model, tenant, terms, lastID, limit)
+	}
+	return compileSearch(model, tenant, searchPhrase(terms), terms[0], lastID, limit)
+}
+
 func compileSearch(model searchModel, tenant, phrase, term, lastID string, limit int) (string, []any, error) {
 	table, key, comparison := quote(tableName(model.current.Definition.ID)), "id", "id"
 	column := func(field c.Property) string { return quote(columnName(field.ID)) }
@@ -205,10 +218,6 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, e)
 			return
 		}
-		if postgres && current.Definition.Schema.StorageBinding != nil {
-			writeError(w, problem(422, "search_storage_unsupported", "PostgreSQL 平台全文检索仅支持托管模型"))
-			return
-		}
 		if err = h.validateQuerySchema(current.Definition); err != nil {
 			writeError(w, err)
 			return
@@ -281,9 +290,13 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		if len(model.tables) > 0 {
+			// mappedTables already verified the source index and parser.
+			continue
+		}
 		if postgres {
 			err = verifyPostgresSearchTable(ctx, tx, model.current.Definition)
-		} else if len(model.tables) == 0 && verifyFulltextTable(ctx, tx, model.current.Definition) != nil {
+		} else if verifyFulltextTable(ctx, tx, model.current.Definition) != nil {
 			err = problem(409, "search_index_changed", "全文索引状态已改变，请核对存储")
 		}
 		if err != nil {
@@ -300,15 +313,8 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 		if model.current.Definition.ID == lastModel {
 			after = lastID
 		}
-		var statement string
-		var args []any
-		var e error
 		remaining := input.Limit + 1 - len(out.Data)
-		if postgres {
-			statement, args, e = compilePostgresSearch(model, p.TenantID, terms, after, remaining)
-		} else {
-			statement, args, e = compileSearch(model, p.TenantID, searchPhrase(terms), terms[0], after, remaining)
-		}
+		statement, args, e := model.compile(postgres, p.TenantID, terms, after, remaining)
 		if e != nil {
 			writeError(w, e)
 			return

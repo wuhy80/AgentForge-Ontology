@@ -32,17 +32,29 @@ func TestPostgreSQLPlatformMappedCSVImport(t *testing.T) {
 	for _, driver := range []string{"mysql", "postgresql"} {
 		for _, isolation := range []string{"dedicated", "column"} {
 			t.Run(driver+"/"+isolation, func(t *testing.T) {
-				f := newMappedWritePlatformFixture(t, "postgresql", driver, isolation, "")
+				f := newMappedWritePlatformFixture(t, "postgresql", driver, isolation, "", func(d *c.Definition) {
+					if driver == "mysql" && isolation == "column" {
+						forwardFulltextDefinition(d)
+					}
+				})
 				f.publishMappedWriteHTTP()
 				t.Run("reject unsupported mapped targets", func(t *testing.T) {
 					split := cloneMigrationDefinition(f.current.Definition)
 					m := split.Schema.Properties[2].Mapping
 					m.Table, m.KeyColumn, m.TenantColumn = "extra_table", "id", split.Schema.StorageBinding.TenantColumn
-					fulltext := cloneMigrationDefinition(f.current.Definition)
-					forwardFulltextDefinition(&fulltext)
-					for _, d := range []c.Definition{split, fulltext} {
+					reject := func(d c.Definition, code string) {
+						t.Helper()
 						_, err := f.h.mappedCSVTarget(f.ctx, c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"})
-						assertImportProblem(t, err, "mapped_writes_unsupported")
+						assertImportProblem(t, err, code)
+					}
+					reject(split, "mapped_writes_unsupported")
+					// A declaration without its physical index is never enough.
+					fulltext := cloneMigrationDefinition(f.current.Definition)
+					fulltext.Schema.Indexes = append(fulltext.Schema.Indexes, c.Index{ID: c.NewID(), Name: "业务键全文", Type: "fulltext", FieldIDs: []string{f.code}})
+					if driver == "mysql" {
+						reject(fulltext, "search_index_changed")
+					} else {
+						reject(fulltext, "search_storage_unsupported")
 					}
 				})
 				verifyMappedCSVImport(t, f)
