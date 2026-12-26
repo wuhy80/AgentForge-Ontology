@@ -30,7 +30,7 @@ func newPGFulltextFixture(t *testing.T) *fulltextFixture {
 	return newFulltextFixture(t, "postgresql")
 }
 
-func newFulltextFixture(t *testing.T, driver string) *fulltextFixture {
+func newFulltextFixture(t *testing.T, driver string, configure ...func(*Config)) *fulltextFixture {
 	t.Helper()
 	f := &fulltextFixture{
 		pgAdditionClient: &pgAdditionClient{t: t, tenant: c.NewID(), service: c.NewID(), cookie: digest(c.NewID()), csrf: digest(c.NewID())},
@@ -66,6 +66,9 @@ func newFulltextFixture(t *testing.T, driver string) *fulltextFixture {
 		return c.Decision{Allow: true, State: "fulltext", ReadFields: []string{"*"}, WriteFields: []string{"*"}}, nil
 	})
 	cfg := Config{Engine: f.engine, MetadataURL: meta.URL, ServiceToken: f.service, SessionChecker: checker, Authorizer: auth, CursorSecret: c.NewID()}
+	for _, apply := range configure {
+		apply(&cfg)
+	}
 	f.app = ProtectResources(platform.ProtectSessionRoutes(f.service, false, checker, NewHandler(cfg)))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

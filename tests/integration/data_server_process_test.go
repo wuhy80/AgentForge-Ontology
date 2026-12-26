@@ -112,26 +112,34 @@ func TestDataServerProcess(t *testing.T) {
 				t.Fatal("release Data loopback port")
 			}
 			data.cookie, data.csrf = admin.cookie, admin.csrf
-			startData := func() func() {
+			startData := func(modelEnv ...string) func() {
 				t.Helper()
 				t.Log("starting Data server")
-				stop := data.start(dataBinary, dataEnv)
+				stop := data.start(dataBinary, append(dataEnv, modelEnv...))
 				var caps struct {
 					Backend                string `json:"backend"`
 					SchemaInheritance      bool   `json:"schemaInheritance"`
 					SubtypeQueries         bool   `json:"subtypeQueries"`
 					SchemaFamilyMigrations bool   `json:"schemaFamilyMigrations"`
+					SemanticSearch         *bool  `json:"semanticSearch"`
+					KnowledgeAnswers       *bool  `json:"knowledgeAnswers"`
 				}
 				data.call("GET", "/data/capabilities", nil, 200, &caps)
 				if caps.Backend != target.driver || !caps.SchemaInheritance || !caps.SubtypeQueries || !caps.SchemaFamilyMigrations {
 					t.Fatal("unexpected Data backend or inheritance capabilities")
 				}
+				configured := len(modelEnv) != 0
+				if caps.SemanticSearch == nil || caps.KnowledgeAnswers == nil || *caps.SemanticSearch != configured || *caps.KnowledgeAnswers != configured {
+					t.Fatal("Data semantic capabilities do not match the process configuration")
+				}
 				return stop
 			}
 			stopData := startData()
 			verifyDataServerProcess(t, admin, data, login.Tenant, func() {
+				// Allocate the fixture while both service ports are still bound.
+				modelEnv := dataServerSemanticEnv(t)
 				stopData()
-				startData()
+				startData(modelEnv...)
 			})
 		})
 	}
@@ -161,15 +169,20 @@ func (m dataServerMatchTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return m.RoundTripper.RoundTrip(req)
 }
 
-func (b metadataProcessBrowser) callIfMatch(method, path, etag string, input, out any) {
+func (b metadataProcessBrowser) withIfMatch(etag string) *metadataProcessBrowser {
 	b.t.Helper()
 	if etag == "" {
-		b.t.Fatal("missing precondition for Metadata mutation")
+		b.t.Fatal("missing request precondition")
 	}
 	client := *b.client
 	client.Transport = dataServerMatchTransport{client.Transport, etag}
 	b.client = &client
-	b.call(method, path, input, 200, out)
+	return &b
+}
+
+func (b metadataProcessBrowser) callIfMatch(method, path, etag string, input, out any) {
+	b.t.Helper()
+	b.withIfMatch(etag).call(method, path, input, 200, out)
 }
 
 func verifyDataServerProcess(t *testing.T, admin, data metadataProcessBrowser, tenant string, restartData func()) {
@@ -256,7 +269,7 @@ func verifyDataServerProcess(t *testing.T, admin, data metadataProcessBrowser, t
 	if queryOne(data).ETag != created.ETag {
 		t.Fatal("subtype query lost the original instance ETag")
 	}
-	reader, readerData := dataServerProcessReader(t, admin, data.origin, child.Definition, query)
+	reader, readerData, roleID := dataServerProcessReader(t, admin, data.origin, child.Definition, query)
 	// Measure the complete loopback request under a limited user. Include
 	// JSON, Cookie/CSRF, session and policy evaluation and the result check.
 	sample := func() time.Duration {
@@ -288,7 +301,6 @@ func verifyDataServerProcess(t *testing.T, admin, data metadataProcessBrowser, t
 	if forbidden.Code != "forbidden_field" {
 		t.Fatal("expected column authorization to reject the new inherited field")
 	}
-	reader.logout()
 
 	checkStored := func() string {
 		t.Helper()
@@ -307,13 +319,18 @@ func verifyDataServerProcess(t *testing.T, admin, data metadataProcessBrowser, t
 	if checkStored() != before {
 		t.Fatal("Data restart changed the persisted instance ETag")
 	}
+	semantic := verifyDataServerSemantic(t, admin, data, readerData, roleID, publish)
+	reader.logout()
+	readerData.call("POST", "/data/semantic-search", semantic, 401, nil)
+	readerData.call("POST", "/data/knowledge/ask", semantic, 401, nil)
+
 	// Data retains a copy of the original authentication headers. The same
 	// request that just succeeded must fail after Metadata revokes the session.
 	admin.logout()
 	data.call("POST", "/data/query", query, 401, nil)
 }
 
-func dataServerProcessReader(t *testing.T, admin metadataProcessBrowser, dataOrigin string, child c.Definition, query c.QuerySpec) (metadataProcessBrowser, metadataProcessBrowser) {
+func dataServerProcessReader(t *testing.T, admin metadataProcessBrowser, dataOrigin string, child c.Definition, query c.QuerySpec) (metadataProcessBrowser, metadataProcessBrowser, string) {
 	var role c.Role
 	admin.call("POST", "/metadata/admin/roles", c.RoleInput{Name: "资料编号只读"}, 201, &role)
 	login := c.LoginRequest{Tenant: child.TenantID, Username: "reader-" + c.NewID(), Password: rand.Text()}
@@ -343,7 +360,7 @@ func dataServerProcessReader(t *testing.T, admin metadataProcessBrowser, dataOri
 	admin.callIfMatch("PUT", "/metadata/admin/policy", policy.ETag, policy.Current, &draft)
 	data.call("POST", "/data/query", query, 403, nil)
 	admin.callIfMatch("POST", "/metadata/admin/policy/publish", draft.ETag, nil, nil)
-	return reader, data
+	return reader, data, role.ID
 }
 
 func publishDataServerFamily(t *testing.T, admin metadataProcessBrowser, root, child c.CurrentDefinition, added c.Property) {

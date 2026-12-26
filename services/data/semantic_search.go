@@ -91,7 +91,7 @@ func (h *handler) semanticScopes(ctx context.Context, p c.Principal, input c.Sem
 		if err != nil {
 			return nil, err
 		}
-		if err = validateSchema(current.Definition); err != nil {
+		if err = h.validateQuerySchema(current.Definition); err != nil {
 			return nil, err
 		}
 		var fields []c.Property
@@ -113,30 +113,56 @@ func (h *handler) semanticScopes(ctx context.Context, p c.Principal, input c.Sem
 	return scopes, nil
 }
 
+func compileSemanticScan(scope semanticScope, tenant string, rowsLeft, bytesLeft int, postgres bool) (string, []any, error) {
+	d := scope.current.Definition
+	table := quote(tableName(d.ID))
+	compiler := expressionCompiler{schema: d.Schema, allowed: []string{"*"}}
+	if postgres {
+		table = "public." + pgManagedIdent(tableName(d.ID))
+		compiler.parameter = mappedParameter("postgresql")
+	}
+	filter, arguments, err := compiler.compile(scope.decision.RowFilter, 0)
+	if err != nil {
+		return "", nil, err
+	}
+	columns := []string{"id", "etag"}
+	args := make([]any, 0, len(scope.fields)+len(arguments)+2)
+	for _, field := range scope.fields {
+		col := quote(columnName(field.ID))
+		length := "OCTET_LENGTH(" + col + ")"
+		// Return the byte count even when the value cannot fit. A NULL
+		// projection must not turn an over-budget domain into partial results.
+		columns = append(columns, "CASE WHEN "+length+"<=? THEN "+col+" END", length)
+		args = append(args, bytesLeft)
+	}
+	statement := "SELECT " + strings.Join(columns, ",") + " FROM " + table + " WHERE tenant_id=? AND (" + filter + ") ORDER BY id LIMIT ?"
+	args = append(args, tenant)
+	args = append(args, arguments...)
+	return managedSQL(statement, postgres), append(args, rowsLeft+1), nil
+}
+
 func (h *handler) readSemanticChunks(ctx context.Context, tx *sql.Tx, p c.Principal, scopes []semanticScope) ([]semanticChunk, error) {
+	postgres := h.platformPostgres()
 	var chunks []semanticChunk
 	rowCount, textBytes := 0, 0
 	for _, scope := range scopes {
 		if err := h.gate(ctx, tx, p, scope.current); err != nil {
 			return nil, err
 		}
+		if postgres {
+			// Verify even empty abstract tables and keep the locks through
+			// the final recheck. A warm vector cache cannot bypass this gate.
+			if err := verifyPostgresSearchTable(ctx, tx, scope.current.Definition); err != nil {
+				return nil, err
+			}
+		}
 		if scope.current.Definition.Schema.Abstract {
 			continue
 		}
-		compiler := expressionCompiler{schema: scope.current.Definition.Schema, allowed: []string{"*"}}
-		filter, arguments, err := compiler.compile(scope.decision.RowFilter, 0)
+		statement, args, err := compileSemanticScan(scope, p.TenantID, semanticMaxRows-rowCount, semanticMaxTextBytes-textBytes, postgres)
 		if err != nil {
 			return nil, err
 		}
-		columns := []string{"id", "etag"}
-		for _, field := range scope.fields {
-			col := quote(columnName(field.ID))
-			// Fetch no oversized value before applying the shared content budget.
-			columns = append(columns, "IF(OCTET_LENGTH("+col+")<=2097152,"+col+",NULL)", "OCTET_LENGTH("+col+")")
-		}
-		statement := "SELECT " + strings.Join(columns, ",") + " FROM " + quote(tableName(scope.current.Definition.ID)) + " WHERE tenant_id=? AND (" + filter + ") ORDER BY id LIMIT ?"
-		args := append([]any{p.TenantID}, arguments...)
-		args = append(args, semanticMaxRows+1-rowCount)
 		rows, err := tx.QueryContext(ctx, statement, args...)
 		if err != nil {
 			return nil, err
@@ -199,8 +225,21 @@ func embeddingModelChanged() error {
 	return problem(409, "embedding_model_changed", "模型向量维度已改变，请由管理员更新模型名称或revision后重试")
 }
 
+func semanticVectorSQL(postgres bool) (lookup, upsert string) {
+	table := "af_data_semantic_vectors"
+	conflict := " ON DUPLICATE KEY UPDATE content_hash=VALUES(content_hash),vector_json=VALUES(vector_json),updated_at=CURRENT_TIMESTAMP(6)"
+	if postgres {
+		table = "public." + table
+		conflict = " ON CONFLICT (tenant_id,schema_id,entity_id,field_id,chunk_index,provider_key) DO UPDATE SET content_hash=EXCLUDED.content_hash,vector_json=EXCLUDED.vector_json,updated_at=statement_timestamp()"
+	}
+	lookup = "SELECT content_hash,vector_json FROM " + table + " WHERE tenant_id=? AND schema_id=? AND entity_id=? AND field_id=? AND chunk_index=? AND provider_key=?"
+	upsert = "INSERT INTO " + table + " (tenant_id,schema_id,entity_id,field_id,chunk_index,provider_key,content_hash,vector_json) VALUES (?,?,?,?,?,?,?,?)" + conflict
+	return managedSQL(lookup, postgres), managedSQL(upsert, postgres)
+}
+
 func (h *handler) semanticVectors(ctx context.Context, tx *sql.Tx, tenant string, chunks []semanticChunk, refresh bool) error {
 	provider := semanticProviderKey(h.cfg.Semantic.Embedding)
+	lookup, upsert := semanticVectorSQL(h.platformPostgres())
 	// Check the entire current scope, including rebuilds that skip ranking.
 	dimension := 0
 	checkDimension := func(vector []float64) error {
@@ -215,7 +254,7 @@ func (h *handler) semanticVectors(ctx context.Context, tx *sql.Tx, tenant string
 		item := &chunks[i]
 		if !refresh {
 			var hash, encoded string
-			err := tx.QueryRowContext(ctx, "SELECT content_hash,vector_json FROM af_data_semantic_vectors WHERE tenant_id=? AND schema_id=? AND entity_id=? AND field_id=? AND chunk_index=? AND provider_key=?", tenant, item.hit.SchemaID, item.hit.RecordID, item.hit.FieldID, item.hit.ChunkIndex, provider).Scan(&hash, &encoded)
+			err := tx.QueryRowContext(ctx, lookup, tenant, item.hit.SchemaID, item.hit.RecordID, item.hit.FieldID, item.hit.ChunkIndex, provider).Scan(&hash, &encoded)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -256,7 +295,7 @@ func (h *handler) semanticVectors(ctx context.Context, tx *sql.Tx, tenant string
 			// Vectors are a derived cache, not business state. Persist completed
 			// chunks independently so a timed-out cold build can resume without
 			// committing business reads or returning a partial ranked result.
-			_, err = h.cfg.Engine.DB().ExecContext(ctx, "INSERT INTO af_data_semantic_vectors (tenant_id,schema_id,entity_id,field_id,chunk_index,provider_key,content_hash,vector_json) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE content_hash=VALUES(content_hash),vector_json=VALUES(vector_json),updated_at=CURRENT_TIMESTAMP(6)", tenant, item.hit.SchemaID, item.hit.RecordID, item.hit.FieldID, item.hit.ChunkIndex, provider, item.contentHash, string(encoded))
+			_, err = h.cfg.Engine.DB().ExecContext(ctx, upsert, tenant, item.hit.SchemaID, item.hit.RecordID, item.hit.FieldID, item.hit.ChunkIndex, provider, item.contentHash, string(encoded))
 			if err != nil {
 				return err
 			}
@@ -394,7 +433,7 @@ func (h *handler) recheckSemantic(ctx context.Context, p c.Principal, scopes []s
 // A fully authorized, unfiltered scan can safely remove vectors whose records
 // or fields no longer exist. Filtered readers never erase another user's
 // currently hidden cache entries. No source text is stored in this cache.
-func (h *handler) pruneSemanticVectors(ctx context.Context, tenant string, scopes []semanticScope) error {
+func (h *handler) pruneSemanticVectors(ctx context.Context, tx *sql.Tx, tenant string, scopes []semanticScope) error {
 	for _, scope := range scopes {
 		if scope.decision.RowFilter != nil {
 			continue
@@ -408,18 +447,29 @@ func (h *handler) pruneSemanticVectors(ctx context.Context, tenant string, scope
 		if !allFields {
 			continue
 		}
-		_, err := h.cfg.Engine.DB().ExecContext(ctx, "DELETE v FROM af_data_semantic_vectors v LEFT JOIN "+quote(tableName(scope.current.Definition.ID))+" r ON r.tenant_id=v.tenant_id AND r.id=v.entity_id WHERE v.tenant_id=? AND v.schema_id=? AND r.id IS NULL", tenant, scope.current.Definition.ID)
+		schemaID := scope.current.Definition.ID
+		args := []any{tenant, schemaID}
+		placeholders := []string{}
+		for _, field := range scope.fields {
+			args = append(args, field.ID)
+			placeholders = append(placeholders, "?")
+		}
+		removedField := "field_id NOT IN (" + strings.Join(placeholders, ",") + ")"
+		if h.platformPostgres() {
+			// Use the transaction that verified and locked the managed table.
+			// A second connection could wait behind conflicting DDL on it.
+			statement := "DELETE FROM public.af_data_semantic_vectors AS v WHERE v.tenant_id=? AND v.schema_id=? AND (v." + removedField +
+				" OR NOT EXISTS (SELECT 1 FROM public." + pgManagedIdent(tableName(schemaID)) + " AS r WHERE r.tenant_id=v.tenant_id AND r.id=v.entity_id))"
+			if _, err := tx.ExecContext(ctx, h.platformBind(statement), args...); err != nil {
+				return err
+			}
+			continue
+		}
+		_, err := h.cfg.Engine.DB().ExecContext(ctx, "DELETE v FROM af_data_semantic_vectors v LEFT JOIN "+quote(tableName(schemaID))+" r ON r.tenant_id=v.tenant_id AND r.id=v.entity_id WHERE v.tenant_id=? AND v.schema_id=? AND r.id IS NULL", tenant, schemaID)
 		if err != nil {
 			return err
 		}
-		fields := []any{}
-		placeholders := []string{}
-		for _, field := range scope.fields {
-			fields = append(fields, field.ID)
-			placeholders = append(placeholders, "?")
-		}
-		args := append([]any{tenant, scope.current.Definition.ID}, fields...)
-		_, err = h.cfg.Engine.DB().ExecContext(ctx, "DELETE FROM af_data_semantic_vectors WHERE tenant_id=? AND schema_id=? AND field_id NOT IN ("+strings.Join(placeholders, ",")+")", args...)
+		_, err = h.cfg.Engine.DB().ExecContext(ctx, "DELETE FROM af_data_semantic_vectors WHERE tenant_id=? AND schema_id=? AND "+removedField, args...)
 		if err != nil {
 			return err
 		}
@@ -440,10 +490,6 @@ func (h *handler) semanticHTTP(w http.ResponseWriter, r *http.Request, answer bo
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)
-		return
-	}
-	if h.platformPostgres() {
-		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持语义检索和知识问答"))
 		return
 	}
 	if h.cfg.Semantic == nil || h.cfg.Engine == nil {
@@ -501,7 +547,7 @@ func (h *handler) semanticHTTP(w http.ResponseWriter, r *http.Request, answer bo
 		err = h.recheckSemantic(ctx, p, scopes)
 	}
 	if err == nil {
-		err = h.pruneSemanticVectors(ctx, p.TenantID, scopes)
+		err = h.pruneSemanticVectors(ctx, tx, p.TenantID, scopes)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -522,10 +568,6 @@ func (h *handler) semanticRebuildHTTP(w http.ResponseWriter, r *http.Request) {
 	p, err := h.principal(r)
 	if err != nil {
 		writeError(w, err)
-		return
-	}
-	if h.platformPostgres() {
-		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持语义检索和知识问答"))
 		return
 	}
 	if h.cfg.Semantic == nil || h.cfg.Engine == nil {
@@ -573,7 +615,7 @@ func (h *handler) semanticRebuildHTTP(w http.ResponseWriter, r *http.Request) {
 		err = h.recheckSemantic(ctx, p, scopes)
 	}
 	if err == nil {
-		err = h.pruneSemanticVectors(ctx, p.TenantID, scopes)
+		err = h.pruneSemanticVectors(ctx, tx, p.TenantID, scopes)
 	}
 	if err == nil {
 		err = tx.Commit()

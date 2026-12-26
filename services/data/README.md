@@ -14,11 +14,11 @@ PostgreSQL 平台迁移共 57 项，包含 34 张控制表、相应索引和[全
 
 2026-12-26，已在本机隔离环境用真实 OPA、Metadata 和 Data 验证[双库进程启动和重启](../../docs/帮助/performance.md#data-process)，两服务分别使用同种驱动的不同库。覆盖登录、发布、写入、子类型读取、整族追加、字段授权与注销。另见[运行路径复验](../../docs/帮助/performance.md#data-runtime)，包括权限对象取值、执行当前记录、物理映射、邻域与关系汇总。目录、表单和查询绑定按平台支持的模型及关系形状校验，托管表单还复查存储就绪状态以决定写提示。
 
-PostgreSQL 平台不接受语义检索或知识问答模型配置。[托管全文检索与重建](#全文检索入口)已启用。语义检索、知识问答及语义索引重建在身份检查后返回 `422 search_unavailable`。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
+PostgreSQL 平台支持[托管全文检索与重建](#全文检索入口)，并可显式配置[语义检索及问答](#语义检索与知识问答)。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
 
 ## Data 平台能力发现与就绪检查
 
-2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射支持[跨来源只读投影](../../docs/模块/Schema.md#属性跨源映射2026-11-07-已确认)，返回 `crossSourceProjection=true`、`maxMappedTables=8`。写入限显式初始化的单表，关系只声明托管模式。托管模型开放 `schemaInheritance`、`subtypeQueries` 和 `schemaFamilyMigrations`，`schemaFamilyChanges` 列出[八类变更](../../docs/发布与迁移.md#postgresql-继承族迁移)。关闭跨来源筛选、外部关系及对应预算、语义检索和知识问答。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
+2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射支持[跨来源只读投影](../../docs/模块/Schema.md#属性跨源映射2026-11-07-已确认)，返回 `crossSourceProjection=true`、`maxMappedTables=8`。写入限显式初始化的单表，关系只声明托管模式。托管模型开放 `schemaInheritance`、`subtypeQueries` 和 `schemaFamilyMigrations`，`schemaFamilyChanges` 列出[八类变更](../../docs/发布与迁移.md#postgresql-继承族迁移)。关闭跨来源筛选、外部关系及对应预算。语义检索与知识问答按各自的服务配置返回能力。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
 
 `GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，核对分词函数实现，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
 
@@ -354,7 +354,7 @@ Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保
 
 ### 语义检索与知识问答
 
-显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。MySQL 平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。查询目录在可读且符合条件的字段上返回可选 `semanticSearchable: true`，与关键词能力 `searchable` 区分。重建和检索共同检查当前授权域内的缓存与跨批向量维度。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
+显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。MySQL 或 PostgreSQL 平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。查询目录在可读且符合条件的字段上返回可选 `semanticSearchable: true`，与关键词能力 `searchable` 区分。重建和检索共同检查当前授权域内的缓存与跨批向量维度。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
 
 ### 继承族协调
 

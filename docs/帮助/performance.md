@@ -16,9 +16,9 @@ related: query,automation,troubleshooting
 
 **2026-12-26 双库测试速查**
 
-- 查接口耗时可直接看[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
+- 查接口耗时可直接看[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
-- 查业务验证可看[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查业务验证可看[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -1907,7 +1907,7 @@ PostgreSQL 第二条变更等待表锁时取消，第一条变更和迁移记录
 | 映射授权 | 0.120 | 0.100 |
 | 测试包合计 | 6.195 | 6.422 |
 
-初验为 13 个顶层、7 个子用例，耗时 3.162 秒。增加反向、时态、数值、预算与多跳覆盖后为 17 个顶层、7 个子用例，耗时 4.763 秒。表内两轮再加入表单写提示检查。当时检索用例核对未登录返回 401，登录后五个入口均返回 422。后续新增的[托管全文检索](performance#data-fulltext)另有实测。
+初验为 13 个顶层、7 个子用例，耗时 3.162 秒。增加反向、时态、数值、预算与多跳覆盖后为 17 个顶层、7 个子用例，耗时 4.763 秒。表内两轮再加入表单写提示检查。当时的检索用例核对未登录返回 401，登录后五个入口均返回 422。后续新增的[托管全文检索](performance#data-fulltext)和[语义检索与问答](performance#data-semantic)另有实测。
 
 ## Data 启动前迁移 {#data-process-migration}
 
@@ -2099,6 +2099,78 @@ PostgreSQL 17.11 临时平台库，使用合成记录及模拟的定义和授权
 | 手册查询示例 | 0.080 | 0.070 |
 
 测试包分别用时 88.107、100.545 秒。整包还包含登录、发布和环境准备。不同测试在本机同时运行，耗时只供复验参考。PostgreSQL 平台本轮只测 Data 处理器，未验真实登录全流程或生产导入容量。
+
+## 语义检索与问答延迟 {#data-semantic-latency}
+
+2026-12-26，在本机独立 Linux 测试环境中验证 40 条合成记录。行权限排除 8 条，剩下 32 条各有一个可读正文块，备注不可读。语义和混合检索取前 5 条，问答使用混合检索并返回 1 条引用。模型服务使用本机模拟响应。下表为向量缓存已预热时的请求耗时，单位为毫秒。
+
+| 平台、模式及轮次 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| MySQL 语义 首轮 | 10.2927 | 10.9192 | 11.2498 |
+| MySQL 混合 首轮 | 10.5317 | 11.0820 | 11.3785 |
+| MySQL 问答 首轮 | 10.8490 | 11.5443 | 11.8180 |
+| PostgreSQL 语义 首轮 | 17.8316 | 19.8512 | 21.7779 |
+| PostgreSQL 混合 首轮 | 19.6706 | 21.7290 | 22.3726 |
+| PostgreSQL 问答 首轮 | 19.7927 | 23.2163 | 23.8032 |
+| MySQL 语义 复测 | 10.6046 | 11.2319 | 11.8382 |
+| MySQL 混合 复测 | 10.7811 | 11.9944 | 12.1153 |
+| MySQL 问答 复测 | 10.6933 | 12.9650 | 13.5792 |
+| PostgreSQL 语义 复测 | 19.0343 | 22.2352 | 22.3564 |
+| PostgreSQL 混合 复测 | 19.7731 | 23.6854 | 25.7419 |
+| PostgreSQL 问答 复测 | 19.7596 | 21.7000 | 23.1458 |
+
+- 每轮每库每种模式先预热 10 次，然后串行测量 100 次，两轮共 1,200 个有效样本。计时包含构造请求、处理器、数据库、回环模型调用和响应解码。逐次检查证据顺序、记录版本、字段权限、引用及缓存复用。每 100 次请求只新增 100 次问题向量计算。
+- 初次采集时 Docker Desktop 中断。随后一次 Windows 经 WSL 转发的采集在三分钟测试期限附近失败，没有完整样本。两轮均未纳入表格。表内两轮使用 Linux 进程直接连接隔离容器，同期运行回归。未测实际模型的推理延迟、质量、真实业务数据或公网吞吐。
+
+## 语义检索与引用 {#data-semantic}
+
+使用 MySQL 26.7.0 与 PostgreSQL 17.11。下表是完整用例时间，单位为秒。首列数据在 Windows 上经回环转发到临时库，次列由 Linux 进程在同一隔离网络内直连，包含各自的数据准备及清理。两列的运行环境不同。
+
+| 用例 | Windows 转发 | Linux 直连 |
+| --- | ---: | ---: |
+| PostgreSQL 检索、混合与引用 | 0.340 | 0.170 |
+| PostgreSQL 缓存更新与清理 | 0.340 | 0.180 |
+| PostgreSQL 重建与撤权 | 0.260 | 0.150 |
+| PostgreSQL 模型未配置 | 0.090 | 0.050 |
+| PostgreSQL 模型故障 | 0.240 | 0.130 |
+| PostgreSQL 外部来源拒绝 | 0.100 | 0.070 |
+| PostgreSQL 索引缺失 | 0.180 | 0.110 |
+| PostgreSQL 向量维度 | 1.550 | 0.550 |
+| PostgreSQL 完整范围预算 | 1.800 | 1.010 |
+| 其中行数超限 | 0.580 | 0.230 |
+| 其中文本块超限 | 0.530 | 0.320 |
+| 其中字节超限 | 0.690 | 0.460 |
+| MySQL 目录筛选 | 18.830 | 4.600 |
+| MySQL 读取与引用 | 10.180 | 0.960 |
+| MySQL 向量维度 | 22.450 | 1.530 |
+| MySQL 完整范围预算 | 6.660 | 1.590 |
+
+两轮均通过 18 个顶层测试和 3 个子用例，零跳过。三项“其中”用时已计入 PostgreSQL 完整范围预算。超出 1,000 行、1,024 块或 2 MiB 时，整份拒绝且不向模型发送部分证据。另验 33 块跨批向量维度、旧缓存、切换模型修订、问答生成中撤权及已删除记录不再出现。
+
+初验 15 项通过，用时 26.861 秒。扩充测试期间，专项与常规回归各有一次因 Docker Desktop 中断未完成。上表只列重跑后完整通过的结果。语义回归曾因来源 TLS 证书缺失被判跳过。补齐后，718 个顶层和 1,719 个子用例全部通过，用时 714.89 秒。随后让语义与全文复用相同的目录校验，再次通过全部 18 个顶层和 3 个子用例，语义专项用时 11.28 秒。表内常规回归列出增加锁冲突检查前的完整结果。之后一次并行回归在 MySQL 测试模型发布步骤失败。单独复测该用例三次均通过，分别用时 6.190、1.210、1.110 秒。未确定失败原因。能力和就绪检查另通过 2 个顶层、286 个子用例，耗时 10.949 秒。
+
+## 知识问答独立进程联调 {#data-semantic-process}
+
+两次都使用真实 Metadata、Data、浏览器会话协议和 OPA 1.21.2。Data 重启后接通本地模拟模型。联调覆盖能力开关、目录过滤、全文索引发布、检索、重建权限、更新后引用以及注销。下表是完整进程用例时间，单位为秒。
+
+| 进程测试 | Windows | Linux |
+| --- | ---: | ---: |
+| MySQL | 24.420 | 4.870 |
+| PostgreSQL | 14.560 | 4.800 |
+| 双库合计 | 38.980 | 9.670 |
+
+## 联调中的受限账号查询 {#data-semantic-control}
+
+下表单列同一联调中既有的子类型查询，单位为毫秒。各组先预热 10 次再测量 100 次，计时包括回环 HTTP、Cookie、CSRF、会话、策略、单条结果及版本核对。采样发生在启用模拟模型之前。此处的耗时仅适用于普通查询。
+
+| 运行环境与数据库 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| Windows MySQL | 77.6773 | 508.2308 | 958.6599 |
+| Windows PostgreSQL | 84.0381 | 170.6287 | 193.5535 |
+| Linux MySQL | 17.1094 | 19.4111 | 20.8719 |
+| Linux PostgreSQL | 25.8797 | 35.8688 | 39.6337 |
+
+Windows 组使用 Docker Desktop，Linux 组在 WSL 隔离网络内直连临时容器。同期主机负载和连接方式不同，不能据此比较操作系统性能。两次都未经过公网网关或 TLS。
 
 ## 全文检索首屏延迟 {#data-fulltext-latency}
 
@@ -3131,6 +3203,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 来源写入初始化命令 | 683 | 1657 | 730.824 |
 | 跨来源只读投影 | 690 | 1683 | 599.093 |
 | 托管全文检索 | 709 | 1716 | 710.50 |
+| 语义检索与问答 | 718 | 1719 | 714.89 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

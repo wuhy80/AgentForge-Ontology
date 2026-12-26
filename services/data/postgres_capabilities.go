@@ -26,10 +26,6 @@ func (h *handler) limitPostgresCapabilities(caps map[string]any) {
 		"maxAggregateIntermediateRows": 0,
 		"maxInputBytes":                0,
 	}
-
-	// Managed full-text fields do not imply an embedding or answer provider.
-	caps["semanticSearch"] = false
-	caps["knowledgeAnswers"] = false
 }
 
 // Discovery and binding are metadata-only. Apply the platform shape checks

@@ -107,6 +107,25 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+SEMANTIC = [
+    "TestSemanticEligibility", "TestSemanticQueryContextFieldJSON", "TestSemanticModelConfigurationAndStrictResponses",
+    "TestSemanticChunksAndHybridRanking", "TestKnowledgeAnswerRequiresKnownCurrentCitations",
+    "TestMySQLSemanticCurrentIndexAuthorizationAndKnowledge", "TestMySQLSemanticDimensionAcrossBatchesAndCache",
+    "TestMySQLSemanticCompleteDomainBudgetsBeforeModel", "TestMySQLSemanticQueryContextEligibility",
+    "TestPostgreSQLSemanticSearchHybridAndKnowledge",
+    "TestPostgreSQLSemanticCacheUpdateAndPruning",
+    "TestPostgreSQLSemanticRebuildAndRevocation",
+    "TestPostgreSQLSemanticUnconfigured",
+    "TestPostgreSQLSemanticModelFailure",
+    "TestPostgreSQLSemanticRejectsExternalStorage",
+    "TestPostgreSQLSemanticMissingIndex",
+    "TestPostgreSQLSemanticDimensionAcrossBatchesAndCache",
+    "TestPostgreSQLSemanticCompleteDomainBudgets",
+    "TestPostgreSQLSemanticCompleteDomainBudgets/rows",
+    "TestPostgreSQLSemanticCompleteDomainBudgets/chunks",
+    "TestPostgreSQLSemanticCompleteDomainBudgets/bytes",
+]
+
 FULLTEXT = ["TestSearchTokensAndFragments", "TestFulltextRebuildRequestGuards",
             "TestMySQLFulltextPublicationSearchAndAuthorization", "TestMySQLFulltextRebuildAndResume",
             "TestPostgreSQLManagedIndexKeys", "TestPostgreSQLAdditionPlanFulltextReplay"]
@@ -550,7 +569,7 @@ def fixtures(cleanup, suite):
                 "MAPPED_POSTGRES_WRITE_TEST_DSN": pg.dsn("dedicated"),
                 "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN": pg.dsn("shared")}
 
-    if suite == "data-registry":
+    if suite in ("data-registry", "data-semantic"):
         mysql.setup(["platform", "source"])
         pg.setup(["registry", "source"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
@@ -696,7 +715,7 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
                 "data-files": PROPERTY_FILES, "data-mapped-csv": MAPPED_CSV + MAPPED_CSV_CONTROL,
-                "data-fulltext": FULLTEXT, "data-runtime": RUNTIME_READS, "data-inheritance": INHERITANCE,
+                "data-semantic": SEMANTIC, "data-fulltext": FULLTEXT, "data-runtime": RUNTIME_READS, "data-inheritance": INHERITANCE,
                 "data-quality": PLATFORM_QUALITY + QUALITY_CONTROL,
                 "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
                 "data-projection": MAPPED_PROJECTION,
@@ -710,7 +729,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS + FULLTEXT +
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS + FULLTEXT + SEMANTIC +
                               [case for case in MAPPED_PROJECTION if case not in SOURCES]}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
@@ -1381,6 +1400,11 @@ def subtype_latency_metrics(events):
     return page_latency_metrics(events, "subtype", "TestDataSubtypeLatency", "rows=120", ("/page", "/aggregate"))
 
 
+def semantic_latency_metrics(events):
+    return page_latency_metrics(events, "semantic", "TestDataSemanticLatency", "rows=40 visible=32",
+                                ("/semantic", "/hybrid", "/answer"))
+
+
 def fulltext_latency_metrics(events):
     return page_latency_metrics(events, "fulltext", "TestDataFulltextLatency", "rows=120 page=25", ("",))
 
@@ -1421,6 +1445,7 @@ def page_latency_suite(suite):
     tag, test, fixture, metrics = {
         "data-quality-latency": ("qualitybench", "TestDataQualityPageLatency", "rows=100 issues=15", quality_latency_metrics),
         "data-subtype-latency": ("subtypebench", "TestDataSubtypeLatency", "rows=120", subtype_latency_metrics),
+        "data-semantic-latency": ("semanticbench", "TestDataSemanticLatency", "rows=40 visible=32", semantic_latency_metrics),
         "data-fulltext-latency": ("fulltextbench", "TestDataFulltextLatency", "rows=120 page=25", fulltext_latency_metrics),
         "data-projection-latency": ("projectionbench", "TestDataProjectionLatency", "rows=120 page=50", projection_latency_metrics),
     }[suite]
@@ -1438,7 +1463,7 @@ def page_latency_suite(suite):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency"):
+    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency"):
         return page_latency_suite(suite)
     if suite == "data-readiness-latency":
         return readiness_benchmark()
@@ -1506,7 +1531,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

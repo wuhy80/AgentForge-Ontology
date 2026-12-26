@@ -12,8 +12,8 @@ import (
 
 func TestPostgreSQLRuntimeSearchGuards(t *testing.T) {
 	engine := isolatedPlatformTestEngine(t, "postgresql", "DATA_POSTGRES_MANAGED_TEST_DSN")
-	handler := newDataHandler(Config{Engine: engine, Semantic: &SemanticConfig{Embedding: ModelEndpoint{Model: "fixture"}, Answer: ModelEndpoint{Model: "fixture"}}, Authorizer: authorizerFunc(func(context.Context, c.Principal, c.AuthorizationRequest) (c.Decision, error) {
-		t.Fatal("unexpected authorization after platform rejection")
+	handler := newDataHandler(Config{Engine: engine, Authorizer: authorizerFunc(func(context.Context, c.Principal, c.AuthorizationRequest) (c.Decision, error) {
+		t.Fatal("unexpected authorization without a configured provider")
 		return c.Decision{}, nil
 	})})
 	app := handler.routes()
@@ -26,8 +26,8 @@ func TestPostgreSQLRuntimeSearchGuards(t *testing.T) {
 		}
 		w = httptest.NewRecorder()
 		app.ServeHTTP(w, r.WithContext(platform.WithPrincipal(r.Context(), c.Principal{TenantID: c.NewID(), Subject: c.NewID()})))
-		if w.Code != 422 || mutationDecode[c.Error](t, w).Code != "search_unavailable" {
-			t.Fatalf("unsupported search status %d", w.Code)
+		if w.Code != 503 || mutationDecode[c.Error](t, w).Code != "semantic_unconfigured" {
+			t.Fatalf("unconfigured semantic search status %d", w.Code)
 		}
 	}
 	d := testDefinition()

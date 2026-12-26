@@ -87,7 +87,7 @@ func TestDataPlatformCapabilities(t *testing.T) {
 				expect(name, true)
 			}
 			for _, name := range []string{"semanticSearch", "knowledgeAnswers"} {
-				expect(name, driver == "mysql")
+				expect(name, true)
 			}
 			if err := engine.Close(); err != nil {
 				t.Fatal(err)

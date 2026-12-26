@@ -36,7 +36,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
                          drill.MAPPED_COMMAND + drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
-                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS + drill.FULLTEXT +
+                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS + drill.FULLTEXT + drill.SEMANTIC +
                          [case for case in drill.MAPPED_PROJECTION if case not in drill.SOURCES])
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
@@ -478,6 +478,32 @@ class DataDrillTest(unittest.TestCase):
                 env = command.call_args.kwargs["env"]
                 self.assertEqual(env["ONTOLOGY_TEST_DATA_BINARY"], "isolated")
                 self.assertNotIn("ONTOLOGY_DATA_POSTGRES_DSN", env)
+
+    def test_semantic_includes_postgres_and_mysql_controls(self):
+        required, flag, pattern = drill.selection("data-semantic")
+        self.assertEqual(flag, "-run")
+        for item in ("TestMySQLSemanticDimensionAcrossBatchesAndCache", "TestPostgreSQLSemanticSearchHybridAndKnowledge",
+                     "TestPostgreSQLSemanticMissingIndex", "TestPostgreSQLSemanticCacheUpdateAndPruning",
+                     "TestPostgreSQLSemanticCompleteDomainBudgets/bytes", "TestPostgreSQLSemanticDimensionAcrossBatchesAndCache"):
+            self.assertIn(item, required)
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            self.assertIn(case, drill.selection("regression")[0])
+        self.assertFalse(set(required) & set(drill.MODELS))
+
+    def test_semantic_latency_requires_two_drivers_and_three_modes(self):
+        events = []
+        for driver in ("mysql", "postgresql"):
+            for mode in ("semantic", "hybrid", "answer"):
+                name = "TestDataSemanticLatency/"+driver+"/"+mode
+                events.extend([{"Action": "output", "Test": name,
+                                "Output": "semantic_latency_test.go:60: samples=100 rows=40 visible=32 p50_ns=2 p95_ns=4 p99_ns=5"},
+                               {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.semantic_latency_metrics(events)), 6)
+        for invalid in (events[:6], events[:-2], events[:-1], events+[events[0]], events+[{"Action": "skip"}],
+                        [dict(events[0], Output=events[0]["Output"].replace("visible=32", "visible=31"))]+events[1:]):
+            with self.assertRaises(RuntimeError):
+                drill.semantic_latency_metrics(invalid)
 
     def test_fulltext_includes_mysql_controls_and_postgres_drift(self):
         required, flag, pattern = drill.selection("data-fulltext")

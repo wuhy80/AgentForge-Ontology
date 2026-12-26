@@ -72,10 +72,9 @@ func TestPostgreSQLFulltextBigrams(t *testing.T) {
 func TestPostgreSQLFulltextDiscovery(t *testing.T) {
 	f := newPGFulltextFixture(t)
 	m := f.model(c.NewID(), "授权目录")
-	h := newDataHandler(Config{Engine: f.engine})
 	decision := c.Decision{Allow: true, ReadFields: []string{m.title, m.body}}
-	model := h.platformQueryContextModel(m.Definition, decision, "分类")
-	if len(model.Fields) != 2 || model.Fields[0].Searchable || !model.Fields[1].Searchable || model.Fields[1].SemanticSearchable {
+	model := queryContextModel(m.Definition, decision, "分类")
+	if len(model.Fields) != 2 || model.Fields[0].Searchable || !model.Fields[1].Searchable || !model.Fields[1].SemanticSearchable {
 		t.Fatal("unexpected field capabilities")
 	}
 	m.Schema.StorageBinding = &c.StorageBinding{}

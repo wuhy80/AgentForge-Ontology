@@ -72,7 +72,7 @@ func (h *handler) sqlAuthorizedLinks(r *http.Request, p c.Principal) ([]sqlAutho
 		if e = validateOntologySQLDecision(d, decision); e != nil {
 			return nil, e
 		}
-		out := h.platformQueryContextModel(d, decision, categories[d.CategoryID])
+		out := queryContextModel(d, decision, categories[d.CategoryID])
 		if len(out.Fields) == 0 {
 			return nil, nil
 		}

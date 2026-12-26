@@ -100,9 +100,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if driver == "postgresql" && config.Semantic != nil {
-		return fmt.Errorf("PostgreSQL 平台不支持语义检索或知识问答模型配置")
-	}
 	app := data.NewHandler(config)
 	addr := os.Getenv("ONTOLOGY_LISTEN")
 	if addr == "" {
