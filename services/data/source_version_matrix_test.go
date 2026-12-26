@@ -28,7 +28,15 @@ func sourceIntegrationDSN(driver, fallbackEnv string) string {
 func TestSourceVersionPrimaryPublicationIndexesAndTypedQuery(t *testing.T) {
 	for _, backend := range []struct{ driver, env string }{{"mysql", "MYSQL_TEST_DSN"}, {"postgresql", "POSTGRES_SOURCE_TEST_DSN"}} {
 		t.Run(backend.driver, func(t *testing.T) {
-			f := newMappedIntegrationFixture(t, backend.driver, sourceIntegrationDSN(backend.driver, backend.env))
+			dsn := sourceIntegrationDSN(backend.driver, backend.env)
+			var f *mappedIntegrationFixture
+			if os.Getenv("SOURCE_MATRIX_PLATFORM") == "postgresql" {
+				// Exercise the same primary-table contract without requiring a
+				// separate MySQL installation. Only the second source is used.
+				f = newMappedPlatformSourcePair(t, "postgresql", backend.driver, dsn, backend.driver, dsn)
+			} else {
+				f = newMappedIntegrationFixture(t, backend.driver, dsn)
+			}
 			source := f.sources[1]
 			version, err := storage.InspectDatabaseVersion(f.ctx, f.dbs[1], backend.driver, "auto", "")
 			if err != nil {

@@ -35,7 +35,8 @@ func requireVersionError(t *testing.T, err error, code string) {
 func TestDatabaseVersionPoliciesAndRegistryDoNotTrustArbitrarySeries(t *testing.T) {
 	for _, item := range []struct{ driver, policy, expected string }{
 		{"mysql", "", ""}, {"mysql", "auto", ""}, {"mysql", "pinned", "26.7"},
-		{"postgresql", "pinned", "17"},
+		{"mysql", "pinned", "8.4"}, {"mysql", "pinned", "8.0"},
+		{"postgresql", "pinned", "16"}, {"postgresql", "pinned", "17"}, {"postgresql", "pinned", "18"},
 	} {
 		if err := ValidateDatabaseVersionPolicy(item.driver, item.policy, item.expected); err != nil {
 			t.Fatalf("valid policy rejected: %+v: %v", item, err)
@@ -95,6 +96,10 @@ func TestMySQLVersionInspectionRejectsOtherProductsVersionsAndConfigurations(t *
 		{"unknown vendor", "26.7.0", "compatible database", "unsupported_database_product", nil},
 		{"future major", "27.0.0", "MySQL Community Server - GPL", "unsupported_database_version", nil},
 		{"unregistered patch", "26.7.1", "MySQL Community Server - GPL", "unsupported_database_version", nil},
+		{"older 8.4 patch", "8.4.12", "MySQL Community Server - GPL", "unsupported_database_version", nil},
+		{"older 8.0 patch", "8.0.45", "MySQL Community Server - GPL", "unsupported_database_version", nil},
+		{"newer 8.0 patch", "8.0.47", "MySQL Community Server - GPL", "unsupported_database_version", nil},
+		{"newer 8.4 patch", "8.4.14", "MySQL Community Server - GPL", "unsupported_database_version", nil},
 		{"legacy mysql", "5.7.44", "MySQL Community Server - GPL", "unsupported_database_version", nil},
 		{"malformed", "26.7", "MySQL Community Server - GPL", "unsupported_database_version", nil},
 		{"prerelease", "26.7.0-rc1", "MySQL Community Server - GPL", "unsupported_database_version", nil},
@@ -123,6 +128,12 @@ func TestPostgreSQLVersionInspectionValidatesNumericVersionAndKnownProduct(t *te
 		change                               func(*expectation)
 	}{
 		{"official", "17.6", "170006", "PostgreSQL 17.6 on x86_64-pc-linux-gnu", "", nil},
+		{"certified 16", "16.15", "160015", "PostgreSQL 16.15", "", nil},
+		{"certified 18", "18.6", "180006", "PostgreSQL 18.6", "", nil},
+		{"older 16", "16.14", "160014", "PostgreSQL 16.14", "unsupported_database_version", nil},
+		{"newer 16", "16.16", "160016", "PostgreSQL 16.16", "unsupported_database_version", nil},
+		{"older 18", "18.5", "180005", "PostgreSQL 18.5", "unsupported_database_version", nil},
+		{"newer 18", "18.7", "180007", "PostgreSQL 18.7", "unsupported_database_version", nil},
 		{"distribution", "17.6 (Debian 17.6-1.pgdg13+1)", "170006", "PostgreSQL 17.6 (Debian 17.6-1.pgdg13+1)", "", nil},
 		{"future version", "19.1", "190001", "PostgreSQL 19.1", "unsupported_database_version", nil},
 		{"numeric mismatch", "17.6", "170007", "PostgreSQL 17.6", "unsupported_database_version", nil},
@@ -148,7 +159,7 @@ func TestPostgreSQLVersionInspectionValidatesNumericVersionAndKnownProduct(t *te
 				}
 				return
 			}
-			if err != nil || result.Product != "postgresql" || result.VersionLine != "17" || result.Signature == "" {
+			if err != nil || result.Product != "postgresql" || result.VersionLine != strings.SplitN(item.version, ".", 2)[0] || result.Signature == "" {
 				t.Fatalf("supported PostgreSQL rejected: %+v %v", result, err)
 			}
 		})
@@ -196,14 +207,11 @@ func TestExternalSourceCertificationDoesNotOpenPlatformStorage(t *testing.T) {
 	t.Cleanup(func() { databaseVersionRegistrations = before })
 	for i := range databaseVersionRegistrations {
 		registration := &databaseVersionRegistrations[i]
-		if registration.option.Driver == "mysql" && registration.option.VersionLine == "8.4" {
-			registration.option.Status = "supported"
-		}
 		if registration.option.Driver == "mysql" && registration.option.VersionLine == "26.7" {
 			registration.maximum = [3]int{26, 7, 1}
 		}
 	}
-	for _, server := range []string{"8.4.9", "26.7.1"} {
+	for _, server := range []string{"8.4.13", "8.0.46", "26.7.1"} {
 		db, _ := newFixtureDB(t, mysqlVersionFixture(server, "MySQL Community Server - GPL"))
 		actual, err := InspectDatabaseVersion(context.Background(), db, "mysql", "auto", "")
 		if err != nil || len(actual.Capabilities) == 0 {

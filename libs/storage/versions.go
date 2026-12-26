@@ -54,10 +54,11 @@ type versionRegistration struct {
 // Pending targets become supported only after real-backend certification.
 var databaseVersionRegistrations = []versionRegistration{
 	{VersionOption{"mysql", "26.7", "MySQL 26.7", "supported"}, [3]int{26, 7, 0}, [3]int{26, 7, 0}, "mysql-26.7-v1"},
-	{VersionOption{"mysql", "8.4", "MySQL 8.4", "pending"}, [3]int{8, 4, 0}, [3]int{8, 4, 99}, "mysql-8.4-v1"},
-	{VersionOption{"mysql", "8.0", "MySQL 8.0", "pending"}, [3]int{8, 0, 17}, [3]int{8, 0, 99}, "mysql-8.0-v1"},
+	{VersionOption{"mysql", "8.4", "MySQL 8.4.13", "supported"}, [3]int{8, 4, 13}, [3]int{8, 4, 13}, "mysql-8.4-v1"},
+	{VersionOption{"mysql", "8.0", "MySQL 8.0.46", "supported"}, [3]int{8, 0, 46}, [3]int{8, 0, 46}, "mysql-8.0-v1"},
+	{VersionOption{"postgresql", "18", "PostgreSQL 18.6", "supported"}, [3]int{18, 6, 0}, [3]int{18, 6, 0}, "postgresql-18-v1"},
 	{VersionOption{"postgresql", "17", "PostgreSQL 17", "supported"}, [3]int{17, 0, 0}, [3]int{17, 99, 0}, "postgresql-17-v1"},
-	{VersionOption{"postgresql", "16", "PostgreSQL 16", "pending"}, [3]int{16, 0, 0}, [3]int{16, 99, 0}, "postgresql-16-v1"},
+	{VersionOption{"postgresql", "16", "PostgreSQL 16.15", "supported"}, [3]int{16, 15, 0}, [3]int{16, 15, 0}, "postgresql-16-v1"},
 }
 
 type platformVersionRegistration struct {

@@ -129,6 +129,7 @@ func TestPlatformMySQLRejectsFailedOpenWithoutDriverDetails(t *testing.T) {
 		{mysqlSequence(), "database_connection_failed"},
 		{mysqlSequence(mysqlPhysicalConn(t, valid, expectation{op: "ping", err: errors.New("password=secret")})), "database_connection_failed"},
 		{mysqlSequence(mysqlPhysicalConn(t, mysqlVersionFixture("8.4.0", "MySQL"))), "unsupported_database_version"},
+		{mysqlSequence(mysqlPhysicalConn(t, mysqlVersionFixture("8.4.13", "MySQL"))), "unsupported_platform_database_version"},
 	} {
 		db, dialect, caps, err := openMySQLPool(context.Background(), tc.base)
 		requireVersionError(t, err, tc.code)
