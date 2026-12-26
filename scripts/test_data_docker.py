@@ -28,7 +28,8 @@ class DataDrillTest(unittest.TestCase):
     def test_suite_selection_separates_capacity_and_models(self):
         required, flag, pattern = drill.selection("regression")
         self.assertEqual(flag, "-skip")
-        self.assertEqual(required, drill.SOURCES + drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
+        self.assertEqual(required, drill.SOURCES + drill.SQLITE_REGRESSION + ["TestCloudDirectEndpoint"] +
+                         drill.RECOVERY + drill.DATA_MIGRATION_ROOTS +
                          drill.DATA_MIGRATION_CASES + drill.SAVED_STORES + drill.MANAGED_TABLES +
                          drill.MANAGED_READS + drill.MANAGED_WRITES + drill.MANAGED_RELATIONS +
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
@@ -53,6 +54,14 @@ class DataDrillTest(unittest.TestCase):
                 self.assertRegex(root, pattern)
                 self.assertRegex(root, selected)
             self.assertIsNone(re.match(selected, root+"Other"))
+
+    def test_regression_requires_sqlite_platforms_and_cloud_endpoints(self):
+        required, _, _ = drill.selection("regression")
+        for case in ("MappedPublicationQuery", "MappedWrites", "LinkNavigation", "LinkWrites"):
+            for platform in ("mysql", "postgresql"):
+                self.assertIn("TestSQLite"+case+"/"+platform, required)
+        for case in ("TestSQLiteExactAggregate", "TestSQLiteLookupIndex", "TestCloudDirectEndpoint"):
+            self.assertEqual(required.count(case), 1)
 
     def test_source_tls_requires_disposable_settings(self):
         case = "TestSourceCloudPostgresTLS"

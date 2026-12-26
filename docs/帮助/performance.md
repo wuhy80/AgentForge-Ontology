@@ -19,7 +19,7 @@ related: query,automation,troubleshooting
 - 查接口耗时可直接看[外部全文首屏延迟](performance#data-mapped-fulltext-latency)、[跨来源关系首屏延迟](performance#data-cross-links-latency)、[跨来源关联行容量](performance#data-cross-links-capacity)、[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。各表按轮次列出 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
 - 查业务验证可看[外部 MySQL 全文检索](performance#data-mapped-fulltext)、[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
-- 查本地文件统计可看[SQLite 十万行分组统计](performance#sqlite-grouped)，表中列出每轮平均耗时。
+- 查本地文件统计可看[SQLite 十万行分组统计](performance#sqlite-grouped)和[不同 CPU 核心对照](performance#sqlite-cpu)，后者使用同一个测试程序。
 - 查联调结果可看[PostgreSQL 三服务联调](performance#postgres-workflow)，包括事务回滚、任务恢复和重复提交。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
@@ -2295,9 +2295,23 @@ Windows 组使用 Docker Desktop，Linux 组在 WSL 隔离网络内直连临时�
 | 单独复测 计数 | 37.60 | 38.27 | 38.79 |
 | 单独复测 计数、求和及平均 | 76.60 | 77.51 | 80.93 |
 
-初测记录的三轮均值范围为计数 18.24～18.63 毫秒，同时计数、精确求和及平均 37.28～37.48 毫秒。首次复测前运行了 SQLite 功能测试，单独复测只运行基准。两批复测均高于初测，原因尚未确定。
+初测记录的三轮均值范围为计数 18.24～18.63 毫秒，同时计数、精确求和及平均 37.28～37.48 毫秒。首次复测前运行了 SQLite 功能测试，单独复测只运行基准。两批复测均高于初测，见[不同核心的对照结果](performance#sqlite-cpu)。早期测试没有记录核心分配，无法还原当时的实际调度。
 
 计时包含 SQLite 执行、读取与检查分组结果，不含建库、造数、网络请求、登录或授权。每轮只保留均值，无法由此推算 P95、P99 或并发容量。[查看分组汇总操作](query#visual)。
+
+## SQLite 分组统计的 CPU 核心对照 {#sqlite-cpu}
+
+在这台混合架构的 i7-13700 上，同一个程序只使用能效核时，计数和精确汇总的耗时都约为只使用性能核时的两倍。双库回归结束后仍有相近差距。比较两次测试前，建议先核对核心范围、并行度和同期负载。
+
+2026-12-26，沿用[十万行、100 组的无索引数据](performance#sqlite-grouped)。Windows amd64，Go 1.26.10。两批使用同一份可执行文件，固定 GOMAXPROCS 为 1。每种调度范围各测 12 轮，每轮执行 5 次。表中为各轮平均耗时的中位数，单位为毫秒。精确汇总包含计数、整数求和和平均值。
+
+| 调度范围 | 回归期间计数 | 回归期间精确汇总 | 回归后计数 | 回归后精确汇总 |
+| --- | ---: | ---: | ---: | ---: |
+| 默认调度 | 37.31 | 79.09 | 37.79 | 78.87 |
+| 仅性能核 | 18.18 | 39.92 | 17.95 | 39.47 |
+| 仅能效核 | 37.65 | 78.55 | 38.05 | 78.31 |
+
+回归后，仅性能核的计数范围为 17.68～19.54 毫秒，精确汇总为 38.65～41.52 毫秒。仅能效核分别为 36.96～41.13 和 76.29～85.17 毫秒。默认调度的结果接近能效核，但无法由耗时判断各轮实际使用了哪个核心。这里测的是本机分组查询，未改变服务的 CPU 设置，也未测并发容量。
 
 ## 外部全文首屏延迟 {#data-mapped-fulltext-latency}
 
@@ -3356,6 +3370,10 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 
 接入外部 MySQL 全文时，首轮回归用时 576.75 秒，映射 CSV 的四个来源与隔离组合仍要求统一拒绝全文。更新测试，分别核对缺少物理索引、不支持的来源以及已建全文索引的共享 MySQL 表导入。表中列出修正后的完整回归，包含双平台 SQLite 同文件外键改动。
 
+SQLite 分组与通道绑定合并后，Linux 测试进程在 WSL 内直连两个平台的临时库，用时 518.252 秒，含容器准备与清理共 537.84 秒。检查了 1,005 个必测项，均包含在表内用例中。SQLite 外键导航和写入分别用时 0.70 和 0.96 秒，单模型发布与查询为 0.33 秒，映射写入为 0.37 秒，均含两个平台。PostgreSQL 通道绑定的隔离 TLS 测试用时 0.04 秒，未连接云端。
+
+同批 Windows 进程经 WSL 转发时，常规回归未在 15 分钟内完成。两个 MySQL 分批级联恢复用例在准备 49 个对象与 49 条关系的事务时失败。单独重跑分别在 29.38 和 19.59 秒后报告请求超时，均未进入删除步骤。在 WSL 内直连时，这两项常规回归分别用时 1.86 和 1.94 秒，另起新库单独复测分别用时 5.02 和 1.95 秒，均通过。以上为用例总耗时，事务请求预算仍为 15 秒。两种环境的差异尚未定位到具体环节。
+
 从托管全文检索开始，回归以 Linux 测试进程运行的时间为准，使用单调时钟计时，包含启动、输出传输和结果转换。不同轮次的主机负载及并行任务不同，用时只用于估算本机复测时间。
 
 托管关系写入和共享查询快照后台刷新均有一次回归因环境中断，只记录到数据库启动版本。表中列出相应代码重新运行的完整结果。记录协作首次回归时，MySQL 快照轮询等待行锁超时。修复及复验见[跳过行锁复验](performance#data-snapshot-locks)。表中列出修复后的完整回归。记录流转调整重试期限前的回归也通过了 600 个顶层、1164 个子用例，用时 544.100 秒。表内采用[统一期限判断](performance#data-lifecycle-repeat)后的结果。
@@ -3400,6 +3418,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 同源外部关系 | 725 | 1738 | 521.61 |
 | 跨来源只读关系 | 736 | 1761 | 519.52 |
 | 外部 MySQL 全文 | 749 | 1777 | 566.20 |
+| SQLite 分组与通道绑定 | 752 | 1777 | 518.25 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

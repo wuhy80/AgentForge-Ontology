@@ -722,6 +722,12 @@ def storage_suite():
                 raise RuntimeError("storage tests failed")
 
 
+SQLITE_REGRESSION = ["TestSQLite"+case+suffix
+                     for case in ("MappedPublicationQuery", "MappedWrites", "LinkNavigation", "LinkWrites")
+                     for suffix in ("", "/mysql", "/postgresql")]
+SQLITE_REGRESSION += ["TestSQLiteExactAggregate", "TestSQLiteLookupIndex"]
+
+
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
@@ -743,7 +749,7 @@ def selection(suite):
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
                 "data-lifecycle": RECORD_LIFECYCLE, "data-routing": LIFECYCLE_ROUTING + ROUTING_ADMISSION,
                 "data-approvals": STAGE_APPROVALS + APPROVAL_ROUTES + ROUTING_ADMISSION,
-                "regression": SOURCES + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
+                "regression": SOURCES + SQLITE_REGRESSION + ["TestCloudDirectEndpoint"] + RECOVERY + DATA_MIGRATION_ROOTS + DATA_MIGRATION_CASES +
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
