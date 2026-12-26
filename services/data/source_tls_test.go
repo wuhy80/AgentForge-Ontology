@@ -73,7 +73,7 @@ func TestSourceCloudPostgresTLS(t *testing.T) {
 	password := os.Getenv("SOURCE_TLS_TEST_PASSWORD")
 	result := CheckCloudSource(context.Background(), c.DataSourceInput{
 		Name: "预检", Driver: s.Driver, Host: host, Port: s.Port, Username: s.Username,
-		Database: s.Database, Password: &password, TLSMode: s.TLSMode,
+		Database: s.Database, Password: &password, TLSMode: s.TLSMode, ChannelBinding: "require",
 	}, p)
 	if result.Code != "ok" || !result.Compatible || !result.Create {
 		t.Fatal("cloud preflight failed", result.Code)
@@ -81,4 +81,39 @@ func TestSourceCloudPostgresTLS(t *testing.T) {
 	p.roots = nil
 	_, _, err = connectSource(context.Background(), s, "", p)
 	requireSourceVersionCode(t, err, "source_tls_failed")
+}
+
+func TestCloudDirectEndpoint(t *testing.T) {
+	in := c.DataSourceInput{Name: "test", Driver: "postgresql", Host: "ep-demo.eu.neon.tech", Database: "db", Username: "reader", ChannelBinding: "require"}
+	old, err := sourceConfig(in)
+	if err != nil || old.ChannelBinding != "require" {
+		t.Fatal(err)
+	}
+	if selectableSource(old).ChannelBinding != "" {
+		t.Fatal("admin option exposed")
+	}
+	next := old
+	next.ChannelBinding = ""
+	if err := inheritSourceBinding(old, &next); err != nil || next.ChannelBinding != "require" {
+		t.Fatal("lost strict policy", err)
+	}
+	for _, tc := range []struct {
+		host, driver, tls, mode string
+		port                    int
+	}{
+		{"EP-test-pooler.us.neon.tech.", "postgresql", "verify-full", "", 5432},
+		{"aws.pooler.supabase.com", "postgresql", "verify-full", "", 5432},
+		{"db.project.supabase.co", "postgresql", "verify-full", "", 6543},
+		{"project.supabase.co", "postgresql", "verify-full", "", 5432},
+		{"db.project.supabase.co", "mysql", "verify-full", "", 5432},
+		{"demo.aivencloud.com", "mysql", "disable", "", 3306},
+		{"server.tidbcloud.com", "mysql", "verify-full", "", 4000},
+		{"db.example", "mysql", "verify-full", "require", 3306},
+		{"db.example", "postgresql", "require", "require", 5432},
+	} {
+		in.Host, in.Driver, in.TLSMode, in.ChannelBinding, in.Port = tc.host, tc.driver, tc.tls, tc.mode, tc.port
+		if _, err := sourceConfig(in); err == nil {
+			t.Fatal("accepted", tc)
+		}
+	}
 }

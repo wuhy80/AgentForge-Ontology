@@ -5,10 +5,11 @@ export function cloudProvider(host: string) {
   if (domain.endsWith('.neon.tech')) return 'Neon'
   if (domain.endsWith('.supabase.co') || domain.endsWith('.pooler.supabase.com')) return 'Supabase'
   if (domain.endsWith('.aivencloud.com')) return 'Aiven'
+  if (domain.endsWith('.tidbcloud.com')) return 'TiDB Cloud'
   return ''
 }
 
-type Connection = Pick<DataSourceInput, 'driver' | 'host' | 'port' | 'database' | 'username' | 'password' | 'tlsMode'>
+type Connection = Pick<DataSourceInput, 'driver' | 'host' | 'port' | 'database' | 'username' | 'password' | 'tlsMode' | 'channelBinding'>
 
 // Parse the restricted direct-connection syntax locally. No URI or parser
 // exception (which may contain credentials) crosses this boundary.
@@ -23,19 +24,38 @@ export function parseCloudConnection(text: string): Connection | { error: string
   const host = parts[4].toLowerCase()
   const port = Number(parts[5] ?? (driver === 'mysql' ? 3306 : 5432))
   if (!host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) || host.length > 253 || port < 1 || port > 65535) return invalid
-  const provider = cloudProvider(host)
-  if ((provider === 'Neon' && host.split('.')[0].endsWith('-pooler')) || host.endsWith('.pooler.supabase.com') || (provider === 'Supabase' && port === 6543)) {
-    return { error: '检测到连接池地址，请改用数据库直连 URI。' }
-  }
-  if ((provider === 'Neon' || provider === 'Supabase') && driver !== 'postgresql') return invalid
-  if (parts[7] && !/^sslmode=(require|verify-ca|verify-full)$/i.test(parts[7])) {
-    return { error: '无法应用连接参数。仅支持 sslmode=require、verify-ca 或 verify-full，统一校验证书与主机。' }
+  const issue = cloudEndpointIssue(host, port, driver)
+  if (issue) return { error: issue }
+  let channelBinding: Connection['channelBinding']
+  const seen = new Set<string>()
+  for (const part of parts[7]?.split('&') ?? []) {
+    const [key, value, ...extra] = part.toLowerCase().split('=')
+    if (!value || extra.length || seen.has(key)) return { error: '连接参数重复或格式无效，请核对直连 URI。' }
+    seen.add(key)
+    if (key === 'sslmode' && ['require', 'verify-ca', 'verify-full'].includes(value)) continue
+    if (driver === 'postgresql' && key === 'channel_binding' && (value === 'require' || value === 'prefer')) {
+      channelBinding = value
+      continue
+    }
+    return { error: '仅支持严格加密的 sslmode 和 PostgreSQL 的 channel_binding=require 或 prefer。' }
   }
   try {
     const [username, password, database] = [parts[2], parts[3], parts[6]].map(decodeURIComponent)
     if ([username, password, database].some(value => /\p{Cc}/u.test(value)) || username.trim() !== username || database.trim() !== database || /[/\\?&#]/.test(database)) return invalid
-    return { driver, host, port, database, username, password, tlsMode: 'verify-full' }
+    return { driver, host, port, database, username, password, tlsMode: 'verify-full', channelBinding }
   } catch {
     return invalid
   }
+}
+
+export function cloudEndpointIssue(input: string, port: number, driver: Connection['driver']) {
+  const host = input.trim().toLowerCase().replace(/\.$/, '')
+  const provider = cloudProvider(host)
+  if (provider === 'TiDB Cloud') return 'TiDB Cloud 尚未完成独立产品适配，不能作为 MySQL 数据源连接。'
+  if ((provider === 'Neon' && host.split('.')[0].endsWith('-pooler')) || host.endsWith('.pooler.supabase.com') || (provider === 'Supabase' && port === 6543)) {
+    return '检测到连接池地址，请改用数据库直连 URI。'
+  }
+  if (provider === 'Supabase' && !/^db\.[^.]+\.supabase\.co$/.test(host)) return '请使用 Supabase 的 Direct connection 数据库地址，不要填写项目 API 地址。'
+  if ((provider === 'Neon' || provider === 'Supabase') && driver !== 'postgresql') return '此云服务需要 PostgreSQL 驱动。'
+  return ''
 }

@@ -259,6 +259,7 @@ export interface DataSource {
   port?: number
   username?: string
   tlsMode?: SourceTLSMode
+  channelBinding?: 'require' | 'prefer'
   passwordSet?: boolean
   versionPolicy?: SourceVersionPolicy
   expectedVersionLine?: string
@@ -275,6 +276,7 @@ export interface DataSourceInput {
   username: string
   password?: string
   tlsMode: SourceTLSMode
+  channelBinding?: 'require' | 'prefer'
   enabled: boolean
   tenantIsolation: 'column' | 'dedicated'
   versionPolicy?: SourceVersionPolicy

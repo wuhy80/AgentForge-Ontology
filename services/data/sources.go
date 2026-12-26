@@ -81,7 +81,7 @@ func (h *handler) sourceCatalogPrincipal(r *http.Request) (c.Principal, error) {
 }
 
 func sourceConfig(input c.DataSourceInput) (c.DataSource, error) {
-	s := c.DataSource{Name: strings.TrimSpace(input.Name), Driver: strings.ToLower(strings.TrimSpace(input.Driver)), Host: strings.TrimSpace(input.Host), Port: input.Port, Database: strings.TrimSpace(input.Database), Username: strings.TrimSpace(input.Username), TLSMode: input.TLSMode, TenantIsolation: input.TenantIsolation, Enabled: input.Enabled}
+	s := c.DataSource{Name: strings.TrimSpace(input.Name), Driver: strings.ToLower(strings.TrimSpace(input.Driver)), Host: strings.TrimSpace(input.Host), Port: input.Port, Database: strings.TrimSpace(input.Database), Username: strings.TrimSpace(input.Username), TLSMode: input.TLSMode, ChannelBinding: input.ChannelBinding, TenantIsolation: input.TenantIsolation, Enabled: input.Enabled}
 	if s.Driver == "postgres" {
 		s.Driver = "postgresql"
 	}
@@ -118,6 +118,9 @@ func sourceConfig(input c.DataSourceInput) (c.DataSource, error) {
 		return s, problem(422, "invalid_source", "主机不可包含协议、端口或连接参数")
 	}
 	s.Host = strings.Trim(s.Host, "[]")
+	if err := validateCloudEndpoint(s); err != nil {
+		return s, err
+	}
 	if s.Database == "" || utf8.RuneCountInString(s.Database) > 64 || (s.Driver == "postgresql" && len(s.Database) > 63) || strings.IndexFunc(s.Database, unicode.IsControl) >= 0 || strings.ContainsAny(s.Database, "/\\?&#") {
 		return s, problem(422, "invalid_source", "请填写有效的数据库名称")
 	}
@@ -222,6 +225,7 @@ func (h *handler) loadSource(ctx context.Context, tenant, id string) (c.DataSour
 }
 
 func selectableSource(s c.DataSource) c.DataSource {
+	s.ChannelBinding = ""
 	s.Host, s.Username, s.TLSMode, s.Port, s.PasswordSet = "", "", "", 0, false
 	if s.Compatibility != nil {
 		observation := *s.Compatibility
@@ -334,6 +338,9 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 		}
 		if r.Header.Get("If-Match") != `"`+old.ETag+`"` {
 			return problem(412, "precondition_failed", "数据源已改变，请重新读取后核对")
+		}
+		if err := inheritSourceBinding(old, &s); err != nil {
+			return err
 		}
 		secret, err = h.decryptSourceSecret(p.TenantID, id, encrypted)
 		if err != nil {
@@ -521,6 +528,11 @@ func (h *handler) testSource(w http.ResponseWriter, r *http.Request) error {
 		s, err = sourceConfig(*input)
 		if err != nil {
 			return err
+		}
+		if saved != nil {
+			if e := inheritSourceBinding(*saved, &s); e != nil {
+				return e
+			}
 		}
 		if input.Password != nil {
 			secret = *input.Password

@@ -30,7 +30,7 @@ func run(get func(string) string, out io.Writer) bool {
 	input := c.DataSourceInput{
 		Name: "云库预检", Driver: get("ONTOLOGY_CLOUD_DRIVER"), Host: get("ONTOLOGY_CLOUD_HOST"),
 		Database: get("ONTOLOGY_CLOUD_DATABASE"), Username: get("ONTOLOGY_CLOUD_USERNAME"),
-		Password: &password, TLSMode: "verify-full",
+		Password: &password, TLSMode: "verify-full", ChannelBinding: get("ONTOLOGY_CLOUD_CHANNEL_BINDING"),
 	}
 	if port := get("ONTOLOGY_CLOUD_PORT"); port != "" {
 		input.Port, err = strconv.Atoi(port)

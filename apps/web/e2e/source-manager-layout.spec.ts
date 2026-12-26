@@ -112,13 +112,14 @@ for (const theme of ['deep', 'light']) {
       await expect(input).toBeFocused()
       await input.evaluate(element => {
         const clipboardData = new DataTransfer()
-        clipboardData.setData('text/plain', 'postgres://reader:sample@ep-test.example.neon.tech/notes?sslmode=require')
+        clipboardData.setData('text/plain', 'postgres://reader:sample@ep-test.example.neon.tech/notes?sslmode=require&channel_binding=require')
         element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
       })
       await expect(input).toHaveValue('')
       await expect(page.getByLabel('数据库密码')).toHaveAttribute('type', 'password')
       await expect(page.getByLabel('数据库主机')).toHaveValue('ep-test.example.neon.tech')
       await expect(page.getByLabel('连接加密')).toBeDisabled()
+      await expect(page.getByLabel('PostgreSQL 通道绑定')).toHaveValue('require')
       await input.press('Tab')
       await expect(page.getByLabel('数据源名称', { exact: true })).toBeFocused()
       await page.getByLabel('数据源名称', { exact: true }).fill('直连测试')
@@ -134,6 +135,12 @@ for (const theme of ['deep', 'light']) {
       await grants.scrollIntoViewIfNeeded()
       await expect(grants).toBeInViewport()
       await expect(save).toBeEnabled()
+      for (const [host, message] of [['aws.pooler.supabase.com', '连接池地址'], ['project.supabase.co', '项目 API 地址'], ['gateway.tidbcloud.com', '尚未完成独立产品适配']]) {
+        await page.getByLabel('数据库主机', { exact: true }).fill(host)
+        await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible()
+        await expect(save).toBeDisabled()
+        await expect(page.getByRole('button', { name: '测试当前配置' })).toBeDisabled()
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await page.getByRole('button', { name: '关闭连接编辑' }).click()
     }

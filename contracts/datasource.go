@@ -5,6 +5,7 @@ import "encoding/json"
 // DataSource credentials belong to Data. Passwords are write-only and encrypted
 // at rest; definitions refer only to stable source IDs and physical mappings.
 type DataSource struct {
+	ChannelBinding      string               `json:"channelBinding,omitempty"`
 	SQLiteLinkWrites    bool                 `json:"sqliteLinkWrites,omitempty"`
 	SQLiteWritable      bool                 `json:"sqliteWritable,omitempty"`
 	ID                  string               `json:"id"`
@@ -26,6 +27,7 @@ type DataSource struct {
 }
 
 type DataSourceInput struct {
+	ChannelBinding      string  `json:"channelBinding,omitempty"`
 	Name                string  `json:"name"`
 	Driver              string  `json:"driver"`
 	VersionPolicy       string  `json:"versionPolicy,omitempty"`

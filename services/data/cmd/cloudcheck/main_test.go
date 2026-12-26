@@ -13,6 +13,10 @@ func TestPreflightRedaction(t *testing.T) {
 		{"", "", "source_network_denied"},
 		{"ONTOLOGY_SOURCE_NETWORK_RULES", "private-rule", "ONTOLOGY_SOURCE_NETWORK_RULES"},
 		{"ONTOLOGY_CLOUD_PORT", "private-port", "ONTOLOGY_CLOUD_PORT"},
+		{"ONTOLOGY_CLOUD_HOST", "ep-test-pooler.example.neon.tech", "cloud_pooler_unsupported"},
+		{"ONTOLOGY_CLOUD_HOST", "project.supabase.co", "cloud_direct_required"},
+		{"ONTOLOGY_CLOUD_HOST", "gateway.tidbcloud.com", "cloud_product_unsupported"},
+		{"ONTOLOGY_CLOUD_CHANNEL_BINDING", "private-mode", "cloud_channel_binding_invalid"},
 		{"ONTOLOGY_CLOUD_DRIVER", "private-driver", "invalid_source"},
 		{"ONTOLOGY_CLOUD_PASSWORD", "", "invalid_source"},
 	} {

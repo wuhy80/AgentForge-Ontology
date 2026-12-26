@@ -91,6 +91,9 @@ func sourceConnector(s c.DataSource, password string, policy *SourceNetworkPolic
 		if err != nil {
 			return nil, sourceVersionError(err)
 		}
+		if s.ChannelBinding != "" {
+			cfg.ChannelBinding = s.ChannelBinding
+		}
 		if s.TLSMode == "verify-full" {
 			cfg.TLSConfig = policy.verifiedTLS(host)
 			cfg.Fallbacks = nil
@@ -179,6 +182,13 @@ func (b borrowedSourceConn) Close() error { return nil }
 
 func connectSource(ctx context.Context, s c.DataSource, password string, policy *SourceNetworkPolicy) (*sql.DB, *c.SourceCompatibility, error) {
 	observed := &c.SourceCompatibility{CompatibilityStatus: "failed", Capabilities: []string{}, CheckedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	if err := validateCloudEndpoint(s); err != nil {
+		var api *apiError
+		if errors.As(err, &api) {
+			observed.Code, observed.Message = api.code, api.message
+		}
+		return nil, observed, err
+	}
 	if _, err := policy.addresses(ctx, s); err != nil {
 		observed.Code, observed.Message = "source_network_denied", "数据源连接不在部署方允许范围"
 		return nil, observed, err

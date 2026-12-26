@@ -2,11 +2,47 @@ package data
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
+
+// Older clients do not send channelBinding. Preserve an existing strict
+// policy on edits unless the administrator explicitly selects prefer.
+func inheritSourceBinding(old c.DataSource, next *c.DataSource) error {
+	if old.ChannelBinding == "require" && next.ChannelBinding == "" && next.Driver == "postgresql" {
+		next.ChannelBinding = "require"
+		if err := validateCloudEndpoint(*next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCloudEndpoint(s c.DataSource) error {
+	host := sourceTLSHost(s.Host)
+	neon := strings.HasSuffix(host, ".neon.tech")
+	supabase := strings.HasSuffix(host, ".supabase.co")
+	label, _, _ := strings.Cut(host, ".")
+	switch {
+	case strings.HasSuffix(host, ".tidbcloud.com"):
+		return problem(422, "cloud_product_unsupported", "TiDB Cloud 暂未完成独立产品适配，不能作为 MySQL 数据源接入")
+	case neon && strings.HasSuffix(label, "-pooler") || strings.HasSuffix(host, ".pooler.supabase.com") || supabase && s.Port == 6543:
+		return problem(422, "cloud_pooler_unsupported", "请使用数据库直连地址，不支持连接池端点")
+	case supabase && (!strings.HasPrefix(host, "db.") || strings.Count(host, ".") != 3 || strings.Contains(host, "..")):
+		return problem(422, "cloud_direct_required", "请使用 Supabase Direct connection 中的数据库主机，不要填写项目 API 地址")
+	case (neon || supabase) && s.Driver != "postgresql":
+		return problem(422, "cloud_driver_mismatch", "Neon 和 Supabase 需要 PostgreSQL 驱动")
+	case (neon || supabase || strings.HasSuffix(host, ".aivencloud.com")) && s.TLSMode != "verify-full":
+		return problem(422, "cloud_tls_required", "云数据库必须校验证书和主机")
+	case s.ChannelBinding != "" && (s.Driver != "postgresql" || s.TLSMode != "verify-full" || s.ChannelBinding != "require" && s.ChannelBinding != "prefer"):
+		return problem(422, "cloud_channel_binding_invalid", "通道绑定仅支持严格 TLS 的 PostgreSQL，值须为 require 或 prefer")
+	}
+	return nil
+}
 
 // CloudCheck contains no server-supplied text or connection parameters. Grants
 // are hints, never authorization for a subsequent operation.
@@ -25,6 +61,10 @@ func CheckCloudSource(ctx context.Context, input c.DataSourceInput, policy *Sour
 	}
 	s, err := sourceConfig(input)
 	if err != nil {
+		var api *apiError
+		if errors.As(err, &api) && strings.HasPrefix(api.code, "cloud_") {
+			result.Code = api.code
+		}
 		return result
 	}
 	result.Driver = s.Driver

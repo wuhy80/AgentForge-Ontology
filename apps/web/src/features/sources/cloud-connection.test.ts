@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { cloudProvider, parseCloudConnection } from './cloud-connection'
 
 describe('云端直连 URI', () => {
+  it.each(['prefer', 'require'])('保留 PostgreSQL 通道绑定 %s', mode => {
+    const query = '?channel_binding=' + mode + '&sslmode=require'
+    expect(parseCloudConnection('postgres://u:p@ep-a.neon.tech/db' + query)).toMatchObject({ channelBinding: mode, tlsMode: 'verify-full' })
+    expect(parseCloudConnection('mysql://u:p@example.org/db' + query)).toHaveProperty('error')
+  })
+
   it.each([
     ['postgres', 'ep-a.neon.tech', 'Neon', 'postgresql', 5432],
     ['postgresql', 'db.example.supabase.co', 'Supabase', 'postgresql', 5432],
@@ -14,6 +20,8 @@ describe('云端直连 URI', () => {
   })
 
   it.each([
+    'host/db?channel_binding=disable', 'host/db?channel_binding=require&channel_binding=prefer',
+    'project.supabase.co/db', 'gateway.tidbcloud.com/db',
     'host/db?sslmode=disable', 'host/db?sslmode=require&sslmode=require', 'host/db?host=other',
     'host/db#extra', 'host/db%2Ftwo', 'host/%zz', 'host:65536/db', 'host:0/db', 'host@another/db',
     'ep-a-pooler.example.neon.tech/db', 'example.pooler.supabase.com:6543/db', 'db.example.supabase.co:6543/db',
