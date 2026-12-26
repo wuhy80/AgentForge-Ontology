@@ -24,6 +24,10 @@ async function fixture(page: Page, shared = false, directoryOnly = false) {
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, operations: ['query'] })
     if (['/api/metadata/categories', '/api/metadata/groups', '/api/metadata/definitions', '/api/data/source-versions'].includes(path)) return reply({ data: [], hasMore: false })
     if (path === '/api/data/sources') return reply({ data: [source], hasMore: false })
+    if (path === '/api/data/sources/test' && method === 'POST') return reply({
+      success: true, serverVersion: '17.11', compatibility: { connected: true, compatibilityStatus: 'supported', serverVersion: '17.11', capabilities: ['catalog'] },
+      grants: { create: false, select: true, insert: false, update: false, delete: false },
+    })
     if (path === `/api/data/sources/${source.id}`) return reply(source)
     if (path === `/api/data/sources/${source.id}/overview`) { state.overviewReads++; return reply({ ...overview, etag: source.etag }) }
     if (path === `/api/data/sources/${source.id}/tables`) return reply({ data: tables, hasMore: false })
@@ -68,8 +72,11 @@ for (const theme of ['deep', 'light']) {
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 844 })
       await page.getByRole('button', { name: '添加数据源' }).click()
+      const guide = page.getByLabel('云服务商指引', { exact: true })
+      await guide.selectOption('Neon')
+      await expect(page.getByLabel('数据库类型')).toHaveValue('postgresql')
+      await guide.press('Tab')
       const input = page.getByLabel('云数据库连接串', { exact: true })
-      await input.focus()
       await expect(input).toBeFocused()
       await input.evaluate(element => {
         const clipboardData = new DataTransfer()
@@ -82,11 +89,19 @@ for (const theme of ['deep', 'light']) {
       await expect(page.getByLabel('连接加密')).toBeDisabled()
       await input.press('Tab')
       await expect(page.getByLabel('数据源名称', { exact: true })).toBeFocused()
+      await page.getByLabel('数据源名称', { exact: true }).fill('直连测试')
       const save = page.getByRole('button', { name: '保存数据源' })
       await save.focus()
       await expect(save).toBeInViewport()
       await save.press('Tab')
       await expect(page.getByRole('button', { name: '测试当前配置' })).toBeFocused()
+      await page.keyboard.press('Enter')
+      const grants = page.getByRole('region', { name: '账号权限预检' })
+      await expect(grants.getByText('已检测到', { exact: true })).toBeVisible()
+      await expect(grants.getByText('未检测到', { exact: true })).toHaveCount(4)
+      await grants.scrollIntoViewIfNeeded()
+      await expect(grants).toBeInViewport()
+      await expect(save).toBeEnabled()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await page.getByRole('button', { name: '关闭连接编辑' }).click()
     }

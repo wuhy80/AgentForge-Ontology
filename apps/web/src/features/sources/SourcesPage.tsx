@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, Database, LoaderCircle, Plus, RefreshCw, Save, Unplug, Pencil, Settings2, X } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
-import type { DataSource, DataSourceInput, SourceCompatibility, SourceTable, SourceTableInfo, SourceVersionOption } from '../../lib/types'
+import type { DataSource, DataSourceInput, SourceCompatibility, SourceTable, SourceTableInfo, SourceTestResult, SourceVersionOption } from '../../lib/types'
 import './sources.css'
 import { SourceManager } from './SourceManager'
 import { cloudProvider, parseCloudConnection } from './cloud-connection'
@@ -10,6 +10,26 @@ const newSource = (): DataSourceInput => ({ name: '', driver: 'mysql', host: '',
 const driverNames = { mysql: 'MySQL', postgresql: 'PostgreSQL' }
 const statusNames = { supported: '兼容', unsupported: '暂不支持', mismatch: '版本不匹配', failed: '检查失败', pending: '待检测' }
 const capabilityNames: Record<string, string> = { catalog: '目录读取', read: '实例读取', query: '数据查询', createTable: '建表', addColumn: '添加字段', createIndex: '创建索引' }
+
+const guides = {
+  Neon: '在 Connect 中关闭连接池，复制分支的 PostgreSQL 直连 URI。若实例休眠，唤醒后重试。',
+  Supabase: '在 Connect 中选择 Direct connection。请确认 Data 服务所在网络能访问实例的 IPv6 或 IPv4 地址。',
+  Aiven: '在服务概览中复制 PostgreSQL 或 MySQL 的 Service URI。使用实际端口，按需请部署方配置项目 CA。',
+}
+const grantLabels = { create: '建表', select: '读取', insert: '新增', update: '修改', delete: '删除' }
+
+function GrantDetails({ result, driver, name }: { result: SourceTestResult; driver: DataSource['driver']; name?: string }) {
+  const { grants, grantsUnavailable } = result
+  if (!result.success || (!grants && !grantsUnavailable)) return null
+  return <section className="source-compatibility" aria-label="账号权限预检" aria-live="polite">
+    <h3>账号权限预检{name && ' · ' + name}</h3>
+    {grantsUnavailable || !grants ? <p className="source-compatibility-reason">未能读取授权信息，请联系数据库管理员核对权限。</p> : <>
+      <dl className="source-grants">{(Object.keys(grantLabels) as Array<keyof typeof grantLabels>).map(key =>
+        <div key={key}><dt>{grantLabels[key]}</dt><dd className={grants[key] ? 'is-granted' : 'muted'}>{grants[key] ? '已检测到' : '未检测到'}</dd></div>)}</dl>
+      <p className="muted">{driver === 'postgresql' ? '建表检查 public 模式。其余各项分别表示至少一张表具有相应权限，可能对应不同的表。' : '仅检查直接授予当前账号的库级权限，未计入角色、全局及单表授权。'}未执行建表或业务读写，实际操作还需核验目标表和平台权限。</p>
+    </>}
+  </section>
+}
 
 function CompatibilityDetails({ result, context }: { result?: SourceCompatibility; context: string }) {
   const checkedAt = result?.checkedAt ? new Date(result.checkedAt) : undefined
@@ -34,6 +54,9 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   const [form, setForm] = useState<DataSourceInput>(newSource)
   const [importMessage, setImportMessage] = useState('')
   const provider = cloudProvider(form.host)
+  const [guide, setGuide] = useState<keyof typeof guides | ''>('')
+  const [diagnosis, setDiagnosis] = useState<SourceTestResult>()
+  const [savedCheck, setSavedCheck] = useState<{ source: DataSource; result: SourceTestResult }>()
   const [clearPassword, setClearPassword] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -48,10 +71,12 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   function report(cause: unknown) {
     setError(cause instanceof Error ? cause.message : '数据源操作失败。')
     if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+      setSavedCheck(undefined); setDiagnosis(undefined)
       setSources([]); setVersions([]); setEditing(undefined); setManaging(undefined); setForm(newSource()); setTables([]); setTable(undefined); setCompatibility(undefined)
     }
   }
   useEffect(() => {
+    setSavedCheck(undefined); setDiagnosis(undefined)
     const controller = new AbortController()
     if (!active || !administrator) {
       sequence.current++
@@ -69,6 +94,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   }, [api, active, administrator, revision])
 
   function edit(source: DataSource | 'new') {
+    setGuide(''); setSavedCheck(undefined); setDiagnosis(undefined)
     setImportMessage('')
     sequence.current++
     setEditing(source); setTables([]); setTable(undefined); setClearPassword(false); setError(''); setMessage('')
@@ -80,6 +106,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
     })
   }
   function closeEditor() {
+    setSavedCheck(undefined); setDiagnosis(undefined)
     sequence.current++; setEditing(undefined); setForm(newSource()); setCompatibility(undefined); setTables([]); setTable(undefined); setError(''); setMessage('')
   }
   function manage(source: DataSource) {
@@ -87,11 +114,13 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   }
   async function testSaved(source: DataSource) {
     if (busy) return
+    setSavedCheck(undefined)
     const request = ++sequence.current
     setBusy(`test:${source.id}`); setError(''); setMessage('')
     try {
       const result = await api.testDataSource(source.id)
       if (request !== sequence.current) return
+      setSavedCheck({ source, result })
       setSources((items) => items.map((item) => item.id === source.id ? { ...item, compatibility: result.compatibility } : item))
       if (result.success && result.compatibility.compatibilityStatus === 'supported') setMessage(`${source.name}：连接成功 · ${driverNames[source.driver]} ${result.serverVersion}`)
       else setError(`${source.name}：${result.compatibility.message || statusNames[result.compatibility.compatibilityStatus]}`)
@@ -99,6 +128,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
     finally { if (request === sequence.current) setBusy('') }
   }
   function changeConnection(patch: Partial<DataSourceInput>) {
+    setDiagnosis(undefined); setSavedCheck(undefined)
     setImportMessage('')
     if (patch.host && cloudProvider(patch.host)) patch.tlsMode = 'verify-full'
     setForm((value) => ({ ...value, ...patch })); setCompatibility(undefined); setCheckContext('当前编辑配置'); setMessage(''); setError(''); setTables([]); setTable(undefined)
@@ -109,6 +139,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   async function save(event: FormEvent) {
     event.preventDefault()
     if (!editing || busy) return
+    setDiagnosis(undefined); setSavedCheck(undefined)
     const request = ++sequence.current
     setBusy('save'); setError(''); setMessage('')
     try {
@@ -123,12 +154,14 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   }
   async function testConnection() {
     if (!editing || busy) return
+    setDiagnosis(undefined); setSavedCheck(undefined)
     const request = ++sequence.current
     setBusy('test'); setError(''); setMessage('')
     setCompatibility(undefined)
     try {
       const result = editing === 'new' ? await api.testDataSourceInput(input()) : await api.testDataSource(editing.id, input(), editing.etag)
       if (request === sequence.current) {
+        setDiagnosis(result)
         setCompatibility(result.compatibility); setCheckContext('当前编辑配置；测试不会保存表单')
         if (result.success && result.compatibility.compatibilityStatus === 'supported') setMessage(`当前配置检查通过 · ${driverNames[form.driver]} ${result.serverVersion}`)
         else setError(result.compatibility.message || statusNames[result.compatibility.compatibilityStatus])
@@ -157,6 +190,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
     {!administrator ? <div className="card empty-state"><Database size={30} /><h2>数据源由租户管理员配置</h2><p className="muted">模型编辑可选择已获授权的数据源与表列。</p></div> : <>
       {error && <div className="notice notice-error" role="alert">{error}</div>}
       {message && <div className="notice notice-success" role="status"><Check size={16} />{message}</div>}
+      {savedCheck && <GrantDetails result={savedCheck.result} driver={savedCheck.source.driver} name={savedCheck.source.name} />}
       <div className="sources-layout">
         <section className="card sources-directory" aria-label="已配置的数据源"><div className="sources-panel-heading"><h2>已配置的数据源 <span className="muted">{sources.length}</span></h2><div className="sources-actions"><button type="button" className="button subtle" disabled={!!busy} aria-label="刷新数据源" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={16} /></button><button type="button" className="button primary" disabled={!!busy} onClick={() => edit('new')}><Plus size={16} />添加数据源</button></div></div>
           <div className="table-wrap"><table className="sources-list"><thead><tr><th>数据源名称</th><th>类型</th><th>主机 / 端口</th><th>数据库</th><th>版本 / 兼容状态</th><th>状态</th><th>操作</th></tr></thead><tbody>
@@ -169,6 +203,19 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
         </section>
         {editing && <section className="card sources-editor" aria-label="数据源连接配置"><div className="sources-panel-heading"><h2>{editing === 'new' ? '添加数据源' : `编辑 ${editing.name}`}</h2><button type="button" className="button subtle" disabled={!!busy} aria-label="关闭连接编辑" onClick={closeEditor}><X size={16} />收起</button></div><form onSubmit={(event) => void save(event)}>
           <fieldset disabled={!!busy} className="sources-fields">
+            {editing === 'new' && <label className="sources-wide">云服务商指引
+              <select className="field" aria-label="云服务商指引" value={guide} onChange={event => {
+                const next = event.target.value as typeof guide
+                setGuide(next)
+                if (next && !form.host && !form.username && !form.database && !form.password && form.versionPolicy === 'auto' && form.port === (form.driver === 'mysql' ? 3306 : 5432)) {
+                  changeConnection({ driver: 'postgresql', port: 5432, tlsMode: 'verify-full' })
+                }
+              }}>
+                <option value="">通用连接 / 手动填写</option>
+                {Object.keys(guides).map(name => <option key={name}>{name}</option>)}
+              </select>
+              {guide && <small aria-live="polite">{guides[guide]} 请核对主机与端口，测试当前配置后再保存。{provider && provider !== guide ? '已填主机与所选服务商不一致，请核对。' : ''}</small>}
+            </label>}
             {editing === 'new' && <label className="sources-wide">云数据库连接串（可选）
               <input className="field" type="password" autoComplete="off" aria-label="云数据库连接串" placeholder="粘贴 PostgreSQL 或 MySQL 直连 URI" value="" onChange={() => {}} onPaste={(event) => {
                 event.preventDefault()
@@ -178,6 +225,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
                   return
                 }
                 changeConnection({ ...parsed, versionPolicy: 'auto', expectedVersionLine: undefined })
+                setGuide(cloudProvider(parsed.host))
                 setImportMessage('已在本机解析并填入连接信息。请核对主机、填写名称并测试当前配置。')
               }} />
               <small aria-live="polite">{importMessage || '可粘贴 Neon、Supabase、Aiven 等直连地址。自动填入下方字段，校验证书与主机。'}</small>
@@ -196,6 +244,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
             {editing !== 'new' && editing.passwordSet && <label className="sources-checkbox"><input type="checkbox" checked={clearPassword} onChange={(event) => { setClearPassword(event.target.checked); changeConnection({}) }} />清空已保存密码</label>}
           </fieldset>
           <CompatibilityDetails result={compatibility} context={checkContext} />
+          {diagnosis && <GrantDetails result={diagnosis} driver={form.driver} />}
           <div className="sources-editor-actions"><button className="button primary" disabled={!!busy}><Save size={16} />{busy === 'save' ? '正在保存…' : '保存数据源'}</button><button type="button" className="button" disabled={!!busy || !form.host || !form.database || !form.username} onClick={() => void testConnection()}>{busy === 'test' ? <LoaderCircle size={16} className="spin" /> : <Unplug size={16} />}测试当前配置</button>{editing !== 'new' && <button type="button" className="button subtle" disabled={!!busy || !editing.enabled} onClick={() => void discover()}>查看数据库表</button>}</div>
         </form>
           {tables.length > 0 && <section className="sources-tables" aria-label="数据源表目录"><h3>数据库表</h3><div className="sources-table-buttons">{tables.map((item) => <button type="button" className="button subtle" disabled={!!busy} key={`${item.namespace}:${item.name}`} onClick={() => void inspect(item)}>{item.namespace}.{item.name}</button>)}</div></section>}

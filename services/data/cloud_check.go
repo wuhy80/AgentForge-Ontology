@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
@@ -41,6 +42,19 @@ func CheckCloudSource(ctx context.Context, input c.DataSourceInput, policy *Sour
 	}
 	result.Code = "ok"
 	return result
+}
+
+func addSourceGrants(ctx context.Context, db storage.QueryRower, driver string, response *c.DataSourceTestResult) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	check := CloudCheck{Driver: driver}
+	if check.inspectGrants(ctx, db) != nil {
+		response.GrantsUnavailable = true
+		return
+	}
+	response.Grants = &c.SourceGrants{
+		Create: check.Create, Select: check.Select, Insert: check.Insert, Update: check.Update, Delete: check.Delete,
+	}
 }
 
 func (r *CloudCheck) inspectGrants(ctx context.Context, db storage.QueryRower) error {

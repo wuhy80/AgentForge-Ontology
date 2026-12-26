@@ -400,7 +400,16 @@ func testSourceHTTPConnectionAndCatalog(t *testing.T, driver string) {
 			if json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Success || result.ServerVersion == "" {
 				t.Fatal("live source did not report a successful connection")
 			}
+			if result.GrantsUnavailable || result.Grants == nil {
+				t.Fatal("missing live grant diagnostics")
+			}
+			if backend.driver == "postgresql" && (!result.Grants.Select || !result.Grants.Create || !result.Grants.Insert || !result.Grants.Update || !result.Grants.Delete) {
+				t.Fatal("missing public schema or test table owner privileges")
+			}
 			w = request("GET", "/data/sources/"+saved.ID, nil)
+			if strings.Contains(w.Body.String(), "grants") {
+				t.Fatal("transient privileges leaked into source registry")
+			}
 			var reloaded c.DataSource
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reloaded) != nil || reloaded.Compatibility == nil || reloaded.ETag != saved.ETag || reloaded.Compatibility.ServerVersion != result.ServerVersion {
 				t.Fatal("connection observation or registry ETag mismatch")

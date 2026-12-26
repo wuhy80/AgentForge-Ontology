@@ -15,6 +15,7 @@ import (
 
 	mysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
@@ -102,6 +103,28 @@ func sourceConnector(s c.DataSource, password string, policy *SourceNetworkPolic
 	return nil, problem(422, "unsupported_driver", "不支持的数据源类型")
 }
 
+// Retry only initial connection establishment on a named endpoint. No SQL
+// statement, transaction or version inspection is replayed by this wrapper.
+type wakingConnector struct{ driver.Connector }
+
+func (w wakingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := w.Connector.Connect(ctx)
+	if err == nil || ctx.Err() != nil {
+		return conn, err
+	}
+	var pg *pgconn.PgError
+	var timeout net.Error
+	if !(errors.As(err, &pg) && pg.Code == "57P03") && !(errors.As(err, &timeout) && timeout.Timeout()) {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(350 * time.Millisecond):
+		return w.Connector.Connect(ctx)
+	}
+}
+
 // Every physical connection is inspected before being handed to database/sql.
 // All connections in one request must have the same server/configuration stamp,
 // including connections created later by the pool or by a retry.
@@ -165,6 +188,10 @@ func connectSource(ctx context.Context, s c.DataSource, password string, policy 
 		observed.Code, observed.Message = "invalid_source", "数据源连接配置不合法"
 		return nil, observed, sourceVersionError(err)
 	}
+	named := policy.hosts[sourceTLSHost(s.Host)] != nil
+	if named {
+		base = wakingConnector{base}
+	}
 	connector := &checkedSourceConnector{base: base, source: s}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(3)
@@ -172,7 +199,7 @@ func connectSource(ctx context.Context, s c.DataSource, password string, policy 
 	db.SetConnMaxLifetime(time.Minute)
 	db.SetConnMaxIdleTime(15 * time.Second)
 	budget := 5 * time.Second
-	if policy.hosts[sourceTLSHost(s.Host)] != nil {
+	if named {
 		db.SetMaxOpenConns(2)
 		budget = 15 * time.Second
 	}

@@ -14,6 +14,31 @@ const compatible: SourceCompatibility = { connected: true, compatibilityStatus: 
 const listSourceVersions = () => vi.fn().mockResolvedValue(versions)
 
 describe('数据源配置', () => {
+  it('服务商指引只为未填写的连接设置默认值，切换时保留输入', async () => {
+    const api = { listDataSources: vi.fn().mockResolvedValue([]), listSourceVersions: listSourceVersions() } as unknown as ApiClient
+    render(<SourcesPage api={api} administrator />)
+    await waitFor(() => expect((screen.getByRole('button', { name: '添加数据源' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: '添加数据源' }))
+    fireEvent.change(screen.getByLabelText('云服务商指引'), { target: { value: 'Supabase' } })
+    expect(screen.getByText(/Direct connection/)).toBeTruthy()
+    expect((screen.getByLabelText('数据库端口') as HTMLInputElement).value).toBe('5432')
+    fireEvent.change(screen.getByLabelText('数据库主机'), { target: { value: 'db.fixture.supabase.co' } })
+    fireEvent.change(screen.getByLabelText('数据库端口'), { target: { value: '23456' } })
+    fireEvent.change(screen.getByLabelText('云服务商指引'), { target: { value: 'Aiven' } })
+    expect(screen.getByText(/已填主机与所选服务商不一致/)).toBeTruthy()
+    expect((screen.getByLabelText('数据库端口') as HTMLInputElement).value).toBe('23456')
+  })
+
+  it('已保存的连接权限不可用时不误报未授权', async () => {
+    const api = { listDataSources: vi.fn().mockResolvedValue([source]), listSourceVersions: listSourceVersions(),
+      testDataSource: vi.fn().mockResolvedValue({ success: true, serverVersion: compatible.serverVersion, compatibility: compatible, grantsUnavailable: true }),
+    } as unknown as ApiClient
+    render(<SourcesPage api={api} administrator />)
+    fireEvent.click(await screen.findByRole('button', { name: '测试' }))
+    expect(await screen.findByText(/未能读取授权信息/)).toBeTruthy()
+    expect(screen.queryByText('未检测到')).toBeNull()
+  })
+
   it('新增 PostgreSQL 连接保存后清除输入密码，后续编辑省略密码并携带最新ETag', async () => {
     const created = { ...source, id: 'pg-source', name: '业务数据库', driver: 'postgresql' as const, etag: 'created-etag' }
     const createDataSource = vi.fn().mockResolvedValue(created)
@@ -87,7 +112,7 @@ describe('数据源配置', () => {
   })
 
   it('测试当前编辑表单并保留服务端密码，显示真实版本与操作范围，连接修改立即清除旧检查', async () => {
-    const testDataSource = vi.fn().mockResolvedValue({ success: true, serverVersion: compatible.serverVersion, compatibility: compatible })
+    const testDataSource = vi.fn().mockResolvedValue({ success: true, serverVersion: compatible.serverVersion, compatibility: compatible, grants: { create: false, select: true, insert: false, update: false, delete: false } })
     const api = { listDataSources: vi.fn().mockResolvedValue([source]), listSourceVersions: listSourceVersions(), testDataSource } as unknown as ApiClient
     render(<SourcesPage api={api} administrator />)
     fireEvent.click(await screen.findByRole('button', { name: /设备数据源/ }))
@@ -99,11 +124,15 @@ describe('数据源配置', () => {
     expect(screen.getByLabelText('实际数据库版本').textContent).toBe('26.7.0')
     expect(screen.getByLabelText('兼容状态').textContent).toBe('兼容')
     expect(screen.getByText('目录读取、实例读取、数据查询')).toBeTruthy()
+    expect(screen.getByText('已检测到')).toBeTruthy()
+    expect(screen.getAllByText('未检测到')).toHaveLength(4)
+    expect(screen.getByText(/仅检查直接授予当前账号的库级权限/)).toBeTruthy()
     expect(screen.getByText('当前编辑配置；测试不会保存表单。检查结果仅适用于对应连接配置；具体操作仍需核验数据库账号权限和表结构。')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('连接加密'), { target: { value: 'require' } })
     expect(screen.getByLabelText('兼容状态').textContent).toBe('待检测')
     expect(screen.getByLabelText('实际数据库版本').textContent).toBe('尚未识别')
     expect(screen.queryByText('当前配置检查通过 · MySQL 26.7.0')).toBeNull()
+    expect(screen.queryByText('已检测到')).toBeNull()
   })
 
   it('连接成功但版本不匹配时显示实际版本和拒绝原因，清空密码显式提交空字符串', async () => {

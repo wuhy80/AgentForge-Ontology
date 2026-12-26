@@ -109,9 +109,20 @@ type SourceTable struct {
 }
 
 type DataSourceTestResult struct {
-	Success       bool                `json:"success"`
-	ServerVersion string              `json:"serverVersion"`
-	Compatibility SourceCompatibility `json:"compatibility"`
+	Grants            *SourceGrants       `json:"grants,omitempty"`
+	GrantsUnavailable bool                `json:"grantsUnavailable,omitempty"`
+	Success           bool                `json:"success"`
+	ServerVersion     string              `json:"serverVersion"`
+	Compatibility     SourceCompatibility `json:"compatibility"`
+}
+
+// SourceGrants are transient diagnostic hints, never authorization decisions.
+type SourceGrants struct {
+	Create bool `json:"create"`
+	Select bool `json:"select"`
+	Insert bool `json:"insert"`
+	Update bool `json:"update"`
+	Delete bool `json:"delete"`
 }
 
 // SourceQuery is a bounded, read-only physical-table query for tenant admins.

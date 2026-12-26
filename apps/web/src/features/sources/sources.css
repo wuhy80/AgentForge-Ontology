@@ -27,6 +27,8 @@
 .source-compatibility dd { margin: 0; overflow-wrap: anywhere; }
 .source-compatibility-wide { grid-column: 1 / -1; }
 .source-compatibility-reason { color: var(--primary); }
+.source-compatibility .source-grants { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); }
+.source-grants .is-granted { color: var(--success); }
 .sources-tables { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 16px; }
 .sources-tables h3 { font-size: 13px; overflow-wrap: anywhere; }
 .sources-table-buttons { display: flex; flex-wrap: wrap; gap: 7px; }

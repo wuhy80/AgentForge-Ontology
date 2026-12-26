@@ -510,7 +510,9 @@ func (h *handler) testSource(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	db, observed, checkErr := connectSource(r.Context(), s, secret, h.cfg.SourceNetworkPolicy)
+	response := c.DataSourceTestResult{Success: checkErr == nil, ServerVersion: observed.ServerVersion, Compatibility: *observed}
 	if db != nil {
+		addSourceGrants(r.Context(), db, s.Driver, &response)
 		_ = db.Close()
 	}
 	if saved != nil && input == nil {
@@ -529,6 +531,6 @@ func (h *handler) testSource(w http.ResponseWriter, r *http.Request) error {
 			return problem(412, "precondition_failed", "测试期间数据源已改变，请重新测试")
 		}
 	}
-	writeJSON(w, 200, c.DataSourceTestResult{Success: checkErr == nil, ServerVersion: observed.ServerVersion, Compatibility: *observed})
+	writeJSON(w, 200, response)
 	return nil
 }

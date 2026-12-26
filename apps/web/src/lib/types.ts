@@ -313,7 +313,13 @@ export interface SourceColumn {
 }
 export interface SourceIndex { name: string; type?: 'fulltext'; unique: boolean; primary: boolean; columns: string[]; predicate?: string; lookupDisabled?: boolean }
 export interface SourceTable { namespace: string; name: string; columns: SourceColumn[]; indexes: SourceIndex[]; signature: string }
-export interface SourceTestResult { success: boolean; serverVersion: string; compatibility: SourceCompatibility }
+export interface SourceTestResult {
+  success: boolean
+  serverVersion: string
+  compatibility: SourceCompatibility
+  grants?: Record<'create' | 'select' | 'insert' | 'update' | 'delete', boolean>
+  grantsUnavailable?: boolean
+}
 export interface SourceQueryResult { columns: string[]; rows: (string | null)[][]; hasMore: boolean; limit: number; elapsedMs: number }
 export interface SourceSQLToolResult { sql: string; valid: boolean; dialect: string; message: string }
 export interface StorageMappingTable {
