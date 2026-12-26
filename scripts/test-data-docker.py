@@ -182,6 +182,8 @@ MAPPED_CSV += ["TestPostgreSQLManagedCSVReconciliationDelay", "TestPostgreSQLMan
 MAPPED_CSV_CONTROL = ["TestPostgresMappedCSVImport/"+mode for mode in ("dedicated", "column")]
 MAPPED_CSV_CONTROL += ["TestMySQLManagedCSVReconciliationDelay", "TestMySQLManagedCSVMissingMappedChunk"]
 
+MAPPED_COMMAND = ["TestPostgreSQLMappedWriteCommand/"+driver+"/"+mode
+                  for driver in ("mysql", "postgresql") for mode in ("dedicated", "column")]
 MAPPED_PLATFORM = ["TestPostgreSQLPlatformMappedWrites/"+driver+"/"+mode
                    for driver in ("mysql", "postgresql") for mode in ("dedicated", "column")]
 MAPPED_PLATFORM += ["TestPostgreSQLMappedPublicationRecovery/"+driver for driver in ("mysql","postgresql")]
@@ -489,6 +491,15 @@ def fixtures(cleanup, suite):
         return {**migrate_data_platform(pg), **migrate_data_platform(pg, "readiness"),
                 "MYSQL_TEST_DSN": mysql.dsn("platform")}
 
+    if suite == "data-mapped-command":
+        mysql.setup(["dedicated", "shared"])
+        pg.setup(["registry", "dedicated", "shared"])
+        return {**migrate_data_platform(pg),
+                "MAPPED_WRITE_TEST_DSN": mysql.dsn("dedicated"),
+                "MAPPED_SHARED_WRITE_TEST_DSN": mysql.dsn("shared"),
+                "MAPPED_POSTGRES_WRITE_TEST_DSN": pg.dsn("dedicated"),
+                "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN": pg.dsn("shared")}
+
     if suite == "data-registry":
         mysql.setup(["platform", "source"])
         pg.setup(["registry", "source"])
@@ -636,6 +647,7 @@ def selection(suite):
                 "data-runtime": RUNTIME_READS, "data-inheritance": INHERITANCE,
                 "data-quality": PLATFORM_QUALITY + QUALITY_CONTROL,
                 "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
+                "data-mapped-command": MAPPED_COMMAND,
                 "data-mapped": MAPPED_PLATFORM + ["TestPostgresMappedWritesAndPublication"],
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
@@ -645,7 +657,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -776,13 +788,18 @@ TestPostgreSQLDataRecords/unsigned_history_ordinal
 """.split()
 
 
+def build_data_binary(cleanup):
+    temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+    binary = str(temp / ("data.exe" if os.name == "nt" else "data"))
+    subprocess.run(["go", "-C", "services/data", "build", "-o", binary, "./cmd/server"],
+                   cwd=ROOT, env=isolated_environment({}), timeout=240, check=True)
+    return binary
+
+
 def data_migration_suite():
     require_local([MYSQL, POSTGRES])
     with ExitStack() as cleanup:
-        temp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
-        binary = str(temp / ("data.exe" if os.name == "nt" else "data"))
-        subprocess.run(["go", "-C", "services/data", "build", "-o", binary, "./cmd/server"],
-                       cwd=ROOT, env=isolated_environment({}), timeout=240, check=True)
+        binary = build_data_binary(cleanup)
         pg = Database(cleanup, POSTGRES)
         mysql = Database(cleanup, MYSQL)
         pg.setup(["data", "rollback"])
@@ -805,8 +822,11 @@ def data_migration_suite():
             return pg.sql("\\connect security_"+name+"\n"+query+";").splitlines()[-1]
 
         invoke(boot, [], "请检查显式迁移")
-        invoke(boot, ["-initialize-mapped-writes", "-tenant", "isolated", "-schema", "test"], "暂不支持此来源写入初始化命令")
-        for flags in ([], ["-migrate"]):
+        init_flags = ["-initialize-mapped-writes", "-tenant", "isolated", "-schema", "test"]
+        invoke(boot, init_flags, "请检查显式迁移")
+        invoke(boot, ["-migrate", *init_flags], "须分别显式执行")
+        invoke(boot, ["-initialize-mapped-writes"], "须同时指定")
+        for flags in ([], ["-migrate"], init_flags):
             invoke({**boot, "ONTOLOGY_DATA_POSTGRES_DSN": ""}, flags, "须配置")
         invoke({**boot, "ONTOLOGY_DATA_DB_DRIVER": "unknown"}, [], "不支持的 Data 存储驱动")
         if count("data") != "0":
@@ -839,6 +859,7 @@ def data_migration_suite():
                "WHERE service='data' AND migration_id='data_001_gates';")
         invoke(rollback, ["-migrate"], "迁移记录异常")
         invoke(rollback, [], "请检查显式迁移")
+        invoke(rollback, init_flags, "请检查显式迁移")
         if count("rollback", "SELECT count(*) FROM af_storage_migrations WHERE service='data' "
                  "AND migration_id='data_001_gates' AND checksum=repeat('x',64)") != "1":
             raise RuntimeError("Data migration replaced a mismatched checksum")
@@ -1388,6 +1409,8 @@ def run(suite, model_root, go_image, http_driver="both"):
             settings["MYSQL_TEST_DSN"] = mysql.dsn("platform")
         else:
             settings = fixtures(cleanup, suite)
+        if suite in ("data-mapped-command", "regression"):
+            settings["ONTOLOGY_TEST_DATA_BINARY"] = build_data_binary(cleanup)
         if suite in ("data-snapshot-worker", "regression"):
             # Only the disposable databases are eligible for global queue polling.
             settings["DATA_TEST_SNAPSHOT_WORKER"] = "1"
@@ -1410,7 +1433,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

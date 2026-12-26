@@ -13,9 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
-	"time"
 
 	mysql "github.com/go-sql-driver/mysql"
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -271,17 +269,32 @@ func (h *handler) mappedMutationReadiness(ctx context.Context, current c.Current
 	return enabled, "mapped_write_not_initialized", err
 }
 
+// MappedWriteInitializationCode keeps driver diagnostics, connection strings
+// and account details out of the maintenance command's log.
+func MappedWriteInitializationCode(err error) string {
+	var api *apiError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &api):
+		return api.code
+	case errors.Is(err, storage.ErrMigrationChanged), errors.Is(err, storage.ErrMigrationNeedsRepair):
+		return "source_migration_needs_repair"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request_timeout"
+	default:
+		return "storage_error"
+	}
+}
+
 // InitializeMappedWrites is an explicit maintenance command. It verifies the
 // current definition, migrates source-owned control tables, and enables only
 // that exact definition. It does not modify any business row or source setting.
 func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID string) error {
 	if cfg.Engine == nil || tenantID == "" || !uuidPattern.MatchString(schemaID) {
-		return fmt.Errorf("来源写入初始化需要明确租户、Schema及Data存储")
+		return problem(400, "invalid_mapping", "来源写入初始化需要明确租户、Schema及Data存储")
 	}
-	h := &handler{cfg: cfg, client: cfg.HTTPClient}
-	if h.client == nil {
-		h.client = &http.Client{Timeout: 10 * time.Second}
-	}
+	h := newDataHandler(cfg)
 	current, err := h.current(ctx, tenantID, schemaID)
 	if err != nil {
 		return err
@@ -303,17 +316,19 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 	}
 	table := tables[0]
 	driver := table.source.Driver
-	if driver == "mysql" {
-		if err := storage.Migrate(ctx, table.db, "source_write", mappedWriteMigrations); err != nil {
-			return err
-		}
-	}
 	// Hold the platform publication lock during explicit enablement; source
 	// mutations themselves use their source gate as the atomic admission barrier.
 	return cfg.Engine.WithTx(ctx, func(platformTx *sql.Tx) error {
 		p := c.Principal{TenantID: tenantID}
 		if err := h.gate(ctx, platformTx, p, current); err != nil {
 			return err
+		}
+		// MySQL source DDL commits independently. Check the platform gate
+		// and current definition before creating even the migration journal.
+		if driver == "mysql" {
+			if err := storage.Migrate(ctx, table.db, "source_write", mappedWriteMigrations); err != nil {
+				return err
+			}
 		}
 		tx, err := table.db.BeginTx(ctx, nil)
 		if err != nil {

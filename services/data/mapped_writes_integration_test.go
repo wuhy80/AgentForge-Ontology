@@ -97,23 +97,28 @@ func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable str
 	return f
 }
 
+func mappedWriteSourceKey(t *testing.T, sourceDriver, isolation string) string {
+	t.Helper()
+	switch sourceDriver + "/" + isolation {
+	case "mysql/dedicated":
+		return "MAPPED_WRITE_TEST_DSN"
+	case "mysql/column":
+		return "MAPPED_SHARED_WRITE_TEST_DSN"
+	case "postgresql/dedicated":
+		return "MAPPED_POSTGRES_WRITE_TEST_DSN"
+	case "postgresql/column":
+		return "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN"
+	default:
+		t.Fatalf("unsupported mapped write source fixture: %s/%s", sourceDriver, isolation)
+		return ""
+	}
+}
+
 // Leave publication to the caller so platform tests can exercise HTTP routing
 // before a gate or a business table exists.
 func newMappedWritePlatformFixture(t *testing.T, platformDriver, sourceDriver, isolation, existingTable string, transform ...func(*c.Definition)) *mappedWriteFixture {
 	t.Helper()
-	var sourceKey string
-	switch sourceDriver + "/" + isolation {
-	case "mysql/dedicated":
-		sourceKey = "MAPPED_WRITE_TEST_DSN"
-	case "mysql/column":
-		sourceKey = "MAPPED_SHARED_WRITE_TEST_DSN"
-	case "postgresql/dedicated":
-		sourceKey = "MAPPED_POSTGRES_WRITE_TEST_DSN"
-	case "postgresql/column":
-		sourceKey = "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN"
-	default:
-		t.Fatalf("unsupported mapped write source fixture: %s/%s", sourceDriver, isolation)
-	}
+	sourceKey := mappedWriteSourceKey(t, sourceDriver, isolation)
 	platformKey := "MYSQL_TEST_DSN"
 	if platformDriver == "postgresql" {
 		platformKey = "DATA_POSTGRES_MANAGED_TEST_DSN"
@@ -202,6 +207,10 @@ func newMappedWritePlatformFixture(t *testing.T, platformDriver, sourceDriver, i
 		current := f.current
 		if other, ok := f.extra[strings.TrimPrefix(r.URL.Path, "/metadata/definitions/")]; ok {
 			current = other
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+f.cfg.ServiceToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
 		if r.URL.Path != "/metadata/definitions/"+current.Definition.ID || r.Header.Get("X-Tenant-ID") != source.TenantID {
 			w.WriteHeader(404)

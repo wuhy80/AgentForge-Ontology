@@ -18,7 +18,7 @@ related: query,automation,troubleshooting
 
 - 查接口耗时可直接看[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
-- 查业务验证可看[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查业务验证可看[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -2100,6 +2100,39 @@ PostgreSQL 17.11 临时平台库，使用合成记录及模拟的定义和授权
 
 测试包分别用时 88.107、100.545 秒。整包还包含登录、发布和环境准备。不同测试在本机同时运行，耗时只供复验参考。PostgreSQL 平台本轮只测 Data 处理器，未验真实登录全流程或生产导入容量。
 
+## 来源写入初始化 {#data-mapped-command}
+
+2026-12-26，PostgreSQL 17.11 独立平台库搭配两种临时来源，分别验证专用库和按租户列共享的单表。使用真实 Data 维护命令、真实数据库与模拟 Metadata。表中每行是完整用例的秒数，含发布、失败检查、初始化、写入、重放、更新、删除和清理，并非一次命令或写入的耗时。
+
+| 场景 | 首轮 | 复测 |
+| --- | ---: | ---: |
+| MySQL 专用库 | 3.100 | 2.400 |
+| MySQL 共享租户列 | 3.500 | 2.180 |
+| PostgreSQL 专用库 | 2.430 | 2.270 |
+| PostgreSQL 共享租户列 | 2.530 | 2.410 |
+
+每轮 1 个顶层和 6 个子用例，含 2 个分组，测试包分别耗时 11.727、9.434 秒，零跳过。各组都验证以下行为。
+
+- 未初始化时写入返回 422。错误租户、来源网络未获准、定义已停用、跨表映射或平台定义不匹配时，命令失败，来源表数保持不变。
+- 首次初始化后可写入精确小数。再次执行命令，再以原幂等键提交，返回的记录 ID 和 ETag 保持一致。因发布暂停的写入不会被该命令重新开启。
+- 命令失败只核对时间戳和预期错误码。完整账号登录流程与生产数据量另行验证。见[外部单表映射写入](performance#data-mapped)。
+
+## 来源写入初始化前的迁移复验 {#data-command-migration}
+
+两轮均使用临时空库。缺少专用连接、平台尚未迁移或校验和异常时，初始化命令退出。将平台迁移和来源初始化合并执行、缺失目标参数也会被拒绝。表中按秒列出同次复验的迁移进程与测试包耗时。
+
+| 操作 | 首轮 | 复测 |
+| --- | ---: | ---: |
+| PostgreSQL 冲突回滚 | 0.297 | 0.297 |
+| PostgreSQL 清除冲突后重试 | 0.281 | 0.281 |
+| PostgreSQL 首次迁移 | 0.265 | 0.266 |
+| PostgreSQL 重放 | 0.078 | 0.110 |
+| MySQL 首次迁移 | 4.125 | 5.469 |
+| MySQL 重放 | 0.062 | 0.078 |
+| 目录与约束测试包 | 0.816 | 0.892 |
+
+两轮目录及迁移项数与[启动前迁移](performance#data-process-migration)一致，测试包各 5 个顶层、11 个子用例，均无跳过。命令检查和回滚仅针对上述临时库。
+
 ## 外部单表映射写入 {#data-mapped}
 
 2026-12-26，以 PostgreSQL 17.11 作为平台库，分别接入独立的 MySQL 26.7.0 和 PostgreSQL 17.11 来源。专用模式为租户单独使用的来源，共享模式按租户列隔离。下表每行包括发布、初始化、读写和结果核对。
@@ -2995,6 +3028,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 数据质量扫描 | 642 | 1640 | 649.617 |
 | 继承族与子类型 | 664 | 1644 | 643.538 |
 | Data 独立进程与运行路径 | 682 | 1651 | 662.212 |
+| 来源写入初始化命令 | 683 | 1657 | 730.824 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

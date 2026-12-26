@@ -35,7 +35,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
-                         drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
+                         drill.MAPPED_COMMAND + drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
                          drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
@@ -388,6 +388,26 @@ class DataDrillTest(unittest.TestCase):
                         [dict(events[0], Output=events[0]["Output"].replace("p95_ns=4", "p95_ns=6"))] + events[1:]):
             with self.assertRaises(RuntimeError):
                 drill.subtype_latency_metrics(invalid)
+
+    def test_mapped_command_requires_both_sources_and_own_binary(self):
+        required, flag, pattern = drill.selection("data-mapped-command")
+        self.assertEqual(flag, "-run")
+        self.assertEqual(required, ["TestPostgreSQLMappedWriteCommand/"+s+"/"+mode
+                                    for s in ("mysql", "postgresql") for mode in ("dedicated", "column")])
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            self.assertIn(case, drill.selection("regression")[0])
+        with patch.dict(os.environ, {"ONTOLOGY_TEST_DATA_BINARY": "ambient", "ONTOLOGY_DATA_POSTGRES_DSN": "ambient"}):
+            with patch.object(drill, "fixtures", return_value={}), \
+                    patch.object(drill, "build_data_binary", return_value="isolated") as build, \
+                    patch.object(drill.subprocess, "run") as command:
+                command.return_value.stdout = ""
+                with self.assertRaisesRegex(RuntimeError, "missing"):
+                    drill.run("data-mapped-command", None, None)
+                build.assert_called_once()
+                env = command.call_args.kwargs["env"]
+                self.assertEqual(env["ONTOLOGY_TEST_DATA_BINARY"], "isolated")
+                self.assertNotIn("ONTOLOGY_DATA_POSTGRES_DSN", env)
 
     def test_runtime_and_process_require_separate_backends(self):
         required, flag, pattern = drill.selection("data-runtime")

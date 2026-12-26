@@ -41,9 +41,6 @@ func run() error {
 	if driver != "" && driver != "mysql" && driver != "postgresql" {
 		return fmt.Errorf("不支持的 Data 存储驱动")
 	}
-	if driver == "postgresql" && *initializeMapped {
-		return fmt.Errorf("PostgreSQL 平台暂不支持此来源写入初始化命令")
-	}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var e *storage.Engine
@@ -89,7 +86,10 @@ func run() error {
 	if *initializeMapped {
 		initializeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		return data.InitializeMappedWrites(initializeCtx, config, *mappedTenant, *mappedSchema)
+		if err := data.InitializeMappedWrites(initializeCtx, config, *mappedTenant, *mappedSchema); err != nil {
+			return fmt.Errorf("来源写入初始化失败（%s）", data.MappedWriteInitializationCode(err))
+		}
+		return nil
 	}
 	config.ExecutionURL = os.Getenv("ONTOLOGY_EXECUTION_URL")
 	config.Semantic, err = data.SemanticConfigFromEnv(os.Getenv)

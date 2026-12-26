@@ -14,7 +14,7 @@
 
 2026-12-26，已在本机隔离环境用真实 OPA、Metadata 和 Data 验证[双库进程启动和重启](../../docs/帮助/performance.md#data-process)，两服务分别使用同种驱动的不同库。覆盖登录、发布、写入、子类型读取、整族追加、字段授权与注销。另见[运行路径复验](../../docs/帮助/performance.md#data-runtime)，包括权限对象取值、执行当前记录、物理映射、邻域与关系汇总。目录、表单和查询绑定按平台支持的模型及关系形状校验，托管表单还复查存储就绪状态以决定写提示。
 
-PostgreSQL 平台不接受语义检索或知识问答模型配置。全文检索、语义检索、知识问答以及两种索引重建在身份检查后返回 `422 search_unavailable`。已验证单表来源读写处理器，当前独立进程拒绝 `-initialize-mapped-writes` 维护命令。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
+PostgreSQL 平台不接受语义检索或知识问答模型配置。全文检索、语义检索、知识问答以及两种索引重建在身份检查后返回 `422 search_unavailable`。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
 
 ## Data 平台能力发现与就绪检查
 
@@ -307,15 +307,15 @@ PostgreSQL 17.11 新平台库已在 Data 处理器复验托管模型、托管关
 
 ### 映射单表的显式写初始化
 
-PostgreSQL 17.11 新平台库已通过[外部普通单表写入](../../docs/数据读写.md#postgresql-平台映射写入复验)和[发布恢复](../../docs/发布与迁移.md#postgresql-平台的外部映射发布)实库验证，专项使用处理器和显式维护函数。见[测试入口](../../docs/开发指南.md#postgresql-平台映射写入复验)。以下命令适用于 MySQL 平台库。
+PostgreSQL 17.11 新平台库已通过[外部普通单表写入](../../docs/数据读写.md#postgresql-平台映射写入复验)和[发布恢复](../../docs/发布与迁移.md#postgresql-平台的外部映射发布)实库验证，专项使用处理器和显式维护函数。见[测试入口](../../docs/开发指南.md#postgresql-平台映射写入复验)。两种平台均已接入以下维护命令。PostgreSQL 平台另验[四组来源写入初始化](../../docs/帮助/performance.md#data-mapped-command)，使用模拟 Metadata 和真实独立命令。
 
-在Data服务目录及正式配置环境中先执行`go run ./cmd/server -migrate`，再单独执行：
+在 Data 服务目录使用目标环境的驱动、平台地址、Metadata 地址、服务与游标密钥、来源加密密钥和来源网络规则。先按平台显式迁移，发布模型后再逐个运行下列命令。
 
 ```powershell
 go run ./cmd/server -initialize-mapped-writes -tenant <租户ID> -schema <SchemaID>
 ```
 
-命令不能与-migrate合用，必须明确租户和Schema；仍检查平台gate、权威当前定义、来源网络/TLS及真实结构。支持 MySQL 26.7 和 PostgreSQL 17 的专用或共享租户列单主表。MySQL 要求完整非生成业务列映射、独立 UUID 系统键、InnoDB、utf8mb4_0900_bin 和真实索引。共享表对租户列、唯一索引和外键的要求见[数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。外键关系列不允许普通属性直写，当前任何已绑定Link的来源端点均暂不开放delete/bulk_delete。详细认证条件见数据读写第9节。
+命令不能与 `-migrate` 合用。PostgreSQL 平台先做只读就绪检查。初始化限时 2 分钟，复核平台存储门、权威当前定义、来源网络、TLS 及真实结构。维护函数返回错误时命令只记录错误码，原发布尚未恢复时不会重新开门。支持 MySQL 26.7 和 PostgreSQL 17 的专用或共享租户列单主表。MySQL 要求完整非生成业务列映射、独立 UUID 系统键、InnoDB、utf8mb4_0900_bin 和真实索引。共享表对租户列、唯一索引和外键的要求见[数据读写](../../docs/数据读写.md#服务端持久-csv-导入)。外键关系列不允许普通属性直写，当前任何已绑定Link的来源端点均暂不开放delete/bulk_delete。详细认证条件见数据读写第9节。
 
 MySQL 来源账号另须直接拥有该库/全局SELECT和TRIGGER，以及全局REFERENCES（或全局SELECT）以完整看见跨库入站约束，不能将不可见目录误判为无触发器/外键。全局REFERENCES不授业务读取，不要求全实例业务SELECT；间接角色、table-only或复杂范围尚未认证，返回不可写。程序不会自动授予或修改已有数据库账号权限。
 
