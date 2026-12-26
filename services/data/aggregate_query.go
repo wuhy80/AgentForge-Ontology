@@ -153,7 +153,7 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 			}
 			p.DataType, p.Precision, p.Scale = "decimal", 65, scale
 			if sqliteBinding(d.Schema) {
-				expression = sqliteNumericExpression(m.Op, column)
+				expression = column // Resolve paired SUM/AVG after all measures are bound.
 				display = strings.ToUpper(m.Op) + "(" + source.Name + ")"
 				break
 			}
@@ -200,6 +200,9 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 			return q, nil, nil, err
 		}
 		agg.Measures[i] = m
+	}
+	if sqliteBinding(d.Schema) {
+		compileSQLiteSumAvg(&agg, expressions)
 	}
 	if len(bound.OrderBy) == 1 {
 		order := &bound.OrderBy[0]

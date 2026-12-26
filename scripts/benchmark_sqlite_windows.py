@@ -1,4 +1,5 @@
 """Compare SQLite grouping on the same Windows test binary and CPU classes."""
+import argparse
 import ctypes
 import hashlib
 import os
@@ -12,7 +13,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ORDER = ("default", "performance", "efficiency", "efficiency", "performance", "default")
-CASES = ("count", "exact")
+GROUPED = "BenchmarkSQLiteGroupedAggregate"
+SHARED = "BenchmarkSQLiteSharedSumAvg"
+CASES = {GROUPED: ("count", "exact"), SHARED: ("dual", "shared")}
 
 
 def cpu_masks(data, allowed):
@@ -38,17 +41,17 @@ def cpu_masks(data, allowed):
     return {"default": allowed, "performance": classes[max(classes)], "efficiency": classes[min(classes)]}
 
 
-def samples(output):
-    values = {case: [] for case in CASES}
+def samples(output, benchmark=GROUPED):
+    values = {case: [] for case in CASES[benchmark]}
     for case, nanos in re.findall(
-            r"^BenchmarkSQLiteGroupedAggregate/(count|exact)(?:-1)?\s+5\s+(\d+) ns/op\b", output, re.M):
+            rf"^{benchmark}/({'|'.join(values)})(?:-1)?\s+5\s+(\d+) ns/op\b", output, re.M):
         values[case].append(int(nanos)/1_000_000)
     if any(len(batch) != 3 for batch in values.values()) or "PASS" not in output.splitlines():
         raise ValueError("expected three five-iteration means per case with GOMAXPROCS=1")
     return values
 
 
-def measure(exe, env):
+def measure(exe, env, benchmark=GROUPED):
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     current = ctypes.c_void_p(-1)
     allowed, system = ctypes.c_size_t(), ctypes.c_size_t()
@@ -60,7 +63,7 @@ def measure(exe, env):
         raise ctypes.WinError(ctypes.get_last_error())
     masks = cpu_masks(data.raw[:size.value], allowed.value)
     print("logical CPU masks", {key: hex(mask) for key, mask in masks.items()})
-    results = {(mode, case): [] for mode in masks for case in CASES}
+    results = {(mode, case): [] for mode in masks for case in CASES[benchmark]}
     for mode in ORDER + ORDER:
         # A dedicated Python process passes its affinity to the benchmark.
         # Never change system power settings or the caller's affinity.
@@ -68,13 +71,17 @@ def measure(exe, env):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             output = subprocess.check_output(
-                [str(exe), "-test.run=^$", "-test.bench=^BenchmarkSQLiteGroupedAggregate$",
+                [str(exe), "-test.run=^$", f"-test.bench=^{benchmark}$",
                  "-test.benchtime=5x", "-test.count=3"], env=env, cwd=ROOT/"services/data",
                 encoding="utf-8", timeout=90)
         finally:
             if not api.SetProcessAffinityMask(current, allowed):
                 raise ctypes.WinError(ctypes.get_last_error())
-        for case, values in samples(output).items():
+        if benchmark == SHARED:
+            for line in output.splitlines():
+                if line.startswith(benchmark+"/"):
+                    print(mode, line, flush=True)
+        for case, values in samples(output, benchmark).items():
             print(mode, case, "ms", *values, flush=True)
             results[mode, case].extend(values)
     for (mode, case), values in results.items():
@@ -83,6 +90,10 @@ def measure(exe, env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-sum-avg", action="store_true",
+                        help="Compare separate and shared SUM/AVG with the same rows and SQL grouping.")
+    args = parser.parse_args()
     if sys.platform != "win32" or ctypes.sizeof(ctypes.c_void_p) != 8:
         sys.exit("requires 64-bit Windows and 64-bit Python")
     env = {k: v for k, v in os.environ.items()
@@ -94,7 +105,7 @@ def main():
         subprocess.run(["go", "-C", "services/data", "test", "-c", "-o", str(exe), "."],
                        cwd=ROOT, env=env, check=True)
         print("SHA-256", hashlib.sha256(exe.read_bytes()).hexdigest())
-        measure(exe, {**env, "GOMAXPROCS": "1"})
+        measure(exe, {**env, "GOMAXPROCS": "1"}, SHARED if args.compare_sum_avg else GROUPED)
 
 
 if __name__ == "__main__":

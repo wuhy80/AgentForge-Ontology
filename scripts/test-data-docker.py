@@ -725,7 +725,8 @@ def storage_suite():
 SQLITE_REGRESSION = ["TestSQLite"+case+suffix
                      for case in ("MappedPublicationQuery", "MappedWrites", "LinkNavigation", "LinkWrites")
                      for suffix in ("", "/mysql", "/postgresql")]
-SQLITE_REGRESSION += ["TestSQLiteExactAggregate", "TestSQLiteLookupIndex"]
+SQLITE_REGRESSION += ["TestSQLiteExactAggregate", "TestSQLiteLookupIndex", "TestSQLiteSharedSumAvg",
+                      "TestSQLiteSharedSumAvgEmptyAndStandalone", "TestSQLiteSharedSumAvgRows"]
 
 
 def selection(suite):

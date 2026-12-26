@@ -21,6 +21,16 @@ class SQLiteBenchmarkTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.cpu_masks(bad, 15)
 
+    def test_shared_grouping_requires_both_implementations(self):
+        lines = [f"BenchmarkSQLiteSharedSumAvg/{case} 5 1000000 ns/op 4100 B/op 100 allocs/op"
+                 for case in ("dual", "shared") for _ in range(3)]
+        output = "\n".join(lines + ["PASS"])
+        self.assertEqual(bench.samples(output, bench.SHARED), {"dual": [1]*3, "shared": [1]*3})
+        with self.assertRaises(ValueError):
+            bench.samples(output)
+        with self.assertRaises(ValueError):
+            bench.samples(output.replace("/shared", "/dual"), bench.SHARED)
+
     def test_only_complete_single_processor_runs_are_counted(self):
         lines = [f"BenchmarkSQLiteGroupedAggregate/{case}  5  {ms}000000 ns/op"
                  for case in ("count", "exact") for ms in (18, 19, 20)]

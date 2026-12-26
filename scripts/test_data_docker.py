@@ -60,7 +60,8 @@ class DataDrillTest(unittest.TestCase):
         for case in ("MappedPublicationQuery", "MappedWrites", "LinkNavigation", "LinkWrites"):
             for platform in ("mysql", "postgresql"):
                 self.assertIn("TestSQLite"+case+"/"+platform, required)
-        for case in ("TestSQLiteExactAggregate", "TestSQLiteLookupIndex", "TestCloudDirectEndpoint"):
+        for case in ("TestSQLiteExactAggregate", "TestSQLiteLookupIndex", "TestCloudDirectEndpoint",
+                     "TestSQLiteSharedSumAvg", "TestSQLiteSharedSumAvgEmptyAndStandalone", "TestSQLiteSharedSumAvgRows"):
             self.assertEqual(required.count(case), 1)
 
     def test_source_tls_requires_disposable_settings(self):

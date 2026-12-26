@@ -19,7 +19,7 @@ related: query,automation,troubleshooting
 - 查接口耗时可直接看[外部全文首屏延迟](performance#data-mapped-fulltext-latency)、[跨来源关系首屏延迟](performance#data-cross-links-latency)、[跨来源关联行容量](performance#data-cross-links-capacity)、[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。各表按轮次列出 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
 - 查业务验证可看[外部 MySQL 全文检索](performance#data-mapped-fulltext)、[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
-- 查本地文件统计可看[SQLite 十万行分组统计](performance#sqlite-grouped)和[不同 CPU 核心对照](performance#sqlite-cpu)，后者使用同一个测试程序。
+- 查本地文件统计可看[SQLite 十万行分组统计](performance#sqlite-grouped)、[不同 CPU 核心对照](performance#sqlite-cpu)及[同列求和与平均值](performance#sqlite-sum-avg)。
 - 查联调结果可看[PostgreSQL 三服务联调](performance#postgres-workflow)，包括事务回滚、任务恢复和重复提交。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
@@ -2312,6 +2312,22 @@ Windows 组使用 Docker Desktop，Linux 组在 WSL 隔离网络内直连临时�
 | 仅能效核 | 37.65 | 78.55 | 38.05 | 78.31 |
 
 回归后，仅性能核的计数范围为 17.68～19.54 毫秒，精确汇总为 38.65～41.52 毫秒。仅能效核分别为 36.96～41.13 和 76.29～85.17 毫秒。默认调度的结果接近能效核，但无法由耗时判断各轮实际使用了哪个核心。这里测的是本机分组查询，未改变服务的 CPU 设置，也未测并发容量。
+
+## SQLite 同列求和与平均值 {#sqlite-sum-avg}
+
+2026-12-26，在分组汇总中同时查看同一整数属性的总和与平均值时，系统只做一次精确累加，再按该属性的非空行数计算平均值。空值不计入分母。对不同列或不同关联角色分别计算。
+
+沿用[十万行、100 组的无索引数据](performance#sqlite-grouped)。同一份 Windows 测试程序、同一个本地文件，比较计数、精确求和及平均值的两种实现。各组分别取 12 轮均值的中位数，每轮连续执行 5 次。单位为毫秒。
+
+| 调度范围 | 分别累加 | 共享累加 | 耗时下降 |
+| --- | ---: | ---: | ---: |
+| 默认调度 | 80.19 | 66.10 | 17.6% |
+| 仅性能核 | 40.55 | 34.42 | 15.1% |
+| 仅能效核 | 78.93 | 65.00 | 17.6% |
+
+默认调度下，每次查询的 Go 内存分配量中位数由 8,103,911 字节降至 4,099,782 字节，分配次数由 604,090 降至 304,188。这里统计累计分配量，不代表峰值内存。两种实现均核对每组结果，耗时降幅按未取整的中位数计算。
+
+主机为 i7-13700，Go 1.26.10，并行度固定为 1。同期运行隔离数据库测试。计时包含 SQLite 执行、读取和核对结果，不含建库、造数、网络与登录。此表仅测单表同列汇总，未测关联行耗时或线上并发。
 
 ## 外部全文首屏延迟 {#data-mapped-fulltext-latency}
 

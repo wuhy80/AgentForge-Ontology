@@ -732,8 +732,8 @@ func compileRowStatement(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secre
 				if err != nil {
 					return compiled, err
 				}
-				if plan.driver == "sqlite" {
-					columns = append(columns, sqliteNumericExpression(measure.Op, column))
+				if plan.driver == "sqlite" && (measure.Op == "sum" || measure.Op == "avg") {
+					columns = append(columns, column) // Resolve paired SUM/AVG below.
 					continue
 				}
 				expression := strings.ToUpper(measure.Op) + "(" + column + ")"
@@ -762,6 +762,9 @@ func compileRowStatement(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secre
 				expression = "COUNT(" + key + ")"
 			}
 			columns = append(columns, expression)
+		}
+		if plan.driver == "sqlite" {
+			compileSQLiteSumAvg(q.Aggregate, columns)
 		}
 		compiled.Fields = append(groupFields, fields...)
 		prefix := rowQuerySelect(plan.driver)

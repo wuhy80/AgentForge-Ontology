@@ -78,18 +78,24 @@ func TestSQLiteExactAggregate(t *testing.T) {
 	}
 }
 
-// Benchmark only SQLite execution and scanning; fixture creation is untimed.
-func BenchmarkSQLiteGroupedAggregate(b *testing.B) {
+func sqliteGroupedAggregateFixture(b *testing.B) *sql.DB {
+	b.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(b.TempDir(), "bench.db"))
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer db.Close()
+	b.Cleanup(func() { db.Close() })
 	if _, err = db.Exec(`CREATE TABLE facts(id INTEGER PRIMARY KEY,bucket INT NOT NULL,amount INT NOT NULL) STRICT;
  WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
  INSERT INTO facts SELECT i,i%100,9007199254740993+i FROM n`); err != nil {
 		b.Fatal(err)
 	}
+	return db
+}
+
+// Benchmark only SQLite execution and scanning; fixture creation is untimed.
+func BenchmarkSQLiteGroupedAggregate(b *testing.B) {
+	db := sqliteGroupedAggregateFixture(b)
 	for _, tc := range []struct{ name, expr string }{
 		{"count", "COUNT(*)"},
 		{"exact", "COUNT(*),af_int_sum(amount),af_int_avg(amount)"},
