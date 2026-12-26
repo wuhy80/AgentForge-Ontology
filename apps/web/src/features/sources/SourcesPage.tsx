@@ -4,6 +4,7 @@ import { ApiError, type ApiClient } from '../../lib/api'
 import type { DataSource, DataSourceInput, SourceCompatibility, SourceTable, SourceTableInfo, SourceTestResult, SourceVersionOption } from '../../lib/types'
 import './sources.css'
 import { SourceManager } from './SourceManager'
+import { SQLiteBrowser } from './SQLiteBrowser'
 import { cloudProvider, parseCloudConnection } from './cloud-connection'
 
 const newSource = (): DataSourceInput => ({ name: '', driver: 'mysql', host: '', port: 3306, database: '', username: '', password: '', tlsMode: 'verify-full', enabled: true, tenantIsolation: 'column', versionPolicy: 'auto' })
@@ -51,6 +52,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   const [versions, setVersions] = useState<SourceVersionOption[]>([])
   const [editing, setEditing] = useState<DataSource | 'new'>()
   const [managing, setManaging] = useState<DataSource>()
+  const [sqlite, setSQLite] = useState(false)
   const [form, setForm] = useState<DataSourceInput>(newSource)
   const [importMessage, setImportMessage] = useState('')
   const provider = cloudProvider(form.host)
@@ -71,6 +73,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
   function report(cause: unknown) {
     setError(cause instanceof Error ? cause.message : '数据源操作失败。')
     if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+      setSQLite(false)
       setSavedCheck(undefined); setDiagnosis(undefined)
       setSources([]); setVersions([]); setEditing(undefined); setManaging(undefined); setForm(newSource()); setTables([]); setTable(undefined); setCompatibility(undefined)
     }
@@ -79,6 +82,7 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
     setSavedCheck(undefined); setDiagnosis(undefined)
     const controller = new AbortController()
     if (!active || !administrator) {
+      setSQLite(false)
       sequence.current++
       setBusy('')
       setForm((value) => ({ ...value, password: '' }))
@@ -186,13 +190,18 @@ export function SourcesPage({ api, administrator, active = true }: { api: ApiCli
     finally { if (request === sequence.current) setBusy('') }
   }
   if (administrator && managing) return <SourceManager key={managing.id} api={api} source={managing} active={active} onBack={() => { setManaging(undefined); setRevision((value) => value + 1) }} onDenied={report} />
+  if (active && administrator && sqlite) return <SQLiteBrowser api={api} onBack={() => setSQLite(false)} onDenied={report} />
   return <div className="sources-page">
     {!administrator ? <div className="card empty-state"><Database size={30} /><h2>数据源由租户管理员配置</h2><p className="muted">模型编辑可选择已获授权的数据源与表列。</p></div> : <>
       {error && <div className="notice notice-error" role="alert">{error}</div>}
       {message && <div className="notice notice-success" role="status"><Check size={16} />{message}</div>}
       {savedCheck && <GrantDetails result={savedCheck.result} driver={savedCheck.source.driver} name={savedCheck.source.name} />}
       <div className="sources-layout">
-        <section className="card sources-directory" aria-label="已配置的数据源"><div className="sources-panel-heading"><h2>已配置的数据源 <span className="muted">{sources.length}</span></h2><div className="sources-actions"><button type="button" className="button subtle" disabled={!!busy} aria-label="刷新数据源" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={16} /></button><button type="button" className="button primary" disabled={!!busy} onClick={() => edit('new')}><Plus size={16} />添加数据源</button></div></div>
+        <section className="card sources-directory" aria-label="已配置的数据源"><div className="sources-panel-heading"><h2>已配置的数据源 <span className="muted">{sources.length}</span></h2><div className="sources-actions">
+          <button type="button" className="button subtle" disabled={!!busy} aria-label="刷新数据源" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={16} /></button>
+          <button type="button" className="button subtle" disabled={!!busy} onClick={() => setSQLite(true)}><Database size={16} />浏览 SQLite</button>
+          <button type="button" className="button primary" disabled={!!busy} onClick={() => edit('new')}><Plus size={16} />添加数据源</button>
+        </div></div>
           <div className="table-wrap"><table className="sources-list"><thead><tr><th>数据源名称</th><th>类型</th><th>主机 / 端口</th><th>数据库</th><th>版本 / 兼容状态</th><th>状态</th><th>操作</th></tr></thead><tbody>
             {!sources.length ? <tr><td colSpan={7} className="sources-list-empty">{busy === 'load' ? '正在读取…' : '尚未配置数据源，点击“添加数据源”开始。'}</td></tr> : sources.map((source) => <tr key={source.id} className={editing !== 'new' && editing?.id === source.id ? 'is-active' : ''}>
               <td><strong>{source.name}</strong></td><td>{driverNames[source.driver]}</td><td>{source.host || '—'}:{source.port || (source.driver === 'mysql' ? 3306 : 5432)}</td><td>{source.database}</td>

@@ -24,6 +24,11 @@ async function fixture(page: Page, shared = false, directoryOnly = false) {
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', maxPageSize: 100, operations: ['query'] })
     if (['/api/metadata/categories', '/api/metadata/groups', '/api/metadata/definitions', '/api/data/source-versions'].includes(path)) return reply({ data: [], hasMore: false })
     if (path === '/api/data/sources') return reply({ data: [source], hasMore: false })
+    if (path === '/api/data/sqlite-sources') return reply({ data: [{ id: 'fixture', name: '只读示例' }] })
+    if (path === '/api/data/sqlite-sources/fixture/tables') return reply({ data: [{ name: '客户 & 订单' }] })
+    if (path === '/api/data/sqlite-sources/fixture/preview' && url.searchParams.get('table') === '客户 & 订单') {
+      return reply({ columns: ['编号', '备注'], rows: Array.from({ length: 50 }, (_, i) => [String(i), null]), hasMore: true })
+    }
     if (path === '/api/data/sources/test' && method === 'POST') return reply({
       success: true, serverVersion: '17.11', compatibility: { connected: true, compatibilityStatus: 'supported', serverVersion: '17.11', capabilities: ['catalog'] },
       grants: { create: false, select: true, insert: false, update: false, delete: false },
@@ -65,6 +70,33 @@ async function fixture(page: Page, shared = false, directoryOnly = false) {
 }
 
 for (const theme of ['deep', 'light']) {
+  test('SQLite 目录与预览 ' + theme, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
+    const state = await fixture(page, false, true)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.getByRole('button', { name: '浏览 SQLite' }).click()
+      await page.getByLabel('SQLite 数据源').selectOption('fixture')
+      const table = page.getByLabel('SQLite 数据表')
+      await table.selectOption('客户 & 订单')
+      await table.press('Tab')
+      const preview = page.getByRole('button', { name: '预览数据' })
+      await expect(preview).toBeFocused()
+      await expect(preview).toBeInViewport()
+      await preview.press('Enter')
+      const rows = page.getByRole('region', { name: 'SQLite 预览结果' })
+      await expect(rows.getByRole('row')).toHaveCount(51)
+      await rows.focus()
+      await rows.press('End')
+      await expect.poll(() => rows.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await page.getByRole('button', { name: '返回数据源' }).click()
+      await expect(rows).toHaveCount(0)
+    }
+    expect(state.unhandled).toEqual([])
+  })
+
   test('云数据库直连导入与键盘导航 ' + theme, async ({ page }) => {
     await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
     const state = await fixture(page, false, true)

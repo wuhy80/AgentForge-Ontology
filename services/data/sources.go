@@ -33,6 +33,9 @@ func (h *handler) registerSources(mux *http.ServeMux) {
 		}
 	}
 	mux.HandleFunc("GET /data/sources", wrap(h.listSources))
+	mux.HandleFunc("GET /data/sqlite-sources", wrap(h.sqliteSourcesHTTP))
+	mux.HandleFunc("GET /data/sqlite-sources/{id}/tables", wrap(h.sqliteSourcesHTTP))
+	mux.HandleFunc("GET /data/sqlite-sources/{id}/preview", wrap(h.sqliteSourcesHTTP))
 	mux.HandleFunc("GET /data/source-versions", wrap(h.sourceVersions))
 	mux.HandleFunc("POST /data/sources", wrap(h.saveSource))
 	mux.HandleFunc("GET /data/sources/{id}", wrap(h.getSourceHTTP))

@@ -298,6 +298,15 @@ export class ApiClient {
     const query = new URLSearchParams({ previousName: organization.name })
     return this.request(`/api/metadata/${kind}/${encodeURIComponent(organization.id)}?${query}`, { method: 'DELETE' })
   }
+  async listSQLiteSources(signal: AbortSignal) {
+    return (await this.request<{ data: { id: string; name: string }[] }>('/api/data/sqlite-sources', { signal })).data
+  }
+  async listSQLiteTables(id: string, signal: AbortSignal) {
+    return (await this.request<{ data: { name: string }[] }>(`/api/data/sqlite-sources/${encodeURIComponent(id)}/tables`, { signal })).data
+  }
+  previewSQLite(id: string, table: string, signal: AbortSignal) {
+    return this.request<Pick<SourceQueryResult, 'columns' | 'rows' | 'hasMore'>>(`/api/data/sqlite-sources/${encodeURIComponent(id)}/preview?${new URLSearchParams({ table })}`, { signal })
+  }
   async listDataSources(signal?: AbortSignal, selectable = false): Promise<DataSource[]> {
     return (await this.request<Page<DataSource>>(`/api/data/sources${selectable ? '?view=select' : ''}`, { signal })).data
   }

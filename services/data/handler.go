@@ -31,6 +31,7 @@ type Config struct {
 	HTTPClient          *http.Client
 	DataSourceKey       string
 	SourceNetworkPolicy *SourceNetworkPolicy
+	SQLiteSources       *SQLiteRegistry
 	Semantic            *SemanticConfig
 	// Restrict both cleanup and claiming when embedding workers for a
 	// single tenant. The standalone service processes all tenants.

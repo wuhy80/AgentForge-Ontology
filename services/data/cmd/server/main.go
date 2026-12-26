@@ -83,6 +83,10 @@ func run() error {
 		return err
 	}
 	config := data.Config{Engine: e, Authorizer: &platform.RemoteAuthorizer{URL: metadataURL, ServiceToken: service}, SessionChecker: checker, MetadataURL: metadataURL, ServiceToken: service, CursorSecret: cursor, DataSourceKey: sourceKey, SourceNetworkPolicy: sourceNetwork}
+	config.SQLiteSources, err = data.ParseSQLiteSources(os.Getenv("ONTOLOGY_SQLITE_SOURCES"))
+	if err != nil {
+		return err
+	}
 	if *initializeMapped {
 		initializeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()

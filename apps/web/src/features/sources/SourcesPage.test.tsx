@@ -14,6 +14,37 @@ const compatible: SourceCompatibility = { connected: true, compatibilityStatus: 
 const listSourceVersions = () => vi.fn().mockResolvedValue(versions)
 
 describe('数据源配置', () => {
+  it('SQLite 预览需主动请求，保留大整数并在切换数据表或权限撤销时清空', async () => {
+    const previewSQLite = vi.fn().mockResolvedValueOnce({ columns: ['编号', '备注', '标题'], rows: [['9007199254740993', null, '']], hasMore: true })
+      .mockRejectedValueOnce(new ApiError(403, 'administrator_required', '管理员权限已撤销'))
+    const api = {
+      listDataSources: vi.fn().mockResolvedValue([]), listSourceVersions: listSourceVersions(),
+      listSQLiteSources: vi.fn().mockResolvedValue([{ id: 'db1', name: '快照' }]),
+      listSQLiteTables: vi.fn().mockResolvedValue([{ name: '业务表' }, { name: '备份' }]), previewSQLite,
+    } as unknown as ApiClient
+    const view = render(<SourcesPage api={api} administrator={false} />)
+    expect(screen.queryByText('浏览 SQLite')).toBeNull()
+    view.rerender(<SourcesPage api={api} administrator />)
+    const open = screen.getByRole('button', { name: '浏览 SQLite' }) as HTMLButtonElement
+    await waitFor(() => expect(open.disabled).toBe(false))
+    expect(api.listSQLiteSources).not.toHaveBeenCalled()
+    fireEvent.click(open)
+    fireEvent.change(await screen.findByLabelText('SQLite 数据源'), { target: { value: 'db1' } })
+    await screen.findByText('业务表')
+    const table = screen.getByLabelText('SQLite 数据表')
+    fireEvent.change(table, { target: { value: '业务表' } })
+    expect(previewSQLite).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('预览数据'))
+    expect(await screen.findByText('9007199254740993')).toBeTruthy()
+    expect(screen.getByText('空字符串')).toBeTruthy()
+    expect(screen.getByText('NULL')).toBeTruthy()
+    fireEvent.change(table, { target: { value: '备份' } })
+    expect(screen.queryByText('9007199254740993')).toBeNull()
+    fireEvent.click(screen.getByText('预览数据'))
+    expect(await screen.findByText('管理员权限已撤销')).toBeTruthy()
+    expect(screen.queryByLabelText('SQLite 数据表')).toBeNull()
+  })
+
   it('服务商指引只为未填写的连接设置默认值，切换时保留输入', async () => {
     const api = { listDataSources: vi.fn().mockResolvedValue([]), listSourceVersions: listSourceVersions() } as unknown as ApiClient
     render(<SourcesPage api={api} administrator />)

@@ -1,4 +1,6 @@
 .sources-page { min-width: 0; }
+.sqlite-preview { max-height: 48vh; overflow: auto; }
+.sqlite-preview :is(td, th) { max-width: 320px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sources-actions, .sources-editor-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .sources-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
 .sources-directory, .sources-editor { min-width: 0; padding: 20px; }
