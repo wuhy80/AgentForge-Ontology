@@ -15,7 +15,7 @@ function schema(id: string, dataSourceId?: string): DefinitionRecord {
 const link: Link = { sourceSchemaId: 'notes', targetSchemaId: 'tags', forwardName: '标记标签', reverseName: '标记笔记', cardinality: 'N:M', onDelete: 'restrict' }
 const schemas = [schema('notes'), schema('tags')]
 
-it('SQLite 只读同源外键可映射，跨文件、关联表及可写来源不可选', async () => {
+it('SQLite 外键拒绝跨文件和关联表，仅开启对象写入时禁用关系映射', async () => {
   const dataSourceId = 'sqlite:notes'
   const endpoints = [schema('notes', dataSourceId), schema('tags', dataSourceId)]
   const fk: Link = { ...link, cardinality: 'N:1', storageBinding: { mode: 'foreign_key', dataSourceId, foreignKeySide: 'source', foreignKeyColumn: 'tag' } }
@@ -25,10 +25,39 @@ it('SQLite 只读同源外键可映射，跨文件、关联表及可写来源不
   expect(validateLinkStorage({ ...fk, storageBinding: { mode: 'junction', dataSourceId } }, endpoints)).toContain('SQLite')
   const api = { listDataSources: vi.fn().mockResolvedValue([{ id: dataSourceId, driver: 'sqlite', sqliteWritable: true }]) } as unknown as ApiClient
   render(<LinkStorageEditor api={api} schemas={endpoints} locked={false} active link={link} onChange={vi.fn()} />)
-  await screen.findByText(/允许写入的 SQLite 来源/)
+  await screen.findByText('允许写入的 SQLite 来源需另行开启 allowLinkWrites 才能映射关系。')
+  expect(screen.getByRole('option', { name: '映射对象表中的外键（来源未开启关系写入）' })).toBeTruthy()
   for (const option of screen.getByLabelText('关系存储方式').querySelectorAll('option')) {
     expect(option.disabled).toBe(!!option.value)
   }
+})
+
+it('SQLite 关系写入仅说明来源配置，提示初始化与操作授权要求', async () => {
+  const id = 'sqlite:notes'
+  const api = { listDataSources: vi.fn().mockResolvedValue([{ id, driver: 'sqlite', sqliteWritable: true, sqliteLinkWrites: true }]) }
+  const onChange = vi.fn()
+  render(<LinkStorageEditor api={api as unknown as ApiClient} schemas={[schema('notes', id), schema('tags', id)]}
+    locked={false} active link={{ ...link, cardinality: 'N:1' }} onChange={onChange} />)
+  const option = await screen.findByRole('option', { name: '映射对象表中的外键（来源已开启关系写入）' })
+  expect(option.matches(':disabled')).toBe(false)
+  expect(screen.getByText('将多端的整数外键映射为可写属性。两端完成写入初始化且用户获得相应权限后，创建记录时可关联已有对象，编辑时可改绑。可空外键可清空，删除前须解除所有关联。')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('关系存储方式'), { target: { value: 'foreign_key' } })
+  expect(onChange.mock.lastCall?.[0].storageBinding).toEqual({ mode: 'foreign_key', dataSourceId: id, foreignKeySide: 'source', foreignKeyColumn: '' })
+})
+
+it('SQLite 来源不可见时不借用其他来源的写入配置或推断只读', async () => {
+  const api = { listDataSources: vi.fn().mockResolvedValue([{ id: 'sqlite:other', driver: 'sqlite', sqliteWritable: true, sqliteLinkWrites: true }]) }
+  function editor(id: string) {
+    const fk: Link = { ...link, cardinality: 'N:1', storageBinding: { mode: 'foreign_key', dataSourceId: id, foreignKeySide: 'source', foreignKeyColumn: 'tag_id' } }
+    return <LinkStorageEditor api={api as unknown as ApiClient} schemas={[schema('notes', id), schema('tags', id)]}
+      locked active link={fk} onChange={vi.fn()} />
+  }
+  const view = render(editor('sqlite:other'))
+  await screen.findByRole('option', { name: '映射对象表中的外键（来源已开启关系写入）', selected: true })
+  view.rerender(editor('sqlite:notes'))
+  expect(screen.getByRole('option', { name: '映射对象表中的外键', selected: true })).toBeTruthy()
+  expect(screen.getByText('SQLite 仅支持同一来源的整数外键映射，关系基数须为一对多或多对一。')).toBeTruthy()
+  expect(screen.queryByText(/只读 SQLite 来源|可写属性/)).toBeNull()
 })
 
 it('组合归属限制基数与其他模式，发布后锁定', () => {

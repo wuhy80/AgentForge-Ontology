@@ -30,6 +30,65 @@ describe('关系详情可视化编辑', () => {
   const owner = () => screen.getByLabelText(/强制归属（部件/) as HTMLInputElement
   const mapping = () => fireEvent.click(screen.getByRole('tab', { name: '数据映射' }))
 
+  function foreignKeyFixture(dataSourceId: string) {
+    const record: DefinitionRecord = { ...current, definition: { ...current.definition, link: { ...current.definition.link!, cardinality: 'N:1',
+      storageBinding: { mode: 'foreign_key', dataSourceId, foreignKeySide: 'source', foreignKeyColumn: 'tag_id' } } } }
+    const { props, api } = fixture(record)
+    const endpoints = schemas.map(({ definition, ...entry }): DefinitionRecord => ({ ...entry, definition: { ...definition,
+      schema: { ...definition.schema!, mode: 'db_2_schema', storageBinding: { dataSourceId, table: definition.id, idColumn: 'id' } } } }))
+    props.entries = props.currentEntries = [...endpoints, record]
+    api.listDataSources = vi.fn()
+    return { props, api }
+  }
+
+  it.each([
+    { config: {}, suffix: '（只读）' },
+    { config: { sqliteWritable: true }, suffix: '（来源未开启关系写入）' },
+    { config: { sqliteWritable: true, sqliteLinkWrites: true }, suffix: '（来源已开启关系写入）' },
+  ])('SQLite 外键顶栏和物理映射图同步显示来源配置 $suffix', async ({ config, suffix }) => {
+    const { props, api } = foreignKeyFixture('sqlite:notes')
+    api.listDataSources.mockResolvedValue([{ id: 'sqlite:notes', driver: 'sqlite', name: '笔记库', ...config }])
+    render(<LinkVisualEditor {...props} />)
+    expect(screen.getByText('SQLite 外键', { selector: '.model-editor-meta .badge' })).toBeTruthy()
+    expect(api.listDataSources).not.toHaveBeenCalled()
+    mapping()
+    expect(screen.getByText('SQLite 外键映射', { selector: '.link-physical-canvas .badge' })).toBeTruthy()
+    await screen.findByText(`SQLite 外键${suffix}`, { selector: '.model-editor-meta .badge' })
+    expect(screen.getByText(`SQLite 外键映射${suffix}`, { selector: '.link-physical-canvas .badge' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: `映射对象表中的外键${suffix}`, selected: true })).toBeTruthy()
+    expect(screen.queryByText(/外部只读/)).toBeNull()
+    expect(api.listDataSources).toHaveBeenCalledTimes(1)
+    expect(api.listDataSources).toHaveBeenCalledWith(expect.any(AbortSignal), true)
+    fireEvent.click(screen.getByRole('tab', { name: '业务定义' }))
+    expect(screen.getByText(`SQLite 外键${suffix}`, { selector: '.model-editor-meta .badge' })).toBeTruthy()
+  })
+
+  it('SQLite 来源重读失败时清除顶栏和物理映射图的旧写入提示', async () => {
+    const { props, api } = foreignKeyFixture('sqlite:notes')
+    api.listDataSources.mockResolvedValueOnce([{ id: 'sqlite:notes', driver: 'sqlite', sqliteWritable: true, sqliteLinkWrites: true }])
+      .mockRejectedValueOnce(new Error('来源目录不可见'))
+    render(<LinkVisualEditor {...props} />)
+    mapping()
+    await screen.findByText('SQLite 外键（来源已开启关系写入）')
+    fireEvent.click(screen.getByRole('tab', { name: '业务定义' }))
+    mapping()
+    await screen.findByText('来源目录不可见')
+    expect(screen.getByText('SQLite 外键', { selector: '.model-editor-meta .badge' })).toBeTruthy()
+    expect(screen.getByText('SQLite 外键映射', { selector: '.link-physical-canvas .badge' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: '映射对象表中的外键', selected: true })).toBeTruthy()
+    expect(screen.queryByText(/来源已开启关系写入|外部只读/)).toBeNull()
+  })
+
+  it('非 SQLite 外键仍显示外部只读，已生效映射不请求来源目录', async () => {
+    const { props, api } = foreignKeyFixture('external')
+    render(<LinkVisualEditor {...props} />)
+    mapping()
+    expect(screen.getByText('外部只读', { selector: '.model-editor-meta .badge' })).toBeTruthy()
+    expect(screen.getByText('外部只读映射', { selector: '.link-physical-canvas .badge' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: '映射对象表中的外键（只读）', selected: true })).toBeTruthy()
+    expect(api.listDataSources).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('已发布组合不能通过不一致的草稿切换级联开关，原值 %s', async enabled => {
     const active = composition()
     active.definition.link!.cascadeDeleteParts = enabled

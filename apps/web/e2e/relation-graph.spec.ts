@@ -44,7 +44,10 @@ async function fixture(page: Page, dataSourceId = 'knowledge-source', linkWrites
     if (path === '/api/metadata/auth/session') return reply({ user: { id: 'author', tenantId, username: 'author', displayName: '模型作者', enabled: true, administrator: false, roleIds: [], etag: 'account' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture-csrf' })
     if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', links: true, maxPageSize: 100, maxSortFields: 1, operations: ['query'] })
-    if (path === '/api/data/sources') return reply({ data: linkWrites ? [{ id: dataSourceId, driver: 'sqlite', sqliteWritable: true, sqliteLinkWrites: true, enabled: true, name: '笔记' }] : [], hasMore: false })
+    if (path === '/api/data/sources') {
+      const source = { id: dataSourceId, driver: 'sqlite', enabled: true, name: '笔记', ...(linkWrites ? { sqliteWritable: true, sqliteLinkWrites: true } : {}) }
+      return reply({ data: dataSourceId.startsWith('sqlite:') ? [source] : [], hasMore: false })
+    }
     if (path === '/api/metadata/categories') return reply({ data: [{ id: 'knowledge', tenantId, name: '个人知识库' }], hasMore: false })
     if (path === '/api/metadata/groups') return reply({ data: [
       { id: 'content', tenantId, categoryId: 'knowledge', name: '内容资产' },
@@ -222,13 +225,27 @@ for (const theme of ['deep', 'light']) {
       await fixture(page, 'sqlite:notes', write)
       await page.goto('/#models/note-references')
       const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+      const meta = editor.locator('.model-editor-meta')
+      await expect(meta.getByText('SQLite 外键', { exact: true })).toBeVisible()
       const tab = editor.getByRole('tab', { name: '数据映射', exact: true })
       await tab.focus()
       await page.keyboard.press('Enter')
-      const hint = editor.getByText(write ? /编辑时可改绑。可空外键可清空，删除前须解除所有关联/ : /MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键/)
+      const suffix = write ? '（来源已开启关系写入）' : '（只读）'
+      await expect(meta.getByText(`SQLite 外键${suffix}`, { exact: true })).toBeVisible()
+      await expect(editor.locator('.link-physical-canvas > .badge')).toHaveText(`SQLite 外键映射${suffix}`)
+      await expect(editor.getByText(/^外部只读(映射)?$/)).toHaveCount(0)
+      const storage = editor.getByLabel('关系存储方式', { exact: true })
+      await expect(storage).toBeDisabled()
+      await expect(storage.locator('option:checked')).toHaveText(`映射对象表中的外键${suffix}`)
+      const hint = editor.getByText(write
+        ? '将多端的整数外键映射为可写属性。两端完成写入初始化且用户获得相应权限后，创建记录时可关联已有对象，编辑时可改绑。可空外键可清空，删除前须解除所有关联。'
+        : 'MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键，仅支持一对多或多对一。', { exact: true })
       await hint.scrollIntoViewIfNeeded()
       await expect(hint).toBeInViewport()
       await expect(editor.getByLabel('外键列', { exact: true })).toHaveValue('source_note_id')
+      await editor.getByRole('tab', { name: '数据预览', exact: true }).click()
+      await expect(editor.getByText('此处只读预览，不会修改 SQLite 外键或源表。', { exact: true })).toBeVisible()
+      await expect(editor.getByText(/此外部关系只读/)).toHaveCount(0)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     })
   }
@@ -246,7 +263,9 @@ test('关系详情显式展示外部只读映射并在目录撤权后清理关�
   await expect(editor.getByLabel('关系存储方式', { exact: true })).toHaveValue('foreign_key')
   await expect(editor.getByLabel('外键列', { exact: true })).toBeDisabled()
   await expect(editor.getByLabel('外键列', { exact: true })).toHaveValue('source_note_id')
-  await expect(editor.getByText(/读取已有数据库关系，不修改源表或关系数据/)).toBeVisible()
+  await expect(editor.locator('.model-editor-meta').getByText('外部只读', { exact: true })).toBeVisible()
+  await expect(editor.locator('.link-physical-canvas > .badge')).toHaveText('外部只读映射')
+  await expect(editor.getByText('读取已有数据库关系。发布会校验表列、租户隔离及基数所需的唯一约束。', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '打开分类关系图', exact: true }).click()
   const graph = page.getByRole('region', { name: '关系建模画布', exact: true })
   await expect(graph.getByRole('button', { name: '选择关系：笔记产生引用（已生效）', exact: true })).toBeVisible()

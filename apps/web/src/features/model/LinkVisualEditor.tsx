@@ -1,11 +1,12 @@
 import { StorageRecoveryButton } from './StorageRecoveryButton'
+import { linkStorageLabel } from './link-storage-label'
 import { useDefinitionDeletion } from './useDefinitionDeletion'
 import { DefinitionDependencies } from './DefinitionDependencies'
 import { DiscardDraftButton } from './DiscardDraftButton'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertCircle, ArrowLeft, ArrowRight, Check, FileCode2, GitBranch, LoaderCircle, RefreshCw, Save, Send } from 'lucide-react'
 import { ApiError } from '../../lib/api'
-import type { Definition, DefinitionRecord, Link, MetadataCapabilities, Organization, Preview, Publication } from '../../lib/types'
+import type { Definition, DefinitionRecord, Link, MappingSource, MetadataCapabilities, Organization, Preview, Publication } from '../../lib/types'
 import type { ModelEditorProps } from './ModelEditor'
 import { LinkStorageEditor, validateLinkStorage } from './LinkStorageEditor'
 import { LinkDataPreview } from './LinkDataPreview'
@@ -36,6 +37,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
   const [groupError, setGroupError] = useState('')
   const [tab, setTab] = useState<LinkTab>('business')
   const [view, setView] = useState<'business' | 'mapping'>('business')
+  const [sqliteSource, setSqliteSource] = useState<MappingSource>()
   const [neighbors, setNeighbors] = useState(false)
   const [reverseView, setReverseView] = useState(false)
   const [selectedSchema, setSelectedSchema] = useState<string>()
@@ -259,7 +261,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
 
   return <section className={`model-editor-page link-visual-editor ${embedded ? 'link-editor-embedded' : ''}`} aria-label="模型编辑">
     <div className="model-editor link-editor-body">
-      <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{link.storageBinding ? link.storageBinding.mode === 'managed' ? '平台托管' : '外部只读' : '仅定义'}</span>{link.requiredOwner && <span className="badge">强制归属</span>}{dirty && <span className="model-unsaved">有未保存修改</span>}
+      <div className="model-editor-meta">{!embedded && <button type="button" className="button subtle model-back-button" disabled={!!busy} onClick={() => leave(onClose)}><ArrowLeft size={16} />返回模型列表</button>}{!embedded && onGraph && <button type="button" className="button" disabled={!!busy} onClick={() => leave(onGraph)}><GitBranch size={15} />打开分类关系图</button>}{!embedded && definition.name && <strong className="model-editor-name">{definition.name}</strong>}<span className="badge model-kind-link">关系</span><span className="badge">{suspended ? '已停用' : record?.status === 'active' ? '当前生效' : locked ? '待发布变更' : '草稿'}</span><span className="badge">{linkStorageLabel(link.storageBinding, sqliteSource)}</span>{link.requiredOwner && <span className="badge">强制归属</span>}{dirty && <span className="model-unsaved">有未保存修改</span>}
         {capabilities?.discardPublishedDraft && locked && record?.status === 'draft' && <DiscardDraftButton api={api} record={record}
           disabled={!!busy || dirty || uncertain || conflict} onBusy={(sending) => setBusy(sending ? 'delete' : '')} onDiscarded={reload} onError={report} />}
         {deletion.button}
@@ -278,7 +280,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
       {confirmClose && <div className="notice notice-error" role="alert"><p>还有未保存的关系修改。返回列表后这些修改将丢失。</p><div className="model-inline-actions"><button type="button" className="button subtle" onClick={() => setConfirmClose(false)}>继续编辑</button><button type="button" className="button" onClick={onClose}>放弃修改并返回</button></div></div>}
       <div className="link-editor-workspace">
         {!embedded && <div className="link-editor-canvas"><div className="link-canvas-toolbar"><div className="link-view-switch" role="group" aria-label="画布内容"><button type="button" aria-pressed={view === 'business'} onClick={() => setView('business')}>业务关系</button><button type="button" aria-pressed={view === 'mapping'} onClick={() => { setView('mapping'); setTab('mapping') }}>数据映射</button></div>{view === 'business' && <><label className="link-neighbors"><input type="checkbox" checked={neighbors} onChange={(event) => setNeighbors(event.target.checked)} />展开周边关系</label><button type="button" className="button subtle" onClick={() => setReverseView((value) => !value)}>{reverseView ? '恢复正向查看' : '反向查看'}</button></>}</div>
-          {view === 'business' ? <RelationGraph schemas={graphSchemas} links={[...neighboringLinks, displayLink]} categories={categories} categoryId={categoryId} selectedLinkId={displayId} disabled={disabled} onSelectLink={() => { setSelectedSchema(undefined); chooseTab('business') }} onSelectSchema={(item) => setSelectedSchema(item.definition.id)} onConnect={!locked && !reverseView && !disabled ? changeEndpoints : undefined} layoutKey={layoutScope ? `${layoutScope}:${categoryId}:link:${displayId}` : undefined} /> : <PhysicalLinkDiagram link={link} source={source} target={target} />}
+          {view === 'business' ? <RelationGraph schemas={graphSchemas} links={[...neighboringLinks, displayLink]} categories={categories} categoryId={categoryId} selectedLinkId={displayId} disabled={disabled} onSelectLink={() => { setSelectedSchema(undefined); chooseTab('business') }} onSelectSchema={(item) => setSelectedSchema(item.definition.id)} onConnect={!locked && !reverseView && !disabled ? changeEndpoints : undefined} layoutKey={layoutScope ? `${layoutScope}:${categoryId}:link:${displayId}` : undefined} /> : <PhysicalLinkDiagram label={linkStorageLabel(link.storageBinding, sqliteSource, '映射')} link={link} source={source} target={target} />}
           {selected && view === 'business' && <div className="link-selected-schema"><strong>{selected.definition.name}</strong><span>{formatSchema(selected)}</span><a href={`#models/${encodeURIComponent(selected.definition.id)}`}>查看对象定义<ArrowRight size={13} /></a></div>}
           <p className="link-canvas-help muted">{view === 'business' ? locked ? '选中连线编辑当前关系；拖动节点调整布局。周边关系仅用于查看。' : '从对象连接点拖线，或在右侧选择两端对象，配置后保存草稿。' : '物理映射依据所选真实表列展示，业务方向与外键指向分别表达。'}</p>
         </div>}
@@ -293,7 +295,7 @@ export function LinkVisualEditor(props: ModelEditorProps) {
               <p className="link-cardinality-hint">{cardinalityText(link, source?.definition.name ?? '来源对象', target?.definition.name ?? '目标对象')}</p>
               {!link.storageBinding && <div className="notice link-definition-only">此关系尚未配置数据存储。请在“数据映射”中完成配置，发布后才能查询真实关联数据。</div>}
             </section>
-            <section role="tabpanel" hidden={tab !== 'mapping'} id={`${tabId}-panel-mapping`} aria-labelledby={`${tabId}-mapping`} className="link-config-panel">{source && target ? <LinkStorageEditor api={api} link={link} schemas={schemas} locked={storageLocked} topologyLocked={locked} requiredOwnerLocked={requiredOwnerLocked} publishedCascade={publishedCascade} active={active && tab === 'mapping'} onSources={onSources} onChange={(value) => update({ link: value })} /> : <div className="notice">请先选择两个可见的已生效对象模型，才可配置或查看物理映射。</div>}</section>
+            <section role="tabpanel" hidden={tab !== 'mapping'} id={`${tabId}-panel-mapping`} aria-labelledby={`${tabId}-mapping`} className="link-config-panel">{source && target ? <LinkStorageEditor api={api} link={link} schemas={schemas} locked={storageLocked} topologyLocked={locked} requiredOwnerLocked={requiredOwnerLocked} publishedCascade={publishedCascade} active={active && tab === 'mapping'} onSources={onSources} onSqliteSource={setSqliteSource} onChange={(value) => update({ link: value })} /> : <div className="notice">请先选择两个可见的已生效对象模型，才可配置或查看物理映射。</div>}</section>
           </fieldset>
           <section role="tabpanel" hidden={tab !== 'data'} id={`${tabId}-panel-data`} aria-labelledby={`${tabId}-data`} className="link-config-panel">{active && tab === 'data' && !uncertain && !busy && <LinkDataPreview api={api} current={current} schemas={schemas} draft={dirty || record?.status !== 'active'} />}</section>
         </div>
@@ -310,7 +312,7 @@ function cardinalityText(link: Link, source: string, target: string) {
   return `每个${source}最多关联${right === '1' ? '一个' : '多个'}${target}；每个${target}最多关联${left === '1' ? '一个' : '多个'}${source}。`
 }
 
-function PhysicalLinkDiagram({ link, source, target }: { link: Link; source?: DefinitionRecord; target?: DefinitionRecord }) {
+function PhysicalLinkDiagram({ label, link, source, target }: { label: string; link: Link; source?: DefinitionRecord; target?: DefinitionRecord }) {
   const binding = link.storageBinding
   const key = (item?: DefinitionRecord) => item?.definition.schema?.storageBinding ? `${item.definition.schema.storageBinding.table}.${item.definition.schema.storageBinding.idColumn || 'id'}` : item ? '平台对象主键' : '端点目录不可见'
   if (!source || !target) return <div className="link-physical-canvas"><GitBranch size={34} /><h3>端点信息尚不可用</h3><p>选择两个可见的已生效对象后，再查看物理映射。</p></div>
@@ -321,5 +323,5 @@ function PhysicalLinkDiagram({ link, source, target }: { link: Link; source?: De
     const referenced = binding.foreignKeySide === 'target' ? source : target
     cards = [{ title: holder?.definition.name ?? '受限端点', detail: holder ? `${holder.definition.schema?.storageBinding?.table ?? '对象表'}.${binding.foreignKeyColumn || '待选择外键列'}` : '物理信息不可见' }, { title: referenced?.definition.name ?? '受限端点', detail: key(referenced) }]
   } else cards = [{ title: source?.definition.name ?? '受限端点', detail: key(source) }, { title: binding.mode === 'managed' ? '平台托管关系表' : binding.table || '待选择关联表', detail: binding.mode === 'managed' ? '正反向共用同一份事实' : `${binding.sourceColumn || '来源列'} / ${binding.targetColumn || '目标列'}` }, { title: target?.definition.name ?? '受限端点', detail: key(target) }]
-  return <div className="link-physical-canvas"><span className="badge">{binding.mode === 'managed' ? '平台托管映射' : '外部只读映射'}</span><h3>{binding.mode === 'foreign_key' ? '外键列指向被引用的主键' : '对象与关联表的对应关系'}</h3><div className="link-physical-chain">{cards.map((card, index) => <div className="link-physical-step" key={index}>{index > 0 && <ArrowRight size={20} />}<div className="link-physical-card"><strong>{card.title}</strong><code>{card.detail}</code></div></div>)}</div><p>修改右侧映射配置后图示同步更新，发布前由服务端核验真实表列和约束。</p></div>
+  return <div className="link-physical-canvas"><span className="badge">{label}</span><h3>{binding.mode === 'foreign_key' ? '外键列指向被引用的主键' : '对象与关联表的对应关系'}</h3><div className="link-physical-chain">{cards.map((card, index) => <div className="link-physical-step" key={index}>{index > 0 && <ArrowRight size={20} />}<div className="link-physical-card"><strong>{card.title}</strong><code>{card.detail}</code></div></div>)}</div><p>修改右侧映射配置后图示同步更新，发布前由服务端核验真实表列和约束。</p></div>
 }

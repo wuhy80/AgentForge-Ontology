@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { isSQLiteForeignKey } from './link-storage-label'
 import { ArrowRight, LoaderCircle, RefreshCw } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
 import type { DefinitionRecord, Property, QueryResult, QuerySpec } from '../../lib/types'
@@ -32,7 +33,7 @@ export function LinkDataPreview({ api, current, schemas, draft }: {
   return <div className="link-data-preview">
     {draft && <div className="notice">草稿尚未发布；此处查询当前生效关系和对象的数据。</div>}
     {link.composition && <p className="muted">组合归属。正向查看整体包含的部件，反向查看部件所属的整体。</p>}
-    <p className="muted">{link.storageBinding.mode === 'managed' ? '此处只读预览。实际关联维护可在数据探索中完成。' : '此外部关系只读，预览不会修改外键或源表。'}</p>
+    <p className="muted">{link.storageBinding.mode === 'managed' ? '此处只读预览。实际关联维护可在数据探索中完成。' : isSQLiteForeignKey(link.storageBinding) ? '此处只读预览，不会修改 SQLite 外键或源表。' : '此外部关系只读，预览不会修改外键或源表。'}</p>
     <LinkPreviewScope key={`${current.definition.tenantId}:${current.definition.id}:${current.etag}:${source.etag}:${target.etag}`} api={api} current={current} source={source} target={target} />
   </div>
 }

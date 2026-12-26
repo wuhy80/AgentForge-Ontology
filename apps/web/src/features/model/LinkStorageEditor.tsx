@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { sqliteForeignKeyLabel } from './link-storage-label'
 import { ArrowRight, Database, LoaderCircle } from 'lucide-react'
 import type { ApiClient } from '../../lib/api'
 import type { MappingSource, DefinitionRecord, Link, LinkStorageBinding, SourceColumn, SourceTableInfo } from '../../lib/types'
@@ -53,7 +54,7 @@ export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], req
   }
 }
 
-export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, requiredOwnerLocked = topologyLocked && !!link.requiredOwner, publishedCascade, active, onChange, onSources }: {
+export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked = locked, requiredOwnerLocked = topologyLocked && !!link.requiredOwner, publishedCascade, active, onChange, onSources, onSqliteSource }: {
   api: ApiClient
   link: Link
   schemas: DefinitionRecord[]
@@ -64,6 +65,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   active: boolean
   onChange: (link: Link) => void
   onSources?: () => void
+  onSqliteSource?: (source?: MappingSource) => void
 }) {
   const binding = link.storageBinding
   const source = schemas.find((entry) => entry.definition.id === link.sourceSchemaId)?.definition
@@ -83,13 +85,21 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   const validation = validateLinkStorage(link, schemas, requiredOwnerLocked, publishedCascade)
   const dataSource = sources.find((item) => item.id === binding?.dataSourceId)
   const sqlite = sourceStorage?.dataSourceId.startsWith('sqlite:') || targetStorage?.dataSourceId.startsWith('sqlite:')
-  const writable = sources.some(item => item.sqliteWritable && (item.id === sourceStorage?.dataSourceId || item.id === targetStorage?.dataSourceId))
-  const linkWrites = sources.some(item => item.sqliteLinkWrites && item.id === sourceStorage?.dataSourceId && item.id === targetStorage?.dataSourceId)
+  const sqliteSource = sources.find(item => item.driver === 'sqlite' && item.id === sourceStorage?.dataSourceId && item.id === targetStorage?.dataSourceId
+    && (binding?.mode !== 'foreign_key' || item.id === binding.dataSourceId))
+  const foreignKeyLabel = sqlite ? sqliteForeignKeyLabel('映射对象表中的外键', sqliteSource) : '映射对象表中的外键（只读）'
   const crossSource = !!sourceStorage && !!targetStorage && sourceStorage.dataSourceId !== targetStorage.dataSourceId
+
+  useEffect(() => {
+    if (!onSqliteSource || !sqliteSource) return
+    onSqliteSource(sqliteSource)
+    return () => onSqliteSource(undefined)
+  }, [onSqliteSource, sqliteSource])
 
   useEffect(() => {
     if (!active || (locked && !sqlite) || (!sqlite && (!binding || binding.mode === 'managed'))) return
     const controller = new AbortController()
+    if (sqlite) setSources([])
     api.listDataSources(controller.signal, true).then((items) => { if (!controller.signal.aborted) setSources(items) })
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '数据源目录读取失败') })
     return () => controller.abort()
@@ -146,7 +156,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   return <section className="model-link-storage" aria-label="关系存储映射">
     <div className="model-section-heading"><div><h3><Database size={17} />关系存储与查询</h3><p className="muted">指定关系事实保存在哪里，发布后可在数据探索中正向或反向查询。</p></div>{onSources && <button type="button" className="button subtle" onClick={onSources}>数据源配置<ArrowRight size={14} /></button>}</div>
     <div className="form-grid">
-      <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed" disabled={sqlite}>平台关联表（可维护关系）</option><option value="junction" disabled={sqlite}>映射已有的关联表（只读）</option><option value="foreign_key" disabled={sqlite && (crossSource || (writable && !linkWrites) || !sourceStorage || !targetStorage)}>{linkWrites ? '映射对象表中的外键（可维护）' : '映射对象表中的外键（只读）'}</option></select></label>
+      <label>关系存储方式<select className="field" aria-label="关系存储方式" disabled={locked} value={binding?.mode ?? ''} onChange={(event) => chooseMode(event.target.value)}><option value="">仅维护关系定义</option><option value="managed" disabled={sqlite}>平台关联表（可维护关系）</option><option value="junction" disabled={sqlite}>映射已有的关联表（只读）</option><option value="foreign_key" disabled={sqlite && (crossSource || (sqliteSource?.sqliteWritable && !sqliteSource.sqliteLinkWrites) || !sourceStorage || !targetStorage)}>{foreignKeyLabel}</option></select></label>
       {binding?.mode === 'managed' && <label className="model-checkbox model-span-full">
         <input type="checkbox" checked={!!link.composition} disabled={topologyLocked || !!link.requiredOwner || !!link.cascadeDeleteParts || !!link.topology || !!link.temporal || !!link.ordered
           || (!link.composition && !['1:1', '1:N'].includes(link.cardinality))}
@@ -254,7 +264,11 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
     </section>}
     <div className="model-link-diagram" aria-label="关系映射示意"><span><strong>{source?.name || '来源对象'}</strong><small>{sourceStorage ? `${sourceStorage.table}.${sourceStorage.idColumn || 'id'}` : '平台对象主键'}</small></span><ArrowRight size={18} /><span><strong>{!binding ? '尚未连接关系数据' : binding.mode === 'managed' ? '平台关系表' : binding.mode === 'junction' ? binding.table || '选择关联表' : `${binding.foreignKeySide === 'target' ? target?.name || '目标' : source?.name || '来源'}.${binding.foreignKeyColumn || '选择外键列'}`}</strong><small>{binding?.mode === 'junction' ? `${binding.sourceColumn || '来源列'} → ${binding.targetColumn || '目标列'}` : link.forwardName || '正向关系'}</small></span><ArrowRight size={18} /><span><strong>{target?.name || '目标对象'}</strong><small>{targetStorage ? `${targetStorage.table}.${targetStorage.idColumn || 'id'}` : '平台对象主键'}</small></span></div>
     <p className="muted model-storage-explanation">{!binding ? '当前只有关系定义，发布不会创建关系数据，不能查询关联实例。选择存储方式后才能连接实际数据。' : binding.mode === 'managed' ? '发布时由平台创建关系表；在数据探索中添加或移除对象之间的关系。正反向查询共用同一份关系事实，并执行两端对象权限。' : crossSource && binding.mode === 'junction' ? '跨源关联表可放在任一端的 MySQL 或 PostgreSQL 来源。两端可分别使用 int64 或 UUID 主键。发布时会检查对应列和双向索引。' : '读取已有数据库关系。发布会校验表列、租户隔离及基数所需的唯一约束。'}</p>
-    {sqlite && <p className="muted model-storage-explanation">{linkWrites ? '将多端的整数外键映射为可写属性。两端初始化后，创建记录时可关联已有对象，编辑时可改绑。可空外键可清空，删除前须解除所有关联。' : writable ? '允许写入的 SQLite 来源需另行开启 allowLinkWrites 才能映射关系。' : 'MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键，仅支持一对多或多对一。'}</p>}
+    {sqlite && <p className="muted model-storage-explanation">{!sqliteSource
+      ? 'SQLite 仅支持同一来源的整数外键映射，关系基数须为一对多或多对一。'
+      : !sqliteSource.sqliteWritable ? 'MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键，仅支持一对多或多对一。'
+      : sqliteSource.sqliteLinkWrites ? '将多端的整数外键映射为可写属性。两端完成写入初始化且用户获得相应权限后，创建记录时可关联已有对象，编辑时可改绑。可空外键可清空，删除前须解除所有关联。'
+      : '允许写入的 SQLite 来源需另行开启 allowLinkWrites 才能映射关系。'}</p>}
     {!sqlite && binding?.mode === 'foreign_key' && <p className="muted">来源持有外键适用于多对一或一对一；目标持有外键适用于一对多或一对一；多对多请选择关联表。</p>}
     {validation && <div className="notice notice-error" role="alert">{validation}</div>}
     {error && <div className="notice notice-error" role="alert">{error}</div>}

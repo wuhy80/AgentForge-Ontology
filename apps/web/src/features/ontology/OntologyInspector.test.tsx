@@ -54,6 +54,15 @@ describe('本体全景只读详情', () => {
     expect(details.textContent).not.toContain('secret-source-id')
   })
 
+  it('SQLite 外键详情仅说明映射方式，不推断写入权限', () => {
+    const sqliteLink = structuredClone(link)
+    sqliteLink.definition.link!.cardinality = 'N:1'
+    sqliteLink.definition.link!.storageBinding!.dataSourceId = 'sqlite:notes'
+    render(<OntologyInspector {...props(sqliteLink, [note, tag, sqliteLink])} />)
+    expect(screen.getByText('SQLite 外键')).toBeTruthy()
+    expect(screen.queryByText(/外部外键 · 只读|sqlite:notes/)).toBeNull()
+  })
+
   it('Link展示两端、中文正反名称和实际映射只读边界', () => {
     const options = props(link)
     render(<OntologyInspector {...options} />)
