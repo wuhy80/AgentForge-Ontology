@@ -35,7 +35,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
-                         drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE)
+                         drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -340,6 +340,33 @@ class DataDrillTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
 
+    def test_readiness_metrics_require_both_platforms_and_ordered_ranks(self):
+        mysql = "BenchmarkDataReadiness/mysql-2   500  171000 ns/op  98000 p50-ns  210000 p95-ns  300000 p99-ns"
+        pg = mysql.replace("mysql-2", "postgresql")
+        result = drill.readiness_metrics(mysql+"\n"+pg)
+        self.assertEqual(result["mysql"], [98000, 210000, 300000])
+        for bad in ("", pg.replace("500 ", "499 "), pg.replace("98000", "300001"), pg+"\n"+pg):
+            with self.assertRaises(RuntimeError):
+                drill.readiness_metrics(mysql+"\n"+bad)
+
+    def test_readiness_uses_separate_postgres_database(self):
+        required, flag, pattern = drill.selection("data-capabilities")
+        self.assertEqual(flag, "-run")
+        for case in ("TestDataPlatformCapabilities/mysql", "TestDataPlatformCapabilities/postgresql",
+                     "TestPostgreSQLDataReadiness"):
+            self.assertIn(case, required)
+            self.assertIn(case, drill.selection("regression")[0])
+            self.assertRegex(case.split("/")[0], pattern)
+        with patch.object(drill, "require_local"), patch.object(drill, "Database") as database, \
+                patch.object(drill.subprocess, "run") as run:
+            database.return_value.dsn.side_effect = lambda name: name
+            run.return_value.returncode = 0
+            settings = drill.fixtures(None, "data-capabilities")
+            self.assertEqual(settings["DATA_POSTGRES_READY_TEST_DSN"], "readiness")
+            self.assertEqual(settings["DATA_POSTGRES_MANAGED_TEST_DSN"], "registry")
+            self.assertEqual([item.kwargs["env"]["ONTOLOGY_DATA_POSTGRES_DSN"] for item in run.call_args_list],
+                             ["registry", "readiness"])
+
     def test_data_definition_lifecycle_uses_both_platforms(self):
         required, flag, pattern = drill.selection("data-definition-lifecycle")
         self.assertEqual(flag, "-run")
@@ -516,7 +543,7 @@ class DataDrillTest(unittest.TestCase):
                                      "DATA_POSTGRES_SAVED_TEST_DSN": "old", "DATA_POSTGRES_MANAGED_TEST_DSN": "old",
                                      "DATA_POSTGRES_READ_TEST_DSN": "old",
                                      "DATA_POSTGRES_WRITE_TEST_DSN": "old",
-                                     "DATA_POSTGRES_RELATION_TEST_DSN": "old",
+                                     "DATA_POSTGRES_RELATION_TEST_DSN": "old", "DATA_POSTGRES_READY_TEST_DSN": "old",
                                      "ONTOLOGY_TEST_KNOWLEDGE_API_KEY": "old", "PGHOST": "old",
                                      "IDENTITY_TEST_OPA_URL": "old", "GOFLAGS": "-short", "ONTOLOGY_TEST_CAPACITY_FANOUT": "16"}, clear=True):
             env = drill.isolated_environment({"MYSQL_TEST_DSN": "new"})

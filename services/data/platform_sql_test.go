@@ -18,7 +18,7 @@ func sourceRegistryTestEngine(t *testing.T, driver string) *storage.Engine {
 	return isolatedPlatformTestEngine(t, driver, "DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN")
 }
 
-func isolatedPlatformTestEngine(t *testing.T, driver, postgresDSNKey string) *storage.Engine {
+func isolatedPlatformTestEngine(t testing.TB, driver, postgresDSNKey string) *storage.Engine {
 	t.Helper()
 	registry := storage.NewRegistry()
 	key := "MYSQL_TEST_DSN"

@@ -6,7 +6,15 @@
 
 默认及 `ONTOLOGY_DATA_DB_DRIVER=mysql` 仍沿用 MySQL。仅在新建的独立 PostgreSQL 17.11 测试库上，设置 `ONTOLOGY_DATA_DB_DRIVER=postgresql` 和 `ONTOLOGY_DATA_POSTGRES_DSN`，在本目录运行 `go run ./cmd/server -migrate`。专用连接配置见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。普通启动、来源写入初始化和地址缺失时均拒绝继续，不回落到 MySQL。
 
-迁移仅准备 34 张平台控制表及相应索引。56 项 PostgreSQL 语句直接建立当前所需结构，独立登记校验和。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。Data 的业务读写、发布和后台任务仍依赖 MySQL 平台库。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-migration)。
+迁移仅准备 34 张平台控制表及相应索引。56 项 PostgreSQL 语句直接建立当前所需结构，独立登记校验和。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。Data 服务普通启动使用 MySQL，PostgreSQL 平台的分项验证通过处理器和显式维护函数完成。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-migration)。
+
+## Data 平台能力发现与就绪检查
+
+2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。外部映射限单表，关系只声明托管模式。关闭跨来源投影、外部关系及对应预算、继承族变更、子类型查询、语义检索和知识问答。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
+
+`GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
+
+两库[专项](../../docs/开发指南.md#data-平台能力发现与就绪检查)使用临时测试库，见[实测数据](../../docs/帮助/performance.md#data-capabilities)。普通启动仍限 MySQL。
 
 ## 数据源登记双库复验
 

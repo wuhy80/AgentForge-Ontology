@@ -106,6 +106,9 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+PLATFORM_CAPABILITIES = ["TestPostgreSQLDataReadiness", "TestDataPlatformCapabilities/mysql",
+                         "TestDataPlatformCapabilities/postgresql"]
+
 DEFINITION_LIFECYCLE = ["TestMySQLManagedSchemaLifecycle", "TestMySQLStageComputationLifecycle",
                         "TestMySQLManagedLinkLifecycleFencesWrites", "TestPostgreSQLManagedSchemaLifecycle",
                         "TestPostgreSQLManagedLinkLifecycle/Link", "TestPostgreSQLManagedLinkLifecycle/Composition",
@@ -391,12 +394,14 @@ class Database:
         return f"postgres://postgres:{self.password}@{self.address}/security_{database}?sslmode=disable"
 
 
-def migrate_data_platform(pg):
-    settings = {"ONTOLOGY_DATA_DB_DRIVER": "postgresql", "ONTOLOGY_DATA_POSTGRES_DSN": pg.dsn("registry")}
+def migrate_data_platform(pg, database="registry"):
+    settings = {"ONTOLOGY_DATA_DB_DRIVER": "postgresql", "ONTOLOGY_DATA_POSTGRES_DSN": pg.dsn(database)}
     result = subprocess.run(["go", "-C", "services/data", "run", "./cmd/server", "-migrate"],
                             cwd=ROOT, env=isolated_environment(settings), capture_output=True, timeout=180)
     if result.returncode:
         raise RuntimeError("PostgreSQL Data platform migration failed")
+    if database == "readiness":
+        return {"DATA_POSTGRES_READY_TEST_DSN": pg.dsn("readiness")}
     return {"DATA_POSTGRES_SOURCE_REGISTRY_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_MIGRATION_TEST_DSN": pg.dsn("registry"),
             "DATA_POSTGRES_SAVED_TEST_DSN": pg.dsn("registry"),
@@ -421,6 +426,12 @@ def fixtures(cleanup, suite):
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
 
+    if suite == "data-capabilities":
+        mysql.setup(["platform"])
+        pg.setup(["registry", "readiness"])
+        return {**migrate_data_platform(pg), **migrate_data_platform(pg, "readiness"),
+                "MYSQL_TEST_DSN": mysql.dsn("platform")}
+
     if suite == "data-registry":
         mysql.setup(["platform", "source"])
         pg.setup(["registry", "source"])
@@ -430,12 +441,17 @@ def fixtures(cleanup, suite):
     wrong = Database(cleanup, MYSQL, "--ngram-token-size=3")
     mysql.setup(["platform", "source", "dedicated", "shared", "referencing"])
     pg.setup(["source", "other", "dedicated", "shared", "fulltext", "registry"])
+    ready = {}
+    if suite == "regression":
+        # The readiness test changes catalog fixtures, never the shared platform.
+        pg.sql("CREATE DATABASE security_readiness;")
+        ready = migrate_data_platform(pg, "readiness")
     wrong.setup(["ngram"])
     limited = secrets.token_hex(24)
     mysql.sql(f"CREATE USER 'limited'@'%' IDENTIFIED BY '{limited}';\n"
               "GRANT SELECT, INSERT, UPDATE, DELETE ON security_dedicated.* TO 'limited'@'%';")
     return {
-        **migrate_data_platform(pg),
+        **migrate_data_platform(pg), **ready,
         "MYSQL_TEST_DSN": mysql.dsn("platform"),
         "MYSQL_SOURCE_TEST_DSN": mysql.dsn("source"),
         "MYSQL_INCOMPATIBLE_NGRAM_TEST_DSN": wrong.dsn("ngram"),
@@ -557,7 +573,7 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
                 "data-files": PROPERTY_FILES, "data-mapped-csv": MAPPED_CSV + MAPPED_CSV_CONTROL,
-                "data-definition-lifecycle": DEFINITION_LIFECYCLE,
+                "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
                 "data-mapped": MAPPED_PLATFORM + ["TestPostgresMappedWritesAndPublication"],
                 "data-snapshot-worker": SNAPSHOT_WORKERS, "data-csv": CSV_WORKERS,
                 "data-collaboration": RECORD_COLLABORATION, "data-lifecycle-compute": LIFECYCLE_COMPUTE,
@@ -567,7 +583,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1144,7 +1160,38 @@ def lifecycle_repeat_suite(suite="data-lifecycle-repeat"):
             raise RuntimeError("lifecycle test process failed")
 
 
+def readiness_metrics(output):
+    values = {}
+    for line in output.splitlines():
+        match = re.fullmatch(r"BenchmarkDataReadiness/(mysql|postgresql)(?:-\d+)?\s+500\s+[0-9.]+ ns/op"
+                             r"\s+(\d+) p50-ns\s+(\d+) p95-ns\s+(\d+) p99-ns\s*", line)
+        if match:
+            driver = match[1]
+            ranks = [int(v) for v in match.groups()[1:]]
+            if driver in values or ranks[0] <= 0 or ranks != sorted(ranks):
+                raise RuntimeError("invalid readiness percentiles")
+            values[driver] = ranks
+    if set(values) != {"mysql", "postgresql"}:
+        raise RuntimeError("missing readiness benchmark samples")
+    return values
+
+
+def readiness_benchmark():
+    with ExitStack() as cleanup:
+        settings = fixtures(cleanup, "data-reads")
+        result = subprocess.run(["go", "-C", "services/data", "test", "-run=^$", "-count=1",
+                                 "-bench=^BenchmarkDataReadiness$", "-benchtime=500x", "-timeout=3m", "."],
+                                cwd=ROOT, env=isolated_environment(settings), encoding="utf-8",
+                                capture_output=True, timeout=230)
+        if result.returncode:
+            raise RuntimeError("readiness benchmark failed")
+        for driver, (p50, p95, p99) in readiness_metrics(result.stdout).items():
+            print(f"{driver} samples=500 p50_ns={p50} p95_ns={p95} p99_ns={p99}")
+
+
 def run(suite, model_root, go_image, http_driver="both"):
+    if suite == "data-readiness-latency":
+        return readiness_benchmark()
     if suite in ("data-lifecycle-repeat", "data-routing-repeat", "data-approvals-repeat", "data-files-repeat"):
         return lifecycle_repeat_suite(suite)
     if suite == "data-files-http":
@@ -1205,7 +1252,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")
