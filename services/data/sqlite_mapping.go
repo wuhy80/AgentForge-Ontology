@@ -42,8 +42,8 @@ func sqliteMappingSnapshot(ctx context.Context, tx *sql.Tx, source c.DataSource,
 	if err != nil {
 		return empty, sqliteCatalogError()
 	}
-	if !strict || withoutRowID || indexed || collated {
-		return empty, problem(422, "unsupported_source_topology", "SQLite 映射仅支持无附加索引、无显式排序规则的 STRICT 普通行号表")
+	if !strict || withoutRowID || indexed && source.SQLiteWritable || collated {
+		return empty, problem(422, "unsupported_source_topology", "SQLite 映射要求无显式排序规则的 STRICT 普通行号表，可写来源不能有附加索引")
 	}
 
 	rows, err := tx.QueryContext(ctx, `SELECT name,type,"notnull",pk,dflt_value
@@ -95,6 +95,40 @@ func sqliteMappingSnapshot(ctx context.Context, tx *sql.Tx, source c.DataSource,
 		return empty, problem(422, "invalid_source_key", "SQLite 映射需要单列 INTEGER PRIMARY KEY")
 	}
 	out.Indexes = []c.SourceIndex{{Name: "PRIMARY", Primary: true, Unique: true, Columns: []string{key}}}
+	if indexed {
+		// Inspect the actual key columns, including expression and collation
+		// metadata. Reject implicit, partial, unique and compound indexes.
+		idx, err := tx.QueryContext(ctx, `SELECT i.name,i."unique",i.origin,i.partial,x.name,x."desc",x.coll
+ FROM pragma_index_list(?, 'main') i LEFT JOIN pragma_index_xinfo(i.name,'main') x ON x."key"=1
+ ORDER BY i.name,x.seqno LIMIT 33`, table)
+		if err != nil {
+			return empty, sqliteCatalogError()
+		}
+		defer idx.Close()
+		seen := map[string]bool{}
+		for idx.Next() {
+			var name, origin, coll string
+			var col sql.NullString
+			var unique, partial, desc bool
+			if err := idx.Scan(&name, &unique, &origin, &partial, &col, &desc, &coll); err != nil {
+				return empty, sqliteCatalogError()
+			}
+			integer := false
+			for _, c := range out.Columns {
+				if c.Name == col.String && c.DataType == "int64" && !c.PrimaryKey {
+					integer = true
+				}
+			}
+			if seen[name] || len(seen) >= 32 || unique || partial || desc || origin != "c" || coll != "BINARY" || !integer || !mappedName(name) {
+				return empty, problem(422, "unsupported_source_topology", "SQLite 只读映射仅支持普通非唯一单列整数升序索引")
+			}
+			seen[name] = true
+			out.Indexes = append(out.Indexes, c.SourceIndex{Name: name, Columns: []string{col.String}})
+		}
+		if idx.Err() != nil || len(seen) == 0 {
+			return empty, sqliteCatalogError()
+		}
+	}
 	columns := append([]c.SourceColumn(nil), out.Columns...)
 	for i := range columns {
 		columns[i].DefaultValue = nil

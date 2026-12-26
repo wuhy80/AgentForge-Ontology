@@ -119,7 +119,7 @@ Schema 必须声明 `mode`，取值为 `db_2_schema` 或 `schema_2_db`。二者�
 
 ### 属性跨源映射（2026-11-07 已确认）
 
-**SQLite 单表例外**　[明确开放映射的 SQLite 文件](../数据源.md#sqlite-只读模型映射)只允许 `db_2_schema`、`single` 和 `main`。以普通 STRICT 行号表的单列 `INTEGER PRIMARY KEY` 作为对象 ID，属性仅支持 INTEGER、INT 对应 int64 和 TEXT 对应 text，保留可空性及显式只读标记，工作台从只读来源导入时标为只读。最多 32 列，不接受生成列、额外索引、业务索引、显式 COLLATE、租户列、跨表、跨源属性映射。关系另见 [SQLite 外键导航](Link.md#sqlite-外键导航)，写入另见[显式启用写入](../数据源.md#sqlite-显式启用写入)。表声明中的注释或字符串包含 COLLATE 也可能被保守拒绝。目录展示普通表，读取列及发布时核对结构。发布不向 SQLite 写入 DDL。
+**SQLite 单表例外**　[明确开放映射的 SQLite 文件](../数据源.md#sqlite-只读模型映射)只允许 `db_2_schema`、`single` 和 `main`。以普通 STRICT 行号表的单列 `INTEGER PRIMARY KEY` 作为对象 ID，属性仅支持 INTEGER、INT 对应 int64 和 TEXT 对应 text，保留可空性及显式只读标记，工作台从只读来源导入时标为只读。最多 32 列，不接受生成列、模型声明的业务索引、显式 COLLATE、租户列、跨表、跨源属性映射。只读来源的每张表最多允许 32 个已有的普通非唯一单列整数升序索引，限非主键列及 BINARY 排序规则。拒绝部分索引、表达式索引、复合索引及隐式唯一索引。可写来源仍不接受附加索引。关系另见 [SQLite 外键导航](Link.md#sqlite-外键导航)，写入另见[显式启用写入](../数据源.md#sqlite-显式启用写入)。表声明中的注释或字符串包含 COLLATE 也可能被保守拒绝。目录展示普通表，读取列及发布时核对结构。发布不向 SQLite 写入 DDL。
 
 MySQL 和 PostgreSQL 平台均允许同一对象的不同属性跨数据源或跨表映射。`storageBinding` 指定主数据源、命名空间、主表、稳定身份列 `idColumn` 及可选租户列 `tenantColumn`，主表决定对象集合；每个属性的 `mapping` 指定 `dataSourceId`、`namespace`、`table`、`column`，关联来源另给 `keyColumn` 与 `tenantColumn`。默认主表标识列为 `id`，主表属性省略表、命名空间、关联键及租户列时继承主绑定，保存时规范为完整映射。
 

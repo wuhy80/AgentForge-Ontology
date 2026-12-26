@@ -36,8 +36,8 @@ func (h *handler) resolveRowBinding(ctx context.Context, p c.Principal, q c.Quer
 		if err := h.validateQuerySchema(current.Definition); err != nil {
 			return nil, err
 		}
-		if sqliteBinding(current.Definition.Schema) {
-			return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联行查询")
+		if sqliteBinding(current.Definition.Schema) && q.Aggregate != nil {
+			return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联聚合")
 		}
 		discovery, err := h.authorize(ctx, p, "definition.read", node.SchemaID)
 		if err != nil {

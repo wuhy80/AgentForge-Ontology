@@ -40,6 +40,9 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture, writabl
  CREATE TABLE children(id INTEGER PRIMARY KEY,title TEXT NOT NULL,parent_id INTEGER REFERENCES parents(id)) STRICT;
  INSERT INTO parents VALUES(1,'a'),(2,'b');
  INSERT INTO children VALUES(9,'hidden',1),(10,'a',1),(11,'b',1),(12,'c',2),(13,'d',NULL)`
+	if !writable {
+		ddl += ";CREATE INDEX child_parent_idx ON children(parent_id)"
+	}
 	if writable {
 		ddl = strings.Replace(ddl, " REFERENCES parents(id)", "", 1)
 	}
@@ -121,6 +124,7 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture, writabl
 		testSQLiteChildCreate(t, f, db, parent, child, link)
 		return
 	}
+	testSQLiteJoins(t, f, parent, child, link, db)
 	h := newDataHandler(f.config)
 	plan, err := h.planLink(f.ctx, link)
 	if err != nil {
@@ -329,4 +333,82 @@ func testSQLiteChildCreate(t *testing.T, f *mappedIntegrationFixture, db *sql.DB
 	if err := db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox WHERE schema_id=?", link.ID).Scan(&events); err != nil || events != 4 {
 		t.Fatal("events after rollback", events, err)
 	}
+}
+
+func testSQLiteJoins(t *testing.T, f *mappedIntegrationFixture, parent, child, link c.Definition, db *sql.DB) {
+	title := child.Schema.Properties[0].ID
+	filter := c.QuerySpec{From: c.Source{SchemaID: parent.ID}, Select: []string{parent.Schema.Properties[0].ID}, Relation: &c.RelationFilter{LinkID: link.ID, Direction: "out", Operator: "exists", Where: &c.Expression{Op: "startsWith", Field: title, Value: raw("a")}}, Page: c.Page{Limit: 1}}
+	if page := f.query(filter, 200); len(page.Data) != 1 || page.Data[0].ID != "1" {
+		t.Fatal("exists")
+	}
+	filter.Relation.Operator = "not_exists"
+	if page := f.query(filter, 200); len(page.Data) != 1 || page.Data[0].ID != "2" {
+		t.Fatal("not exists")
+	}
+	filter.Relation.Where.Value = raw("hidden")
+	if page := f.query(filter, 200); len(page.Data) != 1 || !page.HasMore {
+		t.Fatal("hidden neighbor affected selection")
+	}
+	q := c.QuerySpec{From: c.Source{SchemaID: child.ID}, Rows: &c.RowQuery{
+		Nodes: []c.RowQueryNode{{ID: "n0", SchemaID: child.ID, Alias: "child"}, {ID: "n1", SchemaID: parent.ID, Alias: "parent"}},
+		Joins: []c.RowQueryJoin{{From: "n0", To: "n1", LinkID: link.ID, Direction: "in"}},
+	}, Select: []string{"n0." + title, "n1." + parent.Schema.Properties[0].ID}, Page: c.Page{Limit: 1}}
+	if w := f.request("POST", "/data/query/bind", q, false); w.Code != 200 {
+		t.Fatalf("bind %d %s", w.Code, w.Body)
+	}
+	if rows := allRowPages(t, f, q); len(rows) != 3 || rows[0].Entities[0].InstanceID != "10" {
+		t.Fatalf("inner rows %+v", rows)
+	}
+	q.Rows.Joins[0].Type = "left"
+	if rows := allRowPages(t, f, q); len(rows) != 4 || len(rows[3].Entities) != 1 || string(rows[3].Values[q.Select[1]]) != "null" {
+		t.Fatal("left rows")
+	}
+	q.Where = &c.Expression{Op: "startsWith", Field: q.Select[0], Value: raw("A")}
+	if rows := allRowPages(t, f, q); len(rows) != 0 {
+		t.Fatal("case folded prefix")
+	}
+	q.Where = nil
+	multi := q
+	multi.Rows = &c.RowQuery{Nodes: append([]c.RowQueryNode{}, q.Rows.Nodes...), Joins: append([]c.RowQueryJoin{}, q.Rows.Joins...)}
+	multi.Rows.Joins[0].Type = ""
+	for _, step := range []struct{ from, to, schema, direction string }{{"n1", "n2", child.ID, "out"}, {"n2", "n3", parent.ID, "in"}, {"n3", "n4", child.ID, "out"}} {
+		multi.Rows.Nodes = append(multi.Rows.Nodes, c.RowQueryNode{ID: step.to, SchemaID: step.schema, Alias: step.to})
+		multi.Rows.Joins = append(multi.Rows.Joins, c.RowQueryJoin{From: step.from, To: step.to, LinkID: link.ID, Direction: step.direction})
+	}
+	multi.Page.Limit = 3
+	if rows := allRowPages(t, f, multi); len(rows) != 9 || len(rows[0].Entities) != 5 {
+		t.Fatal("four-hop authorization or paging failed")
+	}
+	saved := f.authorize
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := saved(req)
+		if req.ResourceID == parent.ID && req.Operation == "instance.query" {
+			d.RowFilter = &c.Expression{Op: "eq", Field: parent.Schema.Properties[0].ID, Value: raw("b")}
+		}
+		return d
+	}
+	if rows := allRowPages(t, f, q); len(rows) != 4 || len(rows[0].Entities) != 1 || len(rows[2].Entities) != 2 {
+		t.Fatal("left join leaked filtered parent")
+	}
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := saved(req)
+		if req.Operation == "link.query" {
+			d.Allow = false
+		}
+		return d
+	}
+	f.query(q, 403)
+	f.query(filter, 403)
+	f.authorize = saved
+	first := f.query(q, 200)
+	q.Page.Cursor = first.NextCursor
+	if _, e := db.Exec("DROP INDEX child_parent_idx"); e != nil {
+		t.Fatal(e)
+	}
+	f.query(q, 422)
+	q.Page.Cursor = ""
+	if _, err := db.Exec("UPDATE children SET title=? WHERE id=10", strings.Repeat("t", c.MaxTextBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	f.query(q, 409)
 }

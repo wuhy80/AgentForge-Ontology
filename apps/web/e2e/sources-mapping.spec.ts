@@ -116,6 +116,7 @@ for (const theme of ['deep', 'light']) {
       await editor.getByRole('tab', { name: '基础信息', exact: true }).click()
       const source = editor.getByLabel('主数据源', { exact: true })
       await source.selectOption('sqlite:notes')
+      await expect(editor.getByText(writable ? /不接受附加索引/ : /非唯一单列整数升序索引/)).toBeVisible()
       await expect(editor.getByText(writable ? /显式初始化写入控制表/ : /仅可查询，不能写入/)).toBeVisible()
       await expect(editor.getByLabel('建模方向')).toBeDisabled()
       await expect(editor.getByLabel('建模方向')).toHaveValue('db_2_schema')

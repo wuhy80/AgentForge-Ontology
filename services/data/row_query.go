@@ -145,8 +145,8 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		if err = h.validateQuerySchema(current.Definition); err != nil {
 			return fail(err)
 		}
-		if sqliteBinding(current.Definition.Schema) {
-			return fail(problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联行查询"))
+		if sqliteBinding(current.Definition.Schema) && q.Aggregate != nil {
+			return fail(problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联聚合"))
 		}
 		definitionDecision, e := h.authorize(ctx, p, "definition.read", node.SchemaID)
 		if e != nil {
@@ -336,6 +336,12 @@ func (plan *rowQueryPlan) rowFieldColumn(node rowQueryNode, property c.Property,
 		result = rowColumn(node, columnName(property.ID))
 	default:
 		result = rowColumn(node, property.Mapping.Column)
+	}
+	if plan.driver == "sqlite" {
+		if !comparison && property.DataType == "text" {
+			result = sqliteBoundedText(result)
+		}
+		return result, nil
 	}
 	if comparison && (property.DataType == "string" || property.DataType == "text" || property.DataType == "longtext" || property.DataType == "uuid") {
 		if plan.driver == "mysql" {
@@ -673,7 +679,11 @@ func compileRowStatement(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secre
 		compiled.ScanFields = append(compiled.ScanFields, property)
 		columns = append(columns, column)
 	}
-	compiler := expressionCompiler{schema: &c.Schema{Properties: allProperties}, allowed: allowed, column: func(property c.Property) (string, error) { return columnFor(property, true) }, parameter: mappedParameter(plan.driver)}
+	filterSchema := &c.Schema{Properties: allProperties}
+	if plan.driver == "sqlite" {
+		filterSchema.StorageBinding = plan.nodes[0].current.Definition.Schema.StorageBinding
+	}
+	compiler := expressionCompiler{schema: filterSchema, allowed: allowed, column: func(property c.Property) (string, error) { return columnFor(property, true) }, parameter: mappedParameter(plan.driver)}
 	user, userArgs, err := compiler.compile(q.Where, 0)
 	if err != nil {
 		return compiled, err
@@ -1049,7 +1059,13 @@ func readRowQuery(ctx context.Context, runner rowQueryRunner, plan *rowQueryPlan
 		last = rowCursorValues{Keys: keys}
 		item.ID = digest(item.Entities)
 		for i, property := range compiled.ScanFields {
-			raw, e := mappedRawValue(property, values[len(plan.nodes)+i])
+			value := values[len(plan.nodes)+i]
+			if plan.driver == "sqlite" && property.DataType == "text" && value != nil {
+				if text, ok := value.(string); !ok || !utf8.ValidString(text) {
+					return result, last, problem(409, "source_drift", "SQLite 文本超出属性预算或不是有效的 UTF-8")
+				}
+			}
+			raw, e := mappedRawValue(property, value)
 			if e != nil {
 				return result, last, e
 			}
@@ -1103,6 +1119,17 @@ func (h *handler) executeRowQuery(ctx context.Context, p c.Principal, q c.QueryS
 			if err != nil {
 				return err
 			}
+		} else if plan.driver == "sqlite" {
+			endpoints := make([]*mappedTable, 0, len(plan.edges)*2)
+			for _, edge := range plan.edges {
+				endpoints = append(endpoints, edge.plan.sourceTables[0], edge.plan.targetTables[0])
+			}
+			snapshot, e := sqliteQuerySnapshot(ctx, endpoints)
+			if e != nil {
+				return e
+			}
+			defer snapshot.Rollback()
+			runner = snapshot
 		} else if !plan.nodes[0].platformStorage() {
 			runner = plan.nodes[0].table.db
 		}

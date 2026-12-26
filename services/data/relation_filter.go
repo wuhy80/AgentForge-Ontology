@@ -50,9 +50,6 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if err != nil {
 		return nil, err
 	}
-	if sqliteBinding(plan.source.Definition.Schema) {
-		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联筛选")
-	}
 	start, neighbor, err := linkDirection(plan, f.Direction)
 	if err != nil {
 		return nil, err
@@ -187,6 +184,12 @@ func (h *handler) queryRelation(ctx context.Context, p c.Principal, root c.Curre
 			compiled, err := compileMappedQueryPredicate(root.Definition, tables, root.ETag, p, bound, q, h.cfg.CursorSecret, "", &predicate)
 			if err != nil {
 				return err
+			}
+			if tables[0].source.Driver == "sqlite" {
+				compiled.sqliteOrigin = physical.targetTables[0]
+				if q.Relation.Direction == "in" {
+					compiled.sqliteOrigin = physical.sourceTables[0]
+				}
 			}
 			fingerprint = compiled.Fingerprint
 			result, lastValue, err = readMappedProjection(ctx, tables, compiled, root.Definition.ID)

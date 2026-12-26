@@ -145,8 +145,8 @@ func compileMappedQueryPredicate(d c.Definition, tables []*mappedTable, etag str
 		return result, problem(422, "budget_exceeded", "需显式投影、每页1到100条且最多一个主表排序属性")
 	}
 	primary := tables[0]
-	if primary.source.Driver == "sqlite" && (len(tables) != 1 || relation != nil && (query.Via == nil || query.Via.InstanceID == "")) {
-		return result, problem(422, "sqlite_mapping_unsupported", "SQLite 仅支持从指定对象出发的单跳关系查询")
+	if primary.source.Driver == "sqlite" && (len(tables) != 1 || relation != nil && query.Relation == nil && (query.Via == nil || query.Via.InstanceID == "")) {
+		return result, problem(422, "sqlite_mapping_unsupported", "SQLite 仅支持单表映射和单跳关系条件")
 	}
 	idColumn := primary.quoted(primary.keyColumn)
 	idCompare, idParameter := mappedKeySQL(primary)
@@ -347,23 +347,11 @@ func readMappedProjection(ctx context.Context, tables []*mappedTable, compiled m
 	primary := tables[0]
 	query := primary.db.QueryContext
 	if primary.source.Driver == "sqlite" {
-		tx, e := primary.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		tx, e := sqliteQuerySnapshot(ctx, []*mappedTable{primary, compiled.sqliteOrigin})
 		if e != nil {
-			return result, nil, sqliteCatalogError()
+			return result, nil, e
 		}
 		defer tx.Rollback()
-		for _, endpoint := range []*mappedTable{primary, compiled.sqliteOrigin} {
-			if endpoint == nil {
-				continue
-			}
-			current, e := sqliteMappingSnapshot(ctx, tx, primary.source, endpoint.name)
-			if e != nil {
-				return result, nil, e
-			}
-			if current.Signature != endpoint.catalog.Signature {
-				return result, nil, problem(409, "source_drift", "SQLite 表结构已改变，请重新查询")
-			}
-		}
 		query = tx.QueryContext
 	}
 	rows, err := query(ctx, compiled.SQL, compiled.Args...)
@@ -603,4 +591,33 @@ func (h *handler) queryMapped(ctx context.Context, principal c.Principal, curren
 		result.NextCursor, err = signCursor(h.cfg.CursorSecret, pageCursor{Fingerprint: compiled.Fingerprint, TenantID: principal.TenantID, Subject: principal.Subject, SchemaID: current.Definition.ID, Digest: current.ETag, Authorization: digest(decision), LastID: result.Data[len(result.Data)-1].ID, LastValue: lastValue, Expires: time.Now().Add(time.Hour).Unix()})
 	}
 	return result, err
+}
+
+// Revalidate every endpoint on the connection that runs the join. Repeated
+// nodes may have been discovered separately, so compare every signature.
+func sqliteQuerySnapshot(ctx context.Context, tables []*mappedTable) (*sql.Tx, error) {
+	primary := tables[0]
+	tx, err := primary.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, sqliteCatalogError()
+	}
+	signatures := map[string]string{}
+	for _, t := range tables {
+		if t == nil {
+			continue
+		}
+		if _, seen := signatures[t.name]; !seen {
+			current, e := sqliteMappingSnapshot(ctx, tx, primary.source, t.name)
+			if e != nil {
+				tx.Rollback()
+				return nil, e
+			}
+			signatures[t.name] = current.Signature
+		}
+		if t.source.ID != primary.source.ID || t.source.ETag != primary.source.ETag || signatures[t.name] != t.catalog.Signature {
+			tx.Rollback()
+			return nil, problem(409, "source_drift", "SQLite 表结构已改变，请重新查询")
+		}
+	}
+	return tx, nil
 }

@@ -145,10 +145,13 @@ func validWriteID(sqlite bool, id string) bool {
 	}
 	return uuidPattern.MatchString(id) && id == strings.ToLower(id)
 }
+func sqliteBoundedText(col string) string {
+	return fmt.Sprintf("CASE WHEN octet_length(%s)>%d THEN x'00' ELSE %s END", col, c.MaxTextBytes, col)
+}
 func mappedScanColumn(t *mappedTable, p c.Property) string {
 	col := t.quoted(p.Mapping.Column)
 	if t.source.Driver == "sqlite" && p.DataType == "text" {
-		return fmt.Sprintf("CASE WHEN octet_length(%s)>%d THEN x'00' ELSE %s END", col, c.MaxTextBytes, col)
+		return sqliteBoundedText(col)
 	}
 	return col
 }
