@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { ArrowRight, Database, LoaderCircle } from 'lucide-react'
 import type { ApiClient } from '../../lib/api'
-import type { DataSource, DefinitionRecord, Link, LinkStorageBinding, SourceColumn, SourceTableInfo } from '../../lib/types'
+import type { MappingSource, DefinitionRecord, Link, LinkStorageBinding, SourceColumn, SourceTableInfo } from '../../lib/types'
 
 // HTTP development origins may not expose crypto.randomUUID.
 function newPropertyId() {
@@ -26,6 +26,7 @@ export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], req
   const names = link.properties?.map(field => field.name.trim().normalize().toLowerCase()) ?? []
   if (names.length && binding?.mode !== 'managed') return '关系属性只适用于平台关联表。'
   if (names.includes('') || new Set(names).size !== names.length) return '请填写不重复的关系属性名称。'
+  if (binding?.dataSourceId?.startsWith('sqlite:')) return 'SQLite 不支持关系存储。'
   if (!binding) return
   const source = schemas.find((entry) => entry.definition.id === link.sourceSchemaId)?.definition.schema
   const target = schemas.find((entry) => entry.definition.id === link.targetSchemaId)?.definition.schema
@@ -35,6 +36,7 @@ export function validateLinkStorage(link: Link, schemas: DefinitionRecord[], req
     if (binding.mode === 'managed' && (source.storageBinding || target.storageBinding)) return '平台关系表要求两端对象均使用平台默认存储。'
     const from = source.storageBinding?.dataSourceId
     const to = target.storageBinding?.dataSourceId
+    if (from?.startsWith('sqlite:') || to?.startsWith('sqlite:')) return 'SQLite 只读映射暂不支持关系。'
     if (binding.mode !== 'managed' && (!from || !to)) return '外部关系要求两端对象均绑定外部数据源。'
     if (binding.mode === 'foreign_key' && (from !== to || from !== binding.dataSourceId)) return '外键映射要求两端对象使用同一个数据源。'
     if (binding.mode === 'junction' && binding.dataSourceId && binding.dataSourceId !== from && binding.dataSourceId !== to) return '请选择任一端对象的数据源作为关系数据源。'
@@ -67,7 +69,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   const target = schemas.find((entry) => entry.definition.id === link.targetSchemaId)?.definition
   const sourceStorage = source?.schema?.storageBinding
   const targetStorage = target?.schema?.storageBinding
-  const [sources, setSources] = useState<DataSource[]>([])
+  const [sources, setSources] = useState<MappingSource[]>([])
   const [tables, setTables] = useState<SourceTableInfo[]>([])
   const [columns, setColumns] = useState<SourceColumn[]>([])
   const [loading, setLoading] = useState(false)
@@ -84,7 +86,7 @@ export function LinkStorageEditor({ api, link, schemas, locked, topologyLocked =
   useEffect(() => {
     if (!active || locked || !binding || binding.mode === 'managed') return
     const controller = new AbortController()
-    api.listDataSources(controller.signal, true).then((items) => { if (!controller.signal.aborted) setSources(items) })
+    api.listDataSources(controller.signal, true).then((items) => { if (!controller.signal.aborted) setSources(items.filter(item => item.driver !== 'sqlite')) })
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '数据源目录读取失败') })
     return () => controller.abort()
   }, [api, active, locked, binding?.mode]) // eslint-disable-line react-hooks/exhaustive-deps

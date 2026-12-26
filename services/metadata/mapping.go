@@ -3,11 +3,14 @@ package metadata
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"strings"
 	"unicode"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+var sqliteMappingID = regexp.MustCompile(`^sqlite:[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func mappingIdentifier(value string, optional bool) bool {
 	return (optional && value == "") || (value != "" && len(value) <= 128 && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0)
@@ -40,6 +43,15 @@ func canonicalStorageMappings(s *c.Schema) error {
 	if b.IDColumn == "" {
 		b.IDColumn = "id"
 	}
+	sqlite := strings.HasPrefix(b.DataSourceID, "sqlite:")
+	if sqlite {
+		if b.Namespace == "" {
+			b.Namespace = "main"
+		}
+		if !sqliteMappingID.MatchString(b.DataSourceID) || b.Namespace != "main" || b.TenantColumn != "" || s.Mode != "db_2_schema" || s.StorageLayout != "single" || len(s.Indexes) != 0 {
+			return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持 main 下租户专属的单表反向只读映射")
+		}
+	}
 	if !mappingIdentifier(b.IDColumn, false) || b.IDColumn == b.TenantColumn {
 		return problem(422, "invalid_mapping", "主表稳定标识列无效或与租户列重复")
 	}
@@ -65,6 +77,14 @@ func canonicalStorageMappings(s *c.Schema) error {
 			return problem(422, "invalid_mapping", "属性来源表、关联键或租户列无效")
 		}
 		locator := mappingLocator(m.DataSourceID, m.Namespace, m.Table)
+		if sqlite {
+			if locator != primary || (p.DataType != "int64" && p.DataType != "text") {
+				return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持主表的整数和文本属性")
+			}
+			p.ReadOnly = true
+		} else if strings.HasPrefix(m.DataSourceID, "sqlite:") {
+			return problem(422, "sqlite_mapping_unsupported", "SQLite 不支持跨来源映射")
+		}
 		if locator == primary {
 			if m.KeyColumn == "" {
 				m.KeyColumn = b.IDColumn

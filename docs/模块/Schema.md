@@ -119,6 +119,8 @@ Schema 必须声明 `mode`，取值为 `db_2_schema` 或 `schema_2_db`。二者�
 
 ### 属性跨源映射（2026-11-07 已确认）
 
+**SQLite 单表例外**　[明确开放映射的 SQLite 文件](../数据源.md#sqlite-只读模型映射)只允许 `db_2_schema`、`single` 和 `main`。以普通 STRICT 行号表的单列 `INTEGER PRIMARY KEY` 作为对象 ID，属性仅支持 INTEGER、INT 对应 int64 和 TEXT 对应 text，保留可空性，保存时标为只读。最多 32 列，不接受生成列、额外索引、业务索引、显式 COLLATE、租户列、跨表、跨源或 Link 映射。表声明中的注释或字符串包含 COLLATE 也可能被保守拒绝。目录展示普通表，读取列及发布时核对结构。发布不向 SQLite 写入 DDL。
+
 MySQL 和 PostgreSQL 平台均允许同一对象的不同属性跨数据源或跨表映射。`storageBinding` 指定主数据源、命名空间、主表、稳定身份列 `idColumn` 及可选租户列 `tenantColumn`，主表决定对象集合；每个属性的 `mapping` 指定 `dataSourceId`、`namespace`、`table`、`column`，关联来源另给 `keyColumn` 与 `tenantColumn`。默认主表标识列为 `id`，主表属性省略表、命名空间、关联键及租户列时继承主绑定，保存时规范为完整映射。
 
 属性配置始终说明“业务属性 → 数据源 → 数据库命名空间 → 表 → 字段”的对应关系。平台默认存储同样具有实际表列，不能因定义省略 `storageBinding` 就隐藏映射。已生效模型通过 `GET /data/schemas/{schemaId}/storage-mapping` 读取当前生效摘要、主表及逐属性物理映射；Data 从实际目录核对字段并返回数据库类型与 `exists`，前端不自行推算物理名称。该接口使用当前租户及对象的 `definition.edit` 授权，不返回连接凭据、业务行或其他模型的表目录，读取不执行 DDL。此结果反映本次目录检查，不替代完整结构兼容性校验。

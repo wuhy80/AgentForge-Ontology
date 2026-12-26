@@ -24,6 +24,10 @@ func mappedName(value string) bool {
 	return value != "" && len(value) <= 128 && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
+func sqliteBinding(s *c.Schema) bool {
+	return s != nil && s.StorageBinding != nil && strings.HasPrefix(s.StorageBinding.DataSourceID, "sqlite:")
+}
+
 // Logical validation stays shared with managed platform schemas; physical source
 // facts and unique association keys are checked against the authoritative catalog.
 func validateMappedDefinition(d c.Definition) error {
@@ -37,7 +41,11 @@ func validateMappedDefinition(d c.Definition) error {
 		return problem(422, "invalid_mapping", "映射 Schema 必须声明建模方向及主表绑定")
 	}
 	b := s.StorageBinding
-	if !uuidPattern.MatchString(b.DataSourceID) || !mappedName(b.Table) || (b.Namespace != "" && !mappedName(b.Namespace)) || (b.IDColumn != "" && !mappedName(b.IDColumn)) || (b.TenantColumn != "" && !mappedName(b.TenantColumn)) {
+	sqlite := sqliteBinding(s)
+	if sqlite && (!sqliteID.MatchString(strings.TrimPrefix(b.DataSourceID, "sqlite:")) || s.Mode != "db_2_schema" || !singleMappedDefinition(s) || b.TenantColumn != "" || b.Namespace != "" && b.Namespace != "main" || len(s.Indexes) != 0 || s.StorageLayout != "single") {
+		return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持 main 下租户专属的单表反向只读映射")
+	}
+	if (!sqlite && !uuidPattern.MatchString(b.DataSourceID)) || !mappedName(b.Table) || (b.Namespace != "" && !mappedName(b.Namespace)) || (b.IDColumn != "" && !mappedName(b.IDColumn)) || (b.TenantColumn != "" && !mappedName(b.TenantColumn)) {
 		return problem(422, "invalid_mapping", "主表的数据源、表或主键映射不合法")
 	}
 	plain := *s
@@ -48,7 +56,7 @@ func validateMappedDefinition(d c.Definition) error {
 			return problem(422, "unsupported_default", "映射正向建模尚未开放物理默认值编译，不能忽略默认值发布")
 		}
 		m := p.Mapping
-		if m == nil || !uuidPattern.MatchString(m.DataSourceID) || !mappedName(m.Column) || (m.Namespace != "" && !mappedName(m.Namespace)) || (m.Table != "" && !mappedName(m.Table)) || (m.KeyColumn != "" && !mappedName(m.KeyColumn)) || (m.TenantColumn != "" && !mappedName(m.TenantColumn)) {
+		if m == nil || (!sqlite && !uuidPattern.MatchString(m.DataSourceID)) || !mappedName(m.Column) || (m.Namespace != "" && !mappedName(m.Namespace)) || (m.Table != "" && !mappedName(m.Table)) || (m.KeyColumn != "" && !mappedName(m.KeyColumn)) || (m.TenantColumn != "" && !mappedName(m.TenantColumn)) {
 			return problem(422, "invalid_mapping", "每个对象属性都必须具有有效的数据源与列映射")
 		}
 		if m.DataSourceID != b.DataSourceID && (m.Table == "" || m.KeyColumn == "") {
@@ -160,6 +168,9 @@ func singleMappedDefinition(s *c.Schema) bool {
 }
 
 func (h *handler) mappedTablesForWrite(ctx context.Context, d c.Definition) ([]*mappedTable, error) {
+	if sqliteBinding(d.Schema) {
+		return nil, problem(422, "sqlite_read_only", "SQLite 映射只支持读取")
+	}
 	if h.platformPostgres() && d.Schema != nil && d.Schema.StorageBinding != nil && !singleMappedDefinition(d.Schema) {
 		return nil, problem(422, "mapped_writes_unsupported", "跨表映射仅支持读取")
 	}
@@ -191,7 +202,9 @@ func (h *handler) mappedTables(ctx context.Context, d c.Definition, allowMissing
 			tables = append(tables, connection)
 		}
 		if namespace == "" {
-			if connection.source.Driver == "mysql" {
+			if connection.source.Driver == "sqlite" {
+				namespace = "main"
+			} else if connection.source.Driver == "mysql" {
 				namespace = connection.source.Database
 			} else {
 				namespace = "public"

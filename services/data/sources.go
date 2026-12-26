@@ -273,6 +273,13 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	if selection && h.cfg.SQLiteSources != nil {
+		for _, s := range h.cfg.SQLiteSources.sources {
+			if s.AllowMapping && s.Tenant == p.TenantID {
+				items = append(items, s.mappingSource())
+			}
+		}
+	}
 	if len(items) > 100 {
 		return problem(422, "budget_exceeded", "数据源目录超过100项预算")
 	}
@@ -438,6 +445,17 @@ func (h *handler) saveSource(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *handler) openSource(ctx context.Context, tenant, id string) (*sql.DB, c.DataSource, error) {
+	if strings.HasPrefix(id, "sqlite:") {
+		if h.cfg.SQLiteSources != nil {
+			for _, s := range h.cfg.SQLiteSources.sources {
+				if s.AllowMapping && s.Tenant == tenant && "sqlite:"+s.ID == id {
+					db, err := s.open(ctx)
+					return db, s.mappingSource(), err
+				}
+			}
+		}
+		return nil, c.DataSource{}, problem(404, "source_not_found", "当前租户没有此数据源")
+	}
 	s, encrypted, err := h.loadSource(ctx, tenant, id)
 	if err != nil {
 		return nil, s, err

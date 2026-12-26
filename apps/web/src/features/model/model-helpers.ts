@@ -114,12 +114,16 @@ export function validateDefinition(definition: Definition): string | undefined {
     if (schema.mode === 'db_2_schema' && !binding) return '数据库为准的模型必须绑定数据源与主表。'
     if (binding) {
       if (!binding.dataSourceId || !binding.table.trim() || !binding.idColumn?.trim()) return '请完整配置主数据源、主表名称和对象主键列。'
+      const sqlite = binding.dataSourceId.startsWith('sqlite:')
+      if (sqlite && (schema.mode !== 'db_2_schema' || binding.namespace && binding.namespace !== 'main' || binding.tenantColumn || schema.storageLayout !== 'single' || schema.indexes?.length)) return 'SQLite 仅支持 main 单表反向映射，不能指定租户列或业务索引。'
       const sources = new Set([`${binding.dataSourceId}/${binding.namespace ?? ''}/${binding.table}`])
       for (const property of schema.properties) {
         const mapping = property.mapping
         if (!mapping?.dataSourceId || !mapping.column.trim()) return `请配置属性“${property.name || '未命名属性'}”的数据源与映射列。`
         const sameSource = mapping.dataSourceId === binding.dataSourceId
         const sameTable = sameSource && (!mapping.table || mapping.table === binding.table) && (!mapping.namespace || mapping.namespace === binding.namespace)
+        if (sqlite && (!sameTable || mapping.tenantColumn || mapping.keyColumn && mapping.keyColumn !== binding.idColumn || !['int64', 'text'].includes(property.dataType))) return 'SQLite 仅支持主表中的整数和文本属性。'
+        if (!sqlite && mapping.dataSourceId.startsWith('sqlite:')) return 'SQLite 不能作为跨来源属性的数据源。'
         if (!sameTable) {
           if (!mapping.table?.trim() || !mapping.keyColumn?.trim()) return `属性“${property.name || '未命名属性'}”的其他来源须填写来源表与唯一关联键列。`
           if (!property.nullable) return `跨来源属性“${property.name || '未命名属性'}”必须允许空值。`

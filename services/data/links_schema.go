@@ -142,6 +142,9 @@ func (h *handler) planLink(ctx context.Context, definition c.Definition) (*linkP
 }
 
 func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, error) {
+	if sqliteBinding(p.source.Definition.Schema) || sqliteBinding(p.target.Definition.Schema) {
+		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 映射暂不支持关系查询")
+	}
 	definition := p.definition
 	b := definition.Link.StorageBinding
 	if b.Mode == "managed" {

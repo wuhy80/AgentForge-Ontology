@@ -3,7 +3,7 @@ import type {
   WriteCapabilities, UpsertRequest, WriteResult, BulkWriteRequest, BulkWriteResult, WriteOperation,
   Organization, Page, Preview, Publication, SchemaFamilyPreview, SchemaFamilyPublication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
-  DataSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
+  DataSource, MappingSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
   SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkValidity, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
@@ -307,8 +307,10 @@ export class ApiClient {
   previewSQLite(id: string, table: string, signal: AbortSignal) {
     return this.request<Pick<SourceQueryResult, 'columns' | 'rows' | 'hasMore'>>(`/api/data/sqlite-sources/${encodeURIComponent(id)}/preview?${new URLSearchParams({ table })}`, { signal })
   }
-  async listDataSources(signal?: AbortSignal, selectable = false): Promise<DataSource[]> {
-    return (await this.request<Page<DataSource>>(`/api/data/sources${selectable ? '?view=select' : ''}`, { signal })).data
+  listDataSources(signal?: AbortSignal, selectable?: false): Promise<DataSource[]>
+  listDataSources(signal: AbortSignal | undefined, selectable: true): Promise<MappingSource[]>
+  async listDataSources(signal?: AbortSignal, selectable = false): Promise<MappingSource[]> {
+    return (await this.request<Page<MappingSource>>(`/api/data/sources${selectable ? '?view=select' : ''}`, { signal })).data
   }
   async listSourceVersions(signal?: AbortSignal): Promise<SourceVersionOption[]> {
     return (await this.request<Page<SourceVersionOption>>('/api/data/source-versions', { signal })).data

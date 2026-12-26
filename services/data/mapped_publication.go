@@ -547,6 +547,10 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		// a gate is recorded they cannot redirect its stable source identities.
 		sourceIDs := map[string]string{}
 		for _, table := range tables {
+			// SQLite registrations are immutable deployment configuration.
+			if table.source.Driver == "sqlite" {
+				continue
+			}
 			sourceIDs[table.source.ID] = table.source.ETag
 		}
 		ordered := []string{}

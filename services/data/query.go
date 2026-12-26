@@ -162,6 +162,11 @@ func (b *expressionCompiler) compile(e *c.Expression, depth int) (string, []any,
 			return bad()
 		}
 		s := v.(string)
+		if sqliteBinding(b.schema) {
+			// SQLite LIKE folds ASCII case and treats NUL as a terminator.
+			// Use literal prefix matching for both user and policy predicates.
+			return "instr(" + col + ", ?) = 1", []any{s}, nil
+		}
 		s = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 		return col + " LIKE ? ESCAPE '!'", []any{s + "%"}, nil
 	}

@@ -41,6 +41,36 @@ func TestMappingCanonicalizationPreservesSourceIdentity(t *testing.T) {
 	}
 }
 
+func TestSQLiteMappingCanonicalization(t *testing.T) {
+	d := mappedDefinition()
+	s := d.Schema
+	s.Mode = "db_2_schema"
+	s.StorageLayout = "single"
+	s.StorageBinding = &c.StorageBinding{DataSourceID: "sqlite:notes", Table: "notes"}
+	s.Properties = s.Properties[:1]
+	s.Properties[0].DataType = "text"
+	s.Properties[0].Mapping = &c.PropertyMapping{DataSourceID: "sqlite:notes", Column: "title"}
+	if err := canonicalDefinition(&d, false); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Schema.Properties[0].ReadOnly || d.Schema.Properties[0].Mapping.Namespace != "main" {
+		t.Fatal("missing read-only mapping defaults")
+	}
+	for _, change := range []func(*c.Schema){
+		func(s *c.Schema) { s.Mode = "schema_2_db" },
+		func(s *c.Schema) { s.StorageBinding.Namespace = "temp" },
+		func(s *c.Schema) { s.Properties[0].Mapping.Table = "other" },
+		func(s *c.Schema) { s.Properties[0].DataType = "decimal" },
+		func(s *c.Schema) { s.StorageBinding.TenantColumn = "tenant" },
+	} {
+		copy := copyMapped(d)
+		change(copy.Schema)
+		if err := canonicalStorageMappings(copy.Schema); err == nil {
+			t.Fatal("accepted invalid SQLite mapping")
+		}
+	}
+}
+
 func TestMappingRejectsAmbiguousOrUnsafeAssociations(t *testing.T) {
 	cases := map[string]func(*c.Definition){
 		"missing field source":          func(d *c.Definition) { d.Schema.Properties[0].Mapping = nil },

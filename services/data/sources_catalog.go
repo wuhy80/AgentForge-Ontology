@@ -27,13 +27,19 @@ func sourceQuote(driver, name string) (string, error) {
 	if driver == "mysql" {
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`", nil
 	}
-	if driver == "postgresql" {
+	if driver == "postgresql" || driver == "sqlite" {
 		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`, nil
 	}
 	return "", problem(422, "unsupported_driver", "不支持的数据源类型")
 }
 
 func sourceNamespace(s c.DataSource, namespace string) (string, error) {
+	if s.Driver == "sqlite" {
+		if namespace != "" && namespace != "main" {
+			return "", problem(422, "invalid_mapping", "SQLite 只支持 main 命名空间")
+		}
+		return "main", nil
+	}
 	if namespace == "" {
 		if s.Driver == "mysql" {
 			namespace = s.Database
@@ -68,6 +74,19 @@ func listSourceTables(ctx context.Context, db *sql.DB, source c.DataSource, name
 	namespace, err := sourceNamespace(source, namespace)
 	if err != nil {
 		return nil, err
+	}
+	if source.Driver == "sqlite" {
+		tables, err := sqliteTables(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+		items := []c.TableInfo{}
+		for _, t := range tables {
+			if validSourceTable(source, t.Name) == nil {
+				items = append(items, c.TableInfo{Namespace: "main", Name: t.Name, Type: "table"})
+			}
+		}
+		return items, nil
 	}
 	query := "SELECT table_name FROM information_schema.tables WHERE table_schema=? AND table_type='BASE TABLE' ORDER BY table_name LIMIT 1001"
 	if source.Driver == "postgresql" {
@@ -166,6 +185,9 @@ func readSourceTable(ctx context.Context, db *sql.DB, source c.DataSource, names
 	out.Namespace = namespace
 	if err = validSourceTable(source, table); err != nil {
 		return out, err
+	}
+	if source.Driver == "sqlite" {
+		return sqliteMappingTable(ctx, db, source, table)
 	}
 	query := "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=? AND table_name=? AND table_type='BASE TABLE'"
 	if source.Driver == "postgresql" {

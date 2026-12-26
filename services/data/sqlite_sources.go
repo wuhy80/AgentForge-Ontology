@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	_ "modernc.org/sqlite"
 )
 
@@ -23,11 +24,12 @@ import (
 // Each must be dedicated to one tenant, with no shared physical aliases.
 type SQLiteRegistry struct{ sources []sqliteSource }
 type sqliteSource struct {
-	Tenant string `json:"tenantId"`
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Path   string `json:"path"`
-	file   os.FileInfo
+	AllowMapping bool   `json:"allowMapping,omitempty"`
+	Tenant       string `json:"tenantId"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	file         os.FileInfo
 }
 type sqliteSummary struct {
 	ID   string `json:"id"`
@@ -92,7 +94,11 @@ func (s sqliteSource) current() bool {
 	return err == nil && os.SameFile(info, s.file)
 }
 
-func (s sqliteSource) read(ctx context.Context, table string) (any, error) {
+func (s sqliteSource) mappingSource() c.DataSource {
+	return c.DataSource{ID: "sqlite:" + s.ID, TenantID: s.Tenant, Name: s.Name, Driver: "sqlite", Database: "main", TenantIsolation: "dedicated", Enabled: true, ETag: digest(s)}
+}
+
+func (s sqliteSource) open(ctx context.Context) (*sql.DB, error) {
 	unavailable := problem(503, "sqlite_unavailable", "SQLite 文件已更换或无法读取，请联系部署方核对")
 	if !s.current() {
 		return nil, unavailable
@@ -106,13 +112,23 @@ func (s sqliteSource) read(ctx context.Context, table string) (any, error) {
 	if err != nil {
 		return nil, unavailable
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	if err = db.PingContext(ctx); err != nil || !s.current() {
+		db.Close()
 		return nil, unavailable
 	}
+	return db, nil
+}
+
+func (s sqliteSource) read(ctx context.Context, table string) (any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	unavailable := problem(503, "sqlite_unavailable", "SQLite 文件已更换或无法读取，请联系部署方核对")
 	var result any
 	if table == "" {
 		var tables []sqliteTable

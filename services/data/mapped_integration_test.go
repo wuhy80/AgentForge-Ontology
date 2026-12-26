@@ -82,6 +82,29 @@ func newMappedPlatformSourcePair(t *testing.T, platformDriver, primaryDriver, pr
 	if primaryDSN == "" || secondaryDSN == "" {
 		t.Skip("isolated source DSNs are not configured; real mapped-source verification not run")
 	}
+	f := newMappedRegistryFixture(t, platformDriver)
+	for index, backend := range []struct{ driver, dsn string }{{primaryDriver, primaryDSN}, {secondaryDriver, secondaryDSN}} {
+		input := mappedTestSourceInput(t, backend.driver, backend.dsn, "映射源"+strconv.Itoa(index))
+		response := f.request("POST", "/data/sources", input, false)
+		if response.Code != 201 {
+			t.Fatalf("create isolated mapping source failed: %d %s", response.Code, response.Body)
+		}
+		var source c.DataSource
+		if json.Unmarshal(response.Body.Bytes(), &source) != nil || source.ID == "" {
+			t.Fatal("invalid safe source response")
+		}
+		f.sources = append(f.sources, source)
+		db, err := sql.Open(map[string]string{"mysql": "mysql", "postgresql": "pgx"}[backend.driver], backend.dsn)
+		if err != nil {
+			t.Fatal("cannot open isolated source")
+		}
+		f.dbs = append(f.dbs, db)
+	}
+	return f
+}
+
+func newMappedRegistryFixture(t *testing.T, platformDriver string) *mappedIntegrationFixture {
+	t.Helper()
 	engine := isolatedPlatformTestEngine(t, platformDriver, "DATA_POSTGRES_MANAGED_TEST_DSN")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
@@ -136,23 +159,6 @@ func newMappedPlatformSourcePair(t *testing.T, platformDriver, primaryDriver, pr
 			_ = db.Close()
 		}
 	})
-	for index, backend := range []struct{ driver, dsn string }{{primaryDriver, primaryDSN}, {secondaryDriver, secondaryDSN}} {
-		input := mappedTestSourceInput(t, backend.driver, backend.dsn, "映射源"+strconv.Itoa(index))
-		response := f.request("POST", "/data/sources", input, false)
-		if response.Code != 201 {
-			t.Fatalf("create isolated mapping source failed: %d %s", response.Code, response.Body)
-		}
-		var source c.DataSource
-		if json.Unmarshal(response.Body.Bytes(), &source) != nil || source.ID == "" {
-			t.Fatal("invalid safe source response")
-		}
-		f.sources = append(f.sources, source)
-		db, err := sql.Open(map[string]string{"mysql": "mysql", "postgresql": "pgx"}[backend.driver], backend.dsn)
-		if err != nil {
-			t.Fatal("cannot open isolated source")
-		}
-		f.dbs = append(f.dbs, db)
-	}
 	return f
 }
 

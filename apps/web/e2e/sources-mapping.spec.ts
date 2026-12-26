@@ -3,7 +3,7 @@ import type { DataSource, DataSourceInput, Definition, DefinitionRecord, SourceC
 
 // All connections, accounts, and tables are isolated HTTP fixtures. No external
 // database is contacted or changed by this browser workflow.
-async function mappingFixture(page: Page) {
+async function mappingFixture(page: Page, sqlite = false) {
   const tenantId = 'mapping-fixture'
   const sources: DataSource[] = []
   const sourceWrites: DataSourceInput[] = []
@@ -55,6 +55,7 @@ async function mappingFixture(page: Page) {
       return reply(draft)
     }
     if (path === '/api/data/sources') {
+      if (sqlite && method === 'GET' && url.searchParams.get('view') === 'select') return reply({ data: [{ id: 'sqlite:notes', driver: 'sqlite', name: '本地笔记', enabled: true, tenantIsolation: 'dedicated', database: 'main' }], hasMore: false })
       if (method === 'GET') return reply({ data: sources, hasMore: false })
       const input = request.postDataJSON() as DataSourceInput
       sourceWrites.push(structuredClone(input))
@@ -84,6 +85,14 @@ async function mappingFixture(page: Page) {
       sourceQueries.push({ sql: request.postDataJSON().sql, etag: request.headers()['if-match'], csrf: request.headers()['x-csrf-token'] })
       return reply({ columns: ['金额', '备注'], rows: [['9007199254740993.0001', '中文记录'], [null, '']], limit: 100, hasMore: false, elapsedMs: 2 })
     }
+    if (sqlite && decodeURIComponent(path).startsWith('/api/data/sources/sqlite:notes/tables')) {
+      if (url.searchParams.get('namespace') !== 'main') return reply({}, 400)
+      if (path.endsWith('/tables')) return reply({ data: [{ namespace: 'main', name: 'notes', type: 'table' }], hasMore: false })
+      return reply({ namespace: 'main', name: 'notes', signature: 'test', indexes: [], columns: [
+        { name: '编号', databaseType: 'INTEGER', dataType: 'int64', primaryKey: true, nullable: false, generated: false, position: 1 },
+        { name: '标题', databaseType: 'TEXT', dataType: 'text', primaryKey: false, nullable: true, generated: false, position: 2 },
+      ] })
+    }
     const tablePath = path.match(/^\/api\/data\/sources\/(source-\d)\/tables(?:\/([^/]+))?$/)
     if (tablePath) {
       const table = tablePath[1] === 'source-0' ? primary : related
@@ -93,6 +102,39 @@ async function mappingFixture(page: Page) {
     return reply({ error: { code: 'unhandled', message: '未定义的隔离接口' } }, 404)
   })
   return { sources, sourceWrites, sourceTests, sourceQueries, definitions, unhandled }
+}
+
+for (const theme of ['deep', 'light']) {
+  for (const width of [1440, 390]) {
+    test(`SQLite 单表反向映射 ${theme} ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
+      const state = await mappingFixture(page, true)
+      await page.goto('/#models/equipment-model')
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+      await editor.getByRole('tab', { name: '基础信息', exact: true }).click()
+      const source = editor.getByLabel('主数据源', { exact: true })
+      await source.selectOption('sqlite:notes')
+      await expect(editor.getByLabel('建模方向')).toBeDisabled()
+      await expect(editor.getByLabel('建模方向')).toHaveValue('db_2_schema')
+      await expect(editor.getByLabel('数据库命名空间')).toHaveValue('main')
+      await expect(editor.getByLabel('主表租户列')).toBeDisabled()
+      await source.focus()
+      await page.keyboard.press('Tab')
+      const table = editor.getByLabel('主表选择')
+      await expect(table).toBeFocused()
+      await table.selectOption(JSON.stringify(['main', 'notes']))
+      await editor.getByRole('button', { name: '从主表读取属性' }).click()
+      await expect(editor.getByLabel('对象主键列')).toHaveValue('编号')
+      await expect(editor.getByLabel('对象主键列')).toBeDisabled()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
+      await expect.poll(() => state.definitions.length).toBe(1)
+      await page.waitForLoadState('networkidle')
+      expect(state.definitions[0].schema).toMatchObject({ mode: 'db_2_schema', storageBinding: { dataSourceId: 'sqlite:notes', namespace: 'main', table: 'notes', idColumn: '编号' }, properties: [{ dataType: 'text', mapping: { column: '标题' } }] })
+    })
+  }
 }
 
 test('数据源表格提供测试、编辑和管理，管理查看字段索引并执行只读SQL，宽窄屏均可用', async ({ page }) => {

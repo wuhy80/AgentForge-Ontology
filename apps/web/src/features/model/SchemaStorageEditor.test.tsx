@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import type { ApiClient } from '../../lib/api'
 import type { Schema, SchemaStorageMapping, SourceColumn, SourceTable } from '../../lib/types'
+import { validateDefinition } from './model-helpers'
 import { SchemaStorageEditor } from './SchemaStorageEditor'
 
 afterEach(cleanup)
@@ -39,6 +40,25 @@ function mapped(mode = 'db_2_schema'): Schema {
 }
 
 describe('Schema 数据源与物理字段映射', () => {
+  it('SQLite 主表不允许切换属性来源、命名空间或表，网络库不能引用 SQLite 属性', async () => {
+    const api = client()
+    api.listDataSources.mockResolvedValue([...sources, { id: 'sqlite:notes', name: '笔记库', driver: 'sqlite', enabled: true }])
+    const initial: Schema = { ...schema, mode: 'db_2_schema', storageBinding: { dataSourceId: 'sqlite:notes', namespace: 'main', table: 'notes', idColumn: 'id' }, properties: [{ id: 'name', dataType: 'text', name: '标题', mapping: { dataSourceId: 'sqlite:notes', column: 'title' } }] }
+    const view = render(<Harness api={api} initial={initial} />)
+    await screen.findByRole('option', { name: /笔记库 · SQLite/ })
+    for (const name of ['数据源', '命名空间', '来源表选择', '租户列']) expect((screen.getByLabelText('属性1' + name) as HTMLInputElement).disabled).toBe(true)
+    view.unmount()
+    render(<Harness api={api} initial={mapped()} />)
+    await screen.findByRole('option', { name: /业务库 · MySQL/ })
+    expect(screen.queryByRole('option', { name: /笔记库 · SQLite/ })).toBeNull()
+    const check = (value: Schema) => validateDefinition({ id: '', tenantId: 'tenant', name: '笔记', kind: 'schema', categoryId: 'cat', groupId: 'group', schema: value })
+    expect(check(initial)).toBeUndefined()
+    expect(check({ ...initial, mode: 'schema_2_db' })).toContain('SQLite')
+    expect(check({ ...initial, storageBinding: { ...initial.storageBinding!, tenantColumn: 'owner' } })).toContain('SQLite')
+    expect(check({ ...initial, properties: mapped().properties })).toContain('SQLite')
+    expect(check({ ...mapped(), properties: initial.properties })).toContain('SQLite')
+  })
+
   it('默认存储逐项展示服务端实际数据库、表、列和缺失字段', async () => {
     const api = client()
     render(<SchemaStorageEditor api={api as unknown as ApiClient} schema={schema} section="mappings" active locked currentId="notes" currentETag="active-etag" onChange={vi.fn()} />)

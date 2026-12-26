@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -120,6 +121,8 @@ func mappedFilterColumn(tables []*mappedTable) func(c.Property) (string, error) 
 		if property.DataType == "string" || property.DataType == "text" || property.DataType == "longtext" || property.DataType == "uuid" {
 			if table.source.Driver == "mysql" {
 				column = "BINARY " + column
+			} else if table.source.Driver == "sqlite" {
+				column += " COLLATE BINARY"
 			} else {
 				column = "CAST(" + column + " AS text) COLLATE \"C\""
 			}
@@ -141,6 +144,9 @@ func compileMappedQueryPredicate(d c.Definition, tables []*mappedTable, etag str
 		return result, problem(422, "budget_exceeded", "需显式投影、每页1到100条且最多一个主表排序属性")
 	}
 	primary := tables[0]
+	if primary.source.Driver == "sqlite" && (relation != nil || len(tables) != 1) {
+		return result, problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关系查询")
+	}
 	idColumn := primary.quoted(primary.keyColumn)
 	idCompare, idParameter := mappedKeySQL(primary)
 	columns := []string{idColumn}
@@ -161,7 +167,12 @@ func compileMappedQueryPredicate(d c.Definition, tables []*mappedTable, etag str
 		table, _, _ := mappedPropertyTable(tables, property.ID)
 		if table.primary {
 			result.ScanFields = append(result.ScanFields, property)
-			columns = append(columns, primary.quoted(property.Mapping.Column))
+			col := primary.quoted(property.Mapping.Column)
+			if primary.source.Driver == "sqlite" && property.DataType == "text" {
+				// Avoid materializing an unbounded source value in the driver.
+				col = fmt.Sprintf("CASE WHEN octet_length(%s)>%d THEN x'00' ELSE %s END", col, c.MaxTextBytes, col)
+			}
+			columns = append(columns, col)
 		}
 	}
 	compiler := expressionCompiler{schema: d.Schema, allowed: decision.ReadFields, column: mappedFilterColumn(tables), parameter: mappedParameter(primary.source.Driver)}
@@ -337,7 +348,23 @@ func readMappedProjection(ctx context.Context, tables []*mappedTable, compiled m
 		return result, nil, err
 	}
 	primary := tables[0]
-	rows, err := primary.db.QueryContext(ctx, compiled.SQL, compiled.Args...)
+	query := primary.db.QueryContext
+	if primary.source.Driver == "sqlite" {
+		tx, e := primary.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if e != nil {
+			return result, nil, sqliteCatalogError()
+		}
+		defer tx.Rollback()
+		current, e := sqliteMappingSnapshot(ctx, tx, primary.source, primary.name)
+		if e != nil {
+			return result, nil, e
+		}
+		if current.Signature != primary.catalog.Signature {
+			return result, nil, problem(409, "source_drift", "SQLite 表结构已改变，请重新查询")
+		}
+		query = tx.QueryContext
+	}
+	rows, err := query(ctx, compiled.SQL, compiled.Args...)
 	if err != nil {
 		return result, nil, problem(422, "source_query_failed", "无法执行来源查询，请核对当前源结构、主键与读取权限")
 	}
@@ -370,6 +397,12 @@ func readMappedProjection(ctx context.Context, tables []*mappedTable, compiled m
 			item.Values[property.ID] = json.RawMessage("null")
 		}
 		for i, property := range compiled.ScanFields {
+			if primary.source.Driver == "sqlite" && property.DataType == "text" && values[i+1] != nil {
+				if s, ok := values[i+1].(string); !ok || !utf8.ValidString(s) {
+					_ = rows.Close()
+					return result, nil, problem(409, "source_drift", "SQLite 文本超出属性预算或不是有效的 UTF-8")
+				}
+			}
 			raw, err := mappedRawValue(property, values[i+1])
 			if err != nil {
 				_ = rows.Close()
