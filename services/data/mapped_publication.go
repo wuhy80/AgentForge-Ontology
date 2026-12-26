@@ -264,22 +264,128 @@ func validateReverseIndexes(d c.Definition, tables []*mappedTable) error {
 	return nil
 }
 
+// The source commits independently. Verify the prepared platform record and
+// its single source step before making the source writable, even on replay.
+func (h *handler) activatePostgresMapping(ctx context.Context, current c.CurrentDefinition, req c.ActivateRequest) error {
+	d := current.Definition
+	if d.ID != req.DefinitionID || !uuidPattern.MatchString(req.OperationID) {
+		return pgPublicationConflict()
+	}
+	if err := validatePostgresMappedSchema(d); err != nil {
+		return err
+	}
+	return h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		g, err := h.readMappedPublicationGate(ctx, tx, d, true)
+		if err != nil {
+			return err
+		}
+		if g == nil || g.operation != req.OperationID || g.digest != req.Digest || g.status != "prepared" && g.status != "ready" {
+			return pgPublicationConflict()
+		}
+		var prepared c.Definition
+		if json.Unmarshal([]byte(g.raw), &prepared) != nil || digest(prepared) != g.digest || prepared.ID != d.ID || prepared.TenantID != d.TenantID ||
+			prepared.Schema == nil || prepared.Schema.StorageBinding == nil || storageSignature(prepared) != g.signature || storageSignature(d) != g.signature {
+			return pgPublicationConflict()
+		}
+		tables, err := h.mappedTables(ctx, d, false)
+		if err != nil {
+			return err
+		}
+		defer closeMappedTables(tables)
+		if err := h.reserveMappedStep(ctx, tx, c.PrepareRequest{Definition: d, OperationID: req.OperationID}, tables[0], true, true); err != nil {
+			return err
+		}
+		if err := validateCurrentMappedCatalog(ctx, current, tables); err != nil {
+			return err
+		}
+		if err := activateSourceWriteGate(ctx, current, req, tables); err != nil {
+			return err
+		}
+		const ready = "UPDATE af_data_gates SET status='ready' WHERE tenant_id=? AND definition_id=? AND operation_id=? AND digest=?"
+		return h.recordMappedProgress(ctx, tx, ready, d.TenantID, d.ID, req.OperationID, req.Digest)
+	})
+}
+
+type mappedPublicationGate struct {
+	operation, status, digest, previous, raw, signature string
+}
+
+// The platform transaction owns admission. A preview never locks a gate or
+// reserves a target. Preparation repeats the checks under the exclusive lock.
+func (h *handler) readMappedPublicationGate(ctx context.Context, tx *sql.Tx, d c.Definition, lock bool) (*mappedPublicationGate, error) {
+	var reader relocationGateReader = h.cfg.Engine.DB()
+	if tx != nil {
+		reader = tx
+	}
+	query := "SELECT operation_id,status,digest,previous_digest,definition,storage_signature FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+	if lock {
+		query += " FOR UPDATE"
+	}
+	var g mappedPublicationGate
+	err := reader.QueryRowContext(ctx, h.platformBind(query), d.TenantID, d.ID).Scan(&g.operation, &g.status, &g.digest, &g.previous, &g.raw, &g.signature)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if tx != nil {
+		if reserved := rejectPlatformFamilyReservation(ctx, tx, d.TenantID, d.ID, h.platformPostgres()); reserved != nil {
+			return nil, reserved
+		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &g, nil
+}
+
+func (g *mappedPublicationGate) check(req c.PrepareRequest, preview, postgres bool) error {
+	checkPrevious := !preview || postgres && req.PreviousDigest != ""
+	if g == nil {
+		if checkPrevious && req.PreviousDigest != "" {
+			return problem(409, "publication_conflict", "旧映射不存在")
+		}
+		return nil
+	}
+	if !preview && g.operation == req.OperationID {
+		if g.digest != req.Digest || g.raw != mappedDefinitionJSON(req.Definition) {
+			return problem(409, "publication_conflict", "相同发布操作不能改变映射内容")
+		}
+		if postgres && (g.previous != req.PreviousDigest || g.signature != storageSignature(req.Definition) ||
+			g.status != "preparing" && g.status != "prepared" && g.status != "ready") {
+			return pgPublicationConflict()
+		}
+		return nil
+	}
+	if preview && g.status != "ready" {
+		return problem(409, "publication_busy", "映射正在生效，请先恢复原操作")
+	}
+	if g.status != "ready" || checkPrevious && g.digest != req.PreviousDigest {
+		return problem(409, "publication_conflict", "当前映射摘要已改变或其他操作尚未恢复")
+	}
+	var old c.Definition
+	if json.Unmarshal([]byte(g.raw), &old) != nil || postgres && (old.ID != req.Definition.ID ||
+		old.TenantID != req.Definition.TenantID || old.Kind != c.KindSchema || old.Schema == nil ||
+		digest(old) != g.digest || storageSignature(old) != g.signature) {
+		return problem(500, "mapping_corrupt", "无法核对当前映射")
+	}
+	return mappedCompatibleUpdate(old, req.Definition)
+}
+
 func (h *handler) previewMapped(ctx context.Context, req c.PrepareRequest) (c.PrepareResult, error) {
 	result := c.PrepareResult{OperationID: req.OperationID, Status: "preview", Statements: []string{}}
-	var raw, status string
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT definition,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&raw, &status)
-	if err == nil {
-		if status != "ready" {
-			return result, problem(409, "publication_busy", "映射正在生效，请先恢复原操作")
+	check := func(tx *sql.Tx) error {
+		g, err := h.readMappedPublicationGate(ctx, tx, req.Definition, false)
+		if err != nil {
+			return err
 		}
-		var old c.Definition
-		if json.Unmarshal([]byte(raw), &old) != nil {
-			return result, problem(500, "mapping_corrupt", "无法读取当前映射")
-		}
-		if err := mappedCompatibleUpdate(old, req.Definition); err != nil {
-			return result, err
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+		return g.check(req, true, h.platformPostgres())
+	}
+	var err error
+	if h.platformPostgres() {
+		err = h.cfg.Engine.WithTx(ctx, check)
+	} else {
+		err = check(nil)
+	}
+	if err != nil {
 		return result, err
 	}
 	tables, err := h.mappedTables(ctx, req.Definition, req.Definition.Schema.Mode == "schema_2_db")
@@ -290,34 +396,44 @@ func (h *handler) previewMapped(ctx context.Context, req c.PrepareRequest) (c.Pr
 	if err := h.verifyForwardFulltextBaseline(ctx, req, tables, false, ""); err != nil {
 		return result, err
 	}
-	if req.Definition.Schema.Mode == "db_2_schema" {
-		if err = validateMappedCatalog(tables); err != nil {
-			return result, err
+	result.Statements, err = mappedPublicationPlan(ctx, req.Definition, tables)
+	return result, err
+}
+
+func mappedPublicationPlan(ctx context.Context, d c.Definition, tables []*mappedTable) ([]string, error) {
+	statements := []string{}
+	if d.Schema.Mode == "db_2_schema" {
+		if err := validateMappedCatalog(tables); err != nil {
+			return nil, err
 		}
-		if err = validateReverseIndexes(req.Definition, tables); err != nil {
-			return result, err
-		}
-	} else {
-		for _, table := range tables {
-			plan, err := mappedTablePlan(ctx, req.Definition, tables, table)
-			if err != nil {
-				return result, err
-			}
-			result.Statements = append(result.Statements, plan...)
-		}
+		return statements, validateReverseIndexes(d, tables)
 	}
-	return result, nil
+	for _, table := range tables {
+		plan, err := mappedTablePlan(ctx, d, tables, table)
+		if err != nil {
+			return nil, err
+		}
+		statements = append(statements, plan...)
+	}
+	return statements, nil
 }
 
 func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (result c.PrepareResult, failure error) {
 	result = c.PrepareResult{OperationID: req.OperationID, Status: "prepared", Statements: []string{}}
-	closed := false
-	var recordedOperation, recordedStatus string
-	err := h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT operation_id,status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", req.Definition.TenantID, req.Definition.ID).Scan(&recordedOperation, &recordedStatus)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	postgres := h.platformPostgres()
+	recorded, err := h.readMappedPublicationGate(ctx, nil, req.Definition, false)
+	if err != nil {
 		return result, err
 	}
-	closed = recordedOperation == req.OperationID && recordedStatus != "ready"
+	// Distinguish conflicting requests from recoverable failures of the
+	// original operation before opening or blocking an external source.
+	if postgres {
+		if err := recorded.check(req, false, postgres); err != nil {
+			return result, err
+		}
+	}
+	resuming := recorded != nil && recorded.operation == req.OperationID
+	closed := resuming && recorded.status != "ready"
 	defer func() {
 		if failure != nil && closed {
 			failure = fmt.Errorf("mapped preparation requires recovery: %s", failure.Error())
@@ -355,27 +471,31 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 			tables[0].exists = false
 		}
 	}
-	if req.Definition.Schema.Mode == "db_2_schema" {
-		if err = validateMappedCatalog(tables); err != nil {
-			return result, err
-		}
-		if err = validateReverseIndexes(req.Definition, tables); err != nil {
-			return result, err
-		}
-	} else {
-		for _, table := range tables {
-			if _, err = mappedTablePlan(ctx, req.Definition, tables, table); err != nil {
-				return result, err
-			}
-		}
-	}
-	sourceClosed, err := h.blockMappedWriteGate(ctx, req, tables)
+	plan, err := mappedPublicationPlan(ctx, req.Definition, tables)
 	if err != nil {
 		return result, err
 	}
-	closed = closed || sourceClosed
-	alreadyReady := false
+	if postgres && resuming && recorded.status != "preparing" && len(plan) != 0 {
+		return result, problem(409, "source_drift", "已完成的映射与来源结构不一致，不能通过重放重新执行迁移")
+	}
+	blockSource := func() error {
+		sourceClosed, err := h.blockMappedWriteGate(ctx, req, tables)
+		closed = closed || sourceClosed
+		return err
+	}
+	if !postgres {
+		if err := blockSource(); err != nil {
+			return result, err
+		}
+	}
+	completed := ""
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		if postgres {
+			// Share the managed Schema lock even when no gate row exists yet.
+			if err := pgLockPublication(ctx, tx, tableName(req.Definition.ID)); err != nil {
+				return err
+			}
+		}
 		// Source updates acquire the same locks before checking references. Once
 		// a gate is recorded they cannot redirect its stable source identities.
 		sourceIDs := map[string]string{}
@@ -389,7 +509,7 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		sort.Strings(ordered)
 		for _, id := range ordered {
 			var etag string
-			if err := tx.QueryRowContext(ctx, "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE", req.Definition.TenantID, id).Scan(&etag); err != nil {
+			if err := tx.QueryRowContext(ctx, h.platformBind("SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE"), req.Definition.TenantID, id).Scan(&etag); err != nil {
 				return err
 			}
 			if etag != sourceIDs[id] {
@@ -407,12 +527,18 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 				orderedTargets = append(orderedTargets, key)
 			}
 			sort.Strings(orderedTargets)
+			claim := "INSERT INTO af_data_mapped_targets (target_key,tenant_id,definition_id) VALUES (?,?,?)"
+			if postgres {
+				claim += " ON CONFLICT (target_key) DO NOTHING"
+			} else {
+				claim += " ON DUPLICATE KEY UPDATE target_key=target_key"
+			}
 			for _, key := range orderedTargets {
-				if _, err := tx.ExecContext(ctx, "INSERT INTO af_data_mapped_targets (target_key,tenant_id,definition_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE target_key=target_key", key, req.Definition.TenantID, req.Definition.ID); err != nil {
+				if _, err := tx.ExecContext(ctx, h.platformBind(claim), key, req.Definition.TenantID, req.Definition.ID); err != nil {
 					return err
 				}
 				var tenant, definition string
-				if err := tx.QueryRowContext(ctx, "SELECT tenant_id,definition_id FROM af_data_mapped_targets WHERE target_key=? FOR UPDATE", key).Scan(&tenant, &definition); err != nil {
+				if err := tx.QueryRowContext(ctx, h.platformBind("SELECT tenant_id,definition_id FROM af_data_mapped_targets WHERE target_key=? FOR UPDATE"), key).Scan(&tenant, &definition); err != nil {
 					return err
 				}
 				if tenant != req.Definition.TenantID || definition != req.Definition.ID {
@@ -420,45 +546,40 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 				}
 			}
 		}
-		var operation, currentDigest, raw, status string
-		err := tx.QueryRowContext(ctx, "SELECT operation_id,digest,definition,status FROM af_data_gates WHERE tenant_id=? AND definition_id=? FOR UPDATE", req.Definition.TenantID, req.Definition.ID).Scan(&operation, &currentDigest, &raw, &status)
-		if err == nil || errors.Is(err, sql.ErrNoRows) {
-			if reserved := rejectFamilyReservation(ctx, tx, req.Definition.TenantID, req.Definition.ID); reserved != nil {
-				return reserved
-			}
+		g, err := h.readMappedPublicationGate(ctx, tx, req.Definition, true)
+		if err != nil {
+			return err
 		}
-		if errors.Is(err, sql.ErrNoRows) {
-			if req.PreviousDigest != "" {
-				return problem(409, "publication_conflict", "旧映射不存在")
-			}
-			_, err = tx.ExecContext(ctx, "INSERT INTO af_data_gates (tenant_id,definition_id,digest,previous_digest,operation_id,status,definition,storage_signature) VALUES (?,?,?,?,?,'preparing',?,?)", req.Definition.TenantID, req.Definition.ID, req.Digest, req.PreviousDigest, req.OperationID, mappedDefinitionJSON(req.Definition), storageSignature(req.Definition))
-		} else if err == nil {
-			if operation == req.OperationID {
-				if currentDigest != req.Digest || raw != mappedDefinitionJSON(req.Definition) {
-					return problem(409, "publication_conflict", "相同发布操作不能改变映射内容")
-				}
-				alreadyReady = status == "ready"
-			} else {
-				if status != "ready" || currentDigest != req.PreviousDigest {
-					return problem(409, "publication_conflict", "当前映射摘要已改变或其他操作尚未恢复")
-				}
-				var previous c.Definition
-				if json.Unmarshal([]byte(raw), &previous) != nil {
-					return problem(500, "mapping_corrupt", "当前映射无法核对")
-				}
-				if err = mappedCompatibleUpdate(previous, req.Definition); err != nil {
-					return err
-				}
-				_, err = tx.ExecContext(ctx, "UPDATE af_data_gates SET digest=?,previous_digest=?,operation_id=?,status='preparing',definition=?,storage_signature=? WHERE tenant_id=? AND definition_id=?", req.Digest, req.PreviousDigest, req.OperationID, mappedDefinitionJSON(req.Definition), storageSignature(req.Definition), req.Definition.TenantID, req.Definition.ID)
-			}
+		if err := g.check(req, false, postgres); err != nil {
+			return err
+		}
+		replay := g != nil && g.operation == req.OperationID
+		switch {
+		case g == nil:
+			const insert = "INSERT INTO af_data_gates (tenant_id,definition_id,digest,previous_digest,operation_id,status,definition,storage_signature) VALUES (?,?,?,?,?,'preparing',?,?)"
+			_, err = tx.ExecContext(ctx, h.platformBind(insert), req.Definition.TenantID, req.Definition.ID, req.Digest, req.PreviousDigest, req.OperationID, mappedDefinitionJSON(req.Definition), storageSignature(req.Definition))
+		case !replay:
+			const update = "UPDATE af_data_gates SET digest=?,previous_digest=?,operation_id=?,status='preparing',definition=?,storage_signature=? WHERE tenant_id=? AND definition_id=?"
+			_, err = tx.ExecContext(ctx, h.platformBind(update), req.Digest, req.PreviousDigest, req.OperationID, mappedDefinitionJSON(req.Definition), storageSignature(req.Definition), req.Definition.TenantID, req.Definition.ID)
+		case g.status == "ready" || postgres && g.status == "prepared":
+			completed = g.status
+		}
+		if postgres && postgresErrorCode(err) == "23505" {
+			// operation_id is unique across all platform gates.
+			return pgPublicationConflict()
 		}
 		if err != nil {
 			return err
 		}
 		for _, table := range tables {
-			if _, err = tx.ExecContext(ctx, "INSERT IGNORE INTO af_data_mapped_steps (tenant_id,operation_id,table_key,definition_id,status) VALUES (?,?,?,?,'pending')", req.Definition.TenantID, req.OperationID, digest(table.locator()), req.Definition.ID); err != nil {
+			if err := h.reserveMappedStep(ctx, tx, req, table, replay, completed != ""); err != nil {
 				return err
 			}
+		}
+		// PostgreSQL checks all claims, including operation ID conflicts,
+		// before draining the source. No source DDL runs until commit.
+		if postgres && completed == "" {
+			return blockSource()
 		}
 		return nil
 	})
@@ -466,12 +587,99 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 		return result, err
 	}
 	closed = true
-	if alreadyReady {
-		result.Status = "ready"
+	if completed != "" {
+		result.Status = completed
 		return result, nil
 	}
 	// Every failure after closing admission is recoverable and must remain 5xx,
 	// including catalog changes: Metadata must not release the operation guard.
+	if !postgres {
+		return h.applyMappedPlan(ctx, h.cfg.Engine.DB(), req, tables, fulltextConn, result)
+	}
+	// The preparing gate is now durable. Hold its row lock across catalog
+	// refresh, external DDL and progress recording so concurrent retries cannot
+	// both run a stale plan. The source commits independently of this transaction.
+	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		g, err := h.readMappedPublicationGate(ctx, tx, req.Definition, true)
+		if err != nil {
+			return err
+		}
+		if g == nil || g.operation != req.OperationID {
+			return pgPublicationConflict()
+		}
+		if err := g.check(req, false, true); err != nil {
+			return err
+		}
+		if g.status != "preparing" {
+			result.Status = g.status
+			return nil
+		}
+		result, err = h.applyMappedPlan(ctx, tx, req, tables, nil, result)
+		return err
+	})
+	return result, err
+}
+
+func (h *handler) reserveMappedStep(ctx context.Context, tx *sql.Tx, req c.PrepareRequest, table *mappedTable, replay, completed bool) error {
+	const step = " INTO af_data_mapped_steps (tenant_id,operation_id,table_key,definition_id,status) VALUES (?,?,?,?,'pending')"
+	key := digest(table.locator())
+	if !h.platformPostgres() {
+		_, err := tx.ExecContext(ctx, "INSERT IGNORE"+step, req.Definition.TenantID, req.OperationID, key, req.Definition.ID)
+		return err
+	}
+	if !completed {
+		insert := "INSERT" + step + " ON CONFLICT (tenant_id,operation_id,table_key) DO NOTHING"
+		result, err := tx.ExecContext(ctx, h.platformBind(insert), req.Definition.TenantID, req.OperationID, key, req.Definition.ID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n == 1 {
+			return err
+		}
+		if !replay {
+			return pgPublicationConflict()
+		}
+	}
+	// The primary key omits definition_id. Never adopt another definition's
+	// progress or replace a completed step with a pending one.
+	var definition, status string
+	const lookup = "SELECT definition_id,status FROM af_data_mapped_steps WHERE tenant_id=? AND operation_id=? AND table_key=? FOR UPDATE"
+	err := tx.QueryRowContext(ctx, h.platformBind(lookup), req.Definition.TenantID, req.OperationID, key).Scan(&definition, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return pgPublicationConflict()
+	}
+	if err != nil {
+		return err
+	}
+	if definition != req.Definition.ID || status != "prepared" && (completed || status != "pending") {
+		return pgPublicationConflict()
+	}
+	return nil
+}
+
+type mappedPublicationExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (h *handler) recordMappedProgress(ctx context.Context, platform mappedPublicationExecutor, statement string, args ...any) error {
+	updated, err := platform.ExecContext(ctx, h.platformBind(statement), args...)
+	// MySQL can report zero changed rows on an idempotent update. PostgreSQL
+	// counts matched rows, so a missing step or displaced gate is a conflict.
+	if err != nil || !h.platformPostgres() {
+		return err
+	}
+	n, err := updated.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return pgPublicationConflict()
+	}
+	return nil
+}
+
+func (h *handler) applyMappedPlan(ctx context.Context, platform mappedPublicationExecutor, req c.PrepareRequest, tables []*mappedTable, fulltextConn *sql.Conn, result c.PrepareResult) (c.PrepareResult, error) {
 	for _, table := range tables {
 		if req.Definition.Schema.Mode == "schema_2_db" {
 			catalog, err := readSourceTable(ctx, table.db, table.source, table.namespace, table.name)
@@ -504,9 +712,7 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 				}
 			} else {
 				for _, statement := range plan {
-					var executor interface {
-						ExecContext(context.Context, string, ...any) (sql.Result, error)
-					} = table.db
+					var executor mappedPublicationExecutor = table.db
 					if fulltextConn != nil {
 						executor = fulltextConn
 					}
@@ -533,19 +739,22 @@ func (h *handler) prepareMapped(ctx context.Context, req c.PrepareRequest) (resu
 				}
 			}
 		}
-		if _, err = h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_mapped_steps SET status='prepared' WHERE tenant_id=? AND operation_id=? AND table_key=?", req.Definition.TenantID, req.OperationID, digest(table.locator())); err != nil {
+		const progress = "UPDATE af_data_mapped_steps SET status='prepared' WHERE tenant_id=? AND operation_id=? AND table_key=? AND definition_id=? AND status IN ('pending','prepared')"
+		if err := h.recordMappedProgress(ctx, platform, progress, req.Definition.TenantID, req.OperationID, digest(table.locator()), req.Definition.ID); err != nil {
 			return result, fmt.Errorf("record mapped progress: %w", err)
 		}
 	}
-	if err = validateMappedCatalog(tables); err != nil {
+	if err := validateMappedCatalog(tables); err != nil {
 		return result, fmt.Errorf("verify mapped catalogs: %w", err)
 	}
-	if err = validateReverseIndexes(req.Definition, tables); err != nil && req.Definition.Schema.Mode == "db_2_schema" {
-		return result, fmt.Errorf("verify mapped indexes: %w", err)
+	if req.Definition.Schema.Mode == "db_2_schema" {
+		if err := validateReverseIndexes(req.Definition, tables); err != nil {
+			return result, fmt.Errorf("verify mapped indexes: %w", err)
+		}
 	}
-	_, err = h.cfg.Engine.DB().ExecContext(ctx, "UPDATE af_data_gates SET status='prepared' WHERE tenant_id=? AND definition_id=? AND operation_id=? AND digest=? AND status IN ('preparing','prepared')", req.Definition.TenantID, req.Definition.ID, req.OperationID, req.Digest)
-	if err != nil && closed {
+	const prepare = "UPDATE af_data_gates SET status='prepared' WHERE tenant_id=? AND definition_id=? AND operation_id=? AND digest=? AND status IN ('preparing','prepared')"
+	if err := h.recordMappedProgress(ctx, platform, prepare, req.Definition.TenantID, req.Definition.ID, req.OperationID, req.Digest); err != nil {
 		return result, fmt.Errorf("record mapped prepare: %w", err)
 	}
-	return result, err
+	return result, nil
 }

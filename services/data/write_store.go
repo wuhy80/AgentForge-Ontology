@@ -59,7 +59,7 @@ func (h *handler) withMutationStore(ctx context.Context, p c.Principal, current 
 }
 
 func (h *handler) withMutationAdmission(ctx context.Context, p c.Principal, current c.CurrentDefinition, singleCreate bool, fn func(mutationStore) error) error {
-	if h.platformPostgres() {
+	if h.platformPostgres() && (current.Definition.Schema == nil || current.Definition.Schema.StorageBinding == nil) {
 		if err := validatePostgresMutation(current.Definition); err != nil {
 			return err
 		}

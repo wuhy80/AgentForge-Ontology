@@ -531,10 +531,6 @@ func (h *handler) prepareMutation(ctx context.Context, p c.Principal, schemaID, 
 		err = validateWriteContext(current, mutationContextDecisions(decisions), map[string]bool{current.Definition.ID: true})
 	}
 	if err == nil && current.Definition.Schema.StorageBinding != nil {
-		// Do not open a mapped source before confirming platform support.
-		if h.platformPostgres() {
-			return current, nil, validatePostgresMutation(current.Definition)
-		}
 		ready, _, readinessErr := h.mappedMutationReadiness(ctx, current)
 		if readinessErr != nil {
 			return current, nil, readinessErr

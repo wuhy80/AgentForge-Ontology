@@ -55,6 +55,6 @@ func (s *platformMutationStore) postgres() bool {
 
 // Mapped mutations can use a different driver than their control database.
 func postgresMutation(store mutationStore) bool {
-	s, ok := store.(*platformMutationStore)
+	s, ok := store.(interface{ postgres() bool })
 	return ok && s.postgres()
 }

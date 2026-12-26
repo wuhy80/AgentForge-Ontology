@@ -18,7 +18,6 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
-	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
 type mappedWriteFixture struct {
@@ -86,38 +85,71 @@ func mappedWriteFixtureFor(t *testing.T, isolation, existingTable string) *mappe
 
 func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable string, transform ...func(*c.Definition)) *mappedWriteFixture {
 	t.Helper()
-	platformDSN, sourceDSN := os.Getenv("MYSQL_TEST_DSN"), os.Getenv("MAPPED_WRITE_TEST_DSN")
-	if isolation == "column" {
-		sourceDSN = os.Getenv("MAPPED_SHARED_WRITE_TEST_DSN")
+	f := newMappedWritePlatformFixture(t, "mysql", driver, isolation, existingTable, transform...)
+	d := f.current.Definition
+	operation := c.NewID()
+	if _, err := f.h.prepareMapped(f.ctx, c.PrepareRequest{Definition: d, Digest: f.current.ETag, OperationID: operation}); err != nil {
+		t.Fatal(err)
 	}
-	if driver == "postgresql" {
-		sourceDSN = os.Getenv("MAPPED_POSTGRES_WRITE_TEST_DSN")
-		if isolation == "column" {
-			sourceDSN = os.Getenv("MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN")
-		}
+	if response := f.request("POST", "/internal/publications/activate", c.ActivateRequest{DefinitionID: d.ID, Digest: f.current.ETag, OperationID: operation}, ""); response.Code != 200 {
+		t.Fatalf("cannot activate isolated write mapping: %d", response.Code)
 	}
+	return f
+}
+
+// Leave publication to the caller so platform tests can exercise HTTP routing
+// before a gate or a business table exists.
+func newMappedWritePlatformFixture(t *testing.T, platformDriver, sourceDriver, isolation, existingTable string, transform ...func(*c.Definition)) *mappedWriteFixture {
+	t.Helper()
+	var sourceKey string
+	switch sourceDriver + "/" + isolation {
+	case "mysql/dedicated":
+		sourceKey = "MAPPED_WRITE_TEST_DSN"
+	case "mysql/column":
+		sourceKey = "MAPPED_SHARED_WRITE_TEST_DSN"
+	case "postgresql/dedicated":
+		sourceKey = "MAPPED_POSTGRES_WRITE_TEST_DSN"
+	case "postgresql/column":
+		sourceKey = "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN"
+	default:
+		t.Fatalf("unsupported mapped write source fixture: %s/%s", sourceDriver, isolation)
+	}
+	platformKey := "MYSQL_TEST_DSN"
+	if platformDriver == "postgresql" {
+		platformKey = "DATA_POSTGRES_MANAGED_TEST_DSN"
+	} else if platformDriver != "mysql" {
+		t.Fatalf("unsupported mapped write platform fixture: %s", platformDriver)
+	}
+	platformDSN, sourceDSN := os.Getenv(platformKey), os.Getenv(sourceKey)
 	if platformDSN == "" || sourceDSN == "" {
-		t.Skip("isolated platform and mapped write source DSNs are required")
+		t.Skipf("set %s and %s for isolated mapped write verification", platformKey, sourceKey)
 	}
-	platformConfig, e1 := mysql.ParseDSN(platformDSN)
-	input := mappedTestSourceInput(t, driver, sourceDSN, "隔离写入源")
-	if e1 != nil || input.Database == platformConfig.DBName || !strings.HasPrefix(input.Database, "security_") {
+	input := mappedTestSourceInput(t, sourceDriver, sourceDSN, "隔离写入源")
+	if !strings.HasPrefix(input.Database, "security_") {
 		t.Fatal("source write verification requires a separate explicitly isolated security_ source database")
+	}
+	// Check the MySQL name before isolatedPlatformTestEngine runs its migrations.
+	if platformDriver == "mysql" {
+		config, err := mysql.ParseDSN(platformDSN)
+		if err != nil || input.Database == config.DBName {
+			t.Fatal("mapped write source must be separate from the MySQL platform database")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	engine, err := storage.Open(ctx, storage.Config{Driver: "mysql", DSN: platformDSN, MaxOpen: 10, MaxIdle: 3})
-	if err != nil {
-		t.Fatal("cannot open isolated source write platform database")
+	engine := isolatedPlatformTestEngine(t, platformDriver, platformKey)
+	if platformDriver == "postgresql" {
+		var database string
+		if err := engine.DB().QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || database == input.Database {
+			t.Fatal("mapped write source must be separate from the PostgreSQL platform database")
+		}
 	}
-	if err := storage.Migrate(ctx, engine.DB(), "data", Migrations); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open(map[string]string{"mysql": "mysql", "postgresql": "pgx"}[driver], sourceDSN)
+	db, err := sql.Open(map[string]string{"mysql": "mysql", "postgresql": "pgx"}[sourceDriver], sourceDSN)
 	if err != nil {
 		t.Fatal("cannot open isolated source write target")
 	}
-	source := c.DataSource{ID: c.NewID(), TenantID: "mapped-write-" + c.NewID(), Name: input.Name, Driver: driver, Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLSMode: "disable", TenantIsolation: isolation, Enabled: true, PasswordSet: true, ETag: digest(c.NewID())}
+	t.Cleanup(func() { _ = db.Close() })
+	source := c.DataSource{ID: c.NewID(), TenantID: "mapped-write-" + c.NewID(), Name: input.Name, Driver: sourceDriver, Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLSMode: "disable", TenantIsolation: isolation, Enabled: true, PasswordSet: true, ETag: digest(c.NewID())}
 	f := &mappedWriteFixture{t: t, ctx: ctx, source: source, db: db}
 	f.cfg = Config{Engine: engine, DataSourceKey: strings.Repeat("source-write-test-", 3), ServiceToken: strings.Repeat("source-service-test-", 3), CursorSecret: strings.Repeat("source-cursor-test-", 3), SourceNetworkPolicy: testSourceNetworkPolicy(t)}
 	f.cfg.SourceNetworkPolicy, err = ParseSourceNetworkPolicy(fmt.Sprintf(`[{"cidr":"127.0.0.1/32","ports":[%d],"allowInsecureTLS":true}]`, source.Port))
@@ -130,26 +162,40 @@ func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable str
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(source)
-	if _, err := engine.DB().ExecContext(ctx, "INSERT INTO af_data_sources(tenant_id,id,name,name_key,config_json,secret_cipher,endpoint_key,tenant_isolation,etag) VALUES(?,?,?,?,?,?,?,?,?)", source.TenantID, source.ID, source.Name, nameKey(source.Name), string(raw), secret, endpointKey(source), source.TenantIsolation, source.ETag); err != nil {
+	const register = "INSERT INTO af_data_sources(tenant_id,id,name,name_key,config_json,secret_cipher,endpoint_key,tenant_isolation,etag) VALUES(?,?,?,?,?,?,?,?,?)"
+	if _, err := engine.DB().ExecContext(ctx, f.h.platformBind(register), source.TenantID, source.ID, source.Name, []byte(nameKey(source.Name)), string(raw), secret, endpointKey(source), source.TenantIsolation, source.ETag); err != nil {
 		t.Fatal(err)
 	}
-	f.code, f.amount, f.hidden = c.NewID(), c.NewID(), c.NewID()
-	d := c.Definition{ID: c.NewID(), TenantID: source.TenantID, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: "隔离可写对象", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: "write_" + strings.ReplaceAll(c.NewID(), "-", ""), IDColumn: "id"}, Properties: []c.Property{
-		{ID: f.code, Name: "业务键", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "code"}},
-		{ID: f.amount, Name: "精确值", DataType: "decimal", Precision: 38, Scale: 4, Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "amount"}},
-		{ID: f.hidden, Name: "私有值", DataType: "text", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "private_value"}},
-	}, Indexes: []c.Index{{ID: c.NewID(), Name: "业务键唯一", Unique: true, FieldIDs: []string{f.code}}, {ID: c.NewID(), Name: "精确组合唯一", Unique: true, FieldIDs: []string{f.code, f.amount}}}}}
-	if isolation == "column" {
-		d.Schema.StorageBinding.TenantColumn = "tenant_id"
-	}
-	if existingTable != "" {
-		d.Schema.Mode = "db_2_schema"
-		d.Schema.StorageBinding.Table = existingTable
-	}
-	for _, change := range transform {
-		change(&d)
-	}
-	f.current = c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}
+	f.setMappedWriteDefinition(existingTable, transform...)
+	sourceTable := f.current.Definition.Schema.StorageBinding.Table
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		clearControl := func(query string, args ...any) {
+			if _, err := db.ExecContext(cleanup, sourceControlSQL(sourceDriver, query), args...); err != nil && !missingSourceControls(err) {
+				t.Errorf("cannot clean up mapped source controls: %v", err)
+			}
+		}
+		for _, table := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates"} {
+			clearControl("DELETE FROM "+table+" WHERE tenant_id=?", source.TenantID)
+		}
+		if isolation == "column" {
+			clearControl("DELETE FROM af_source_write_shared_owners WHERE tenant_id=? AND source_id=?", source.TenantID, source.ID)
+		} else {
+			clearControl("DELETE FROM af_source_write_identity WHERE tenant_id=? AND source_id=?", source.TenantID, source.ID)
+		}
+		if existingTable == "" {
+			name, _ := sourceQuote(sourceDriver, sourceTable)
+			if _, err := db.ExecContext(cleanup, "DROP TABLE IF EXISTS "+name); err != nil {
+				t.Error("cannot clean up isolated mapped source table")
+			}
+		}
+		for _, table := range []string{"af_data_mapped_steps", "af_data_mapped_targets", "af_data_gates", "af_data_sources"} {
+			if _, err := engine.DB().ExecContext(cleanup, f.h.platformBind("DELETE FROM "+table+" WHERE tenant_id=?"), source.TenantID); err != nil {
+				t.Errorf("cannot clean up mapped write fixture in %s", table)
+			}
+		}
+	})
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -170,32 +216,30 @@ func mappedWriteSourceFixture(t *testing.T, driver, isolation, existingTable str
 	})
 	f.h = &handler{cfg: f.cfg, client: metadata.Client()}
 	f.app = NewHandler(f.cfg)
-	operation := c.NewID()
-	if _, err := f.h.prepareMapped(ctx, c.PrepareRequest{Definition: d, Digest: f.current.ETag, OperationID: operation}); err != nil {
-		t.Fatal(err)
-	}
-	if response := f.request("POST", "/internal/publications/activate", c.ActivateRequest{DefinitionID: d.ID, Digest: f.current.ETag, OperationID: operation}, ""); response.Code != 200 {
-		t.Fatalf("cannot activate isolated write mapping: %d", response.Code)
-	}
-	t.Cleanup(func() {
-		for _, table := range []string{"af_source_write_receipts", "af_source_write_outbox", "af_source_write_gates"} {
-			_, _ = db.ExecContext(context.Background(), sourceControlSQL(driver, "DELETE FROM "+table+" WHERE tenant_id=?"), source.TenantID)
-		}
-		_, _ = db.ExecContext(context.Background(), sourceControlSQL(driver, "DELETE FROM af_source_write_identity WHERE tenant_id=? AND source_id=?"), source.TenantID, source.ID)
-		if isolation == "column" {
-			_, _ = db.ExecContext(context.Background(), sourceControlSQL(driver, "DELETE FROM af_source_write_shared_owners WHERE tenant_id=? AND source_id=?"), source.TenantID, source.ID)
-		}
-		if existingTable == "" {
-			name, _ := sourceQuote(driver, d.Schema.StorageBinding.Table)
-			_, _ = db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+name)
-		}
-		for _, table := range []string{"af_data_mapped_steps", "af_data_mapped_targets", "af_data_gates", "af_data_sources"} {
-			_, _ = engine.DB().ExecContext(context.Background(), "DELETE FROM "+quote(table)+" WHERE tenant_id=?", source.TenantID)
-		}
-		_ = db.Close()
-		_ = engine.Close()
-	})
 	return f
+}
+
+func (f *mappedWriteFixture) setMappedWriteDefinition(existingTable string, transform ...func(*c.Definition)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	source := f.source
+	f.code, f.amount, f.hidden = c.NewID(), c.NewID(), c.NewID()
+	d := c.Definition{ID: c.NewID(), TenantID: source.TenantID, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: "隔离可写对象", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source.ID, Table: "write_" + strings.ReplaceAll(c.NewID(), "-", ""), IDColumn: "id"}, Properties: []c.Property{
+		{ID: f.code, Name: "业务键", DataType: "string", Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "code"}},
+		{ID: f.amount, Name: "精确值", DataType: "decimal", Precision: 38, Scale: 4, Required: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "amount"}},
+		{ID: f.hidden, Name: "私有值", DataType: "text", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: source.ID, Column: "private_value"}},
+	}, Indexes: []c.Index{{ID: c.NewID(), Name: "业务键唯一", Unique: true, FieldIDs: []string{f.code}}, {ID: c.NewID(), Name: "精确组合唯一", Unique: true, FieldIDs: []string{f.code, f.amount}}}}}
+	if source.TenantIsolation == "column" {
+		d.Schema.StorageBinding.TenantColumn = "tenant_id"
+	}
+	if existingTable != "" {
+		d.Schema.Mode = "db_2_schema"
+		d.Schema.StorageBinding.Table = existingTable
+	}
+	for _, change := range transform {
+		change(&d)
+	}
+	f.current = c.CurrentDefinition{Definition: d, ETag: digest(d), Status: "active"}
 }
 
 func (f *mappedWriteFixture) request(method, path string, body any, etag string) *httptest.ResponseRecorder {

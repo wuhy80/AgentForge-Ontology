@@ -12,7 +12,7 @@ import (
 // checked again with row permissions under the source transaction.
 func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Principal, current c.CurrentDefinition) (map[string]bool, error) {
 	protected, err := h.mappedProtectedWriteFields(ctx, current)
-	if err != nil || len(protected) == 0 {
+	if err != nil || len(protected) == 0 || h.platformPostgres() {
 		return protected, err
 	}
 	source, _, err := h.loadSource(ctx, p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
@@ -61,7 +61,32 @@ func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Prin
 // Keep destructive endpoint changes unavailable rather than relying on a
 // preflight read that could race an independently written relationship.
 func (h *handler) mappedWriteLinks(ctx context.Context, tenant, schema string) ([]c.Definition, error) {
-	rows, err := h.cfg.Engine.DB().QueryContext(ctx, "SELECT definition FROM af_data_gates WHERE tenant_id=? AND JSON_UNQUOTE(JSON_EXTRACT(definition,'$.kind'))='link' AND (JSON_UNQUOTE(JSON_EXTRACT(definition,'$.link.sourceSchemaId'))=? OR JSON_UNQUOTE(JSON_EXTRACT(definition,'$.link.targetSchemaId'))=?) LIMIT 257", tenant, schema, schema)
+	return h.readMappedWriteLinks(ctx, h.cfg.Engine.DB(), tenant, schema)
+}
+
+// Discovery uses the pool. Recheck destructive changes on the platform
+// transaction holding the Schema gate, including Links still being published.
+func (h *handler) readMappedWriteLinks(ctx context.Context, reader compositionReader, tenant, schema string) ([]c.Definition, error) {
+	postgres := h.platformPostgres()
+	query := `SELECT definition FROM af_data_gates WHERE tenant_id=?
+		AND JSON_UNQUOTE(JSON_EXTRACT(definition,'$.kind'))='link'
+		AND (JSON_UNQUOTE(JSON_EXTRACT(definition,'$.link.sourceSchemaId'))=?
+			OR JSON_UNQUOTE(JSON_EXTRACT(definition,'$.link.targetSchemaId'))=?) LIMIT 257`
+	args := []any{tenant, schema, schema}
+	if postgres {
+		// Gate definitions are TEXT. An unreadable gate cannot establish
+		// that the endpoint is safe to delete.
+		query = `WITH gates AS (
+			SELECT definition, CASE WHEN definition IS JSON OBJECT THEN definition::json END AS d
+			FROM af_data_gates WHERE tenant_id=?
+		)
+		SELECT definition FROM gates WHERE d IS NULL OR
+			(d ->> 'kind'='link' AND ? IN (d #>> '{link,sourceSchemaId}',
+				d #>> '{link,targetSchemaId}', d #>> '{link,contextSchemaId}'))
+		LIMIT 257`
+		args = []any{tenant, schema}
+	}
+	rows, err := reader.QueryContext(ctx, h.platformBind(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +101,7 @@ func (h *handler) mappedWriteLinks(ctx context.Context, tenant, schema string) (
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if json.Unmarshal([]byte(raw), &d) != nil || d.Link == nil {
+		if json.Unmarshal([]byte(raw), &d) != nil || d.Link == nil || postgres && d.Link.StorageBinding == nil {
 			return nil, problem(503, "mapping_unavailable", "无法核对来源关系约束")
 		}
 		if d.Link.StorageBinding != nil {
@@ -88,13 +113,21 @@ func (h *handler) mappedWriteLinks(ctx context.Context, tenant, schema string) (
 
 func (h *handler) mappedDeleteReadiness(ctx context.Context, current c.CurrentDefinition) (bool, error) {
 	links, err := h.mappedWriteLinks(ctx, current.Definition.TenantID, current.Definition.ID)
-	return len(links) == 0, err
+	return err == nil && len(links) == 0, err
 }
 
 func (h *handler) mappedProtectedWriteFields(ctx context.Context, current c.CurrentDefinition) (map[string]bool, error) {
-	links, err := h.mappedWriteLinks(ctx, current.Definition.TenantID, current.Definition.ID)
+	return h.readMappedProtectedWriteFields(ctx, h.cfg.Engine.DB(), current)
+}
+
+func (h *handler) readMappedProtectedWriteFields(ctx context.Context, reader compositionReader, current c.CurrentDefinition) (map[string]bool, error) {
+	links, err := h.readMappedWriteLinks(ctx, reader, current.Definition.TenantID, current.Definition.ID)
 	if err != nil {
 		return nil, err
+	}
+	protected := map[string]bool{}
+	if len(links) == 0 {
+		return protected, nil
 	}
 	columns := map[string]bool{}
 	for _, definition := range links {
@@ -108,7 +141,6 @@ func (h *handler) mappedProtectedWriteFields(ctx context.Context, current c.Curr
 			columns[b.ForeignKeyColumn] = true
 		}
 	}
-	protected := map[string]bool{}
 	for _, property := range current.Definition.Schema.Properties {
 		if property.Mapping != nil && columns[property.Mapping.Column] {
 			protected[property.ID] = true
@@ -118,39 +150,42 @@ func (h *handler) mappedProtectedWriteFields(ctx context.Context, current c.Curr
 }
 
 func (s *mappedMutationStore) checkDeleteRelations(ctx context.Context) error {
-	allowed, err := s.h.mappedDeleteReadiness(ctx, s.current)
+	links, err := s.h.readMappedWriteLinks(ctx, s.platformTx, s.p.TenantID, s.current.Definition.ID)
 	if err != nil {
 		return err
 	}
-	if !allowed {
+	if len(links) != 0 {
 		return problem(422, "mapped_relation_mutation_unsupported", "来源关系的原子变更尚未认证，暂不允许删除关系端点")
 	}
 	return nil
 }
 
-func (s *mappedMutationStore) checkRelationChanges(ctx context.Context, changed []string) error {
-	links, err := s.h.mappedWriteLinks(ctx, s.p.TenantID, s.current.Definition.ID)
+func (s *mappedMutationStore) checkInsertRelations(ctx context.Context, item c.Instance) error {
+	if !s.h.platformPostgres() {
+		return s.checkCreateRelations(ctx, item)
+	}
+	// Only a MySQL platform can run the dedicated MySQL FK creation
+	// protocol. A non-null FK on insert would create a Link fact.
+	protected, err := s.h.readMappedProtectedWriteFields(ctx, s.platformTx, s.current)
 	if err != nil {
 		return err
 	}
-	columns := map[string]bool{}
-	for _, id := range changed {
-		p, ok := findProperty(s.current.Definition.Schema, id)
-		if ok {
-			columns[p.Mapping.Column] = true
+	for id := range protected {
+		if string(item.Values[id]) != "null" {
+			return mappedWriteUnsupported("mapped_relation_mutation_unsupported")
 		}
 	}
-	for _, definition := range links {
-		link := definition.Link
-		b := link.StorageBinding
-		if b.Mode != "foreign_key" {
-			continue
-		}
-		owner := link.SourceSchemaID
-		if b.ForeignKeySide == "target" {
-			owner = link.TargetSchemaID
-		}
-		if owner == s.current.Definition.ID && columns[b.ForeignKeyColumn] {
+	return nil
+}
+
+func (s *mappedMutationStore) checkRelationChanges(ctx context.Context, changed []string) error {
+	protected, err := s.h.readMappedProtectedWriteFields(ctx, s.platformTx, s.current)
+	if err != nil || len(protected) == 0 {
+		return err
+	}
+	for _, id := range changed {
+		p, ok := findProperty(s.current.Definition.Schema, id)
+		if ok && protected[p.ID] {
 			return problem(422, "mapped_relation_mutation_unsupported", "来源外键关系须经已认证的关系事务修改")
 		}
 	}

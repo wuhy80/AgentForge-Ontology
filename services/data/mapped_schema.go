@@ -111,8 +111,35 @@ func closeMappedTables(tables []*mappedTable) {
 	}
 }
 
+// The PostgreSQL control store admits only single-table mappings. Reject
+// other plans before opening a source or attempting a source publication.
+func validatePostgresMappedSchema(d c.Definition) error {
+	s := d.Schema
+	if d.Kind != c.KindSchema || s == nil || s.StorageBinding == nil || d.Link != nil || d.Enum != nil || d.Action != nil || d.Function != nil ||
+		s.StorageLayout != "single" || s.Abstract || s.BaseSchemaRef != nil || len(s.AncestorIDs) != 0 || len(s.InheritedDroppedFields) != 0 ||
+		len(s.RetainedDeclarations) != 0 || s.Lifecycle != nil || hasFulltext(s) {
+		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库只支持普通单表来源映射")
+	}
+	if err := validateSchema(d); err != nil {
+		return err
+	}
+	b := s.StorageBinding
+	for _, field := range s.Properties {
+		m := field.Mapping
+		if field.Calculation != nil || m == nil || m.DataSourceID != b.DataSourceID || m.Table != "" && m.Table != b.Table ||
+			m.Namespace != "" && b.Namespace != "" && m.Namespace != b.Namespace {
+			return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库不支持多表映射或计算属性")
+		}
+	}
+	return nil
+}
+
 func (h *handler) mappedTables(ctx context.Context, d c.Definition, allowMissing bool) ([]*mappedTable, error) {
-	if err := validateMappedDefinition(d); err != nil {
+	if h.platformPostgres() {
+		if err := validatePostgresMappedSchema(d); err != nil {
+			return nil, err
+		}
+	} else if err := validateMappedDefinition(d); err != nil {
 		return nil, err
 	}
 	b := d.Schema.StorageBinding
@@ -199,6 +226,9 @@ func (h *handler) mappedTables(ctx context.Context, d c.Definition, allowMissing
 			if m.KeyColumn != "" && m.KeyColumn != key || m.TenantColumn != "" && m.TenantColumn != tenant {
 				return fail(problem(422, "inconsistent_mapping", "主表属性的关联键和租户列必须服从主表绑定"))
 			}
+		}
+		if h.platformPostgres() && namespace != primary.namespace {
+			return fail(problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库不支持跨命名空间映射"))
 		}
 		table, err := open(m.DataSourceID, namespace, name, key, tenant, false)
 		if err != nil {

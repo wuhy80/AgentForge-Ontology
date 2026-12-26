@@ -207,6 +207,14 @@ func (h *handler) activate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, c.PrepareResult{OperationID: req.OperationID, Status: "ready"})
 		return
 	}
+	if h.platformPostgres() && current.Definition.Schema != nil && current.Definition.Schema.StorageBinding != nil {
+		if err := h.activatePostgresMapping(r.Context(), current, req); err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, c.PrepareResult{OperationID: req.OperationID, Status: "ready"})
+		return
+	}
 	if h.postgresPublicationTarget(current.Definition) {
 		if current.Definition.ID != req.DefinitionID || !uuidPattern.MatchString(req.OperationID) {
 			writeError(w, pgPublicationConflict())

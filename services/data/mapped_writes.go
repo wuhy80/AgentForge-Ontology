@@ -222,12 +222,10 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 	}
 	var key, signature string
 	query := sourceControlSQL(table.source.Driver, "SELECT definition_digest,status,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?")
-	args := []any{tenant, current.Definition.ID}
-	if lock == nil {
-		err = table.db.QueryRowContext(ctx, query, args...).Scan(&state.digest, &state.status, &key, &signature)
-	} else {
-		err = lock.QueryRowContext(ctx, query+" FOR UPDATE", args...).Scan(&state.digest, &state.status, &key, &signature)
+	if lock != nil {
+		query += " FOR UPDATE"
 	}
+	err = reader.QueryRowContext(ctx, query, tenant, current.Definition.ID).Scan(&state.digest, &state.status, &key, &signature)
 	if errors.Is(err, sql.ErrNoRows) {
 		return state, false, nil
 	}
@@ -241,6 +239,16 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 }
 
 func (h *handler) mappedMutationReadiness(ctx context.Context, current c.CurrentDefinition) (bool, string, error) {
+	if h.platformPostgres() {
+		var ready bool
+		const gate = "SELECT EXISTS(SELECT 1 FROM af_data_gates WHERE tenant_id=$1 AND definition_id=$2 AND digest=$3 AND status='ready')"
+		if err := h.cfg.Engine.DB().QueryRowContext(ctx, gate, current.Definition.TenantID, current.Definition.ID, current.ETag).Scan(&ready); err != nil {
+			return false, "storage_unavailable", err
+		}
+		if !ready {
+			return false, "mapping_unavailable", nil
+		}
+	}
 	if h.cfg.Engine == nil {
 		return false, "storage_unavailable", nil
 	}
@@ -285,7 +293,7 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 	defer closeMappedTables(tables)
 	if err := validateMappedWriteTable(ctx, current.Definition, tables); err != nil {
 		var api *apiError
-		if len(tables) == 1 && errors.As(err, &api) && api.code == "mapped_write_metadata_visibility_unsupported" {
+		if len(tables) == 1 && tables[0].source.Driver == "mysql" && errors.As(err, &api) && api.code == "mapped_write_metadata_visibility_unsupported" {
 			var account string
 			if tables[0].db.QueryRowContext(ctx, "SELECT CURRENT_USER()").Scan(&account) == nil {
 				return fmt.Errorf("%w；初始化连接账号：%s", err, account)
@@ -371,10 +379,12 @@ func prepareMappedWriteProjection(ctx context.Context, tables []*mappedTable, cu
 	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
 		return err
 	}
-	state, enabled, err := readMappedWriteState(ctx, tables[0], current, nil)
+	table := tables[0]
+	state, enabled, err := readMappedWriteState(ctx, table, current, nil)
 	if err != nil {
 		var my *mysql.MySQLError
-		if postgresErrorCode(err) == "42501" || tables[0].tenantColumn != "" && errors.As(err, &my) && (my.Number == 1142 || my.Number == 1143) {
+		if table.source.Driver == "postgresql" && postgresErrorCode(err) == "42501" ||
+			table.source.Driver == "mysql" && table.tenantColumn != "" && errors.As(err, &my) && (my.Number == 1142 || my.Number == 1143) {
 			// Accounts that can read business rows without reading the write
 			// controls do not receive authenticated write ETags.
 			return nil
@@ -382,7 +392,7 @@ func prepareMappedWriteProjection(ctx context.Context, tables []*mappedTable, cu
 		return err
 	}
 	if enabled {
-		tables[0].writeSecret, tables[0].writeCurrent = state.secret, current
+		table.writeSecret, table.writeCurrent = state.secret, current
 	}
 	return nil
 }

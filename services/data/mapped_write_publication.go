@@ -71,12 +71,16 @@ func (h *handler) activateMappedWriteGate(ctx context.Context, current c.Current
 		return err
 	}
 	defer closeMappedTables(tables)
+	return activateSourceWriteGate(ctx, current, req, tables)
+}
+
+func activateSourceWriteGate(ctx context.Context, current c.CurrentDefinition, req c.ActivateRequest, tables []*mappedTable) error {
 	if visible, err := hasMappedWriteControls(ctx, tables); err != nil || !visible {
 		return err
 	}
 	t := tables[0]
 	var exists int
-	err = t.db.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT COUNT(*) FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"), current.Definition.TenantID, current.Definition.ID).Scan(&exists)
+	err := t.db.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT COUNT(*) FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?"), current.Definition.TenantID, current.Definition.ID).Scan(&exists)
 	if missingSourceControls(err) || err == nil && exists == 0 {
 		return nil
 	}

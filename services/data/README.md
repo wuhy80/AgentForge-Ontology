@@ -287,6 +287,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 ### 映射单表的显式写初始化
 
+PostgreSQL 17.11 新平台库已通过[外部普通单表写入](../../docs/数据读写.md#postgresql-平台映射写入复验)和[发布恢复](../../docs/发布与迁移.md#postgresql-平台的外部映射发布)实库验证，专项使用处理器和显式维护函数。见[测试入口](../../docs/开发指南.md#postgresql-平台映射写入复验)。以下命令适用于 MySQL 平台库。
+
 在Data服务目录及正式配置环境中先执行`go run ./cmd/server -migrate`，再单独执行：
 
 ```powershell

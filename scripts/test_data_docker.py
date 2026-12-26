@@ -34,7 +34,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.MANAGED_EDGES + drill.MANAGED_TRANSACTIONS + drill.MANAGED_COMPOSITION +
                          drill.MANAGED_CASCADE + drill.MANAGED_ADDITIONS + drill.MANAGED_ALTERATIONS + drill.MANAGED_RETIREMENT +
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
-                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES)
+                         drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -338,6 +338,17 @@ class DataDrillTest(unittest.TestCase):
         self.assertIsNone(drill.routing_status(name, line.replace("204", "text")))
         with self.assertRaises(RuntimeError):
             drill.lifecycle_repeat_metrics([{"Action": "pass", "Elapsed": 1}], drill.ROUTING_REPEAT)
+
+    def test_mapped_platform_requires_both_sources_and_recovery(self):
+        required, flag, pattern = drill.selection("data-mapped")
+        self.assertEqual(flag, "-run")
+        for driver in ("mysql", "postgresql"):
+            for mode in ("dedicated", "column"):
+                self.assertIn("TestPostgreSQLPlatformMappedWrites/"+driver+"/"+mode, required)
+            self.assertIn("TestPostgreSQLMappedPublicationRecovery/"+driver, required)
+        for name in required:
+            self.assertRegex(name.split("/")[0], pattern)
+            self.assertIn(name, drill.selection("regression")[0])
 
     def test_files_http_uses_session_and_opa_fixture(self):
         with patch.object(drill, "managed_workflow_http_suite") as suite:

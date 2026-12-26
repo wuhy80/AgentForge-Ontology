@@ -11,7 +11,8 @@ import (
 
 func (h *handler) postgresPublicationTarget(d c.Definition) bool {
 	return h.cfg.Engine != nil && h.cfg.Engine.Capabilities().Driver == "postgresql" &&
-		(d.Kind == c.KindSchema || d.Kind == c.KindLink && d.Link != nil && d.Link.StorageBinding != nil)
+		(d.Kind == c.KindSchema && (d.Schema == nil || d.Schema.StorageBinding == nil) ||
+			d.Kind == c.KindLink && d.Link != nil && d.Link.StorageBinding != nil)
 }
 
 type pgPublicationStep int

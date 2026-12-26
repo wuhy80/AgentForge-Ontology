@@ -38,7 +38,7 @@ func (h *handler) optionalWriteDecisions(ctx context.Context, p c.Principal, id 
 }
 
 func (h *handler) mutationReadiness(ctx context.Context, current c.CurrentDefinition) (bool, string, error) {
-	if h.platformPostgres() {
+	if h.platformPostgres() && (current.Definition.Schema == nil || current.Definition.Schema.StorageBinding == nil) {
 		if err := validatePostgresMutation(current.Definition); err != nil {
 			var detail *apiError
 			if errors.As(err, &detail) {

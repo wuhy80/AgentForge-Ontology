@@ -21,13 +21,22 @@ type mappedMutationStore struct {
 	recheckRelations []func(context.Context) error
 }
 
+func (s *mappedMutationStore) sourcePostgres() bool {
+	return s != nil && s.table != nil && s.table.source.Driver == "postgresql"
+}
+
+// Tx and postgres select the connection and dialect for bound predicates
+// and upsert comparisons. Preserve MySQL comparisons on MySQL sources and
+// on MySQL platforms with PostgreSQL sources. All source I/O uses s.tx.
 func (s *mappedMutationStore) Tx() *sql.Tx {
-	// The common engine evaluates predicates against bound values with MySQL
-	// semantics. Reads, writes and receipts on the source always use s.tx.
-	if s.table.source.Driver == "postgresql" {
+	if s.sourcePostgres() {
 		return s.platformTx
 	}
 	return s.tx
+}
+
+func (s *mappedMutationStore) postgres() bool {
+	return s.sourcePostgres() && s.h != nil && s.h.platformPostgres()
 }
 
 func (s *mappedMutationStore) Stamp(item c.Instance) (c.Instance, error) {
@@ -84,7 +93,7 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 		}
 		store := &mappedMutationStore{tx: tx, table: tables[0], p: p, current: current, state: state, h: h, platformTx: platformTx}
 		if err := fn(store); err != nil {
-			if postgresErrorCode(err) == "23505" {
+			if store.sourcePostgres() && postgresErrorCode(err) == "23505" {
 				return problem(409, "constraint_conflict", "写入与当前唯一约束冲突")
 			}
 			return err
@@ -100,7 +109,11 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 		return run(platformTx)
 	}
 	var status, actual string
-	err = h.cfg.Engine.DB().QueryRowContext(ctx, "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?", p.TenantID, current.Definition.ID).Scan(&status, &actual)
+	const lookup = "SELECT status,digest FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
+	err = h.cfg.Engine.DB().QueryRowContext(ctx, h.platformBind(lookup), p.TenantID, current.Definition.ID).Scan(&status, &actual)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(409, "mapping_unavailable", "Schema 物理映射未就绪")
+	}
 	if err != nil {
 		return err
 	}
@@ -132,16 +145,17 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 		if match.Index == nil || !match.Index.Unique {
 			return item, false, problem(422, "invalid_match", "upsert需要明确的实例ID或唯一键")
 		}
+		mark := mappedParameter(s.table.source.Driver)
 		for _, fieldID := range match.Index.FieldIDs {
 			property, ok := findProperty(s.current.Definition.Schema, fieldID)
 			if !ok {
 				return item, false, problem(422, "invalid_match", "upsert匹配字段无效")
 			}
-			value, err := typedValue(property, match.Values[fieldID])
+			value, err := managedFieldValue(property, match.Values[fieldID], s.sourcePostgres())
 			if err != nil {
 				return item, false, err
 			}
-			conditions = append(conditions, s.table.quoted(property.Mapping.Column)+"="+parameter(property))
+			conditions = append(conditions, s.table.quoted(property.Mapping.Column)+"="+mark(property))
 			args = append(args, value)
 		}
 	}
@@ -177,7 +191,7 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 }
 
 func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error {
-	if err := s.checkCreateRelations(ctx, item); err != nil {
+	if err := s.checkInsertRelations(ctx, item); err != nil {
 		return err
 	}
 	columns, marks, args := []string{s.table.quoted(s.table.keyColumn)}, []string{"?"}, []any{item.ID}
@@ -185,7 +199,7 @@ func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error
 		columns, marks, args = append(columns, s.table.quoted(s.table.tenantColumn)), append(marks, "?"), append(args, s.p.TenantID)
 	}
 	for _, p := range sortedMappedProperties(s.current.Definition.Schema.Properties) {
-		value, err := typedValue(p, item.Values[p.ID])
+		value, err := managedFieldValue(p, item.Values[p.ID], s.sourcePostgres())
 		if err != nil {
 			return err
 		}
@@ -209,7 +223,7 @@ func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c
 		if !ok {
 			return problem(422, "unknown_field", "修改包含未知属性")
 		}
-		value, err := typedValue(p, next.Values[p.ID])
+		value, err := managedFieldValue(p, next.Values[p.ID], s.sourcePostgres())
 		if err != nil {
 			return err
 		}

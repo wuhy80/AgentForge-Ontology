@@ -17,8 +17,13 @@ import (
 // Reservation checks run after taking the member's gate lock. Consequently a
 // normal publication cannot race the atomic reservation-and-closure transaction.
 func rejectFamilyReservation(ctx context.Context, reader relocationGateReader, tenant, id string) error {
+	return rejectPlatformFamilyReservation(ctx, reader, tenant, id, false)
+}
+
+func rejectPlatformFamilyReservation(ctx context.Context, reader relocationGateReader, tenant, id string, postgres bool) error {
 	var operation string
-	err := reader.QueryRowContext(ctx, "SELECT family_operation_id FROM af_data_schema_family_members WHERE tenant_id=? AND definition_id=?", tenant, id).Scan(&operation)
+	const reservation = "SELECT family_operation_id FROM af_data_schema_family_members WHERE tenant_id=? AND definition_id=?"
+	err := reader.QueryRowContext(ctx, managedSQL(reservation, postgres), tenant, id).Scan(&operation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
