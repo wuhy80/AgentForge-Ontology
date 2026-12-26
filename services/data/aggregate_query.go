@@ -40,8 +40,8 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 	if d.Kind != c.KindSchema || d.Schema == nil {
 		return q, nil, nil, problem(422, "aggregate_unsupported", "聚合需要可查询Schema")
 	}
-	if q.Aggregate == nil || q.Rows != nil || q.Via != nil || d.Schema.StorageBinding != nil {
-		return q, nil, nil, problem(422, "aggregate_unsupported", "聚合首批仅支持默认平台单Schema，不能混用映射、关系行或固定实例导航")
+	if q.Aggregate == nil || q.Rows != nil || q.Via != nil || q.Relation != nil || d.Schema.StorageBinding != nil && !sqliteBinding(d.Schema) {
+		return q, nil, nil, problem(422, "aggregate_unsupported", "单模型聚合只支持平台托管或 SQLite 映射，不能混用关系条件或固定实例导航")
 	}
 	if len(q.Select) != 0 {
 		return q, nil, nil, problem(422, "invalid_aggregate", "聚合不能同时声明实体select投影")
@@ -58,6 +58,13 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 	bound.OrderBy = append([]c.Order{}, q.OrderBy...)
 	fields, expressions := []c.Property{}, []string{}
 	ids, names := map[string]bool{}, map[string]bool{}
+	columnFor := func(p c.Property) string {
+		if sqliteBinding(d.Schema) && p.Mapping != nil {
+			col, _ := sourceQuote("sqlite", p.Mapping.Column)
+			return col
+		}
+		return quote(columnName(p.ID))
+	}
 	get := func(key string) (c.Property, error) {
 		p, ok := findProperty(d.Schema, key)
 		if !ok {
@@ -87,7 +94,7 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 			return q, nil, nil, problem(422, "aggregate_type_unsupported", "text/longtext不能用于分组")
 		}
 		agg.GroupBy[i] = p.ID
-		if err = appendField(p, quote(columnName(p.ID))); err != nil {
+		if err = appendField(p, columnFor(p)); err != nil {
 			return q, nil, nil, err
 		}
 	}
@@ -104,7 +111,7 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 				return q, nil, nil, err
 			}
 			m.Field = source.ID
-			column = quote(columnName(source.ID))
+			column = columnFor(source)
 		}
 		if m.Op != "count" && m.Field == "" {
 			return q, nil, nil, problem(422, "invalid_aggregate", "除count(*)外的计量必须声明字段")
@@ -145,6 +152,11 @@ func bindManagedAggregateQuery(d c.Definition, dec c.Decision, q c.QuerySpec, po
 				}
 			}
 			p.DataType, p.Precision, p.Scale = "decimal", 65, scale
+			if sqliteBinding(d.Schema) {
+				expression = sqliteNumericExpression(m.Op, column)
+				display = strings.ToUpper(m.Op) + "(" + source.Name + ")"
+				break
+			}
 			decimal := fmt.Sprintf("DECIMAL(65,%d)", scale)
 			input := column
 			if m.Op == "avg" {
@@ -217,12 +229,16 @@ func compileManagedAggregateQuery(d c.Definition, etag string, p c.Principal, de
 	if err != nil {
 		return out, err
 	}
+	sqlite := sqliteBinding(d.Schema)
 	compiler := expressionCompiler{schema: d.Schema, allowed: dec.ReadFields}
+	if sqlite {
+		compiler.column = func(p c.Property) (string, error) { return sourceQuote("sqlite", p.Mapping.Column) }
+	}
 	user, args, err := compiler.compile(bound.Where, 0)
 	if err != nil {
 		return out, err
 	}
-	authCompiler := expressionCompiler{schema: d.Schema, allowed: []string{"*"}}
+	authCompiler := expressionCompiler{schema: d.Schema, allowed: []string{"*"}, column: compiler.column}
 	auth, authArgs, err := authCompiler.compile(dec.RowFilter, 0)
 	if err != nil {
 		return out, err
@@ -234,7 +250,11 @@ func compileManagedAggregateQuery(d c.Definition, etag string, p c.Principal, de
 	// Match MySQL's NULL placement for both the requested sort and every
 	// remaining group key used to break ties across pages.
 	addOrder := func(i int, direction string) {
-		order := aggregateAlias(i) + " " + strings.ToUpper(direction)
+		order := aggregateAlias(i)
+		if sqlite && fields[i].DataType == "decimal" {
+			order += " COLLATE af_decimal"
+		}
+		order += " " + strings.ToUpper(direction)
 		if postgres {
 			if direction == "desc" {
 				order += " NULLS LAST"
@@ -259,7 +279,15 @@ func compileManagedAggregateQuery(d c.Definition, etag string, p c.Principal, de
 			addOrder(i, "asc")
 		}
 	}
-	out.SQL = "SELECT " + strings.Join(cols, ",") + " FROM " + quote(tableName(d.ID)) + " WHERE `tenant_id`=? AND (" + user + ") AND (" + auth + ")"
+	from := quote(tableName(d.ID)) + " WHERE `tenant_id`=? AND "
+	if sqlite {
+		table, err := sourceQuote("sqlite", d.Schema.StorageBinding.Table)
+		if err != nil {
+			return out, err
+		}
+		from = "main." + table + " WHERE "
+	}
+	out.SQL = "SELECT " + strings.Join(cols, ",") + " FROM " + from + "(" + user + ") AND (" + auth + ")"
 	if d.Schema.Abstract && !q.IncludeSubtypes {
 		out.SQL += " AND 1=0"
 	}
@@ -270,7 +298,10 @@ func compileManagedAggregateQuery(d c.Definition, etag string, p c.Principal, de
 		out.SQL += " ORDER BY " + strings.Join(orders, ",")
 	}
 	out.SQL += " LIMIT " + strconv.Itoa(c.MaxAggregateGroups+1)
-	out.Args = append([]any{p.TenantID}, args...)
+	if !sqlite {
+		out.Args = []any{p.TenantID}
+	}
+	out.Args = append(out.Args, args...)
 	out.Args = append(out.Args, authArgs...)
 	out.Fields = fields
 	out.Bound = bound
@@ -292,7 +323,8 @@ func compileManagedAggregateQuery(d c.Definition, etag string, p c.Principal, de
 
 func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.CurrentDefinition, dec c.Decision, q c.QuerySpec) (c.QueryResult, error) {
 	out := c.QueryResult{Data: []c.Instance{}, AggregateMode: true, AggregateRows: []c.AggregateRow{}}
-	postgres := h.platformPostgres()
+	sqlite := sqliteBinding(current.Definition.Schema)
+	postgres := h.platformPostgres() && !sqlite
 	compiled, err := compileManagedAggregateQuery(current.Definition, current.ETag, p, dec, q, h.cfg.CursorSecret, postgres)
 	if err != nil {
 		return out, err
@@ -307,7 +339,25 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 		if e := h.readGate(ctx, tx, p, current); e != nil {
 			return e
 		}
-		rows, e := tx.QueryContext(ctx, h.managedSQL(compiled.SQL), compiled.Args...)
+		runner, statement := tx, compiled.SQL
+		if sqlite {
+			tables, e := h.mappedTables(ctx, current.Definition, false)
+			if e != nil {
+				return e
+			}
+			defer closeMappedTables(tables)
+			if e := validateCurrentMappedCatalog(ctx, current, tables); e != nil {
+				return e
+			}
+			runner, e = sqliteQuerySnapshot(ctx, tables)
+			if e != nil {
+				return e
+			}
+			defer runner.Rollback()
+		} else {
+			statement = h.managedSQL(statement)
+		}
+		rows, e := runner.QueryContext(ctx, statement, compiled.Args...)
 		if e != nil {
 			return e
 		}
@@ -351,7 +401,7 @@ func (h *handler) queryAggregate(ctx context.Context, p c.Principal, current c.C
 		if e = rows.Close(); e != nil {
 			return e
 		}
-		if !postgres {
+		if !postgres && !sqlite {
 			// MySQL SELECT can clamp an out-of-range DECIMAL. Read warnings
 			// before any later statement can replace the diagnostics.
 			var warnings int

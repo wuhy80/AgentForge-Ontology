@@ -68,7 +68,7 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture, writabl
 	}
 	model := func(table string) c.Definition {
 		d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: table, Schema: &c.Schema{Mode: "db_2_schema", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source, Namespace: "main", Table: table, IDColumn: "id"}, Properties: []c.Property{{ID: c.NewID(), Name: "标题", DataType: "text", Required: true, ReadOnly: !writable, Mapping: &c.PropertyMapping{DataSourceID: source, Namespace: "main", Table: table, Column: "title"}}}}}
-		if writable && table == "children" {
+		if table == "children" {
 			d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: "父项", DataType: "int64", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: source, Namespace: "main", Table: table, Column: "parent_id"}})
 		}
 		publish(d)
@@ -360,6 +360,26 @@ func testSQLiteJoins(t *testing.T, f *mappedIntegrationFixture, parent, child, l
 		t.Fatalf("inner rows %+v", rows)
 	}
 	q.Rows.Joins[0].Type = "left"
+	agg := q
+	agg.Select = nil
+	key := "n0." + child.Schema.Properties[1].ID
+	agg.Aggregate = &c.AggregateQuery{Measures: []c.AggregateMeasure{{ID: "mCount", Op: "count"}, {ID: "mDistinct", Op: "countDistinct", Field: "n1"}, {ID: "mSum", Op: "sum", Field: key}, {ID: "mAvg", Op: "avg", Field: key}}}
+	if w := f.request("POST", "/data/query/bind", agg, false); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	summary := f.query(agg, 200).AggregateRows[0].Values
+	if string(summary["mCount"]) != `"4"` || string(summary["mDistinct"]) != `"2"` || string(summary["mSum"]) != `"4"` || string(summary["mAvg"]) != `"1.3333"` {
+		t.Fatalf("unexpected totals %s", summary)
+	}
+	agg.Aggregate.GroupBy = []string{key}
+	page := f.query(agg, 200)
+	if !page.HasMore || string(page.AggregateRows[0].Values[key]) != "null" {
+		t.Fatal("missing NULL group")
+	}
+	agg.Page.Cursor = page.NextCursor
+	if string(f.query(agg, 200).AggregateRows[0].Values["mSum"]) != `"2"` {
+		t.Fatal("incorrect grouped continuation")
+	}
 	if rows := allRowPages(t, f, q); len(rows) != 4 || len(rows[3].Entities) != 1 || string(rows[3].Values[q.Select[1]]) != "null" {
 		t.Fatal("left rows")
 	}

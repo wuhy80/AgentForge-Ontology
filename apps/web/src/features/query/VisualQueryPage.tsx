@@ -84,6 +84,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
   const [association, setAssociation] = useState(initialRows);
   const [blocked, setBlocked] = useState(false);
   const [removePending, setRemovePending] = useState(false);
+  const [sqliteAggregates, setSQLiteAggregates] = useState(false);
   const [aggregateAvailable, setAggregateAvailable] = useState(false);
   const [rowAggregateAvailable, setRowAggregateAvailable] = useState(false);
   const [relationAvailable, setRelationAvailable] = useState(false);
@@ -93,7 +94,8 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
   const [aggregateCapabilityError, setAggregateCapabilityError] = useState('');
   const properties = association ? rowQueryModel(association.rows, association.context, true).fields : schema.definition.schema!.properties;
   const binding = schema.definition.schema!.storageBinding;
-  const canAggregate = association ? rowAggregateAvailable : aggregateAvailable && !binding;
+  const sqlite = binding?.dataSourceId.startsWith('sqlite:');
+  const canAggregate = association ? rowAggregateAvailable && (!sqlite || sqliteAggregates) : aggregateAvailable && (!binding || (sqlite && sqliteAggregates));
   const readOnly = !!binding || !!association;
   const writes = useSchemaWrites(api, schema.definition.id, !!binding);
   const filterProperties = binding && !association ? properties.filter((property) => {
@@ -129,6 +131,7 @@ function QueryWorkspace({ api, schema, schemas, categories, createIntents, initi
         setTemporalAvailable(value.temporalLinks === true);
         setSubtypesAvailable(value.subtypeQueries === true);
         setAggregateAvailable(!!value.aggregates);
+        setSQLiteAggregates(value.aggregateMappedDrivers?.includes('sqlite') === true);
         setRowAggregateAvailable(value.rowAggregates === true);
         setLeftAvailable(value.leftRowQueries === true);
         setRelationAvailable(binding ? value.mappedRelationFilter === true : value.relationFilter === 'managed-one-hop');

@@ -729,6 +729,7 @@ export interface DataCapabilities {
   maxSavedQueryBytes?: number
   maxSavedQueryParameters?: number
   aggregateMapped?: boolean
+  aggregateMappedDrivers?: string[]
 }
 
 export interface User {

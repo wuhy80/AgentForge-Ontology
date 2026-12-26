@@ -51,6 +51,7 @@ func testSQLiteMappedQuery(t *testing.T, f *mappedIntegrationFixture) {
 		t.Fatalf("prepare: %d %s", w.Code, w.Body)
 	}
 	f.activate(d, op)
+	testSQLiteAggregate(t, f, d, db)
 	f.decision.ReadFields = []string{title}
 	f.decision.RowFilter = &c.Expression{Op: "gte", Field: score, Value: raw("7")}
 	q := c.QuerySpec{From: c.Source{SchemaID: d.ID}, Select: []string{title}, Where: &c.Expression{Op: "startsWith", Field: title, Value: raw("A")}, Page: c.Page{Limit: 1}}

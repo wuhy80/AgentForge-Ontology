@@ -3,10 +3,17 @@ import { expect, test, type Page } from '@playwright/test';
 import type { DefinitionRecord, QueryContextModel, QuerySpec, SavedQuery, SavedQueryInput, SavedQueryTemplate } from '../src/lib/types';
 
 // Browser verification uses only in-memory HTTP fixtures, never business data.
-async function fixture(page: Page) {
+async function fixture(page: Page, sqlite = false) {
   const tenantId = 'saved-query-browser';
   const model: QueryContextModel = { schemaId: 'orders', categoryId: 'business', category: '业务', name: '订单', fields: [{ id: 'state', name: '状态', dataType: 'string', filterable: true, sortable: true }, { id: 'amount', name: '金额', dataType: 'decimal', precision: 24, scale: 6, filterable: true, sortable: true }] };
   const schema: DefinitionRecord = { status: 'active', etag: 'current', definition: { id: model.schemaId, tenantId, categoryId: 'business', groupId: 'group', kind: 'schema', name: model.name, schema: { mode: 'schema_2_db', storageLayout: 'single', properties: model.fields } } };
+  if (sqlite) {
+    const definition = schema.definition.schema!;
+    definition.mode = 'db_2_schema';
+    definition.storageBinding = { dataSourceId: 'sqlite:orders', table: 'orders', namespace: 'main', idColumn: 'id' };
+    definition.properties = model.fields.map(field => ({ ...field, dataType: 'int64', mapping: { dataSourceId: 'sqlite:orders', table: 'orders', namespace: 'main', column: field.id } }));
+    model.fields = model.fields.map(field => ({ ...field, dataType: 'int64' }));
+  }
   const template: SavedQueryTemplate = { query: { from: { schemaId: model.schemaId }, select: ['amount'], where: { op: 'gte', field: 'amount', parameter: '最低金额' }, page: { limit: 25 } }, parameters: [{ name: '最低金额', dataType: 'decimal', precision: 24, scale: 6, nullable: false }] };
   const records = new Map<string, SavedQuery>();
   const state = { creates: [] as SavedQueryInput[], compiles: [] as unknown[], executes: [] as { id: string; body: { parameters: Record<string, unknown> } }[], queries: [] as QuerySpec[], unexpected: [] as string[], errors: [] as string[], writes: [] as { method: string; ifMatch: string | undefined }[] };
@@ -16,7 +23,7 @@ async function fixture(page: Page) {
     const reply = (json: unknown, status = 200) => route.fulfill({ json, status });
     if (path === '/api/metadata/auth/session') return reply({ user: { id: 'reader', tenantId, username: 'reader', displayName: '查询用户', administrator: false, enabled: true, roleIds: [], etag: 'user' }, csrfToken: 'fixture', expiresAt: Math.floor(Date.now() / 1000) + 3600 });
     if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] });
-    if (path === '/api/data/capabilities') return reply({ backend: 'mysql', operations: ['query'], maxPageSize: 100, maxSortFields: 1, savedQueries: true, aggregates: true, maxAggregateGroups: 1000, maxAggregateGroupFields: 3, maxAggregateMeasures: 20 });
+    if (path === '/api/data/capabilities') return reply({ backend: 'mysql', operations: ['query'], maxPageSize: 100, maxSortFields: 1, savedQueries: true, aggregates: true, aggregateMappedDrivers: sqlite ? ['sqlite'] : [], maxAggregateGroups: 1000, maxAggregateGroupFields: 3, maxAggregateMeasures: 20 });
     if (path === '/api/execution/capabilities') return reply({ invocation: true, runtimes: ['python'] });
     if (path === '/api/data/sources' || path === '/api/metadata/auth/connections') return reply({ data: [], hasMore: false });
     if (path === '/api/metadata/categories') return reply({ data: [{ id: 'business', tenantId, name: '业务' }], hasMore: false });
@@ -25,7 +32,7 @@ async function fixture(page: Page) {
     if (path === '/api/data/query/context') return reply({ models: [model] });
     if (path === '/api/data/schemas/orders/write-capabilities') return reply({ schemaId: 'orders', operations: [] });
     if (path === '/api/metadata/schemas/orders/links') return reply({ data: [] });
-    const result = (query: QuerySpec) => query.aggregate ? { data: [], fields: [model.fields[0], { id: query.aggregate.measures[0].id, name: '金额合计', dataType: 'decimal', precision: 65, scale: 6 }], aggregateMode: true, aggregateRows: [{ values: { state: 'READY', [query.aggregate.measures[0].id]: '9007199254740993.000001' } }], hasMore: false } : { data: [{ id: 'row', schemaId: model.schemaId, etag: 'row', values: { amount: '9007199254740993.000001' } }], fields: [model.fields[1]], hasMore: false };
+    const result = (query: QuerySpec) => sqlite && query.aggregate ? { data: [], fields: [model.fields[0], { id: 'm0', name: '金额合计', dataType: 'decimal', precision: 65, scale: 0 }], aggregateMode: true, aggregateRows: [{ values: { state: '1', m0: '18446744073709551613' } }], hasMore: false } : query.aggregate ? { data: [], fields: [model.fields[0], { id: query.aggregate.measures[0].id, name: '金额合计', dataType: 'decimal', precision: 65, scale: 6 }], aggregateMode: true, aggregateRows: [{ values: { state: 'READY', [query.aggregate.measures[0].id]: '9007199254740993.000001' } }], hasMore: false } : { data: [{ id: 'row', schemaId: model.schemaId, etag: 'row', values: { amount: '9007199254740993.000001' } }], fields: [model.fields[1]], hasMore: false };
     if (path === '/api/data/query' && method === 'POST') { const query = request.postDataJSON() as QuerySpec; state.queries.push(query); return reply(result(query)); }
     if (path === '/api/data/query/ontology-sql/analyze') {
       const body = request.postDataJSON();
@@ -392,3 +399,27 @@ for (const width of [1440, 390]) test(`团队快照订阅与撤销 ${width}px`, 
   }
   expect(subscribed).toBe(false);
 });
+
+for (const width of [1440, 390]) for (const theme of ['deep', 'light']) {
+  test(`SQLite 分组汇总 ${theme} ${width}`, async ({ page }) => {
+    const state = await fixture(page, true);
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme);
+    await page.goto('/#query');
+    await page.getByRole('tab', { name: '可视化查询', exact: true }).click();
+    const mode = page.getByRole('combobox', { name: '查询结果类型', exact: true });
+    await mode.focus();
+    await expect(mode).toBeFocused();
+    await mode.selectOption('aggregate');
+    const config = page.getByRole('region', { name: '分组汇总配置' });
+    await config.getByRole('checkbox', { name: '状态', exact: true }).check();
+    await config.getByLabel('指标1汇总方式').selectOption('sum');
+    await config.getByLabel('指标1计算属性').selectOption('amount');
+    await page.getByRole('button', { name: '运行查询', exact: true }).click();
+    const value = page.getByText('18446744073709551613', { exact: true });
+    await value.scrollIntoViewIfNeeded();
+    await expect(value).toBeInViewport();
+    expect(state.queries[0].aggregate).toMatchObject({ groupBy: ['state'], measures: [{ op: 'sum', field: 'amount' }] });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}

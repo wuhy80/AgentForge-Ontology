@@ -145,9 +145,7 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		if err = h.validateQuerySchema(current.Definition); err != nil {
 			return fail(err)
 		}
-		if sqliteBinding(current.Definition.Schema) && q.Aggregate != nil {
-			return fail(problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联聚合"))
-		}
+
 		definitionDecision, e := h.authorize(ctx, p, "definition.read", node.SchemaID)
 		if e != nil {
 			return fail(e)
@@ -733,6 +731,10 @@ func compileRowStatement(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secre
 				column, err := columnFor(properties[measure.Field], false)
 				if err != nil {
 					return compiled, err
+				}
+				if plan.driver == "sqlite" {
+					columns = append(columns, sqliteNumericExpression(measure.Op, column))
+					continue
 				}
 				expression := strings.ToUpper(measure.Op) + "(" + column + ")"
 				if measure.Op == "avg" {
