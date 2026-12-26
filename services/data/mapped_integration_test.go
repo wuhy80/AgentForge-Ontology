@@ -163,11 +163,17 @@ func newMappedRegistryFixture(t *testing.T, platformDriver string) *mappedIntegr
 }
 
 func (f *mappedIntegrationFixture) request(method, path string, body any, internal bool) *httptest.ResponseRecorder {
+	return f.requestETag(method, path, body, internal, "")
+}
+func (f *mappedIntegrationFixture) requestETag(method, path string, body any, internal bool, etag string) *httptest.ResponseRecorder {
 	f.t.Helper()
 	raw, _ := json.Marshal(body)
 	r := httptest.NewRequest(method, path, bytes.NewReader(raw))
 	principal := c.Principal{TenantID: f.tenant, Subject: "mapped-reader"}
 	r = r.WithContext(platform.WithSessionUser(platform.WithPrincipal(f.ctx, principal), c.User{ID: principal.Subject, TenantID: f.tenant, Enabled: true, Administrator: true}))
+	if etag != "" {
+		r.Header.Set("If-Match", `"`+etag+`"`)
+	}
 	if internal {
 		r.Header.Set("Authorization", "Bearer "+f.service)
 		r.Header.Set("X-Tenant-ID", f.tenant)

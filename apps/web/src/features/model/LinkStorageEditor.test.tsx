@@ -15,6 +15,22 @@ function schema(id: string, dataSourceId?: string): DefinitionRecord {
 const link: Link = { sourceSchemaId: 'notes', targetSchemaId: 'tags', forwardName: '标记标签', reverseName: '标记笔记', cardinality: 'N:M', onDelete: 'restrict' }
 const schemas = [schema('notes'), schema('tags')]
 
+it('SQLite 只读同源外键可映射，跨文件、关联表及可写来源不可选', async () => {
+  const dataSourceId = 'sqlite:notes'
+  const endpoints = [schema('notes', dataSourceId), schema('tags', dataSourceId)]
+  const fk: Link = { ...link, cardinality: 'N:1', storageBinding: { mode: 'foreign_key', dataSourceId, foreignKeySide: 'source', foreignKeyColumn: 'tag' } }
+  expect(validateLinkStorage(fk, endpoints)).toBeUndefined()
+  expect(validateLinkStorage({ ...fk, cardinality: '1:1' }, endpoints)).toContain('一对多')
+  expect(validateLinkStorage(fk, [endpoints[0], schema('tags', 'sqlite:other')])).toContain('SQLite')
+  expect(validateLinkStorage({ ...fk, storageBinding: { mode: 'junction', dataSourceId } }, endpoints)).toContain('SQLite')
+  const api = { listDataSources: vi.fn().mockResolvedValue([{ id: dataSourceId, driver: 'sqlite', sqliteWritable: true }]) } as unknown as ApiClient
+  render(<LinkStorageEditor api={api} schemas={endpoints} locked={false} active link={link} onChange={vi.fn()} />)
+  await screen.findByText(/允许写入的 SQLite 来源/)
+  for (const option of screen.getByLabelText('关系存储方式').querySelectorAll('option')) {
+    expect(option.disabled).toBe(!!option.value)
+  }
+})
+
 it('组合归属限制基数与其他模式，发布后锁定', () => {
   const managed: Link = { ...link, composition: true, cardinality: '1:N', storageBinding: { mode: 'managed' } }
   expect(validateLinkStorage(managed, schemas)).toBeUndefined()

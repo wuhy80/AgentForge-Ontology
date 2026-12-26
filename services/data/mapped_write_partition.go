@@ -13,6 +13,9 @@ func mappedWriteScope(tables []*mappedTable) bool {
 		return false
 	}
 	t := tables[0]
+	if t.source.Driver == "sqlite" {
+		return t.source.SQLiteWritable && t.namespace == "main" && t.source.TenantIsolation == "dedicated" && t.tenantColumn == ""
+	}
 	if t.source.Driver != "mysql" && t.source.Driver != "postgresql" {
 		return false
 	}
@@ -63,6 +66,9 @@ func hasMappedWriteControls(ctx context.Context, tables []*mappedTable) (bool, e
 		return false, nil
 	}
 	t := tables[0]
+	if t.source.Driver == "sqlite" {
+		return sqliteControlsPresent(ctx, t.db)
+	}
 	if t.source.Driver == "postgresql" {
 		var exists bool
 		err := t.db.QueryRowContext(ctx, "SELECT COALESCE(has_table_privilege(to_regclass('public.af_source_write_gates'),'SELECT'),false)").Scan(&exists)

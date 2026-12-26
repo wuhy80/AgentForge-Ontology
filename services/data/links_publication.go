@@ -195,7 +195,7 @@ func (h *handler) prepareLink(ctx context.Context, req c.PrepareRequest) (result
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
 		// Source configuration updates lock this same row before checking gates.
 		// Persisting the binding under it closes the concurrent retargeting gap.
-		if len(plan.sourceTables) != 0 {
+		if len(plan.sourceTables) != 0 && plan.sourceTables[0].source.Driver != "sqlite" {
 			var etag string
 			if err := tx.QueryRowContext(ctx, "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR UPDATE", req.Definition.TenantID, plan.sourceTables[0].source.ID).Scan(&etag); err != nil {
 				return err

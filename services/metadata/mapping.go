@@ -49,7 +49,7 @@ func canonicalStorageMappings(s *c.Schema) error {
 			b.Namespace = "main"
 		}
 		if !sqliteMappingID.MatchString(b.DataSourceID) || b.Namespace != "main" || b.TenantColumn != "" || s.Mode != "db_2_schema" || s.StorageLayout != "single" || len(s.Indexes) != 0 {
-			return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持 main 下租户专属的单表反向只读映射")
+			return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持 main 下租户专属的单表反向映射")
 		}
 	}
 	if !mappingIdentifier(b.IDColumn, false) || b.IDColumn == b.TenantColumn {
@@ -81,7 +81,6 @@ func canonicalStorageMappings(s *c.Schema) error {
 			if locator != primary || (p.DataType != "int64" && p.DataType != "text") {
 				return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持主表的整数和文本属性")
 			}
-			p.ReadOnly = true
 		} else if strings.HasPrefix(m.DataSourceID, "sqlite:") {
 			return problem(422, "sqlite_mapping_unsupported", "SQLite 不支持跨来源映射")
 		}

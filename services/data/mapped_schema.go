@@ -43,7 +43,7 @@ func validateMappedDefinition(d c.Definition) error {
 	b := s.StorageBinding
 	sqlite := sqliteBinding(s)
 	if sqlite && (!sqliteID.MatchString(strings.TrimPrefix(b.DataSourceID, "sqlite:")) || s.Mode != "db_2_schema" || !singleMappedDefinition(s) || b.TenantColumn != "" || b.Namespace != "" && b.Namespace != "main" || len(s.Indexes) != 0 || s.StorageLayout != "single") {
-		return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持 main 下租户专属的单表反向只读映射")
+		return problem(422, "sqlite_mapping_unsupported", "SQLite 只支持 main 下租户专属的单表反向映射")
 	}
 	if (!sqlite && !uuidPattern.MatchString(b.DataSourceID)) || !mappedName(b.Table) || (b.Namespace != "" && !mappedName(b.Namespace)) || (b.IDColumn != "" && !mappedName(b.IDColumn)) || (b.TenantColumn != "" && !mappedName(b.TenantColumn)) {
 		return problem(422, "invalid_mapping", "主表的数据源、表或主键映射不合法")
@@ -168,7 +168,7 @@ func singleMappedDefinition(s *c.Schema) bool {
 }
 
 func (h *handler) mappedTablesForWrite(ctx context.Context, d c.Definition) ([]*mappedTable, error) {
-	if sqliteBinding(d.Schema) {
+	if sqliteBinding(d.Schema) && !h.sqliteWritable(d.TenantID, d.Schema.StorageBinding.DataSourceID) {
 		return nil, problem(422, "sqlite_read_only", "SQLite 映射只支持读取")
 	}
 	if h.platformPostgres() && d.Schema != nil && d.Schema.StorageBinding != nil && !singleMappedDefinition(d.Schema) {

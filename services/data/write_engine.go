@@ -2,8 +2,10 @@ package data
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"net/http"
 	"sort"
 	"strings"
@@ -754,6 +756,13 @@ func replayMutation(ctx context.Context, store mutationStore, current c.CurrentD
 // applyMutation runs one logical write in its caller-owned transaction.
 func applyMutation(ctx context.Context, store mutationStore, current c.CurrentDefinition, req mutationRequest, decisions mutationDecisions, command mutationCommand, seen map[string]bool) (mutationSavedItem, error) {
 	timing := createTiming(ctx)
+	if req.Operation == "create" && sqliteBinding(current.Definition.Schema) {
+		id, e := rand.Int(rand.Reader, big.NewInt(1<<63-1))
+		if e != nil {
+			return mutationSavedItem{}, e
+		}
+		command.Match.ID = id.Add(id, big.NewInt(1)).String()
+	}
 	old, exists, err := store.Lookup(ctx, command.Match)
 	if err != nil {
 		return mutationSavedItem{}, err

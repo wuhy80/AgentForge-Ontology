@@ -145,6 +145,9 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		if err = h.validateQuerySchema(current.Definition); err != nil {
 			return fail(err)
 		}
+		if sqliteBinding(current.Definition.Schema) {
+			return fail(problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联行查询"))
+		}
 		definitionDecision, e := h.authorize(ctx, p, "definition.read", node.SchemaID)
 		if e != nil {
 			return fail(e)

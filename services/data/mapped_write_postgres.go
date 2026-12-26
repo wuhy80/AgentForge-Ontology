@@ -13,6 +13,9 @@ import (
 // All control identifiers are service constants. PostgreSQL controls live
 // in public even if the mapped business table is in a different schema.
 func sourceControlSQL(driver, query string) string {
+	if driver == "sqlite" {
+		return strings.TrimSuffix(strings.TrimSuffix(query, " FOR UPDATE"), " FOR SHARE")
+	}
 	if driver != "postgresql" {
 		return query
 	}
@@ -116,7 +119,7 @@ func initializePostgresWriteControls(ctx context.Context, tx *sql.Tx) error {
 }
 
 func sourceRegistrationSQL(driver, insert, mysqlNoop string) string {
-	if driver == "postgresql" {
+	if driver == "postgresql" || driver == "sqlite" {
 		return sourceControlSQL(driver, insert+" ON CONFLICT DO NOTHING")
 	}
 	return insert + " ON DUPLICATE KEY UPDATE " + mysqlNoop

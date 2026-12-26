@@ -43,7 +43,11 @@ func validateLinkDefinition(d c.Definition) error {
 			return problem(422, "invalid_link_mapping", "关联表映射须指定数据源、表及不同的两端列")
 		}
 	case "foreign_key":
-		if !uuidPattern.MatchString(b.DataSourceID) || !mappedName(b.ForeignKeyColumn) || (b.ForeignKeySide != "source" && b.ForeignKeySide != "target") || b.Namespace != "" || b.Table != "" || b.SourceColumn != "" || b.TargetColumn != "" || b.TenantColumn != "" {
+		sqlite := strings.HasPrefix(b.DataSourceID, "sqlite:") && sqliteID.MatchString(strings.TrimPrefix(b.DataSourceID, "sqlite:"))
+		if sqlite && l.Cardinality == "1:1" {
+			return problem(422, "sqlite_mapping_unsupported", "SQLite 外键仅支持一对多或多对一")
+		}
+		if (!uuidPattern.MatchString(b.DataSourceID) && !sqlite) || !mappedName(b.ForeignKeyColumn) || (b.ForeignKeySide != "source" && b.ForeignKeySide != "target") || b.Namespace != "" || b.Table != "" || b.SourceColumn != "" || b.TargetColumn != "" || b.TenantColumn != "" {
 			return problem(422, "invalid_link_mapping", "外键映射须指定数据源、持有端和物理外键列")
 		}
 		if (b.ForeignKeySide == "source" && l.Cardinality != "1:1" && l.Cardinality != "N:1") || (b.ForeignKeySide == "target" && l.Cardinality != "1:1" && l.Cardinality != "1:N") {
@@ -143,6 +147,9 @@ func validateLinkSources(link *c.LinkStorageBinding, from, to *c.StorageBinding)
 		(from.DataSourceID != to.DataSourceID && link.Mode != "junction") {
 		return problem(422, "cross_source_link_unsupported", "外部关系须绑定到其中一端的数据源，跨源关系须使用关联表")
 	}
+	if (strings.HasPrefix(from.DataSourceID, "sqlite:") || strings.HasPrefix(to.DataSourceID, "sqlite:")) && link.Mode != "foreign_key" {
+		return problem(422, "sqlite_mapping_unsupported", "SQLite 关系仅支持同一来源的外键")
+	}
 	return nil
 }
 
@@ -155,8 +162,8 @@ func (h *handler) planLink(ctx context.Context, definition c.Definition) (*linkP
 }
 
 func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, error) {
-	if sqliteBinding(p.source.Definition.Schema) || sqliteBinding(p.target.Definition.Schema) {
-		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 映射暂不支持关系查询")
+	if sqliteBinding(p.source.Definition.Schema) && (p.postgres || h.sqliteWritable(p.definition.TenantID, p.definition.Link.StorageBinding.DataSourceID)) {
+		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 关系仅支持 MySQL 平台上的只读来源")
 	}
 	definition := p.definition
 	b := definition.Link.StorageBinding

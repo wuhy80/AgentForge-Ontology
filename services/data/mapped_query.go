@@ -14,13 +14,14 @@ import (
 )
 
 type mappedCompiledQuery struct {
-	SQL         string
-	Args        []any
-	Projection  []c.Property
-	ScanFields  []c.Property
-	Sort        *c.Property
-	Fingerprint string
-	Limit       int
+	sqliteOrigin *mappedTable
+	SQL          string
+	Args         []any
+	Projection   []c.Property
+	ScanFields   []c.Property
+	Sort         *c.Property
+	Fingerprint  string
+	Limit        int
 }
 
 // Rebinding is restricted to generated SQL. Quoted identifiers and literal
@@ -144,8 +145,8 @@ func compileMappedQueryPredicate(d c.Definition, tables []*mappedTable, etag str
 		return result, problem(422, "budget_exceeded", "需显式投影、每页1到100条且最多一个主表排序属性")
 	}
 	primary := tables[0]
-	if primary.source.Driver == "sqlite" && (relation != nil || len(tables) != 1) {
-		return result, problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关系查询")
+	if primary.source.Driver == "sqlite" && (len(tables) != 1 || relation != nil && (query.Via == nil || query.Via.InstanceID == "")) {
+		return result, problem(422, "sqlite_mapping_unsupported", "SQLite 仅支持从指定对象出发的单跳关系查询")
 	}
 	idColumn := primary.quoted(primary.keyColumn)
 	idCompare, idParameter := mappedKeySQL(primary)
@@ -167,11 +168,7 @@ func compileMappedQueryPredicate(d c.Definition, tables []*mappedTable, etag str
 		table, _, _ := mappedPropertyTable(tables, property.ID)
 		if table.primary {
 			result.ScanFields = append(result.ScanFields, property)
-			col := primary.quoted(property.Mapping.Column)
-			if primary.source.Driver == "sqlite" && property.DataType == "text" {
-				// Avoid materializing an unbounded source value in the driver.
-				col = fmt.Sprintf("CASE WHEN octet_length(%s)>%d THEN x'00' ELSE %s END", col, c.MaxTextBytes, col)
-			}
+			col := mappedScanColumn(primary, property)
 			columns = append(columns, col)
 		}
 	}
@@ -304,7 +301,7 @@ func compileMappedQueryPredicate(d c.Definition, tables []*mappedTable, etag str
 		for _, property := range sortedMappedProperties(primary.properties) {
 			if !scanned[property.ID] {
 				result.ScanFields = append(result.ScanFields, property)
-				columns = append(columns, primary.quoted(property.Mapping.Column))
+				columns = append(columns, mappedScanColumn(primary, property))
 			}
 		}
 	}
@@ -355,12 +352,17 @@ func readMappedProjection(ctx context.Context, tables []*mappedTable, compiled m
 			return result, nil, sqliteCatalogError()
 		}
 		defer tx.Rollback()
-		current, e := sqliteMappingSnapshot(ctx, tx, primary.source, primary.name)
-		if e != nil {
-			return result, nil, e
-		}
-		if current.Signature != primary.catalog.Signature {
-			return result, nil, problem(409, "source_drift", "SQLite 表结构已改变，请重新查询")
+		for _, endpoint := range []*mappedTable{primary, compiled.sqliteOrigin} {
+			if endpoint == nil {
+				continue
+			}
+			current, e := sqliteMappingSnapshot(ctx, tx, primary.source, endpoint.name)
+			if e != nil {
+				return result, nil, e
+			}
+			if current.Signature != endpoint.catalog.Signature {
+				return result, nil, problem(409, "source_drift", "SQLite 表结构已改变，请重新查询")
+			}
 		}
 		query = tx.QueryContext
 	}

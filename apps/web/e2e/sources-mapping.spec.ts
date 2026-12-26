@@ -3,7 +3,7 @@ import type { DataSource, DataSourceInput, Definition, DefinitionRecord, SourceC
 
 // All connections, accounts, and tables are isolated HTTP fixtures. No external
 // database is contacted or changed by this browser workflow.
-async function mappingFixture(page: Page, sqlite = false) {
+async function mappingFixture(page: Page, sqlite = false, sqliteWritable = false) {
   const tenantId = 'mapping-fixture'
   const sources: DataSource[] = []
   const sourceWrites: DataSourceInput[] = []
@@ -55,7 +55,7 @@ async function mappingFixture(page: Page, sqlite = false) {
       return reply(draft)
     }
     if (path === '/api/data/sources') {
-      if (sqlite && method === 'GET' && url.searchParams.get('view') === 'select') return reply({ data: [{ id: 'sqlite:notes', driver: 'sqlite', name: '本地笔记', enabled: true, tenantIsolation: 'dedicated', database: 'main' }], hasMore: false })
+      if (sqlite && method === 'GET' && url.searchParams.get('view') === 'select') return reply({ data: [{ id: 'sqlite:notes', driver: 'sqlite', sqliteWritable, name: '本地笔记', enabled: true, tenantIsolation: 'dedicated', database: 'main' }], hasMore: false })
       if (method === 'GET') return reply({ data: sources, hasMore: false })
       const input = request.postDataJSON() as DataSourceInput
       sourceWrites.push(structuredClone(input))
@@ -106,16 +106,17 @@ async function mappingFixture(page: Page, sqlite = false) {
 
 for (const theme of ['deep', 'light']) {
   for (const width of [1440, 390]) {
-    test(`SQLite 单表反向映射 ${theme} ${width}`, async ({ page }) => {
+    for (const writable of [true, false]) test(`SQLite 单表反向映射 写入=${writable} ${theme} ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
-      const state = await mappingFixture(page, true)
+      const state = await mappingFixture(page, true, writable)
       await page.goto('/#models/equipment-model')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       const editor = page.getByRole('region', { name: '模型编辑', exact: true })
       await editor.getByRole('tab', { name: '基础信息', exact: true }).click()
       const source = editor.getByLabel('主数据源', { exact: true })
       await source.selectOption('sqlite:notes')
+      await expect(editor.getByText(writable ? /显式初始化写入控制表/ : /仅可查询，不能写入/)).toBeVisible()
       await expect(editor.getByLabel('建模方向')).toBeDisabled()
       await expect(editor.getByLabel('建模方向')).toHaveValue('db_2_schema')
       await expect(editor.getByLabel('数据库命名空间')).toHaveValue('main')
@@ -132,6 +133,7 @@ for (const theme of ['deep', 'light']) {
       await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
       await expect.poll(() => state.definitions.length).toBe(1)
       await page.waitForLoadState('networkidle')
+      expect(state.definitions[0].schema?.properties[0].readOnly).toBe(writable ? undefined : true)
       expect(state.definitions[0].schema).toMatchObject({ mode: 'db_2_schema', storageBinding: { dataSourceId: 'sqlite:notes', namespace: 'main', table: 'notes', idColumn: '编号' }, properties: [{ dataType: 'text', mapping: { column: '标题' } }] })
     })
   }

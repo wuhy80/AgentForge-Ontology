@@ -56,6 +56,11 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 		return false, err
 	}
 	defer tx.Rollback()
+	if t.source.Driver == "sqlite" {
+		if e := validateSQLiteWriteControls(ctx, tx); e != nil {
+			return false, e
+		}
+	}
 	var actual, status, operation, key, catalog string
 	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,status,operation_id,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), req.Definition.TenantID, req.Definition.ID).Scan(&actual, &status, &operation, &key, &catalog)
 	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
@@ -63,6 +68,11 @@ func (h *handler) blockMappedWriteGate(ctx context.Context, req c.PrepareRequest
 	}
 	if err != nil {
 		return false, err
+	}
+	if t.source.Driver == "sqlite" {
+		if e := validateSQLiteWriteSnapshot(ctx, tx, t); e != nil {
+			return false, e
+		}
 	}
 	if key != mappedWriteTableKey(t) {
 		return false, problem(409, "mapped_write_recovery_required", "来源写入绑定无法与当前发布核对")
@@ -127,6 +137,16 @@ func activateSourceWriteGate(ctx context.Context, current c.CurrentDefinition, r
 		return err
 	}
 	defer tx.Rollback()
+	if t.source.Driver == "sqlite" {
+		if e := validateSQLiteWriteControls(ctx, tx); e != nil {
+			return e
+		}
+	}
+	if t.source.Driver == "sqlite" {
+		if e := validateSQLiteWriteSnapshot(ctx, tx, t); e != nil {
+			return e
+		}
+	}
 	var actual, operation, status, key string
 	err = tx.QueryRowContext(ctx, sourceControlSQL(t.source.Driver, "SELECT definition_digest,operation_id,status,table_key FROM af_source_write_gates WHERE tenant_id=? AND schema_id=? FOR UPDATE"), current.Definition.TenantID, current.Definition.ID).Scan(&actual, &operation, &status, &key)
 	if err != nil {

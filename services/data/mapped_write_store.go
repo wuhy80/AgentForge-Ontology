@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -29,14 +31,14 @@ func (s *mappedMutationStore) sourcePostgres() bool {
 // and upsert comparisons. Preserve MySQL comparisons on MySQL sources and
 // on MySQL platforms with PostgreSQL sources. All source I/O uses s.tx.
 func (s *mappedMutationStore) Tx() *sql.Tx {
-	if s.sourcePostgres() {
+	if s.sourcePostgres() || s.table.source.Driver == "sqlite" {
 		return s.platformTx
 	}
 	return s.tx
 }
 
 func (s *mappedMutationStore) postgres() bool {
-	return s.sourcePostgres() && s.h != nil && s.h.platformPostgres()
+	return (s.sourcePostgres() || s.table.source.Driver == "sqlite") && s.h != nil && s.h.platformPostgres()
 }
 
 func (s *mappedMutationStore) Stamp(item c.Instance) (c.Instance, error) {
@@ -84,6 +86,19 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 				return err
 			}
 		}
+		if tables[0].source.Driver == "sqlite" {
+			if err := validateSQLiteWriteSnapshot(ctx, tx, tables[0]); err != nil {
+				return err
+			}
+			if ok, e := sqliteControlsPresent(ctx, tx); e != nil {
+				return e
+			} else if !ok {
+				return mappedWriteUnsupported("mapped_write_not_initialized")
+			}
+			if err := validateSQLiteWriteControls(ctx, tx); err != nil {
+				return err
+			}
+		}
 		state, enabled, err := readMappedWriteState(ctx, tables[0], current, tx)
 		if err != nil {
 			return err
@@ -123,12 +138,26 @@ func (h *handler) withMappedMutationTx(ctx context.Context, platformTx *sql.Tx, 
 	return h.cfg.Engine.WithTx(ctx, run)
 }
 
+func validWriteID(sqlite bool, id string) bool {
+	if sqlite {
+		n, err := strconv.ParseInt(id, 10, 64)
+		return err == nil && strconv.FormatInt(n, 10) == id
+	}
+	return uuidPattern.MatchString(id) && id == strings.ToLower(id)
+}
+func mappedScanColumn(t *mappedTable, p c.Property) string {
+	col := t.quoted(p.Mapping.Column)
+	if t.source.Driver == "sqlite" && p.DataType == "text" {
+		return fmt.Sprintf("CASE WHEN octet_length(%s)>%d THEN x'00' ELSE %s END", col, c.MaxTextBytes, col)
+	}
+	return col
+}
 func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (c.Instance, bool, error) {
 	item := c.Instance{SchemaID: s.current.Definition.ID, Values: map[string]json.RawMessage{}}
 	columns := []string{s.table.quoted(s.table.keyColumn)}
 	properties := sortedMappedProperties(s.current.Definition.Schema.Properties)
 	for _, property := range properties {
-		columns = append(columns, s.table.quoted(property.Mapping.Column))
+		columns = append(columns, mappedScanColumn(s.table, property))
 	}
 	conditions, args := []string{}, []any{}
 	if s.table.tenantColumn != "" {
@@ -136,8 +165,8 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 		conditions, args = append(conditions, partition.SQL), append(args, partition.Args...)
 	}
 	if match.ID != "" {
-		if !uuidPattern.MatchString(match.ID) || match.ID != strings.ToLower(match.ID) {
-			return item, false, problem(422, "invalid_instance_id", "写入目标必须使用规范UUID")
+		if !validWriteID(s.table.source.Driver == "sqlite", match.ID) {
+			return item, false, problem(422, "invalid_instance_id", "写入目标必须使用规范主键")
 		}
 		conditions = append(conditions, s.table.quoted(s.table.keyColumn)+"=?")
 		args = append(args, match.ID)
@@ -163,7 +192,10 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 	for i := range values {
 		dest[i] = &values[i]
 	}
-	query := "SELECT " + strings.Join(columns, ",") + " FROM " + s.table.qualified() + " WHERE " + strings.Join(conditions, " AND ") + " FOR UPDATE"
+	query := "SELECT " + strings.Join(columns, ",") + " FROM " + s.table.qualified() + " WHERE " + strings.Join(conditions, " AND ")
+	if s.table.source.Driver != "sqlite" {
+		query += " FOR UPDATE"
+	}
 	err := s.tx.QueryRowContext(ctx, sourceBind(s.table.source.Driver, query), args...).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, false, nil
@@ -176,10 +208,15 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 		return item, false, err
 	}
 	item.ID, err = mappedDatabaseID(s.table, values[0])
-	if err != nil || !uuidPattern.MatchString(item.ID) {
+	if err != nil || !validWriteID(s.table.source.Driver == "sqlite", item.ID) {
 		return item, false, problem(409, "source_drift", "来源主键不满足受控写入身份约定")
 	}
 	for i, property := range properties {
+		if s.table.source.Driver == "sqlite" && property.DataType == "text" {
+			if _, bad := values[i+1].([]byte); bad {
+				return item, false, problem(409, "source_drift", "SQLite 文本超出限制")
+			}
+		}
 		raw, err := mappedRawValue(property, values[i+1])
 		if err != nil {
 			return item, false, err
@@ -190,6 +227,19 @@ func (s *mappedMutationStore) Lookup(ctx context.Context, match mutationMatch) (
 	return item, true, err
 }
 
+func (s *mappedMutationStore) mutationOutcome(result sql.Result, err error) error {
+	if err != nil || s.table.source.Driver != "sqlite" {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return problem(409, "write_conflict", "SQLite 写入未命中单行")
+	}
+	return nil
+}
 func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error {
 	if err := s.checkInsertRelations(ctx, item); err != nil {
 		return err
@@ -206,8 +256,8 @@ func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error
 		columns, marks, args = append(columns, s.table.quoted(p.Mapping.Column)), append(marks, "?"), append(args, value)
 	}
 	query := "INSERT INTO " + s.table.qualified() + " (" + strings.Join(columns, ",") + ") VALUES (" + strings.Join(marks, ",") + ")"
-	_, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, query), args...)
-	return err
+	result, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, query), args...)
+	return s.mutationOutcome(result, err)
 }
 
 func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c.Instance, changed []string) error {
@@ -230,8 +280,8 @@ func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c
 		sets, args = append(sets, s.table.quoted(p.Mapping.Column)+"=?"), append(args, value)
 	}
 	where := s.idPredicate(old.ID)
-	_, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, "UPDATE "+s.table.qualified()+" SET "+strings.Join(sets, ",")+" WHERE "+where.SQL), append(args, where.Args...)...)
-	return err
+	result, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, "UPDATE "+s.table.qualified()+" SET "+strings.Join(sets, ",")+" WHERE "+where.SQL), append(args, where.Args...)...)
+	return s.mutationOutcome(result, err)
 }
 
 func (s *mappedMutationStore) Delete(ctx context.Context, item c.Instance) error {
@@ -239,8 +289,8 @@ func (s *mappedMutationStore) Delete(ctx context.Context, item c.Instance) error
 		return err
 	}
 	where := s.idPredicate(item.ID)
-	_, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, "DELETE FROM "+s.table.qualified()+" WHERE "+where.SQL), where.Args...)
-	return err
+	result, err := s.tx.ExecContext(ctx, sourceBind(s.table.source.Driver, "DELETE FROM "+s.table.qualified()+" WHERE "+where.SQL), where.Args...)
+	return s.mutationOutcome(result, err)
 }
 
 func (s *mappedMutationStore) idPredicate(id string) sqlPredicate {

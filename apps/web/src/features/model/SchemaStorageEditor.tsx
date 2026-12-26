@@ -11,7 +11,7 @@ function sameTable(mapping: PropertyMapping | undefined, binding: StorageBinding
 }
 
 function driverLabel(driver: string) {
-  return driver === 'sqlite' ? 'SQLite（只读）' : driver === 'postgresql' ? 'PostgreSQL' : 'MySQL'
+  return driver === 'sqlite' ? 'SQLite' : driver === 'postgresql' ? 'PostgreSQL' : 'MySQL'
 }
 
 function SourceOptions({ sources, selected }: { sources: MappingSource[]; selected: string }) {
@@ -140,11 +140,11 @@ export function SchemaStorageEditor({ api, schema, onChange, locked, active, cur
       if (!columns.length) { setError('主表没有可导入的业务属性列。'); return }
       const mapped: Property[] = columns.map((column) => {
         const old = schema.properties.find((property) => sameTable(property.mapping, binding) && property.mapping?.column === column.name)
-        return { ...old, id: old?.id ?? '', name: old?.name ?? column.name, dataType: column.dataType as DataType, required: !column.nullable, nullable: column.nullable, readOnly: column.generated || undefined, precision: column.dataType === 'decimal' ? column.precision : undefined, scale: column.dataType === 'decimal' ? column.scale : undefined, mapping: { dataSourceId: binding.dataSourceId, namespace: table.namespace, table: table.name, column: column.name } }
+        return { ...old, id: old?.id ?? '', name: old?.name ?? column.name, dataType: column.dataType as DataType, required: !column.nullable, nullable: column.nullable, readOnly: column.generated || (sqlite && !source?.sqliteWritable) || undefined, precision: column.dataType === 'decimal' ? column.precision : undefined, scale: column.dataType === 'decimal' ? column.scale : undefined, mapping: { dataSourceId: binding.dataSourceId, namespace: table.namespace, table: table.name, column: column.name } }
       })
       const others = sqlite ? [] : schema.properties.filter((property) => property.mapping && !sameTable(property.mapping, binding))
       onChange({ ...schema, storageBinding: { ...binding, namespace: table.namespace, idColumn }, properties: [...mapped, ...others], indexes: [] })
-      setNotice(sqlite ? `已载入 ${mapped.length} 个只读属性，使用 ${idColumn} 作为对象主键。请核对属性名称。` : `已载入 ${mapped.length} 个主表属性，保留按源列匹配的属性身份与其他来源映射。请核对中文业务名称，重新配置业务索引。`)
+      setNotice(sqlite ? `已载入 ${mapped.length} 个${source?.sqliteWritable ? '' : '只读'}属性，使用 ${idColumn} 作为对象主键。请核对属性名称。` : `已载入 ${mapped.length} 个主表属性，保留按源列匹配的属性身份与其他来源映射。请核对中文业务名称，重新配置业务索引。`)
     } catch (cause) { setError(cause instanceof Error ? cause.message : '源表读取失败') }
     finally { setInspecting(false) }
   }
@@ -156,7 +156,7 @@ export function SchemaStorageEditor({ api, schema, onChange, locked, active, cur
     {notice && <div className="notice notice-success" role="status">{notice}</div>}
     <div className="form-grid">
       <label>建模方向<select className="field" aria-label="建模方向" disabled={locked || sqlite} value={schema.mode} onChange={(event) => onChange({ ...schema, mode: event.target.value })}><option value="schema_2_db">Schema → 数据库（以模型为准）</option><option value="db_2_schema" disabled={!binding}>数据库 → Schema（以数据库为准）</option></select></label>
-      <label>主数据源<select className="field" aria-label="主数据源" disabled={locked || loading} value={binding?.dataSourceId ?? ''} onChange={(event) => chooseSource(event.target.value)}><option value="">平台默认存储</option>{binding?.dataSourceId && !sources.some((item) => item.id === binding.dataSourceId) && <option value={binding.dataSourceId}>当前绑定数据源（目录不可见）</option>}{sources.map((item) => <option key={item.id} value={item.id} disabled={!item.enabled}>{item.name} · {driverLabel(item.driver)}{!item.enabled ? '（已停用）' : ''}</option>)}</select></label>
+      <label>主数据源<select className="field" aria-label="主数据源" disabled={locked || loading} value={binding?.dataSourceId ?? ''} onChange={(event) => chooseSource(event.target.value)}><option value="">平台默认存储</option>{binding?.dataSourceId && !sources.some((item) => item.id === binding.dataSourceId) && <option value={binding.dataSourceId}>当前绑定数据源（目录不可见）</option>}{sources.map((item) => <option key={item.id} value={item.id} disabled={!item.enabled}>{item.name} · {driverLabel(item.driver)}{item.driver === 'sqlite' && (item.sqliteWritable ? '（允许写入）' : '（只读）')}{!item.enabled ? '（已停用）' : ''}</option>)}</select></label>
       {binding && <>
         <label>数据库命名空间<input className="field" aria-label="数据库命名空间" disabled={locked || sqlite} value={binding.namespace ?? ''} onChange={(event) => updateBinding({ namespace: event.target.value || undefined })} placeholder={source?.driver === 'postgresql' ? '例如：public' : '留空使用数据源数据库'} /></label>
         <label>选择已有主表<select className="field" aria-label="主表选择" disabled={locked} value={binding.table ? JSON.stringify([binding.namespace || '', binding.table]) : ''} onChange={(event) => chooseMainTable(event.target.value)}><TableOptions tables={tables} namespace={binding.namespace} table={binding.table} /></select></label>
@@ -166,7 +166,7 @@ export function SchemaStorageEditor({ api, schema, onChange, locked, active, cur
       </>}
     </div>
     {tableError && <div className="notice notice-error" role="alert">{tableError}</div>}
-    <p className="muted model-storage-explanation">{sqlite ? '请选择 main 下无附加索引和显式排序规则的 STRICT 行号表，再从主表读取属性。要求单列 INTEGER 主键，业务列支持 INT、INTEGER 和 TEXT。仅可查询，不能写入。' : !binding ? '平台自动维护表和属性列；选择已配置的数据源后，可显式设置表列映射。' : schema.mode === 'schema_2_db' ? '以模型为准：保存草稿不修改数据库，预览后显式发布，创建或安全增加目标表列；已有未纳管表不会被直接覆盖。' : '以数据库为准：读取并校验已有表结构，不创建、修改或删除源表。源列名称需人工补充中文业务名称。'}</p>
+    <p className="muted model-storage-explanation">{sqlite ? `请选择 main 下无附加索引和显式排序规则的 STRICT 行号表，再从主表读取属性。要求单列 INTEGER 主键，业务列支持 INT、INTEGER 和 TEXT。${source?.sqliteWritable ? '此来源允许写入，须由管理员显式初始化写入控制表，实例操作仍需授权。不支持关系映射。' : '仅可查询，不能写入。'}` : !binding ? '平台自动维护表和属性列；选择已配置的数据源后，可显式设置表列映射。' : schema.mode === 'schema_2_db' ? '以模型为准：保存草稿不修改数据库，预览后显式发布，创建或安全增加目标表列；已有未纳管表不会被直接覆盖。' : '以数据库为准：读取并校验已有表结构，不创建、修改或删除源表。源列名称需人工补充中文业务名称。'}</p>
     {binding && schema.mode === 'db_2_schema' && !locked && <button type="button" className="button" disabled={inspecting || !binding.table} onClick={() => void importColumns()}>{inspecting ? <LoaderCircle size={15} className="model-spin" /> : <RefreshCw size={15} />}从主表读取属性</button>}
     </>}
     {section === 'mappings' && error && <div className="notice notice-error" role="alert">{error}</div>}

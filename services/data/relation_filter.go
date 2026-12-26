@@ -50,6 +50,9 @@ func (h *handler) planRelationFilter(ctx context.Context, p c.Principal, root c.
 	if err != nil {
 		return nil, err
 	}
+	if sqliteBinding(plan.source.Definition.Schema) {
+		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 暂不支持关联筛选")
+	}
 	start, neighbor, err := linkDirection(plan, f.Direction)
 	if err != nil {
 		return nil, err

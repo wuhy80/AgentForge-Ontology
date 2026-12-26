@@ -3,13 +3,13 @@ import type { Definition, DefinitionRecord, QuerySpec } from '../src/lib/types'
 
 // Every API request is intercepted. These tests never access the development
 // tenant, source database or real relationship facts.
-async function fixture(page: Page) {
+async function fixture(page: Page, dataSourceId = 'knowledge-source') {
   const tenantId = 'relation-graph-fixture'
   const base = { tenantId, categoryId: 'knowledge', groupId: 'content' }
   const schema = (id: string, name: string, fieldId: string, fieldName: string): DefinitionRecord => ({
     status: 'active', etag: `${id}-current`, definition: {
       ...base, id, kind: 'schema', name,
-      schema: { mode: 'schema_2_db', storageLayout: 'single', storageBinding: { dataSourceId: 'knowledge-source', table: `kb_${id}`, idColumn: 'id' }, properties: [{ id: fieldId, name: fieldName, dataType: 'string' }] },
+      schema: { mode: 'schema_2_db', storageLayout: 'single', storageBinding: { dataSourceId, table: `kb_${id}`, idColumn: 'id' }, properties: [{ id: fieldId, name: fieldName, dataType: 'string' }] },
     },
   })
   const current: DefinitionRecord[] = [
@@ -18,7 +18,7 @@ async function fixture(page: Page) {
     schema('tags', '标签', 'label', '标签名称'),
     { status: 'active', etag: 'note-references-current', definition: {
       ...base, id: 'note-references', kind: 'link', name: '笔记产生引用',
-      link: { sourceSchemaId: 'notes', targetSchemaId: 'references', forwardName: '产生引用', reverseName: '源自笔记', cardinality: '1:N', onDelete: 'restrict', storageBinding: { mode: 'foreign_key', dataSourceId: 'knowledge-source', foreignKeySide: 'target', foreignKeyColumn: 'source_note_id' } },
+      link: { sourceSchemaId: 'notes', targetSchemaId: 'references', forwardName: '产生引用', reverseName: '源自笔记', cardinality: '1:N', onDelete: 'restrict', storageBinding: { mode: 'foreign_key', dataSourceId, foreignKeySide: 'target', foreignKeyColumn: 'source_note_id' } },
     } },
     { status: 'active', etag: 'note-tags-current', definition: {
       ...base, groupId: 'organization', id: 'note-tags', kind: 'link', name: '笔记标记标签',
@@ -213,6 +213,26 @@ test('数据预览只在显式操作后按当前态正反查询，撤权清理�
   expect(state.writes).toEqual([])
   expect(state.unhandled).toEqual([])
 })
+
+for (const theme of ['deep', 'light']) {
+  for (const width of [1440, 390]) {
+    test(`SQLite 只读外键详情 ${theme} ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
+      await fixture(page, 'sqlite:notes')
+      await page.goto('/#models/note-references')
+      const editor = page.getByRole('region', { name: '模型编辑', exact: true })
+      const tab = editor.getByRole('tab', { name: '数据映射', exact: true })
+      await tab.focus()
+      await page.keyboard.press('Enter')
+      const hint = editor.getByText(/只读 SQLite 来源的整数外键/)
+      await hint.scrollIntoViewIfNeeded()
+      await expect(hint).toBeInViewport()
+      await expect(editor.getByLabel('外键列', { exact: true })).toHaveValue('source_note_id')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    })
+  }
+}
 
 test('关系详情显式展示外部只读映射并在目录撤权后清理关系图', async ({ page }) => {
   const state = await fixture(page)

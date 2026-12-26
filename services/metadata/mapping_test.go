@@ -53,8 +53,12 @@ func TestSQLiteMappingCanonicalization(t *testing.T) {
 	if err := canonicalDefinition(&d, false); err != nil {
 		t.Fatal(err)
 	}
-	if !d.Schema.Properties[0].ReadOnly || d.Schema.Properties[0].Mapping.Namespace != "main" {
-		t.Fatal("missing read-only mapping defaults")
+	if d.Schema.Properties[0].ReadOnly || d.Schema.Properties[0].Mapping.Namespace != "main" {
+		t.Fatal("unexpected SQLite mapping defaults")
+	}
+	d.Schema.Properties[0].ReadOnly = true
+	if err := canonicalDefinition(&d, false); err != nil || !d.Schema.Properties[0].ReadOnly {
+		t.Fatal("lost explicit read-only flag", err)
 	}
 	for _, change := range []func(*c.Schema){
 		func(s *c.Schema) { s.Mode = "schema_2_db" },

@@ -119,7 +119,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
         const namespace = mapping?.namespace ?? (sameSource ? binding?.namespace : undefined) ?? (source?.driver === 'postgresql' ? 'public' : source?.database)
         const table = mapping?.table || (sameSource ? binding?.table : '')
         const location = binding ? [namespace, table].filter(Boolean).join('.') : '自动映射'
-        const constraints = [property.required && '必须提供', property.nullable ? '允许空值' : '非空', (property.readOnly || binding?.dataSourceId.startsWith('sqlite:')) && '只读'].filter(Boolean).join(' · ')
+        const constraints = [property.required && '必须提供', property.nullable ? '允许空值' : '非空', property.readOnly && '只读'].filter(Boolean).join(' · ')
         const canRemove = !property.inheritedFrom && (!locked || allowAppend && !isCurrent(property))
         return <tr key={property.id || `new-${index}`}>
           <td title={property.name}><strong>{property.name || `未命名属性 ${index + 1}`}</strong>{property.deprecated && <span className="badge">已退役</span>}{property.inheritedFrom && <span className="badge" title={property.inheritedFrom}>继承自 {inheritanceSources[property.inheritedFrom] ?? property.inheritedFrom}</span>}</td>
@@ -173,7 +173,7 @@ export function SchemaPropertiesEditor({ api, schema, onChange, locked, allowApp
           <div className="model-property-options model-property-dialog-options">
             <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly || !!calculation} checked={!!editing.property.required} onChange={(event) => update({ required: event.target.checked })} />必须提供</label>
             <label className="model-checkbox"><input type="checkbox" disabled={propertyLocked || nullableAppendOnly || !!calculation} checked={!!editing.property.nullable} onChange={(event) => update({ nullable: event.target.checked })} />允许空值</label>
-            {(editing.property.readOnly || binding?.dataSourceId.startsWith('sqlite:')) && <span className="badge">只读</span>}
+            {editing.property.readOnly && <span className="badge">只读</span>}
             {editing.property.dataType === 'string' && <label>枚举<select className="field" aria-label={`对象属性第${editing.index + 1}项枚举`} disabled={propertyLocked} value={editing.property.enumId ?? ''} onChange={(event) => update({ enumId: event.target.value || undefined, enumValues: undefined, enumEtag: undefined, default: undefined })}>
               <option value="">不绑定枚举</option>
               {editing.property.enumId && !enums.some((entry) => entry.definition.id === editing.property.enumId) && <option value={editing.property.enumId}>当前已绑定枚举（无目录权限）</option>}

@@ -50,6 +50,14 @@ func validateMappedWriteTable(ctx context.Context, d c.Definition, tables []*map
 		return mappedWriteUnsupported("mapped_write_scope_unsupported")
 	}
 	t := tables[0]
+	if t.source.Driver == "sqlite" {
+		tx, err := t.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		return validateSQLiteWriteSnapshot(ctx, tx, t)
+	}
 	if t.source.Driver == "postgresql" {
 		return validatePostgresWriteTable(ctx, d, tables)
 	}
@@ -203,6 +211,11 @@ func mappedWriteCatalogGrants(grants []string, namespace string) bool {
 	return visible["SELECT"] && visible["TRIGGER"] && globalCatalog
 }
 
+func sqliteControlsPresent(ctx context.Context, r mappedIdentityReader) (bool, error) {
+	var exists bool
+	err := r.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='af_source_write_gates')").Scan(&exists)
+	return exists, err
+}
 func readMappedWriteState(ctx context.Context, table *mappedTable, current c.CurrentDefinition, lock *sql.Tx) (mappedWriteState, bool, error) {
 	var state mappedWriteState
 	tenant := current.Definition.TenantID
@@ -211,6 +224,11 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 		reader = lock
 	}
 	var err error
+	if table.source.Driver == "sqlite" {
+		if ok, e := sqliteControlsPresent(ctx, reader); e != nil || !ok {
+			return state, false, e
+		}
+	}
 	state.secret, err = mappedIdentitySecret(ctx, reader, table.source, tenant, lock != nil)
 	if missingSourceControls(err) || errors.Is(err, sql.ErrNoRows) {
 		return state, false, nil
@@ -220,7 +238,7 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 	}
 	var key, signature string
 	query := sourceControlSQL(table.source.Driver, "SELECT definition_digest,status,table_key,catalog_signature FROM af_source_write_gates WHERE tenant_id=? AND schema_id=?")
-	if lock != nil {
+	if lock != nil && table.source.Driver != "sqlite" {
 		query += " FOR UPDATE"
 	}
 	err = reader.QueryRowContext(ctx, query, tenant, current.Definition.ID).Scan(&state.digest, &state.status, &key, &signature)
@@ -237,6 +255,9 @@ func readMappedWriteState(ctx context.Context, table *mappedTable, current c.Cur
 }
 
 func (h *handler) mappedMutationReadiness(ctx context.Context, current c.CurrentDefinition) (bool, string, error) {
+	if d := current.Definition; sqliteBinding(d.Schema) && !h.sqliteWritable(d.TenantID, d.Schema.StorageBinding.DataSourceID) {
+		return false, "sqlite_read_only", nil
+	}
 	if h.platformPostgres() {
 		if current.Definition.Schema != nil && current.Definition.Schema.StorageBinding != nil && !singleMappedDefinition(current.Definition.Schema) {
 			return false, "mapped_writes_unsupported", nil
@@ -338,6 +359,21 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 			return err
 		}
 		defer tx.Rollback()
+		if driver == "sqlite" {
+			links, e := h.readMappedWriteLinks(ctx, platformTx, tenantID, schemaID)
+			if e != nil {
+				return e
+			}
+			if len(links) != 0 {
+				return mappedWriteUnsupported("sqlite_links_read_only")
+			}
+			if e := validateSQLiteWriteSnapshot(ctx, tx, table); e != nil {
+				return e
+			}
+			if e := initializeSQLiteWriteControls(ctx, tx); e != nil {
+				return e
+			}
+		}
 		if driver == "postgresql" {
 			if err := initializePostgresWriteControls(ctx, tx); err != nil {
 				return err
@@ -416,8 +452,8 @@ func prepareMappedWriteProjection(ctx context.Context, tables []*mappedTable, cu
 }
 
 func stampMappedInstance(secret []byte, current c.CurrentDefinition, item c.Instance) (c.Instance, error) {
-	if !uuidPattern.MatchString(item.ID) || item.ID != strings.ToLower(item.ID) {
-		return item, problem(409, "source_drift", "来源主键不满足规范UUID写入身份约定")
+	if !validWriteID(sqliteBinding(current.Definition.Schema), item.ID) {
+		return item, problem(409, "source_drift", "来源主键不满足规范写入身份约定")
 	}
 	values := make(map[string]json.RawMessage, len(item.Values))
 	for _, p := range current.Definition.Schema.Properties {

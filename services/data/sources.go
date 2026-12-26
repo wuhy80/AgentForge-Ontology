@@ -449,7 +449,7 @@ func (h *handler) openSource(ctx context.Context, tenant, id string) (*sql.DB, c
 		if h.cfg.SQLiteSources != nil {
 			for _, s := range h.cfg.SQLiteSources.sources {
 				if s.AllowMapping && s.Tenant == tenant && "sqlite:"+s.ID == id {
-					db, err := s.open(ctx)
+					db, err := s.openMode(ctx, s.AllowWrites)
 					return db, s.mappingSource(), err
 				}
 			}

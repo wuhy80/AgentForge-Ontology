@@ -351,6 +351,9 @@ func (h *handler) queryLink(ctx context.Context, p c.Principal, target c.Current
 				return err
 			}
 			fingerprint = compiled.Fingerprint
+			if returnedTables[0].source.Driver == "sqlite" {
+				compiled.sqliteOrigin = originTables[0]
+			}
 			result, lastValue, err = readMappedProjection(ctx, returnedTables, compiled, target.Definition.ID)
 			if err != nil {
 				return err

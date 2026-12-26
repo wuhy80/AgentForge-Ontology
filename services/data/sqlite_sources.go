@@ -24,6 +24,7 @@ import (
 // Each must be dedicated to one tenant, with no shared physical aliases.
 type SQLiteRegistry struct{ sources []sqliteSource }
 type sqliteSource struct {
+	AllowWrites  bool   `json:"allowWrites,omitempty"`
 	AllowMapping bool   `json:"allowMapping,omitempty"`
 	Tenant       string `json:"tenantId"`
 	ID           string `json:"id"`
@@ -54,7 +55,7 @@ func ParseSQLiteSources(raw string) (*SQLiteRegistry, error) {
 	}
 	for i := range reg.sources {
 		s := &reg.sources[i]
-		if !sqliteID.MatchString(s.ID) || s.Tenant == "" || len(s.Tenant) > 128 || strings.TrimSpace(s.Tenant) != s.Tenant || strings.IndexFunc(s.Tenant, unicode.IsControl) >= 0 ||
+		if s.AllowWrites && !s.AllowMapping || !sqliteID.MatchString(s.ID) || s.Tenant == "" || len(s.Tenant) > 128 || strings.TrimSpace(s.Tenant) != s.Tenant || strings.IndexFunc(s.Tenant, unicode.IsControl) >= 0 ||
 			s.Name == "" || strings.TrimSpace(s.Name) != s.Name || utf8.RuneCountInString(s.Name) > 128 || strings.IndexFunc(s.Name, unicode.IsControl) >= 0 ||
 			!filepath.IsAbs(s.Path) || strings.HasPrefix(filepath.ToSlash(s.Path), "//") {
 			return nil, invalid
@@ -95,10 +96,23 @@ func (s sqliteSource) current() bool {
 }
 
 func (s sqliteSource) mappingSource() c.DataSource {
-	return c.DataSource{ID: "sqlite:" + s.ID, TenantID: s.Tenant, Name: s.Name, Driver: "sqlite", Database: "main", TenantIsolation: "dedicated", Enabled: true, ETag: digest(s)}
+	return c.DataSource{ID: "sqlite:" + s.ID, TenantID: s.Tenant, Name: s.Name, Driver: "sqlite", SQLiteWritable: s.AllowWrites, Database: "main", TenantIsolation: "dedicated", Enabled: true, ETag: digest(s)}
 }
 
 func (s sqliteSource) open(ctx context.Context) (*sql.DB, error) {
+	return s.openMode(ctx, false)
+}
+func (h *handler) sqliteWritable(tenant, id string) bool {
+	if h != nil && h.cfg.SQLiteSources != nil {
+		for _, s := range h.cfg.SQLiteSources.sources {
+			if s.Tenant == tenant && "sqlite:"+s.ID == id {
+				return s.AllowMapping && s.AllowWrites
+			}
+		}
+	}
+	return false
+}
+func (s sqliteSource) openMode(ctx context.Context, writable bool) (*sql.DB, error) {
 	unavailable := problem(503, "sqlite_unavailable", "SQLite 文件已更换或无法读取，请联系部署方核对")
 	if !s.current() {
 		return nil, unavailable
@@ -108,6 +122,9 @@ func (s sqliteSource) open(ctx context.Context) (*sql.DB, error) {
 		path = "/" + path
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=busy_timeout(500)"}
+	if writable && s.AllowWrites && s.AllowMapping {
+		uri.RawQuery = "mode=rw&_txlock=immediate&_pragma=trusted_schema(0)&_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)"
+	}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, unavailable
