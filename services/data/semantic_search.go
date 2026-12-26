@@ -443,7 +443,7 @@ func (h *handler) semanticHTTP(w http.ResponseWriter, r *http.Request, answer bo
 		return
 	}
 	if h.platformPostgres() {
-		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
+		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持语义检索和知识问答"))
 		return
 	}
 	if h.cfg.Semantic == nil || h.cfg.Engine == nil {
@@ -525,7 +525,7 @@ func (h *handler) semanticRebuildHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.platformPostgres() {
-		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
+		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持语义检索和知识问答"))
 		return
 	}
 	if h.cfg.Semantic == nil || h.cfg.Engine == nil {

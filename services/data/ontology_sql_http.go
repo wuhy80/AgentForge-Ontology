@@ -549,7 +549,7 @@ func (h *handler) ontologySQLContext(r *http.Request, p c.Principal, categoryID,
 			if e = validateOntologySQLDecision(d, decision); e != nil {
 				return out, e
 			}
-			model := queryContextModel(d, decision, entry.Category)
+			model := h.platformQueryContextModel(d, decision, entry.Category)
 			if model.Category == "" || len(model.Fields) == 0 || !matchesQueryContext(model, search) {
 				continue
 			}
@@ -577,6 +577,16 @@ func (h *handler) ontologySQLContext(r *http.Request, p c.Principal, categoryID,
 		after = list.NextCursor
 	}
 	return out, problem(422, "directory_budget", "查询目录超过扫描预算，请指定分类或缩小范围")
+}
+
+func (h *handler) platformQueryContextModel(d c.Definition, decision c.Decision, category string) c.QueryContextModel {
+	model := queryContextModel(d, decision, category)
+	if h.platformPostgres() {
+		for i := range model.Fields {
+			model.Fields[i].SemanticSearchable = false
+		}
+	}
+	return model
 }
 
 func queryContextModel(d c.Definition, decision c.Decision, category string) c.QueryContextModel {

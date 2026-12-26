@@ -6,7 +6,7 @@
 
 默认及 `ONTOLOGY_DATA_DB_DRIVER=mysql` 仍沿用 MySQL。仅在新建的独立 PostgreSQL 17.11 测试库上，设置 `ONTOLOGY_DATA_DB_DRIVER=postgresql` 和 `ONTOLOGY_DATA_POSTGRES_DSN`，在本目录运行 `go run ./cmd/server -migrate`。专用连接配置见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。缺少专用连接配置或指定未知驱动时拒绝继续，不回落到 MySQL。
 
-迁移仅准备 34 张平台控制表及相应索引。56 项 PostgreSQL 语句直接建立当前所需结构，独立登记校验和。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-migration)。
+PostgreSQL 平台迁移共 57 项，包含 34 张控制表、相应索引和[全文分词函数](../../docs/数据查询/全文检索.md#postgresql-托管单表)，逐项登记校验和。第 57 项 `data_048_managed_bigrams` 只在显式迁移时创建函数，重放时核对实现。已登记且校验一致的操作可重放，遇到冲突会回滚同批变更。该路径不创建业务模型的实体或关系表，不初始化外部来源，也不复制存量数据。参见[本机隔离复验](../../docs/开发指南.md#data-平台控制表迁移复验)和[手册数据](../../docs/帮助/performance.md#data-fulltext-migration)。
 
 ## PostgreSQL 独立进程
 
@@ -14,13 +14,13 @@
 
 2026-12-26，已在本机隔离环境用真实 OPA、Metadata 和 Data 验证[双库进程启动和重启](../../docs/帮助/performance.md#data-process)，两服务分别使用同种驱动的不同库。覆盖登录、发布、写入、子类型读取、整族追加、字段授权与注销。另见[运行路径复验](../../docs/帮助/performance.md#data-runtime)，包括权限对象取值、执行当前记录、物理映射、邻域与关系汇总。目录、表单和查询绑定按平台支持的模型及关系形状校验，托管表单还复查存储就绪状态以决定写提示。
 
-PostgreSQL 平台不接受语义检索或知识问答模型配置。全文检索、语义检索、知识问答以及两种索引重建在身份检查后返回 `422 search_unavailable`。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
+PostgreSQL 平台不接受语义检索或知识问答模型配置。[托管全文检索与重建](#全文检索入口)已启用。语义检索、知识问答及语义索引重建在身份检查后返回 `422 search_unavailable`。普通单表来源可按模型[显式初始化写入](#映射单表的显式写初始化)。其余平台差异见下节。此处不涉及已有库转换、线上部署或生产恢复。
 
 ## Data 平台能力发现与就绪检查
 
 2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射支持[跨来源只读投影](../../docs/模块/Schema.md#属性跨源映射2026-11-07-已确认)，返回 `crossSourceProjection=true`、`maxMappedTables=8`。写入限显式初始化的单表，关系只声明托管模式。托管模型开放 `schemaInheritance`、`subtypeQueries` 和 `schemaFamilyMigrations`，`schemaFamilyChanges` 列出[八类变更](../../docs/发布与迁移.md#postgresql-继承族迁移)。关闭跨来源筛选、外部关系及对应预算、语义检索和知识问答。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
 
-`GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
+`GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，核对分词函数实现，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
 
 两库[专项](../../docs/开发指南.md#data-平台能力发现与就绪检查)使用临时测试库，见[实测数据](../../docs/帮助/performance.md#data-capabilities)。
 
@@ -354,7 +354,7 @@ Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保
 
 ### 语义检索与知识问答
 
-显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。默认平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。查询目录在可读且符合条件的字段上返回可选 `semanticSearchable: true`，与关键词能力 `searchable` 区分。重建和检索共同检查当前授权域内的缓存与跨批向量维度。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
+显式配置独立向量/对话场景后，`POST /data/semantic-search`、`POST /data/knowledge/ask` 和受定义发布权及强ETag保护的 `/data/schemas/{schemaId}/semantic-index/rebuild` 按当前授权域执行。MySQL 平台托管单表、全文声明字段、1000行/1024块/2MiB完整域预算，400字/80重叠、精确cosine与BM25/RRF；持久缓存通过显式迁移045创建。查询目录在可读且符合条件的字段上返回可选 `semanticSearchable: true`，与关键词能力 `searchable` 区分。重建和检索共同检查当前授权域内的缓存与跨批向量维度。不会降级成关键词或返回first-N假完整结果，结果/引用交付前重新核验当前定义及行列授权。协议、索引更新与范围唯一见[语义检索](../../docs/数据查询/语义检索.md)，四种provider和安全配置见[模型服务](../../docs/模型服务.md)。无业务库自动迁移或部署。
 
 ### 继承族协调
 
@@ -614,4 +614,4 @@ Data 服务在配置 Execution 地址和内部服务凭据后启动阶段计算�
 
 ## 全文检索入口
 
-默认托管单表及外部 MySQL 正向、反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明。正向单主表受控发布创建/追加真实 ngram 索引，排空源写门禁并核对实际目录签名；回执或审计失败沿原发布恢复。反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制、实测和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。无新平台表迁移，未接入 QuerySpec 或 SDK；未执行现有业务库建索引或部署。
+MySQL 与 PostgreSQL 托管单表及 MySQL 平台外部 MySQL 正向、反向单主表使用 `POST /data/search`；只有默认托管允许 `POST /data/schemas/{schemaId}/search-index/rebuild`。授权目录字段可选返回 `searchable`；索引通过 Schema 的 `indexes[].type="fulltext"` 声明。正向单主表受控发布创建/追加真实 ngram 索引，排空源写门禁并核对实际目录签名；回执或审计失败沿原发布恢复。反向发布只校验已有索引。来源物理索引目录可选返回 `type="fulltext"`。协议、限制、实测和失败恢复统一见 [全文检索](../../docs/数据查询/全文检索.md)。PostgreSQL 需要上述函数迁移。全文接口未接入 QuerySpec 或 SDK；未执行现有业务库建索引或部署。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 func pgManagedCatalogMismatch() error {
@@ -112,14 +113,33 @@ func verifyPGManagedColumns(ctx context.Context, tx *sql.Tx, oid int64, spec pgM
 }
 
 func verifyPGManagedIndexes(ctx context.Context, tx *sql.Tx, oid int64, expected []pgManagedIndex) error {
+	for _, index := range expected {
+		if index.fulltext {
+			if err := verifyPostgresBigramFunction(ctx, tx); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	// pg_index vectors start at zero. Option zero means ASC NULLS LAST.
-	// LEFT JOIN keeps expression keys visible even though their attnum is zero.
-	rows, err := tx.QueryContext(ctx, `SELECT x.relname, k.pos, COALESCE(a.attname,''), i.indisunique, i.indisprimary,
-		am.amname='btree' AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
+	// Expression keys have attnum zero. Return their expression in the same
+	// slot as a plain key's name, casting name to text to avoid truncation.
+	// pg_get_expr can omit the schema, so also check the function OID.
+	rows, err := tx.QueryContext(ctx, `SELECT x.relname, k.pos,
+		COALESCE(a.attname::text, pg_catalog.pg_get_expr(i.indexprs,i.indrelid), ''), i.indisunique, i.indisprimary,
+		i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
 		AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct
-		AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnatts=i.indnkeyatts
-		AND i.indoption[k.pos]=0 AND i.indcollation[k.pos]=a.attcollation
-		AND op.opcdefault AND op.opcnamespace='pg_catalog'::pg_catalog.regnamespace
+		AND i.indpred IS NULL AND i.indnatts=i.indnkeyatts AND i.indoption[k.pos]=0
+		AND op.opcdefault AND op.opcmethod=x.relam AND op.opcnamespace='pg_catalog'::pg_catalog.regnamespace
+		AND (
+			(am.amname='btree' AND i.indexprs IS NULL AND i.indcollation[k.pos]=a.attcollation)
+			OR (am.amname='gin' AND i.indnkeyatts=1 AND i.indkey[0]=0 AND i.indexprs IS NOT NULL
+				AND op.opcname='array_ops' AND i.indcollation[0]='pg_catalog."C"'::pg_catalog.regcollation
+				AND EXISTS (SELECT FROM pg_catalog.pg_depend d
+					WHERE d.classid='pg_catalog.pg_class'::pg_catalog.regclass AND d.objid=i.indexrelid
+					AND d.refclassid='pg_catalog.pg_proc'::pg_catalog.regclass AND d.deptype='n'
+					AND d.refobjid=pg_catalog.to_regprocedure('public.af_data_bigrams(text)')))
+		)
 		FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class x ON x.oid=i.indexrelid
 		JOIN pg_catalog.pg_am am ON am.oid=x.relam
 		CROSS JOIN LATERAL pg_catalog.generate_series(0,i.indnatts-1) AS k(pos)
@@ -135,16 +155,16 @@ func verifyPGManagedIndexes(ctx context.Context, tx *sql.Tx, oid int64, expected
 		indexes[index.name] = index
 	}
 	for rows.Next() {
-		var name, column string
+		var name, key string
 		var pos int
 		var unique, primary bool
-		var plain sql.NullBool
-		if err := rows.Scan(&name, &pos, &column, &unique, &primary, &plain); err != nil {
+		var valid sql.NullBool
+		if err := rows.Scan(&name, &pos, &key, &unique, &primary, &valid); err != nil {
 			return err
 		}
 		want, ok := indexes[name]
-		if !ok || !plain.Valid || !plain.Bool || primary != want.primary || unique != (want.unique || want.primary) ||
-			pos >= len(want.columns) || column != want.columns[pos] {
+		if !ok || !valid.Valid || !valid.Bool || primary != want.primary || unique != (want.unique || want.primary) ||
+			!want.matchesKey(pos, key) {
 			return pgManagedCatalogMismatch()
 		}
 		if pos == len(want.columns)-1 {
@@ -158,6 +178,21 @@ func verifyPGManagedIndexes(ctx context.Context, tx *sql.Tx, oid int64, expected
 		return pgManagedCatalogMismatch()
 	}
 	return nil
+}
+
+func (index pgManagedIndex) matchesKey(pos int, key string) bool {
+	if pos < 0 || pos >= len(index.columns) {
+		return false
+	}
+	column := index.columns[pos]
+	if !index.fulltext {
+		return key == column
+	}
+	// PostgreSQL elides the no-op cast on text and deparses a varchar
+	// argument as (column)::text. Match the entire call, including its field.
+	key = strings.TrimPrefix(key, "public.")
+	return len(index.columns) == 1 && (key == "af_data_bigrams("+column+")" ||
+		key == "af_data_bigrams(("+column+")::text)" || key == "af_data_bigrams("+column+"::text)")
 }
 
 func verifyPGManagedForeignKeys(ctx context.Context, tx *sql.Tx, oid int64, expected []pgManagedForeignKey) error {

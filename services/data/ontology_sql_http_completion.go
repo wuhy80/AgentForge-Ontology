@@ -110,7 +110,7 @@ func (h *handler) completionModel(r *http.Request, p c.Principal, tokens []ontol
 		if err := validateOntologySQLDecision(d, decision); err != nil {
 			return nil, alias, err
 		}
-		model := queryContextModel(d, decision, category)
+		model := h.platformQueryContextModel(d, decision, category)
 		return &model, alias, nil
 	}
 	return nil, "", nil
@@ -438,7 +438,7 @@ func (h *handler) completionRowScopes(r *http.Request, p c.Principal, text, cate
 	}
 	models, aliases := []c.QueryContextModel{}, []string{}
 	for _, node := range scope.Nodes {
-		model := queryContextModel(node.Current.Definition, node.Decision, "")
+		model := h.platformQueryContextModel(node.Current.Definition, node.Decision, "")
 		fields := []c.QueryContextField{}
 		for _, field := range model.Fields {
 			property, ok := findProperty(node.Current.Definition.Schema, field.ID)

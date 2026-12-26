@@ -36,7 +36,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
                          drill.MAPPED_COMMAND + drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
-                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS +
+                         drill.PLATFORM_QUALITY + drill.INHERITANCE + drill.RUNTIME_READS + drill.FULLTEXT +
                          [case for case in drill.MAPPED_PROJECTION if case not in drill.SOURCES])
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
@@ -53,6 +53,38 @@ class DataDrillTest(unittest.TestCase):
                 self.assertRegex(root, pattern)
                 self.assertRegex(root, selected)
             self.assertIsNone(re.match(selected, root+"Other"))
+
+    def test_source_tls_requires_disposable_settings(self):
+        case = "TestSourceCloudPostgresTLS"
+        for suite in ("sources", "regression"):
+            required, flag, pattern = drill.selection(suite)
+            self.assertEqual(required.count(case), 1)
+            self.assertEqual(bool(re.match(pattern, case)), flag == "-run")
+        with patch.dict(os.environ, {"SOURCE_TLS_TEST_PORT": "unrelated",
+                                     "SOURCE_TLS_TEST_CA": "unrelated",
+                                     "SOURCE_TLS_TEST_PASSWORD": "unrelated"}):
+            env = drill.isolated_environment({"SOURCE_TLS_TEST_PORT": "temporary"})
+            self.assertEqual(env["SOURCE_TLS_TEST_PORT"], "temporary")
+            self.assertNotIn("SOURCE_TLS_TEST_CA", env)
+            self.assertNotIn("SOURCE_TLS_TEST_PASSWORD", env)
+
+    def test_source_tls_cleans_public_ca_and_rejects_bad_output(self):
+        key = "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\n"
+        cert = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
+        with patch.object(drill, "docker") as docker, patch.object(drill, "Database") as db:
+            db.address = "127.0.0.1:54321"
+            db.password = "temporary"
+            db.sql.return_value = "on"
+            docker.side_effect = [key+cert, "", "", "invalid"]
+            with ExitStack() as cleanup:
+                settings = drill.source_tls_fixture(cleanup, db, db)
+                ca = Path(settings["SOURCE_TLS_TEST_CA"])
+                self.assertEqual(ca.read_text().strip(), cert)
+                self.assertEqual(settings["SOURCE_TLS_TEST_PORT"], "54321")
+                self.assertEqual(docker.call_args_list[1].kwargs["sql"], key)
+                with self.assertRaisesRegex(RuntimeError, "invalid temporary TLS certificate"):
+                    drill.source_tls_fixture(cleanup, db, db)
+            self.assertFalse(ca.exists())
 
     def test_registry_matrix_and_quota_cannot_skip(self):
         required, flag, pattern = drill.selection("data-registry")
@@ -364,6 +396,19 @@ class DataDrillTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 drill.process_latency_metrics(invalid)
 
+    def test_fulltext_latency_requires_two_full_pages(self):
+        events = []
+        for driver in ("mysql", "postgresql"):
+            name = "TestDataFulltextLatency/"+driver
+            events.extend([{"Action": "output", "Test": name,
+                            "Output": "fulltext_latency_test.go:60: samples=100 rows=120 page=25 p50_ns=2 p95_ns=4 p99_ns=5"},
+                           {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.fulltext_latency_metrics(events)), 2)
+        for invalid in (events[:2], events[:-1], events + [events[0]], events + [{"Action": "fail"}],
+                        [dict(events[0], Output=events[0]["Output"].replace("page=25", "page=24"))]+events[1:]):
+            with self.assertRaises(RuntimeError):
+                drill.fulltext_latency_metrics(invalid)
+
     def test_projection_latency_requires_two_full_pages(self):
         events = []
         for driver in ("mysql", "postgresql"):
@@ -433,6 +478,16 @@ class DataDrillTest(unittest.TestCase):
                 env = command.call_args.kwargs["env"]
                 self.assertEqual(env["ONTOLOGY_TEST_DATA_BINARY"], "isolated")
                 self.assertNotIn("ONTOLOGY_DATA_POSTGRES_DSN", env)
+
+    def test_fulltext_includes_mysql_controls_and_postgres_drift(self):
+        required, flag, pattern = drill.selection("data-fulltext")
+        self.assertEqual(flag, "-run")
+        for item in ("TestMySQLFulltextRebuildAndResume", "TestPostgreSQLFulltextIndexDrift/wrong_field",
+                     "TestPostgreSQLFulltextLockConflict", "TestPostgreSQLFulltextTermsAndPagination", "TestPostgreSQLFulltextRebuildAndRollback"):
+            self.assertIn(item, required)
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            self.assertIn(case, drill.selection("regression")[0])
 
     def test_runtime_and_process_require_separate_backends(self):
         required, flag, pattern = drill.selection("data-runtime")

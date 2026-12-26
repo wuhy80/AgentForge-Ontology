@@ -27,10 +27,9 @@ func (h *handler) limitPostgresCapabilities(caps map[string]any) {
 		"maxInputBytes":                0,
 	}
 
-	// Both semantic endpoints require fields with a full-text index.
+	// Managed full-text fields do not imply an embedding or answer provider.
 	caps["semanticSearch"] = false
 	caps["knowledgeAnswers"] = false
-
 }
 
 // Discovery and binding are metadata-only. Apply the platform shape checks

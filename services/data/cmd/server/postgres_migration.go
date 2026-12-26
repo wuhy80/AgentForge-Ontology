@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
@@ -30,7 +31,9 @@ func migratePostgreSQL(ctx context.Context, dsn string) error {
 		return err
 	}
 	defer engine.Close()
-	if err := postgresql.Migrate(ctx, engine, "data", data.PostgreSQLMigrations); err != nil {
+	if err := postgresql.MigrateWithSetup(ctx, engine, "data", data.PostgreSQLMigrations, func(tx *sql.Tx, _ map[string]bool) error {
+		return data.CheckPostgreSQLMigration(ctx, tx)
+	}); err != nil {
 		if errors.Is(err, storage.ErrMigrationChanged) || errors.Is(err, storage.ErrMigrationNeedsRepair) {
 			return errors.New("Data PostgreSQL 迁移记录异常，请检查已有迁移")
 		}

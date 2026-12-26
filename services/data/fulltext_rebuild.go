@@ -18,29 +18,31 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if h.platformPostgres() {
-		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
-		return
-	}
-	var input struct{}
+	var input *struct{}
 	if err = decode(w, r, &input); err != nil {
 		writeError(w, err)
 		return
 	}
-	current, err := h.current(r.Context(), p.TenantID, r.PathValue("schemaId"))
+	if input == nil {
+		writeError(w, problem(400, "invalid_json", "重建请求须为空 JSON 对象"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), dataRequestTimeout)
+	defer cancel()
+	current, err := h.current(ctx, p.TenantID, r.PathValue("schemaId"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if current.Definition.Schema == nil || current.Definition.Schema.StorageBinding != nil || !hasFulltext(current.Definition.Schema) {
+	if current.Definition.Kind != c.KindSchema || current.Definition.Schema == nil || current.Definition.Schema.StorageBinding != nil || !hasFulltext(current.Definition.Schema) {
 		writeError(w, problem(422, "search_unavailable", "此模型没有可重建的托管全文索引"))
 		return
 	}
-	if r.Header.Get("If-Match") != strconv.Quote(current.ETag) {
+	if len(r.Header.Values("If-Match")) != 1 || r.Header.Get("If-Match") != strconv.Quote(current.ETag) {
 		writeError(w, problem(412, "precondition_failed", "重建需要当前模型的强 ETag"))
 		return
 	}
-	decision, err := h.authorize(r.Context(), p, "definition.publish", current.Definition.ID)
+	decision, err := h.authorize(ctx, p, "definition.publish", current.Definition.ID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -49,8 +51,14 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem(503, "storage_unavailable", "存储未配置"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
+	if h.platformPostgres() {
+		if err = h.rebuildPostgresSearchIndex(ctx, p, current, decision); err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]string{"schemaId": current.Definition.ID, "status": "ready"})
+		return
+	}
 	conn, err := h.cfg.Engine.DB().Conn(ctx)
 	if err != nil {
 		writeError(w, err)
@@ -130,14 +138,7 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		if err = verifyTable(ctx, tx, current.Definition); err != nil {
 			return err
 		}
-		latest, err := h.current(ctx, p.TenantID, current.Definition.ID)
-		if err != nil {
-			return err
-		}
-		if latest.ETag != current.ETag {
-			return problem(409, "definition_changed", "重建期间模型定义已改变")
-		}
-		if err = h.recheck(ctx, p, "definition.publish", current.Definition.ID, decision); err != nil {
+		if err = h.recheckSearchRebuild(ctx, p, current, decision); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, "UPDATE af_data_gates SET status='ready' WHERE tenant_id=? AND definition_id=? AND digest=? AND status='reindexing'", p.TenantID, current.Definition.ID, current.ETag)
@@ -148,8 +149,7 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		if rows != 1 {
 			return fmt.Errorf("search rebuild gate changed")
 		}
-		payload, _ := json.Marshal(map[string]string{"actor": p.Subject, "schemaId": current.Definition.ID})
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)", c.NewID(), p.TenantID, current.Definition.ID, current.Definition.ID, "search.rebuilt", string(payload)); err != nil {
+		if err = h.emitSearchRebuilt(ctx, tx, p, current.Definition.ID); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -159,4 +159,28 @@ func (h *handler) rebuildSearchIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]string{"schemaId": current.Definition.ID, "status": "ready"})
+}
+
+func (h *handler) recheckSearchRebuild(ctx context.Context, p c.Principal, current c.CurrentDefinition, decision c.Decision) error {
+	latest, err := h.current(ctx, p.TenantID, current.Definition.ID)
+	if err != nil {
+		return err
+	}
+	if latest.ETag != current.ETag {
+		return problem(409, "definition_changed", "重建期间模型定义已改变")
+	}
+	return h.recheck(ctx, p, "definition.publish", current.Definition.ID, decision)
+}
+
+func (h *handler) emitSearchRebuilt(ctx context.Context, tx *sql.Tx, p c.Principal, schemaID string) error {
+	payload, _ := json.Marshal(map[string]string{"actor": p.Subject, "schemaId": schemaID})
+	const insert = "INSERT INTO af_data_outbox (id,tenant_id,schema_id,entity_id,event_type,payload) VALUES (?,?,?,?,?,?)"
+	result, err := tx.ExecContext(ctx, h.platformBind(insert), c.NewID(), p.TenantID, schemaID, schemaID, "search.rebuilt", string(payload))
+	if err != nil {
+		return err
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+		return fmt.Errorf("search rebuild audit was not recorded")
+	}
+	return nil
 }

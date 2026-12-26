@@ -153,10 +153,7 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if h.platformPostgres() {
-		writeError(w, problem(422, "search_unavailable", "PostgreSQL 平台暂不支持全文索引、语义检索和知识问答"))
-		return
-	}
+	postgres := h.platformPostgres()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	if h.cfg.Engine == nil {
@@ -208,7 +205,11 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, e)
 			return
 		}
-		if err = validateSchema(current.Definition); err != nil {
+		if postgres && current.Definition.Schema.StorageBinding != nil {
+			writeError(w, problem(422, "search_storage_unsupported", "PostgreSQL 平台全文检索仅支持托管模型"))
+			return
+		}
+		if err = h.validateQuerySchema(current.Definition); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -258,7 +259,7 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	for _, model := range models {
-		if len(model.tables) == 0 {
+		if !postgres && len(model.tables) == 0 {
 			restore, e := fulltextSession(ctx, conn)
 			if e != nil {
 				writeError(w, e)
@@ -280,13 +281,18 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if len(model.tables) == 0 {
-			err = verifyFulltextTable(ctx, tx, model.current.Definition)
+		if postgres {
+			err = verifyPostgresSearchTable(ctx, tx, model.current.Definition)
+		} else if len(model.tables) == 0 && verifyFulltextTable(ctx, tx, model.current.Definition) != nil {
+			err = problem(409, "search_index_changed", "全文索引状态已改变，请核对存储")
 		}
 		if err != nil {
-			writeError(w, problem(409, "search_index_changed", "全文索引状态已改变，请核对存储"))
+			writeError(w, err)
 			return
 		}
+	}
+	// Verify the whole selection before emitting even a full first page.
+	for _, model := range models {
 		if model.current.Definition.ID < lastModel {
 			continue
 		}
@@ -294,7 +300,15 @@ func (h *handler) searchHTTP(w http.ResponseWriter, r *http.Request) {
 		if model.current.Definition.ID == lastModel {
 			after = lastID
 		}
-		statement, args, e := compileSearch(model, p.TenantID, searchPhrase(terms), terms[0], after, input.Limit+1-len(out.Data))
+		var statement string
+		var args []any
+		var e error
+		remaining := input.Limit + 1 - len(out.Data)
+		if postgres {
+			statement, args, e = compilePostgresSearch(model, p.TenantID, terms, after, remaining)
+		} else {
+			statement, args, e = compileSearch(model, p.TenantID, searchPhrase(terms), terms[0], after, remaining)
+		}
 		if e != nil {
 			writeError(w, e)
 			return

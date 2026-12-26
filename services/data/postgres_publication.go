@@ -123,6 +123,11 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 	signature := pgPublicationSignature(d)
 	preview := step == pgPreview
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
+		if d.Schema != nil && hasFulltext(d.Schema) {
+			if err := verifyPostgresBigramFunction(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if d.Kind == c.KindLink {
 			if err := h.pgPublicationEndpoints(ctx, tx, d); err != nil {
 				return err

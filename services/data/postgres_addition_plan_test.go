@@ -91,13 +91,48 @@ func TestPostgreSQLAdditionPlanIndexes(t *testing.T) {
 	next.Schema.Indexes[0].Name = "原索引改名"
 	plain := c.Index{ID: c.NewID(), FieldIDs: []string{quantity}}
 	unique := c.Index{ID: c.NewID(), FieldIDs: []string{quantity, code}, Unique: true}
-	next.Schema.Indexes = []c.Index{plain, next.Schema.Indexes[0], unique}
+	fulltext := c.Index{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{code}}
+	next.Schema.Indexes = []c.Index{plain, next.Schema.Indexes[0], fulltext, unique}
 	addition, statements, bindings, err := pgAdditionPlan(old, next)
 	spec := checkPGManagedDDL(t, next)
 	ddl := spec.statements()
-	if err != nil || len(addition.Properties) != 0 || !reflect.DeepEqual(addition.Indexes, []c.Index{plain, unique}) ||
-		!slices.Equal(statements, []string{ddl[1], ddl[3]}) || !reflect.DeepEqual(bindings, [][]any{nil, nil}) {
+	if err != nil || len(addition.Properties) != 0 || !reflect.DeepEqual(addition.Indexes, []c.Index{plain, fulltext, unique}) ||
+		!slices.Equal(statements, []string{ddl[1], ddl[3], ddl[4]}) || !reflect.DeepEqual(bindings, [][]any{nil, nil, nil}) {
 		t.Fatalf("unexpected index-only plan: %v, %#v, %v", statements, bindings, err)
+	}
+}
+
+func TestPostgreSQLAdditionPlanFulltextReplay(t *testing.T) {
+	old := pgDDLTestSchema()
+	old.Schema.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{old.Schema.Properties[0].ID}}}
+	next := cloneMigrationDefinition(old)
+	body := c.Property{ID: c.NewID(), Name: "正文", DataType: "longtext", Nullable: true}
+	index := c.Index{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{body.ID}}
+	next.Schema.Properties = append(next.Schema.Properties, body)
+	next.Schema.Indexes = slices.Insert(next.Schema.Indexes, 0, index)
+	after := checkPGManagedDDL(t, next)
+	for range 2 {
+		addition, statements, bindings, err := pgAdditionPlan(old, next)
+		if err != nil || !reflect.DeepEqual(addition.Indexes, []c.Index{index}) || len(statements) != 3 ||
+			!strings.HasPrefix(statements[0], "ALTER TABLE ") || !strings.HasPrefix(statements[1], "UPDATE ") ||
+			statements[2] != after.statements()[1] || !reflect.DeepEqual(bindings, [][]any{nil, {nil, old.TenantID}, nil}) {
+			t.Fatalf("expected only the new GIN index after backfill: %v, %#v, %v", statements, bindings, err)
+		}
+	}
+	req := c.PrepareRequest{Definition: next, OperationID: c.NewID(), PreviousDigest: digest(old), Digest: digest(next)}
+	converted := cloneMigrationDefinition(next)
+	converted.Schema.Indexes[1].Type = "" // Same index ID and string field, different physical key.
+	for _, status := range []string{"prepared", "ready"} {
+		gate := pgPublicationGate{operation: req.OperationID, status: status, current: req.Digest,
+			previous: req.PreviousDigest, signature: pgPublicationSignature(next)}
+		for _, step := range []pgPublicationStep{pgPrepare, pgActivate} {
+			if upgrade, err := gate.checkRequest(req, pgPublicationSignature(next), step); err != nil || upgrade {
+				t.Fatalf("%s replay requested another migration: %v", gate.status, err)
+			}
+			if _, err := gate.checkRequest(req, pgPublicationSignature(converted), step); err == nil {
+				t.Fatal("accepted a B-tree signature instead of the original GIN index on replay")
+			}
+		}
 	}
 }
 

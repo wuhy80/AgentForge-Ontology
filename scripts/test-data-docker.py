@@ -19,6 +19,7 @@ OPA = "openpolicyagent/opa:1.21.2-static"
 # Require each backend-specific subtest too. Go may pass the parent when all
 # of its children skipped because a fixture variable was missing.
 SOURCES = """
+TestSourceCloudPostgresTLS
 TestCrossSourceNavigationKeyTypes/mysql_edges
 TestCrossSourceNavigationKeyTypes/postgres_edges
 TestCrossSourceNavigationKeyTypes/two_mysql_uuid
@@ -105,6 +106,13 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "", "/StringToText", "/StringToLongtext", "/TextToLongtext", "/DecimalPrecision", "/RebindIndexes", "/Combined",
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
+
+FULLTEXT = ["TestSearchTokensAndFragments", "TestFulltextRebuildRequestGuards",
+            "TestMySQLFulltextPublicationSearchAndAuthorization", "TestMySQLFulltextRebuildAndResume",
+            "TestPostgreSQLManagedIndexKeys", "TestPostgreSQLAdditionPlanFulltextReplay"]
+FULLTEXT += ["TestPostgreSQLFulltext"+case for case in (
+    "PublicationSearchAndAuthorization", "TermsAndPagination", "LockConflict", "RebuildAndRollback", "Bigrams", "Discovery", "IndexDrift",
+    "IndexDrift/missing", "IndexDrift/btree", "IndexDrift/wrong_field", "IndexDrift/wrong_expression")]
 
 RUNTIME_READS = ["TestPostgreSQL"+case for case in (
     "InternalCurrentRecord",
@@ -485,6 +493,33 @@ def migrate_data_platform(pg, database="registry"):
             "DATA_POSTGRES_RELATION_TEST_DSN": pg.dsn("registry")}
 
 
+def source_tls_fixture(cleanup, mysql, pg):
+    # Only the disposable MySQL image ships openssl. Send the ephemeral
+    # private key to the disposable PostgreSQL container over stdin.
+    pair = docker("exec", mysql.id, "openssl", "req", "-x509", "-newkey", "rsa:2048",
+                  "-noenc", "-days", "1", "-subj", "/CN=cloud.example.org",
+                  "-addext", "subjectAltName=DNS:cloud.example.org",
+                  "-keyout", "/dev/stdout", "-out", "/dev/stdout")
+    key, marker, cert = pair.partition("-----BEGIN CERTIFICATE-----")
+    if not key.startswith("-----BEGIN PRIVATE KEY-----") or not marker or not cert.endswith("-----END CERTIFICATE-----"):
+        raise RuntimeError("invalid temporary TLS certificate")
+    pem = marker+cert+"\n"
+    for filename, value in (("server.key", key), ("server.crt", pem)):
+        docker("exec", "-i", "-u", "postgres", pg.id, "sh", "-ec",
+               'umask 077; cat > "$PGDATA/'+filename+'"', sql=value)
+    pg.sql("ALTER SYSTEM SET ssl = on; SELECT pg_reload_conf();")
+    for _ in range(30):
+        if pg.sql("SHOW ssl;") == "on":
+            break
+        time.sleep(.2)
+    else:
+        raise RuntimeError("temporary PostgreSQL TLS startup timed out")
+    ca = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) / "root.pem"
+    ca.write_text(pem, encoding="ascii")
+    return {"SOURCE_TLS_TEST_CA": str(ca), "SOURCE_TLS_TEST_PORT": pg.address.split(":")[1],
+            "SOURCE_TLS_TEST_PASSWORD": pg.password}
+
+
 def fixtures(cleanup, suite):
     require_local([MYSQL, POSTGRES])
     mysql = Database(cleanup, MYSQL)
@@ -495,7 +530,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-runtime", "data-inheritance", "data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing", "data-approvals", "data-files"):
+    if suite in ("data-fulltext", "data-runtime", "data-inheritance", "data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing", "data-approvals", "data-files"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -529,6 +564,8 @@ def fixtures(cleanup, suite):
         # The readiness test changes catalog fixtures, never the shared platform.
         pg.sql("CREATE DATABASE security_readiness;")
         ready = migrate_data_platform(pg, "readiness")
+    if suite in ("sources", "regression"):
+        ready.update(source_tls_fixture(cleanup, mysql, pg))
     wrong.setup(["ngram"])
     limited = secrets.token_hex(24)
     mysql.sql(f"CREATE USER 'limited'@'%' IDENTIFIED BY '{limited}';\n"
@@ -552,7 +589,7 @@ def fixtures(cleanup, suite):
 
 def isolated_environment(settings):
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().endswith("DSN") and not k.upper().startswith(("ONTOLOGY_", "PG", "MYSQL_", "GOFLAGS", "IDENTITY_TEST_", "DATA_TEST_"))}
+           if not k.upper().endswith("DSN") and not k.upper().startswith(("ONTOLOGY_", "PG", "MYSQL_", "GOFLAGS", "IDENTITY_TEST_", "DATA_TEST_", "SOURCE_TLS_TEST_"))}
     return {**env, "GOWORK": "off", "GOMAXPROCS": "2", **settings}
 
 
@@ -659,7 +696,7 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
                 "data-files": PROPERTY_FILES, "data-mapped-csv": MAPPED_CSV + MAPPED_CSV_CONTROL,
-                "data-runtime": RUNTIME_READS, "data-inheritance": INHERITANCE,
+                "data-fulltext": FULLTEXT, "data-runtime": RUNTIME_READS, "data-inheritance": INHERITANCE,
                 "data-quality": PLATFORM_QUALITY + QUALITY_CONTROL,
                 "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
                 "data-projection": MAPPED_PROJECTION,
@@ -673,7 +710,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS +
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS + FULLTEXT +
                               [case for case in MAPPED_PROJECTION if case not in SOURCES]}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
@@ -865,13 +902,21 @@ def data_migration_suite():
                 elapsed = invoke(env, ["-migrate"])
                 query = "SELECT count(*) FROM af_storage_migrations WHERE service='data' AND status='succeeded'"
                 total = count("data", query) if driver == "postgresql" else mysql.sql("USE security_data;\n"+query+";")
-                if total != ("56" if driver == "postgresql" else "50"):
+                if total != ("57" if driver == "postgresql" else "50"):
                     raise RuntimeError("unexpected Data migration count: "+total)
                 print(f"{driver} run={attempt+1} migrations={total} elapsed_s={elapsed:.3f}", flush=True)
             if driver == "postgresql" and mysql.sql(
                     "SELECT count(*) FROM information_schema.tables WHERE table_schema='security_data';") != "0":
                 raise RuntimeError("PostgreSQL Data migration touched MySQL")
         compare_data_catalogs(mysql, pg)
+        # A recorded migration must not mask changed or missing function code.
+        pg.sql("\\connect security_rollback\nALTER FUNCTION public.af_data_bigrams(text) RESET ALL;")
+        invoke(rollback, ["-migrate"], "显式迁移失败")
+        invoke(rollback, [], "请检查显式迁移")
+        pg.sql("\\connect security_rollback\nDROP FUNCTION public.af_data_bigrams(text);")
+        invoke(rollback, ["-migrate"], "显式迁移失败")
+        if count("rollback", "SELECT count(*) FROM pg_proc WHERE proname='af_data_bigrams'") != "0":
+            raise RuntimeError("Data replay unexpectedly replaced a missing function")
         pg.sql("\\connect security_rollback\nUPDATE af_storage_migrations SET checksum=repeat('x',64) "
                "WHERE service='data' AND migration_id='data_001_gates';")
         invoke(rollback, ["-migrate"], "迁移记录异常")
@@ -1336,6 +1381,10 @@ def subtype_latency_metrics(events):
     return page_latency_metrics(events, "subtype", "TestDataSubtypeLatency", "rows=120", ("/page", "/aggregate"))
 
 
+def fulltext_latency_metrics(events):
+    return page_latency_metrics(events, "fulltext", "TestDataFulltextLatency", "rows=120 page=25", ("",))
+
+
 def projection_latency_metrics(events):
     return page_latency_metrics(events, "projection", "TestDataProjectionLatency", "rows=120 page=50", ("",))
 
@@ -1372,6 +1421,7 @@ def page_latency_suite(suite):
     tag, test, fixture, metrics = {
         "data-quality-latency": ("qualitybench", "TestDataQualityPageLatency", "rows=100 issues=15", quality_latency_metrics),
         "data-subtype-latency": ("subtypebench", "TestDataSubtypeLatency", "rows=120", subtype_latency_metrics),
+        "data-fulltext-latency": ("fulltextbench", "TestDataFulltextLatency", "rows=120 page=25", fulltext_latency_metrics),
         "data-projection-latency": ("projectionbench", "TestDataProjectionLatency", "rows=120 page=50", projection_latency_metrics),
     }[suite]
     with ExitStack() as cleanup:
@@ -1388,7 +1438,7 @@ def page_latency_suite(suite):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency"):
+    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency"):
         return page_latency_suite(suite)
     if suite == "data-readiness-latency":
         return readiness_benchmark()
@@ -1456,7 +1506,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

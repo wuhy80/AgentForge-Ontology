@@ -9,7 +9,7 @@ import (
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 )
 
-// CheckPostgreSQLReady checks the platform tables and migration journal in one
+// CheckPostgreSQLReady checks the platform tables, search function and migration journal in one
 // read-only snapshot. It does not inspect columns, indexes or business tables.
 func CheckPostgreSQLReady(ctx context.Context, db *sql.DB) error {
 	if db == nil || len(PostgreSQLMigrations) == 0 {
@@ -91,5 +91,5 @@ func CheckPostgreSQLReady(ctx context.Context, db *sql.DB) error {
 	if len(expected) != 0 {
 		return errors.New("incomplete PostgreSQL Data migration journal")
 	}
-	return ctx.Err()
+	return verifyPostgresBigramFunction(ctx, tx)
 }

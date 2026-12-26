@@ -15,6 +15,7 @@ type pgManagedIndex struct {
 	name            string
 	columns         []string
 	unique, primary bool
+	fulltext        bool
 }
 type pgManagedForeignKey struct{ name, column, target string }
 type pgManagedTable struct {
@@ -120,12 +121,21 @@ func pgInitialSchemaTable(name string, schema *c.Schema) (pgManagedTable, error)
 		name: name + "_pkey", columns: []string{"tenant_id", "id"}, unique: true, primary: true,
 	})
 	for _, idx := range schema.Indexes {
-		if idx.Type != "" {
-			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 托管表暂不支持全文索引")
-		}
 		// Index names share a schema-wide namespace. The 37-byte physical
 		// table name leaves room for a stable suffix without server truncation.
-		index := pgManagedIndex{name: name + "_ix_" + digest(idx.ID)[:20], columns: []string{"tenant_id"}, unique: idx.Unique}
+		index := pgManagedIndex{name: name + "_ix_" + digest(idx.ID)[:20], unique: idx.Unique}
+		switch idx.Type {
+		case "":
+			index.columns = []string{"tenant_id"}
+		case "fulltext":
+			// The GIN key is a single text[] expression, with no tenant prefix.
+			if idx.Unique || len(idx.FieldIDs) != 1 {
+				return pgManagedTable{}, problem(422, "invalid_fulltext_index", "全文索引只支持单个文本属性且不能唯一")
+			}
+			index.fulltext = true
+		default:
+			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 托管表不支持该索引类型")
+		}
 		for _, id := range idx.FieldIDs {
 			column, ok := fields[id]
 			if !ok {
@@ -196,6 +206,9 @@ func (spec pgManagedTable) statements() []string {
 		if index.primary {
 			parts = append(parts, "CONSTRAINT "+pgManagedIdent(index.name)+" PRIMARY KEY "+keys)
 			continue
+		}
+		if index.fulltext {
+			keys = "USING gin (public.af_data_bigrams(" + columns[0] + "::text))"
 		}
 		prefix := "CREATE INDEX "
 		if index.unique {

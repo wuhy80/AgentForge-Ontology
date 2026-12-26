@@ -1,6 +1,8 @@
 package data
 
 import (
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -87,9 +89,21 @@ func checkPGManagedDDL(t *testing.T, d c.Definition) pgManagedTable {
 		seen[index.name] = true
 		keys := `("` + strings.Join(index.columns, `","`) + `")`
 		if i == 0 {
-			if !index.primary || !index.unique || !slices.Equal(index.columns, []string{"tenant_id", "id"}) ||
+			if !index.primary || !index.unique || index.fulltext || !slices.Equal(index.columns, []string{"tenant_id", "id"}) ||
 				!strings.Contains(statements[0], "CONSTRAINT "+pgManagedIdent(index.name)+" PRIMARY KEY "+keys) {
 				t.Fatal("missing named tenant primary key")
+			}
+			continue
+		}
+		if d.Schema != nil && d.Schema.Indexes[i-1].Type == "fulltext" {
+			decl := d.Schema.Indexes[i-1]
+			column := columnName(decl.FieldIDs[0])
+			name := spec.name + "_ix_" + digest(decl.ID)[:20]
+			want := "CREATE INDEX " + pgManagedIdent(name) + " ON " + table +
+				" USING gin (public.af_data_bigrams(" + pgManagedIdent(column) + "::text))"
+			if !index.fulltext || index.unique || index.primary || index.name != name ||
+				!slices.Equal(index.columns, []string{column}) || statements[i] != want {
+				t.Fatalf("unexpected managed fulltext index: %+v, %s", index, statements[i])
 			}
 			continue
 		}
@@ -97,7 +111,7 @@ func checkPGManagedDDL(t *testing.T, d c.Definition) pgManagedTable {
 		if index.unique {
 			prefix = "CREATE UNIQUE INDEX "
 		}
-		if index.primary || statements[i] != prefix+pgManagedIdent(index.name)+" ON "+table+" "+keys {
+		if index.primary || index.fulltext || statements[i] != prefix+pgManagedIdent(index.name)+" ON "+table+" "+keys {
 			t.Fatal("secondary index differs from its specification")
 		}
 	}
@@ -122,6 +136,9 @@ func TestPostgreSQLManagedSchemaDDL(t *testing.T) {
 	s.Indexes = []c.Index{
 		{ID: c.NewID(), FieldIDs: []string{code}, Unique: true},
 		{ID: c.NewID(), FieldIDs: []string{quantity, code}},
+		{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{code}},
+		{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{s.Properties[2].ID}},
+		{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{s.Properties[3].ID}},
 	}
 	spec := checkPGManagedDDL(t, d)
 	want := []pgManagedColumn{
@@ -140,7 +157,7 @@ func TestPostgreSQLManagedSchemaDDL(t *testing.T) {
 	if spec.name != tableName(d.ID) || !slices.Equal(spec.columns, want) || len(spec.foreignKeys) != 0 {
 		t.Fatal("unexpected schema catalog columns or virtual column materialized")
 	}
-	if len(spec.indexes) != 3 || !spec.indexes[1].unique || spec.indexes[2].unique ||
+	if len(spec.indexes) != 6 || !spec.indexes[1].unique || spec.indexes[2].unique ||
 		!slices.Equal(spec.indexes[1].columns, []string{"tenant_id", columnName(code)}) ||
 		!slices.Equal(spec.indexes[2].columns, []string{"tenant_id", columnName(quantity), columnName(code)}) {
 		t.Fatal("tenant index scope, uniqueness or field order changed")
@@ -149,6 +166,7 @@ func TestPostgreSQLManagedSchemaDDL(t *testing.T) {
 		t.Fatal("application default leaked into DDL")
 	}
 	s.Properties[0].Name, s.Indexes[0].Name = "改名", "新索引名"
+	s.Indexes[2].Name = "全文检索改名"
 	if renamed := checkPGManagedDDL(t, d); !reflect.DeepEqual(renamed, spec) {
 		t.Fatal("display name changed physical identity")
 	}
@@ -156,6 +174,75 @@ func TestPostgreSQLManagedSchemaDDL(t *testing.T) {
 	other := checkPGManagedDDL(t, d)
 	if other.indexes[1].name == spec.indexes[1].name {
 		t.Fatal("same index ID on another table reused a schema-wide name")
+	}
+}
+
+func TestPostgreSQLManagedIndexKeys(t *testing.T) {
+	title, body := columnName(c.NewID()), columnName(c.NewID())
+	indexes := []pgManagedIndex{
+		{name: "a", columns: []string{"tenant_id", title}, unique: true},
+		{name: "b", columns: []string{title}, fulltext: true},
+		{name: "c", columns: []string{body}, fulltext: true},
+	}
+	cast := "af_data_bigrams((" + title + ")::text)"
+	for _, tc := range []struct {
+		name, key string
+		valid     driver.Value
+		ordinary  bool
+		function  bool
+		ok        bool
+	}{
+		{name: "btree only", ordinary: true, ok: true},
+		{name: "mixed", key: cast, valid: true, function: true, ok: true},
+		{name: "qualified", key: "public." + cast, valid: true, function: true, ok: true},
+		{name: "changed function body", key: cast, valid: true},
+		{name: "wrong namespace", key: "other." + cast, valid: true, function: true},
+		{name: "wrong function", key: "other_bigrams(" + title + ")", valid: true, function: true},
+		{name: "wrong field", key: "af_data_bigrams(" + body + ")", valid: true, function: true},
+		{name: "nested call", key: "af_data_bigrams(lower(" + title + "))", valid: true, function: true},
+		{name: "plain column", key: title, valid: true, function: true},
+		{name: "invalid catalog", key: cast, valid: false, function: true},
+		{name: "incomplete catalog", key: cast, valid: nil, function: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expected := indexes
+			if tc.ordinary {
+				expected = indexes[:1]
+			}
+			checks := 0
+			db := sql.OpenDB(&pgPreflightProbe{query: func(query string, args []driver.NamedValue) (driver.Rows, error) {
+				if strings.Contains(query, "FROM pg_catalog.pg_proc") {
+					checks++
+					return catalogRows([]string{"valid"}, []driver.Value{tc.function}), nil
+				}
+				if !strings.Contains(query, "FROM pg_catalog.pg_index") || len(args) != 1 || args[0].Value != int64(42) {
+					t.Fatalf("unexpected index query: %s", query)
+				}
+				rows := [][]driver.Value{{"a", 0, "tenant_id", true, false, true}, {"a", 1, title, true, false, true}}
+				if !tc.ordinary {
+					rows = append(rows, []driver.Value{"b", 0, tc.key, false, false, tc.valid},
+						[]driver.Value{"c", 0, "af_data_bigrams(" + body + ")", false, false, true})
+				}
+				return catalogRows([]string{"name", "pos", "key", "unique", "primary", "valid"}, rows...), nil
+			}})
+			defer db.Close()
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			err = verifyPGManagedIndexes(t.Context(), tx, 42, expected)
+			if tc.ordinary && checks != 0 || !tc.ordinary && checks != 1 {
+				t.Fatalf("unexpected bigram function checks: %d", checks)
+			}
+			if tc.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if api, ok := err.(*apiError); !ok || api.code != "physical_schema_changed" {
+				t.Fatalf("expected physical_schema_changed, got %v", err)
+			}
+		})
 	}
 }
 
@@ -251,8 +338,18 @@ func TestPostgreSQLManagedDDLRejectsUnsupportedDefinitions(t *testing.T) {
 		"backfill": func(s *c.Schema) { s.Properties[1].BackfillFromFieldID = s.Properties[0].ID },
 		"reusedID": func(s *c.Schema) { s.DroppedFieldIDs = []string{s.Properties[0].ID} },
 		"decimal":  func(s *c.Schema) { s.Properties[1].DataType, s.Properties[1].Precision = "decimal", 39 },
-		"fulltext": func(s *c.Schema) {
-			s.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{s.Properties[0].ID}}}
+		"nontext fulltext": func(s *c.Schema) {
+			s.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{s.Properties[1].ID}}}
+		},
+		"unique fulltext": func(s *c.Schema) {
+			s.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", Unique: true, FieldIDs: []string{s.Properties[0].ID}}}
+		},
+		"multi-column fulltext": func(s *c.Schema) {
+			s.Properties[1].DataType = "text"
+			s.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{s.Properties[0].ID, s.Properties[1].ID}}}
+		},
+		"unknown index type": func(s *c.Schema) {
+			s.Indexes = []c.Index{{ID: c.NewID(), Type: "gin", FieldIDs: []string{s.Properties[0].ID}}}
 		},
 		"unbound index": func(s *c.Schema) { s.Indexes = []c.Index{{ID: c.NewID(), FieldIDs: []string{s.Properties[0].Name}}} },
 		"stored calculation": func(s *c.Schema) {

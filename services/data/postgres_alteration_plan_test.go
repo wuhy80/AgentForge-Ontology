@@ -26,6 +26,8 @@ func TestPostgreSQLAlterationPlanWidening(t *testing.T) {
 			field.Default = raw("默认值'; --")
 			if tc.from == "decimal" {
 				field.Precision, field.Scale, field.Default = 18, 4, raw("12345678901234.5000")
+			} else {
+				old.Schema.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{field.ID}}}
 			}
 			next := cloneMigrationDefinition(old)
 			target := &next.Schema.Properties[0]
@@ -57,27 +59,32 @@ func TestPostgreSQLAlterationPlanWidening(t *testing.T) {
 func TestPostgreSQLAlterationPlanRebound(t *testing.T) {
 	old := pgDDLTestSchema()
 	code, qty := old.Schema.Properties[0].ID, old.Schema.Properties[1].ID
+	note := c.Property{ID: c.NewID(), Name: "备注", DataType: "text", Nullable: true}
+	old.Schema.Properties = append(old.Schema.Properties, note)
 	old.Schema.Indexes = []c.Index{
 		{ID: c.NewID(), FieldIDs: []string{code}},
 		{ID: c.NewID(), FieldIDs: []string{code, qty}},
 		{ID: c.NewID(), FieldIDs: []string{qty, code}, Unique: true},
+		{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{code}},
 	}
 	next := cloneMigrationDefinition(old)
 	indexes := next.Schema.Indexes
 	indexes[0].FieldIDs = []string{qty}
 	indexes[1].Name = "仅改显示名"
 	indexes[2].Name, indexes[2].FieldIDs = `唯一"索引`, []string{code, qty}
+	indexes[3].FieldIDs = []string{note.ID}
 	before, after := checkPGManagedDDL(t, old), checkPGManagedDDL(t, next)
 	ddl := after.statements()
 	alter, statements, args, err := pgAlterationPlan(old, next)
 	want := []string{
 		"DROP INDEX public." + pgManagedIdent(before.indexes[1].name),
 		"DROP INDEX public." + pgManagedIdent(before.indexes[3].name),
-		ddl[1], ddl[3],
+		"DROP INDEX public." + pgManagedIdent(before.indexes[4].name),
+		ddl[1], ddl[3], ddl[4],
 	}
-	if err != nil || !reflect.DeepEqual(alter, c.SchemaAlteration{Rebound: []c.Index{indexes[0], indexes[2]}}) ||
-		!slices.Equal(statements, want) || !reflect.DeepEqual(args, [][]any{nil, nil, nil, nil}) {
-		t.Fatalf("expected only the two index replacements without an ETag update: %v, %#v, %v", statements, args, err)
+	if err != nil || !reflect.DeepEqual(alter, c.SchemaAlteration{Rebound: []c.Index{indexes[0], indexes[2], indexes[3]}}) ||
+		!slices.Equal(statements, want) || !reflect.DeepEqual(args, make([][]any, len(want))) {
+		t.Fatalf("expected only the three index replacements without an ETag update: %v, %#v, %v", statements, args, err)
 	}
 }
 
@@ -150,9 +157,16 @@ func TestPostgreSQLAlterationPlanRejections(t *testing.T) {
 		{"shrink", func(a, b *c.Schema) { b.Properties[2].Precision = 10 }},
 		{"overflow", func(a, b *c.Schema) { b.Properties[2].Precision = 39 }},
 		{"enum", func(a, b *c.Schema) { a.Properties[0].EnumID = c.NewID() }},
-		{"fulltext", func(a, b *c.Schema) {
-			index := c.Index{ID: a.Indexes[0].ID, Type: "fulltext", FieldIDs: []string{a.Properties[0].ID}}
-			a.Indexes[0], b.Indexes[0] = index, index
+		{"btreeToFulltext", func(a, b *c.Schema) {
+			a.Indexes[0].FieldIDs = []string{a.Properties[0].ID}
+			b.Indexes[0].Type, b.Indexes[0].FieldIDs = "fulltext", []string{b.Properties[0].ID}
+		}},
+		{"fulltextToBtree", func(a, b *c.Schema) {
+			a.Indexes[0].Type, a.Indexes[0].FieldIDs = "fulltext", []string{a.Properties[0].ID}
+		}},
+		{"fulltextToNumber", func(a, b *c.Schema) {
+			a.Indexes[0].Type, a.Indexes[0].FieldIDs = "fulltext", []string{a.Properties[0].ID}
+			b.Indexes[0].Type = "fulltext"
 		}},
 		{"file", func(a, b *c.Schema) {
 			file := c.Property{ID: c.NewID(), Name: "附件", DataType: "longtext", Nullable: true, FileKind: c.FilePropertyAttachment}

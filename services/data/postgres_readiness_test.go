@@ -201,6 +201,18 @@ func runDataReadyCases(t *testing.T, pg *stdlib.Conn, caps storage.Capabilities,
 		})
 	}
 
+	run("changed bigram function", func(t *testing.T, tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), "ALTER FUNCTION public.af_data_bigrams(text) VOLATILE"); err != nil {
+			t.Fatal(err)
+		}
+		checkDataReady(t, engine, false)
+	})
+	run("missing bigram function", func(t *testing.T, tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), "ALTER FUNCTION public.af_data_bigrams(text) RENAME TO af_data_bigrams_changed"); err != nil {
+			t.Fatal(err)
+		}
+		checkDataReady(t, engine, false)
+	})
 	run("public journal despite temporary namesake", func(t *testing.T, tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), "CREATE TEMP TABLE af_storage_migrations (LIKE public.af_storage_migrations)"); err != nil {
 			t.Fatal("create empty temporary journal")

@@ -32,6 +32,14 @@ func TestPostgreSQLManagedMutationGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("managed fulltext", func(t *testing.T) {
+		d := pgDDLTestSchema()
+		d.Schema.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{d.Schema.Properties[0].ID}}}
+		if err := validatePostgresMutation(d); err != nil {
+			t.Fatalf("text index blocked writes: %T", err)
+		}
+	})
+
 	for _, mode := range []string{"schema_2_db", "db_2_schema"} {
 		t.Run("external/"+mode, func(t *testing.T) {
 			d := pgDDLTestSchema()
@@ -86,9 +94,9 @@ func TestPostgreSQLManagedMutationGuards(t *testing.T) {
 			d.Schema.BaseSchemaRef = &c.SchemaReference{ID: c.NewID()}
 		}, "invalid_inheritance"},
 		{"mixed definitions", func(d *c.Definition) { d.Link = pgDDLTestLink("N:M").Link }, "unsupported"},
-		{"fulltext", func(d *c.Definition) {
-			d.Schema.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{d.Schema.Properties[0].ID}}}
-		}, "unsupported"},
+		{"fulltext on number", func(d *c.Definition) {
+			d.Schema.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{d.Schema.Properties[1].ID}}}
+		}, "invalid_fulltext_index"},
 		{"stored calculation", func(d *c.Definition) {
 			id := d.Schema.Properties[1].ID
 			d.Schema.Properties = append(d.Schema.Properties, c.Property{

@@ -17,7 +17,7 @@ func TestPostgreSQLRuntimeSearchGuards(t *testing.T) {
 		return c.Decision{}, nil
 	})})
 	app := handler.routes()
-	for _, path := range []string{"/data/search", "/data/semantic-search", "/data/knowledge/ask", "/data/schemas/" + c.NewID() + "/semantic-index/rebuild", "/data/schemas/" + c.NewID() + "/search-index/rebuild"} {
+	for _, path := range []string{"/data/semantic-search", "/data/knowledge/ask", "/data/schemas/" + c.NewID() + "/semantic-index/rebuild"} {
 		r := httptest.NewRequest(http.MethodPost, path, nil)
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
@@ -38,8 +38,15 @@ func TestPostgreSQLRuntimeSearchGuards(t *testing.T) {
 	if err := validateSchema(d); err != nil {
 		t.Fatalf("invalid test schema: %v", err)
 	}
-	if err := handler.validateQuerySchema(d); err == nil {
-		t.Fatal("exposed unsupported fulltext model")
+	if err := handler.validateQuerySchema(d); err != nil {
+		t.Fatalf("managed fulltext: %v", err)
+	}
+	for _, path := range []string{"/data/search", "/data/schemas/" + d.ID + "/search-index/rebuild"} {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
+		if w.Code != 401 {
+			t.Fatalf("unauthenticated managed fulltext status %d", w.Code)
+		}
 	}
 	link := pgDDLTestLink("N:M")
 	if err := handler.validateQueryLink(link); err != nil {
