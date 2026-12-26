@@ -10,7 +10,7 @@
 
 ## Data 平台能力发现与就绪检查
 
-2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射限单表，关系只声明托管模式。关闭跨来源投影、外部关系及对应预算、继承族变更、子类型查询、语义检索和知识问答。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
+2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射限单表，关系只声明托管模式。托管模型开放 `schemaInheritance`、`subtypeQueries` 和 `schemaFamilyMigrations`，`schemaFamilyChanges` 列出[八类变更](../../docs/发布与迁移.md#postgresql-继承族迁移)。关闭跨来源投影、外部关系及对应预算、语义检索和知识问答。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
 
 `GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
 

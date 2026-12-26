@@ -45,18 +45,18 @@ func TestDataPlatformCapabilities(t *testing.T) {
 			}
 			expect("backend", driver)
 			expect("dataQuality", true)
-			for _, name := range []string{"recordApprovals", "recordLifecycle", "savedQueries", "aggregates", "transactions", "links", "transactionValueRefs", "perSchemaWriteCapabilities"} {
+			for _, name := range []string{"recordApprovals", "recordLifecycle", "savedQueries", "schemaInheritance", "subtypeQueries", "schemaFamilyMigrations", "aggregates", "transactions", "links", "transactionValueRefs", "perSchemaWriteCapabilities"} {
 				expect(name, true)
 			}
 			for _, name := range []string{"savedQuerySnapshots", "mappedCSVImports", "multiSourceCSVImports", "semanticSearch", "knowledgeAnswers"} {
 				expect(name, false)
 			}
-			for _, name := range []string{"schemaFamilyMigrations", "schemaInheritance", "subtypeQueries", "crossSourceProjection", "mappedRelationFilter"} {
+			for _, name := range []string{"crossSourceProjection", "mappedRelationFilter"} {
 				expect(name, driver == "mysql")
 			}
 			if driver == "postgresql" {
 				expect("linkStorageModes", []any{"managed"})
-				expect("schemaFamilyChanges", []any{})
+				expect("schemaFamilyChanges", []any{"safe-additions", c.SchemaFamilyMetadataV1, c.SchemaFamilyAlterationV1, c.SchemaFamilyRetirementV1, c.SchemaFamilyRemovalV1, c.SchemaFamilyCopyV1, c.SchemaFamilyAbstractV1, c.SchemaFamilyReparentV1})
 				expect("mappedLinkOperations", []any{})
 			} else {
 				expect("linkStorageModes", []any{"managed", "junction", "foreign_key"})

@@ -116,8 +116,8 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		return nil, err
 	}
 	postgres := h.platformPostgres()
-	if postgres && q.IncludeSubtypes {
-		return nil, problem(422, "unsupported", "PostgreSQL 暂不支持子类型查询")
+	if q.IncludeSubtypes {
+		return nil, problem(422, "unsupported", "关联行查询不能同时展开子类型")
 	}
 	root, err := h.resolve(ctx, p, q.From)
 	if err != nil {

@@ -52,7 +52,7 @@ func verifyPostgresManagedTable(ctx context.Context, tx *sql.Tx, spec pgManagedT
 	if err != nil {
 		return err
 	}
-	if err := verifyPGManagedColumns(ctx, tx, oid, spec.columns); err != nil {
+	if err := verifyPGManagedColumns(ctx, tx, oid, spec); err != nil {
 		return err
 	}
 	if err := verifyPGManagedIndexes(ctx, tx, oid, spec.indexes); err != nil {
@@ -61,7 +61,17 @@ func verifyPostgresManagedTable(ctx context.Context, tx *sql.Tx, spec pgManagedT
 	return verifyPGManagedForeignKeys(ctx, tx, oid, spec.foreignKeys)
 }
 
-func verifyPGManagedColumns(ctx context.Context, tx *sql.Tx, oid int64, expected []pgManagedColumn) error {
+func verifyPGManagedColumns(ctx context.Context, tx *sql.Tx, oid int64, spec pgManagedTable) error {
+	expected := spec.columns
+	// Only inherited user columns can legitimately have a different physical
+	// order after an ancestor addition. Keep all system columns positional.
+	var inherited map[string]pgManagedColumn
+	if spec.inherited {
+		inherited = make(map[string]pgManagedColumn)
+		for _, col := range expected[3:] {
+			inherited[col.name] = col
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod),
 		NOT a.attnotnull, a.attcollation<>0,
 		(a.attcollation=0 OR a.attcollation='pg_catalog."C"'::pg_catalog.regcollation)
@@ -79,7 +89,15 @@ func verifyPGManagedColumns(ctx context.Context, tx *sql.Tx, oid int64, expected
 		if err := rows.Scan(&got.name, &got.dataType, &got.nullable, &got.binaryCollation, &plain); err != nil {
 			return err
 		}
-		if !plain || pos >= len(expected) || got != expected[pos] {
+		if !plain || pos >= len(expected) {
+			return pgManagedCatalogMismatch()
+		}
+		want := expected[pos]
+		if spec.inherited && pos >= 3 {
+			want = inherited[got.name]
+			delete(inherited, got.name)
+		}
+		if got != want {
 			return pgManagedCatalogMismatch()
 		}
 		pos++

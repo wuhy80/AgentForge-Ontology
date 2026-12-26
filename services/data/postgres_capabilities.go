@@ -30,11 +30,6 @@ func (h *handler) limitPostgresCapabilities(caps map[string]any) {
 		"maxInputBytes":                0,
 	}
 
-	caps["schemaInheritance"] = false
-	caps["schemaFamilyMigrations"] = false
-	caps["schemaFamilyChanges"] = []string{}
-	caps["subtypeQueries"] = false
-
 	// Both semantic endpoints require fields with a full-text index.
 	caps["semanticSearch"] = false
 	caps["knowledgeAnswers"] = false

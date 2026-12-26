@@ -16,6 +16,13 @@ func pgAlterationPlan(old, next c.Definition) (c.SchemaAlteration, []string, [][
 	if err != nil {
 		return fail(problem(422, "unsupported_migration", "PostgreSQL 托管单表可安全追加，或单独执行无损扩型和索引字段切换"))
 	}
+	return pgAlterationStatements(old, next, alter)
+}
+
+func pgAlterationStatements(old, next c.Definition, alter c.SchemaAlteration) (c.SchemaAlteration, []string, [][]any, error) {
+	fail := func(err error) (c.SchemaAlteration, []string, [][]any, error) {
+		return c.SchemaAlteration{}, []string{}, [][]any{}, err
+	}
 	a, b := old.Schema, next.Schema
 	if len(alter.Dropped) != 0 || len(a.Properties) != len(b.Properties) {
 		return fail(problem(422, "unsupported_migration", "PostgreSQL 扩型及索引切换不能同时增删属性"))

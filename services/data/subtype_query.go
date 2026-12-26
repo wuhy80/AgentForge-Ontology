@@ -25,6 +25,7 @@ type subtypePlan struct {
 	query                               c.QuerySpec
 	fields, scan                        []c.Property
 	sort                                *c.Property
+	postgres                            bool
 	statement                           string
 	args                                []any
 	fingerprint, authorization, version string
@@ -55,7 +56,7 @@ func (h *handler) planSubtypeQuery(ctx context.Context, p c.Principal, q c.Query
 	if err != nil {
 		return nil, err
 	}
-	plan := &subtypePlan{root: root, decision: decision, query: q}
+	plan := &subtypePlan{root: root, decision: decision, query: q, postgres: h.platformPostgres()}
 	plan.query.From = c.Source{SchemaID: root.Definition.ID}
 	plan.family, err = h.schemaFamily(ctx, p.TenantID, root.Definition.ID)
 	if err != nil {
@@ -68,7 +69,7 @@ func (h *handler) planSubtypeQuery(ctx context.Context, p c.Principal, q c.Query
 	if q.Aggregate != nil {
 		none := decision
 		none.RowFilter = nil
-		aggregate, err = compileAggregateQuery(root.Definition, root.ETag, p, none, base, h.cfg.CursorSecret)
+		aggregate, err = compileManagedAggregateQuery(root.Definition, root.ETag, p, none, base, h.cfg.CursorSecret, plan.postgres)
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +105,7 @@ func (h *handler) planSubtypeQuery(ctx context.Context, p c.Principal, q c.Query
 			}
 		}
 	} else {
-		compiled, e := compileQuery(root.Definition, root.ETag, p, decision, base, h.cfg.CursorSecret)
+		compiled, e := compileManagedQuery(root.Definition, root.ETag, p, decision, base, h.cfg.CursorSecret, nil, plan.postgres)
 		if e != nil {
 			return nil, e
 		}
@@ -155,9 +156,9 @@ func (h *handler) planSubtypeQuery(ctx context.Context, p c.Principal, q c.Query
 			}
 		}
 		if plan.query.Aggregate != nil {
-			_, _, _, err = bindAggregateQuery(current.Definition, dec, base)
+			_, _, _, err = bindManagedAggregateQuery(current.Definition, dec, base, plan.postgres)
 		} else {
-			_, err = compileQuery(current.Definition, current.ETag, p, dec, base, h.cfg.CursorSecret)
+			_, err = compileManagedQuery(current.Definition, current.ETag, p, dec, base, h.cfg.CursorSecret, nil, plan.postgres)
 		}
 		if err != nil {
 			return nil, err
@@ -200,7 +201,17 @@ func (h *handler) planSubtypeQuery(ctx context.Context, p c.Principal, q c.Query
 	}
 	order := "`af_type` ASC,`id` ASC"
 	if plan.sort != nil {
-		order = quote(columnName(plan.sort.ID)) + " " + strings.ToUpper(plan.query.OrderBy[0].Direction) + "," + order
+		direction := plan.query.OrderBy[0].Direction
+		key := quote(columnName(plan.sort.ID)) + " " + strings.ToUpper(direction)
+		// Cursor comparisons use MySQL's NULL ordering on both platforms.
+		if plan.postgres {
+			if direction == "desc" {
+				key += " NULLS LAST"
+			} else {
+				key += " NULLS FIRST"
+			}
+		}
+		order = key + "," + order
 	}
 	if q.Page.Cursor != "" {
 		cur, e := plan.cursor(h.cfg.CursorSecret, p, q.Page.Cursor, true)
@@ -269,11 +280,17 @@ func (s *subtypePlan) cursor(secret string, p c.Principal, token string, identit
 func (s *subtypePlan) subtypeUnion(p c.Principal) (string, []any, error) {
 	branches := []string{}
 	args := []any{}
+	typeExpr := "?"
+	if s.postgres {
+		// A literal parameter alone has no column to supply its type or
+		// collation. Use the same ordering as the managed instance IDs.
+		typeExpr = `CAST(? AS text) COLLATE "C"`
+	}
 	for _, m := range s.members {
 		if m.current.Definition.Schema.Abstract {
 			continue
 		}
-		cols := []string{"? AS `af_type`", "`tenant_id`", "`id`", "`etag`"}
+		cols := []string{typeExpr + " AS `af_type`", "`tenant_id`", "`id`", "`etag`"}
 		args = append(args, m.current.Definition.ID)
 		for _, f := range s.scan {
 			expr := quote(columnName(f.ID))
@@ -304,7 +321,17 @@ func (s *subtypePlan) subtypeUnion(p c.Principal) (string, []any, error) {
 	if len(branches) == 0 {
 		cols := []string{"NULL AS `af_type`", "NULL AS `tenant_id`", "NULL AS `id`", "NULL AS `etag`"}
 		for _, f := range s.scan {
-			cols = append(cols, "NULL AS "+quote(columnName(f.ID)))
+			expr := "NULL"
+			if s.postgres {
+				// Untyped NULL would become text in a derived table, breaking
+				// numeric aggregates and typed predicates even with zero rows.
+				cast, err := postgresMutationCast(f)
+				if err != nil {
+					return "", nil, err
+				}
+				expr = strings.Replace(cast, "?", "NULL", 1)
+			}
+			cols = append(cols, expr+" AS "+quote(columnName(f.ID)))
 		}
 		branches = append(branches, "SELECT "+strings.Join(cols, ",")+" WHERE 1=0")
 	}
@@ -330,6 +357,19 @@ func (h *handler) recheckSubtypes(ctx context.Context, p c.Principal, s *subtype
 	return nil
 }
 
+func (h *handler) openSubtypeRows(ctx context.Context, tx *sql.Tx, p c.Principal, s *subtypePlan) (*sql.Rows, error) {
+	// Keep MySQL's existing exclusive admission. PostgreSQL readers share
+	// the publication gates, acquired in schemaFamily's stable ID order.
+	for _, m := range s.members {
+		if err := h.checkGate(ctx, tx, p, m.current, s.postgres); err != nil {
+			return nil, err
+		}
+	}
+	// Number parameters only after combining all branch predicates with
+	// the outer cursor or aggregate. The branch arguments always come first.
+	return tx.QueryContext(ctx, managedSQL(s.statement, s.postgres), s.args...)
+}
+
 func (h *handler) querySubtypes(ctx context.Context, p c.Principal, q c.QuerySpec) (c.QueryResult, error) {
 	s, err := h.planSubtypeQuery(ctx, p, q)
 	if err != nil {
@@ -345,15 +385,11 @@ func (h *handler) querySubtypes(ctx context.Context, p c.Principal, q c.QuerySpe
 	}
 	var lastValue json.RawMessage
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		for _, m := range s.members {
-			if err := h.gate(ctx, tx, p, m.current); err != nil {
-				return err
-			}
-		}
-		rows, err := tx.QueryContext(ctx, s.statement, s.args...)
+		rows, err := h.openSubtypeRows(ctx, tx, p, s)
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			values := make([]any, len(s.scan)+3)
 			dest := make([]any, len(values))
@@ -361,7 +397,6 @@ func (h *handler) querySubtypes(ctx context.Context, p c.Principal, q c.QuerySpe
 				dest[i] = &values[i]
 			}
 			if err = rows.Scan(dest...); err != nil {
-				rows.Close()
 				return err
 			}
 			if len(out.Data) == q.Page.Limit {
@@ -369,15 +404,13 @@ func (h *handler) querySubtypes(ctx context.Context, p c.Principal, q c.QuerySpe
 				break
 			}
 			if err = budget.checkDatabaseRow(values); err != nil {
-				rows.Close()
 				return err
 			}
 			item := c.Instance{SchemaID: dbString(values[0]), ID: dbString(values[1]), ETag: dbString(values[2]), Values: map[string]json.RawMessage{}}
 			scanned := map[string]json.RawMessage{}
 			for i, f := range s.scan {
-				raw, e := rawDatabaseValue(f, values[i+3])
+				raw, e := managedReadValue(f, values[i+3], s.postgres)
 				if e != nil {
-					rows.Close()
 					return e
 				}
 				scanned[f.ID] = raw
@@ -391,21 +424,20 @@ func (h *handler) querySubtypes(ctx context.Context, p c.Principal, q c.QuerySpe
 				} else {
 					raw, e := calculateProperty(f, scanned)
 					if e != nil {
-						rows.Close()
 						return e
 					}
 					item.Values[f.ID] = raw
 				}
 			}
 			if err = budget.add(item); err != nil {
-				rows.Close()
 				return err
 			}
 			out.Data = append(out.Data, item)
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if err = rows.Close(); err != nil {
 			return err
 		}
 		return h.recheckSubtypes(ctx, p, s)
@@ -428,18 +460,13 @@ func (h *handler) querySubtypeAggregate(ctx context.Context, p c.Principal, s *s
 	}
 	all := []c.AggregateRow{}
 	err = h.cfg.Engine.WithTx(ctx, func(tx *sql.Tx) error {
-		for _, m := range s.members {
-			if e := h.gate(ctx, tx, p, m.current); e != nil {
-				return e
-			}
-		}
-		rows, e := tx.QueryContext(ctx, s.statement, s.args...)
+		rows, e := h.openSubtypeRows(ctx, tx, p, s)
 		if e != nil {
 			return e
 		}
+		defer rows.Close()
 		for rows.Next() {
 			if len(all) >= c.MaxAggregateGroups {
-				rows.Close()
 				return problem(422, "aggregate_group_budget", "子类型聚合超过组数预算")
 			}
 			values := make([]any, len(s.fields))
@@ -448,45 +475,48 @@ func (h *handler) querySubtypeAggregate(ctx context.Context, p c.Principal, s *s
 				dest[i] = &values[i]
 			}
 			if e = rows.Scan(dest...); e != nil {
-				rows.Close()
 				return e
 			}
 			if e = budget.checkDatabaseRow(values); e != nil {
-				rows.Close()
 				return e
 			}
 			item := c.AggregateRow{Values: map[string]json.RawMessage{}}
 			for i, f := range s.fields {
-				raw, e := rawDatabaseValue(f, values[i])
+				raw, e := managedReadValue(f, values[i], s.postgres)
 				if e != nil {
-					rows.Close()
+					if s.postgres && f.DataType == "decimal" {
+						return problem(422, "aggregate_numeric_range", "子类型聚合超出受支持的精度或范围")
+					}
 					return e
 				}
 				item.Values[f.ID] = raw
 			}
 			if e = budget.add(item); e != nil {
-				rows.Close()
 				return e
 			}
 			all = append(all, item)
 		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
+		if e = rows.Err(); e != nil {
 			return e
 		}
-		var warnings int
-		if e = tx.QueryRowContext(ctx, "SHOW COUNT(*) WARNINGS").Scan(&warnings); e != nil {
+		if e = rows.Close(); e != nil {
 			return e
 		}
-		if warnings != 0 {
-			return problem(422, "aggregate_numeric_range", "子类型汇总产生数值溢出或截断")
+		if !s.postgres {
+			var warnings int
+			if e = tx.QueryRowContext(ctx, "SHOW COUNT(*) WARNINGS").Scan(&warnings); e != nil {
+				return e
+			}
+			if warnings != 0 {
+				return problem(422, "aggregate_numeric_range", "子类型汇总产生数值溢出或截断")
+			}
 		}
 		return h.recheckSubtypes(ctx, p, s)
 	})
 	if err != nil {
 		var numeric *mysql.MySQLError
-		if errors.As(err, &numeric) && (numeric.Number == 1264 || numeric.Number == 1265 || numeric.Number == 1690) {
+		if s.postgres && postgresErrorCode(err) == "22003" ||
+			!s.postgres && errors.As(err, &numeric) && (numeric.Number == 1264 || numeric.Number == 1265 || numeric.Number == 1690) {
 			return c.QueryResult{}, problem(422, "aggregate_numeric_range", "子类型聚合超出受支持的精度或范围")
 		}
 		return c.QueryResult{}, err

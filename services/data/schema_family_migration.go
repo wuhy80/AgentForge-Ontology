@@ -112,13 +112,13 @@ func (h *handler) validateFamilyBackend(ctx context.Context, manifest c.SchemaFa
 	return nil
 }
 
-func loadSchemaFamily(ctx context.Context, reader relocationGateReader, m c.SchemaFamilyMigration, lock bool) (string, error) {
+func (h *handler) loadSchemaFamily(ctx context.Context, reader relocationGateReader, m c.SchemaFamilyMigration, lock bool) (string, error) {
 	query := "SELECT manifest_digest,manifest_json,status FROM af_data_schema_families WHERE tenant_id=? AND operation_id=?"
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var signature, raw, status string
-	err := reader.QueryRowContext(ctx, query, m.Members[0].Definition.TenantID, m.OperationID).Scan(&signature, &raw, &status)
+	err := reader.QueryRowContext(ctx, h.platformBind(query), m.Members[0].Definition.TenantID, m.OperationID).Scan(&signature, &raw, &status)
 	if err != nil {
 		return "", err
 	}
@@ -136,13 +136,13 @@ type familyGate struct {
 	operation, digest, previous, status, raw, signature string
 }
 
-func readFamilyGate(ctx context.Context, reader relocationGateReader, item c.SchemaFamilyMigrationMember, lock bool) (familyGate, error) {
+func (h *handler) readFamilyGate(ctx context.Context, reader relocationGateReader, item c.SchemaFamilyMigrationMember, lock bool) (familyGate, error) {
 	query := "SELECT operation_id,digest,previous_digest,status,definition,storage_signature FROM af_data_gates WHERE tenant_id=? AND definition_id=?"
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var gate familyGate
-	err := reader.QueryRowContext(ctx, query, item.Definition.TenantID, item.Definition.ID).Scan(&gate.operation, &gate.digest, &gate.previous, &gate.status, &gate.raw, &gate.signature)
+	err := reader.QueryRowContext(ctx, h.platformBind(query), item.Definition.TenantID, item.Definition.ID).Scan(&gate.operation, &gate.digest, &gate.previous, &gate.status, &gate.raw, &gate.signature)
 	return gate, err
 }
 
@@ -154,7 +154,7 @@ func checkOldFamilyGate(gate familyGate, item c.SchemaFamilyMigrationMember) err
 	return nil
 }
 
-func checkPreparedFamilyGate(ctx context.Context, reader relocationGateReader, m c.SchemaFamilyMigration, item c.SchemaFamilyMigrationMember, gate familyGate) error {
+func (h *handler) checkPreparedFamilyGate(ctx context.Context, reader relocationGateReader, m c.SchemaFamilyMigration, item c.SchemaFamilyMigrationMember, gate familyGate) error {
 	if gate.operation != item.OperationID || gate.digest != item.Digest || gate.previous != item.Previous.ETag || gate.signature != storageSignature(item.Definition) || gate.status != "preparing" && gate.status != "prepared" {
 		return problem(409, "schema_family_conflict", "继承族成员不属于当前迁移操作")
 	}
@@ -163,7 +163,7 @@ func checkPreparedFamilyGate(ctx context.Context, reader relocationGateReader, m
 		return problem(409, "schema_family_conflict", "继承族成员定义快照无法核对")
 	}
 	var family, operation string
-	if err := reader.QueryRowContext(ctx, "SELECT family_operation_id,member_operation_id FROM af_data_schema_family_members WHERE tenant_id=? AND definition_id=?", item.Definition.TenantID, item.Definition.ID).Scan(&family, &operation); err != nil {
+	if err := reader.QueryRowContext(ctx, h.platformBind("SELECT family_operation_id,member_operation_id FROM af_data_schema_family_members WHERE tenant_id=? AND definition_id=?"), item.Definition.TenantID, item.Definition.ID).Scan(&family, &operation); err != nil {
 		return err
 	}
 	if family != m.OperationID || operation != item.OperationID {
@@ -173,6 +173,9 @@ func checkPreparedFamilyGate(ctx context.Context, reader relocationGateReader, m
 }
 
 func (h *handler) previewSchemaFamily(ctx context.Context, m c.SchemaFamilyMigration) (c.SchemaFamilyMigrationResult, error) {
+	if h.platformPostgres() {
+		return h.postgresSchemaFamily(ctx, m, pgPreview)
+	}
 	result := familyResult(m, "preview")
 	if err := h.validateFamilyBackend(ctx, m); err != nil {
 		return result, err
@@ -182,14 +185,14 @@ func (h *handler) previewSchemaFamily(ctx context.Context, m c.SchemaFamilyMigra
 		return result, err
 	}
 	defer tx.Rollback()
-	if err = checkSchemaFamilyContext(ctx, tx, m, false); err != nil {
+	if err = h.checkSchemaFamilyContext(ctx, tx, m, false); err != nil {
 		return result, err
 	}
-	if err = checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
+	if err = h.checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
 		return result, err
 	}
 	for i, item := range m.Members {
-		gate, err := readFamilyGate(ctx, tx, item, false)
+		gate, err := h.readFamilyGate(ctx, tx, item, false)
 		if err != nil {
 			return result, err
 		}
@@ -251,8 +254,11 @@ func lockSchemaFamily(ctx context.Context, conn *sql.Conn, m c.SchemaFamilyMigra
 }
 
 func (h *handler) prepareSchemaFamily(ctx context.Context, m c.SchemaFamilyMigration) (c.SchemaFamilyMigrationResult, error) {
+	if h.platformPostgres() {
+		return h.postgresSchemaFamily(ctx, m, pgPrepare)
+	}
 	result := familyResult(m, "prepared")
-	status, err := loadSchemaFamily(ctx, h.cfg.Engine.DB(), m, false)
+	status, err := h.loadSchemaFamily(ctx, h.cfg.Engine.DB(), m, false)
 	if err == nil && status == "succeeded" {
 		return familyResult(m, "ready"), nil
 	}
@@ -308,7 +314,7 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 		return "", err
 	}
 	defer tx.Rollback()
-	status, err := loadSchemaFamily(ctx, tx, m, true)
+	status, err := h.loadSchemaFamily(ctx, tx, m, true)
 	newFamily := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !newFamily {
 		return "", err
@@ -316,19 +322,19 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 	if status == "succeeded" {
 		return status, nil
 	}
-	if err = lockSchemaFamilyGates(ctx, tx, m); err != nil {
+	if err = h.lockSchemaFamilyGates(ctx, tx, m); err != nil {
 		return "", err
 	}
-	if err = checkSchemaFamilyContext(ctx, tx, m, !newFamily); err != nil {
+	if err = h.checkSchemaFamilyContext(ctx, tx, m, !newFamily); err != nil {
 		return "", err
 	}
 	for _, item := range m.Members {
-		gate, err := readFamilyGate(ctx, tx, item, true)
+		gate, err := h.readFamilyGate(ctx, tx, item, true)
 		if err != nil {
 			return "", err
 		}
 		if !newFamily {
-			if err = checkPreparedFamilyGate(ctx, tx, m, item, gate); err != nil {
+			if err = h.checkPreparedFamilyGate(ctx, tx, m, item, gate); err != nil {
 				return "", err
 			}
 			continue
@@ -343,7 +349,7 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 	if !newFamily {
 		return status, tx.Commit()
 	}
-	if err = checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
+	if err = h.checkSchemaFamilyFieldImpact(ctx, tx, m); err != nil {
 		var detail *apiError
 		if errors.As(err, &detail) && detail.status == 422 {
 			return "", problem(422, "schema_family_rejected", detail.message)
@@ -368,40 +374,8 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 			return "", err
 		}
 	}
-	tenant := m.Members[0].Definition.TenantID
-	for _, operation := range append([]string{m.OperationID}, familyMemberOperations(m)...) {
-		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT
- (SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=? AND operation_id=?) +
- (SELECT COUNT(*) FROM af_data_schema_migrations WHERE tenant_id=? AND operation_id=?) +
- (SELECT COUNT(*) FROM af_data_schema_families WHERE tenant_id=? AND operation_id=?)`, tenant, operation, tenant, operation, tenant, operation).Scan(&count); err != nil {
-			return "", err
-		}
-		if count != 0 {
-			return "", problem(409, "schema_family_conflict", "继承族操作标识已被使用")
-		}
-	}
-	raw, _ := json.Marshal(m)
-	if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_schema_families (tenant_id,operation_id,root_id,manifest_digest,manifest_json,status) VALUES (?,?,?,?,?,'preparing')", tenant, m.OperationID, m.RootID, m.ManifestDigest, string(raw)); err != nil {
+	if err = h.reserveSchemaFamily(ctx, tx, m); err != nil {
 		return "", err
-	}
-	for _, item := range m.Members {
-		previous, _ := json.Marshal(item.Previous.Definition)
-		definition, _ := json.Marshal(item.Definition)
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_schema_family_members (tenant_id,definition_id,family_operation_id,member_operation_id) VALUES (?,?,?,?)", tenant, item.Definition.ID, m.OperationID, item.OperationID); err != nil {
-			return "", err
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_schema_migrations (tenant_id,operation_id,definition_id,previous_definition,target_digest,backfilled,status) VALUES (?,?,?,?,?,0,'preparing')", tenant, item.OperationID, item.Definition.ID, string(previous), item.Digest); err != nil {
-			return "", err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE af_data_gates SET digest=?,previous_digest=?,operation_id=?,status='preparing',definition=?,storage_signature=? WHERE tenant_id=? AND definition_id=?", item.Digest, item.Previous.ETag, item.OperationID, string(definition), storageSignature(item.Definition), tenant, item.Definition.ID); err != nil {
-			return "", err
-		}
-	}
-	for _, ancestor := range m.Context {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO af_data_schema_family_members (tenant_id,definition_id,family_operation_id,member_operation_id) VALUES (?,?,?,?)", tenant, ancestor.Definition.ID, m.OperationID, schemaFamilyContextOperationID(m, ancestor.Definition.ID)); err != nil {
-			return "", err
-		}
 	}
 	if err = tx.Commit(); err != nil {
 		// A commit error may mean the entire closure committed. Never report a
@@ -413,15 +387,14 @@ func (h *handler) closeSchemaFamily(ctx context.Context, conn *sql.Conn, m c.Sch
 
 // Final admission calls this only after every family gate has been locked.
 // Saved-query/CSV writers acquire those same gates before introducing references.
-func checkSchemaFamilyFieldImpact(ctx context.Context, db fieldImpactReader, m c.SchemaFamilyMigration) error {
+func (h *handler) checkSchemaFamilyFieldImpact(ctx context.Context, db fieldImpactReader, m c.SchemaFamilyMigration) error {
 	if m.ChangeKind != c.SchemaFamilyAlterationV1 && m.ChangeKind != c.SchemaFamilyRetirementV1 && m.ChangeKind != c.SchemaFamilyRemovalV1 {
 		return nil
 	}
 	budget := newFieldImpactBudget()
 	budget.strict = true
 	for _, item := range m.Members {
-		raw, _ := json.Marshal(item.Previous.Definition)
-		impact, err := platformFieldRetirementBudget(ctx, db, string(raw), item.Previous.ETag, item.Definition, budget)
+		impact, err := scanFieldImpact(ctx, db, item.Previous.Definition, item.Definition, budget, h.platformPostgres())
 		if err != nil {
 			var detail *apiError
 			if errors.As(err, &detail) && detail.code == "saved_query_corrupt" {
@@ -447,6 +420,9 @@ func familyMemberOperations(m c.SchemaFamilyMigration) []string {
 }
 
 func (h *handler) activateSchemaFamily(ctx context.Context, m c.SchemaFamilyMigration) (c.SchemaFamilyMigrationResult, error) {
+	if h.platformPostgres() {
+		return h.postgresSchemaFamily(ctx, m, pgActivate)
+	}
 	result := familyResult(m, "ready")
 	conn, err := h.cfg.Engine.DB().Conn(ctx)
 	if err != nil {
@@ -463,7 +439,7 @@ func (h *handler) activateSchemaFamily(ctx context.Context, m c.SchemaFamilyMigr
 		return result, err
 	}
 	defer tx.Rollback()
-	status, err := loadSchemaFamily(ctx, tx, m, true)
+	status, err := h.loadSchemaFamily(ctx, tx, m, true)
 	if err != nil {
 		return result, err
 	}
@@ -473,59 +449,119 @@ func (h *handler) activateSchemaFamily(ctx context.Context, m c.SchemaFamilyMigr
 	if status != "prepared" {
 		return result, problem(409, "schema_family_incomplete", "继承族尚未完成全部成员准备")
 	}
-	if err = lockSchemaFamilyGates(ctx, tx, m); err != nil {
+	if err = h.checkFamilyActivation(ctx, tx, m, true); err != nil {
 		return result, err
 	}
-	if err = checkSchemaFamilyContext(ctx, tx, m, true); err != nil {
-		return result, err
-	}
-	for _, ancestor := range m.Context {
-		current, err := h.current(ctx, ancestor.Definition.TenantID, ancestor.Definition.ID)
-		if err != nil || current.Status != "active" || current.ETag != ancestor.ETag || digest(current.Definition) != ancestor.ETag {
-			return result, problem(409, "schema_family_context_changed", "新旧祖先权威定义与原计划不一致")
-		}
-	}
-	for _, item := range m.Members {
-		gate, err := readFamilyGate(ctx, tx, item, true)
-		if err != nil {
-			return result, err
-		}
-		if err = checkPreparedFamilyGate(ctx, tx, m, item, gate); err != nil {
-			return result, err
-		}
-		var migrationStatus string
-		var backfilled bool
-		if err = tx.QueryRowContext(ctx, "SELECT status,backfilled FROM af_data_schema_migrations WHERE tenant_id=? AND operation_id=? AND definition_id=? AND target_digest=?", item.Definition.TenantID, item.OperationID, item.Definition.ID, item.Digest).Scan(&migrationStatus, &backfilled); err != nil {
-			return result, err
-		}
-		if gate.status != "prepared" || migrationStatus != "prepared" || !backfilled {
-			return result, problem(409, "schema_family_incomplete", "继承族成员尚未完成准备")
-		}
-		if err = verifyTable(ctx, tx, item.Definition); err != nil {
-			return result, problem(409, "schema_family_incomplete", "继承族成员物理结构未通过验证")
-		}
-		current, err := h.current(ctx, item.Definition.TenantID, item.Definition.ID)
-		if err != nil {
-			return result, fmt.Errorf("verify family activation current: %w", err)
-		}
-		if current.Status != "active" || current.ETag != item.Digest || digest(current.Definition) != item.Digest {
-			return result, problem(409, "schema_family_conflict", "继承族权威定义尚未完整切换")
-		}
-	}
-	tenant := m.Members[0].Definition.TenantID
-	for _, item := range m.Members {
-		if _, err = tx.ExecContext(ctx, "UPDATE af_data_gates SET status='ready' WHERE tenant_id=? AND definition_id=? AND operation_id=? AND digest=? AND status='prepared'", tenant, item.Definition.ID, item.OperationID, item.Digest); err != nil {
-			return result, err
-		}
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE af_data_schema_families SET status='succeeded' WHERE tenant_id=? AND operation_id=? AND manifest_digest=?", tenant, m.OperationID, m.ManifestDigest); err != nil {
-		return result, err
-	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM af_data_schema_family_members WHERE tenant_id=? AND family_operation_id=?", tenant, m.OperationID); err != nil {
+	if err = h.releaseSchemaFamily(ctx, tx, m); err != nil {
 		return result, err
 	}
 	if err = tx.Commit(); err != nil {
 		return result, problem(503, "schema_family_incomplete", "继承族激活回执不明，请使用原清单恢复")
 	}
 	return result, nil
+}
+
+// A prepared retry verifies the physical tables and reservations before
+// Metadata has switched. Activation also requires the new current definitions.
+func (h *handler) checkFamilyActivation(ctx context.Context, tx *sql.Tx, m c.SchemaFamilyMigration, activate bool) error {
+	if err := h.lockSchemaFamilyGates(ctx, tx, m); err != nil {
+		return err
+	}
+	if err := h.checkSchemaFamilyContext(ctx, tx, m, true); err != nil {
+		return err
+	}
+	if activate {
+		for _, ancestor := range m.Context {
+			current, err := h.current(ctx, ancestor.Definition.TenantID, ancestor.Definition.ID)
+			if err != nil || current.Status != "active" || current.ETag != ancestor.ETag || digest(current.Definition) != ancestor.ETag {
+				return problem(409, "schema_family_context_changed", "新旧祖先权威定义与原计划不一致")
+			}
+		}
+	}
+	for _, item := range m.Members {
+		gate, err := h.readFamilyGate(ctx, tx, item, true)
+		if err != nil {
+			return err
+		}
+		if err = h.checkPreparedFamilyGate(ctx, tx, m, item, gate); err != nil {
+			return err
+		}
+		var migrationStatus string
+		var backfilled bool
+		if err = tx.QueryRowContext(ctx, h.platformBind("SELECT status,backfilled FROM af_data_schema_migrations WHERE tenant_id=? AND operation_id=? AND definition_id=? AND target_digest=?"), item.Definition.TenantID, item.OperationID, item.Definition.ID, item.Digest).Scan(&migrationStatus, &backfilled); err != nil {
+			return err
+		}
+		if gate.status != "prepared" || migrationStatus != "prepared" || !backfilled {
+			return problem(409, "schema_family_incomplete", "继承族成员尚未完成准备")
+		}
+		if err = h.verifyFamilyTable(ctx, tx, item.Definition); err != nil {
+			return problem(409, "schema_family_incomplete", "继承族成员物理结构未通过验证")
+		}
+		if !activate {
+			continue
+		}
+		current, err := h.current(ctx, item.Definition.TenantID, item.Definition.ID)
+		if err != nil {
+			return fmt.Errorf("verify family activation current: %w", err)
+		}
+		if current.Status != "active" || current.ETag != item.Digest || digest(current.Definition) != item.Digest {
+			return problem(409, "schema_family_conflict", "继承族权威定义尚未完整切换")
+		}
+	}
+	return nil
+}
+
+func (h *handler) releaseSchemaFamily(ctx context.Context, tx *sql.Tx, m c.SchemaFamilyMigration) error {
+	tenant := m.Members[0].Definition.TenantID
+	for _, item := range m.Members {
+		if _, err := tx.ExecContext(ctx, h.platformBind("UPDATE af_data_gates SET status='ready' WHERE tenant_id=? AND definition_id=? AND operation_id=? AND digest=? AND status='prepared'"), tenant, item.Definition.ID, item.OperationID, item.Digest); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, h.platformBind("UPDATE af_data_schema_families SET status='succeeded' WHERE tenant_id=? AND operation_id=? AND manifest_digest=?"), tenant, m.OperationID, m.ManifestDigest); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, h.platformBind("DELETE FROM af_data_schema_family_members WHERE tenant_id=? AND family_operation_id=?"), tenant, m.OperationID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (h *handler) reserveSchemaFamily(ctx context.Context, tx *sql.Tx, m c.SchemaFamilyMigration) error {
+	tenant := m.Members[0].Definition.TenantID
+	for _, operation := range append([]string{m.OperationID}, familyMemberOperations(m)...) {
+		var count int
+		if err := tx.QueryRowContext(ctx, h.platformBind(`SELECT
+ (SELECT COUNT(*) FROM af_data_gates WHERE tenant_id=? AND operation_id=?) +
+ (SELECT COUNT(*) FROM af_data_schema_migrations WHERE tenant_id=? AND operation_id=?) +
+ (SELECT COUNT(*) FROM af_data_schema_families WHERE tenant_id=? AND operation_id=?)`), tenant, operation, tenant, operation, tenant, operation).Scan(&count); err != nil {
+			return err
+		}
+		if count != 0 {
+			return problem(409, "schema_family_conflict", "继承族操作标识已被使用")
+		}
+	}
+	raw, _ := json.Marshal(m)
+	if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_schema_families (tenant_id,operation_id,root_id,manifest_digest,manifest_json,status) VALUES (?,?,?,?,?,'preparing')"), tenant, m.OperationID, m.RootID, m.ManifestDigest, string(raw)); err != nil {
+		return err
+	}
+	for _, item := range m.Members {
+		previous, _ := json.Marshal(item.Previous.Definition)
+		definition, _ := json.Marshal(item.Definition)
+		if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_schema_family_members (tenant_id,definition_id,family_operation_id,member_operation_id) VALUES (?,?,?,?)"), tenant, item.Definition.ID, m.OperationID, item.OperationID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_schema_migrations (tenant_id,operation_id,definition_id,previous_definition,target_digest,backfilled,status) VALUES (?,?,?,?,?,FALSE,'preparing')"), tenant, item.OperationID, item.Definition.ID, string(previous), item.Digest); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, h.platformBind("UPDATE af_data_gates SET digest=?,previous_digest=?,operation_id=?,status='preparing',definition=?,storage_signature=? WHERE tenant_id=? AND definition_id=?"), item.Digest, item.Previous.ETag, item.OperationID, string(definition), storageSignature(item.Definition), tenant, item.Definition.ID); err != nil {
+			return err
+		}
+	}
+	for _, ancestor := range m.Context {
+		if _, err := tx.ExecContext(ctx, h.platformBind("INSERT INTO af_data_schema_family_members (tenant_id,definition_id,family_operation_id,member_operation_id) VALUES (?,?,?,?)"), tenant, ancestor.Definition.ID, m.OperationID, schemaFamilyContextOperationID(m, ancestor.Definition.ID)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

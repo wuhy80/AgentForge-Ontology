@@ -54,7 +54,7 @@ func familyTestStatus(t *testing.T, f *subtypeFixture, m c.SchemaFamilyMigration
 	t.Helper()
 	for _, item := range m.Members {
 		var status string
-		if err := f.engine.DB().QueryRow("SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=?", f.p.TenantID, item.Definition.ID).Scan(&status); err != nil || status != want {
+		if err := f.engine.DB().QueryRow(f.core.platformBind("SELECT status FROM af_data_gates WHERE tenant_id=? AND definition_id=?"), f.p.TenantID, item.Definition.ID).Scan(&status); err != nil || status != want {
 			t.Fatalf("member status=%s want=%s: %v", status, want, err)
 		}
 	}

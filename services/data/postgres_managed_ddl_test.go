@@ -239,13 +239,14 @@ func TestPostgreSQLManagedDDLRejectsUnsupportedDefinitions(t *testing.T) {
 	oversize.TenantID = strings.Repeat("租", 43)
 	reject(t, oversize)
 	for name, change := range map[string]func(*c.Schema){
-		"external": func(s *c.Schema) { s.StorageBinding = &c.StorageBinding{} },
-		"mapping":  func(s *c.Schema) { s.Properties[0].Mapping = &c.PropertyMapping{} },
-		"abstract": func(s *c.Schema) { s.Abstract = true },
-		"inheritance": func(s *c.Schema) {
+		"external":         func(s *c.Schema) { s.StorageBinding = &c.StorageBinding{} },
+		"mapping":          func(s *c.Schema) { s.Properties[0].Mapping = &c.PropertyMapping{} },
+		"missing ancestry": func(s *c.Schema) { s.BaseSchemaRef = &c.SchemaReference{ID: c.NewID()} },
+		"forged origin":    func(s *c.Schema) { s.Properties[0].InheritedFrom = c.NewID() },
+		"cyclic ancestry": func(s *c.Schema) {
 			id := c.NewID()
 			s.BaseSchemaRef = &c.SchemaReference{ID: id}
-			s.AncestorIDs = []string{id}
+			s.AncestorIDs = []string{id, id}
 		},
 		"backfill": func(s *c.Schema) { s.Properties[1].BackfillFromFieldID = s.Properties[0].ID },
 		"reusedID": func(s *c.Schema) { s.DroppedFieldIDs = []string{s.Properties[0].ID} },

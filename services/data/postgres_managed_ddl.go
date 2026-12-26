@@ -19,6 +19,7 @@ type pgManagedIndex struct {
 type pgManagedForeignKey struct{ name, column, target string }
 type pgManagedTable struct {
 	name        string
+	inherited   bool
 	columns     []pgManagedColumn
 	indexes     []pgManagedIndex
 	foreignKeys []pgManagedForeignKey
@@ -43,9 +44,8 @@ func postgresManagedTable(d c.Definition) (pgManagedTable, error) {
 		if s == nil || s.StorageBinding != nil || s.Mode != "schema_2_db" || s.StorageLayout != "single" {
 			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 仅支持平台托管单表")
 		}
-		if s.Abstract || s.BaseSchemaRef != nil || len(s.AncestorIDs) != 0 || len(s.InheritedDroppedFields) != 0 || len(s.RetainedDeclarations) != 0 {
-			return pgManagedTable{}, problem(422, "unsupported", "PostgreSQL 暂不支持抽象模型或继承族")
-		}
+		// Metadata already flattened inherited declarations. Each Schema has
+		// its own managed table, including an empty table for abstract types.
 		if err := validateSchema(d); err != nil {
 			return pgManagedTable{}, err
 		}
@@ -79,6 +79,7 @@ func pgManagedBase(name string) pgManagedTable {
 
 func pgInitialSchemaTable(name string, schema *c.Schema) (pgManagedTable, error) {
 	spec := pgManagedBase(name)
+	spec.inherited = schema.BaseSchemaRef != nil || len(schema.RetainedDeclarations) > 0
 	spec.columns = append(spec.columns, pgManagedIDColumn("etag"))
 	fields := make(map[string]string, len(schema.Properties))
 	for _, p := range schema.Properties {

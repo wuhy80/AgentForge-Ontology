@@ -36,7 +36,7 @@ class DataDrillTest(unittest.TestCase):
                          drill.SNAPSHOT_WORKERS + drill.CSV_WORKERS + drill.RECORD_COLLABORATION +
                          drill.LIFECYCLE_COMPUTE + drill.RECORD_LIFECYCLE + drill.LIFECYCLE_ROUTING + drill.STAGE_APPROVALS + drill.PROPERTY_FILES + drill.MAPPED_PLATFORM +
                          drill.MAPPED_CSV + drill.DEFINITION_LIFECYCLE + drill.PLATFORM_CAPABILITIES +
-                         drill.PLATFORM_QUALITY)
+                         drill.PLATFORM_QUALITY + drill.INHERITANCE)
         cases, mode, recovery = drill.selection("recovery")
         self.assertEqual(mode, "-run")
         self.assertEqual(cases, drill.RECOVERY)
@@ -361,6 +361,33 @@ class DataDrillTest(unittest.TestCase):
         for invalid in (events[:2], events[:-1], events + [events[0]], events + [{"Action": "skip"}]):
             with self.assertRaises(RuntimeError):
                 drill.quality_latency_metrics(invalid)
+
+    def test_subtype_latency_needs_both_queries_on_both_platforms(self):
+        events = []
+        for driver in ("mysql", "postgresql"):
+            for mode in ("page", "aggregate"):
+                name = f"TestDataSubtypeLatency/{driver}/{mode}"
+                events.extend([{"Action": "output", "Test": name,
+                                "Output": "subtype_latency_test.go:90: samples=100 rows=120 p50_ns=2 p95_ns=4 p99_ns=5"},
+                               {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.subtype_latency_metrics(events)), 4)
+        for invalid in (events[:-2], events[:-1], events + [events[0]], events + [{"Action": "fail"}],
+                        [dict(events[0], Output=events[0]["Output"].replace("p95_ns=4", "p95_ns=6"))] + events[1:]):
+            with self.assertRaises(RuntimeError):
+                drill.subtype_latency_metrics(invalid)
+
+    def test_inheritance_covers_both_drivers_and_first_publication(self):
+        required, flag, pattern = drill.selection("data-inheritance")
+        self.assertEqual(flag, "-run")
+        for driver in ("MySQL", "PostgreSQL"):
+            for case in ("GlobalOrderingPaginationAndAggregate", "PermissionsFamilyChangesAndAbstractWrites",
+                         "InheritedCalculationFilterAndSort", "NullSortAndPerTypeRows"):
+                self.assertIn("Test"+driver+"Subtype"+case, required)
+        self.assertIn("TestPostgreSQLManagedInheritanceDDL", required)
+        self.assertIn("TestPostgreSQLManagedInheritancePublication", required)
+        for case in required:
+            self.assertIn(case, drill.selection("regression")[0])
+            self.assertRegex(case.split("/")[0], pattern)
 
     def test_data_quality_includes_managed_and_mapped_sources(self):
         required, flag, pattern = drill.selection("data-quality")

@@ -158,11 +158,8 @@ func TestPostgreSQLRetirementPlan(t *testing.T) {
 	}{
 		{"invalidMark", func(s *c.Schema) { s.DroppedFieldIDs[0] = "invalid" }},
 		{"reuseID", func(s *c.Schema) { s.DroppedFieldIDs[0] = s.Properties[1].ID }},
-		{"abstract", func(s *c.Schema) { s.Abstract = true }},
-		{"inheritance", func(s *c.Schema) {
-			s.BaseSchemaRef = &c.SchemaReference{ID: c.NewID()}
-			s.AncestorIDs = []string{s.BaseSchemaRef.ID}
-		}},
+		{"forged inherited origin", func(s *c.Schema) { s.Properties[0].InheritedFrom = c.NewID() }},
+		{"missing ancestor", func(s *c.Schema) { s.BaseSchemaRef = &c.SchemaReference{ID: c.NewID()} }},
 		{"mappedTable", func(s *c.Schema) { s.StorageBinding = &c.StorageBinding{} }},
 		{"mappedField", func(s *c.Schema) { s.Properties[1].Mapping = &c.PropertyMapping{Column: "qty"} }},
 		{"file", func(s *c.Schema) {

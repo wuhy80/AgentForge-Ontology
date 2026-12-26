@@ -412,9 +412,6 @@ func (h *handler) executeQuery(ctx context.Context, p c.Principal, req c.QuerySp
 		}
 	}()
 	postgres := h.platformPostgres()
-	if postgres && req.IncludeSubtypes {
-		return c.QueryResult{}, problem(422, "unsupported", "PostgreSQL 平台暂不支持包含子类型的查询")
-	}
 	if req.IncludeSubtypes {
 		return h.querySubtypes(ctx, p, req)
 	}

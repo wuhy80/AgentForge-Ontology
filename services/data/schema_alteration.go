@@ -58,7 +58,7 @@ func platformAlterationPlan(next c.Definition, alter c.SchemaAlteration) (platfo
 
 func (plan platformMigration) preflight(ctx context.Context, db schemaCatalog, old c.Definition) error {
 	if plan.requireEmpty {
-		if err := checkSchemaAbstractAdmission(ctx, db, old); err != nil {
+		if err := checkSchemaAbstractAdmission(ctx, db, old, false); err != nil {
 			return err
 		}
 	}

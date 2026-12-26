@@ -159,7 +159,7 @@ func TestPostgreSQLAlterationPlanRejections(t *testing.T) {
 			a.Properties, b.Properties = append(a.Properties, file), append(b.Properties, file)
 		}},
 		{"mapped", func(a, b *c.Schema) { a.StorageBinding, b.StorageBinding = &c.StorageBinding{}, &c.StorageBinding{} }},
-		{"abstract", func(a, b *c.Schema) { a.Abstract, b.Abstract = true, true }},
+		{"abstract", func(a, b *c.Schema) { b.Abstract = true }},
 		{"lifecycle", func(a, b *c.Schema) { b.Lifecycle = &c.SchemaLifecycle{} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

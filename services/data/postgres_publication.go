@@ -141,12 +141,13 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 		if err != nil && !missing {
 			return err
 		}
-		var reserved bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM af_data_schema_family_members WHERE tenant_id=$1 AND definition_id=$2)", d.TenantID, d.ID).Scan(&reserved); err != nil {
+		if err := rejectPlatformFamilyReservation(ctx, tx, d.TenantID, d.ID, true); err != nil {
 			return err
 		}
-		if reserved {
-			return problem(409, "schema_family_reserved", "模型属于尚未完成的继承族迁移，请恢复整个继承族")
+		if d.Schema != nil && d.Schema.BaseSchemaRef != nil && (missing || g.status == "prepared") {
+			if err := pgVerifyBase(ctx, tx, d); err != nil {
+				return err
+			}
 		}
 		if missing {
 			if step == pgActivate || req.PreviousDigest != "" {
@@ -208,13 +209,48 @@ func (h *handler) postgresPublication(ctx context.Context, req c.PrepareRequest,
 	return result, platformWriteError(err)
 }
 
-func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c.PrepareRequest, spec pgManagedTable, signature string, preview bool, result *c.PrepareResult) error {
-	d := req.Definition
-	if err := validatePostgresMutation(old); err != nil {
+// Compare the effective child with the same-tenant base while its gate
+// is held. A child cannot drop an inherited field or publish against a
+// paused or replaced base between preparation and activation.
+func pgVerifyBase(ctx context.Context, tx *sql.Tx, child c.Definition) error {
+	id := child.Schema.BaseSchemaRef.ID
+	var body, etag, signature string
+	err := tx.QueryRowContext(ctx, "SELECT definition,digest,storage_signature FROM af_data_gates WHERE tenant_id=$1 AND definition_id=$2 AND status='ready' FOR SHARE", child.TenantID, id).Scan(&body, &etag, &signature)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(409, "schema_family_context_changed", "基类不存在或尚未就绪")
+	}
+	if err != nil {
 		return err
 	}
-	if err := validatePostgresMutation(d); err != nil {
+	if err := rejectPlatformFamilyReservation(ctx, tx, child.TenantID, id, true); err != nil {
 		return err
+	}
+	var parent c.Definition
+	if json.Unmarshal([]byte(body), &parent) != nil || parent.Schema == nil || digest(parent) != etag || storageSignature(parent) != signature {
+		return problem(500, "mapping_corrupt", "无法核对基类的存储定义")
+	}
+	compiled, err := c.CompileSchemaInheritance(child, &parent)
+	if err != nil || digest(compiled) != digest(child) {
+		return problem(422, "invalid_inheritance", "子类定义与当前基类的有效声明不一致")
+	}
+	spec, err := postgresManagedTable(parent)
+	if err != nil {
+		return err
+	}
+	return verifyPostgresManagedTable(ctx, tx, spec)
+}
+
+func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c.PrepareRequest, spec pgManagedTable, signature string, preview bool, result *c.PrepareResult) error {
+	d := req.Definition
+	// Local fields may change independently. Neither the ancestry nor an
+	// inherited declaration may be modified by a single-table operation.
+	if !c.SameSchemaInheritance(old.Schema, d.Schema) {
+		return problem(422, "unsupported_migration", "继承声明变更须通过继承族迁移")
+	}
+	if d.Schema.BaseSchemaRef != nil {
+		if err := pgVerifyBase(ctx, tx, d); err != nil {
+			return err
+		}
 	}
 	if d.Schema.Lifecycle != nil || old.Schema.Lifecycle != nil {
 		return problem(422, "unsupported_migration", "PostgreSQL 暂不支持变更带记录流程的模型定义")
@@ -235,25 +271,8 @@ func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c
 	if err != nil {
 		return err
 	}
-	before, err := postgresManagedTable(old)
-	if err != nil {
+	if err := preflightPGMigration(ctx, tx, old, addition, alteration, preview); err != nil {
 		return err
-	}
-	if err := verifyPostgresManagedTable(ctx, tx, before); err != nil {
-		return err
-	}
-	if err := preflightPGAddition(ctx, tx, old, addition); err != nil {
-		return err
-	}
-	// A rebound index keeps its physical name. The catalog check above
-	// proves ownership, so only the new key's uniqueness needs checking.
-	if err := preflightPGUnique(ctx, tx, old, alteration.Rebound, nil); err != nil {
-		return err
-	}
-	if len(alteration.Dropped) > 0 {
-		if err := preflightPGRemoval(ctx, tx, old, alteration.Dropped, preview); err != nil {
-			return err
-		}
 	}
 	if retirement || len(alteration.Widened) != 0 {
 		budget := newFieldImpactBudget()
@@ -276,18 +295,7 @@ func pgPrepareMigration(ctx context.Context, tx *sql.Tx, old c.Definition, req c
 	if preview {
 		return nil
 	}
-	for i, stmt := range statements {
-		if _, err := tx.ExecContext(ctx, stmt, args[i]...); err != nil {
-			switch postgresErrorCode(err) {
-			case "23505":
-				return problem(422, "migration_unique_conflict", "现有数据与目标唯一索引冲突，请先处理重复值")
-			case "42P07":
-				return problem(409, "unmanaged_table", "索引名称已占用，请核对物理结构")
-			}
-			return err
-		}
-	}
-	if err := verifyPostgresManagedTable(ctx, tx, spec); err != nil {
+	if err := executePGMigration(ctx, tx, spec, statements, args); err != nil {
 		return err
 	}
 	body, err := json.Marshal(d)
@@ -354,5 +362,44 @@ func pgCreateManaged(ctx context.Context, tx *sql.Tx, req c.PrepareRequest, spec
 		}
 	}
 	result.Status = "prepared"
+	return verifyPostgresManagedTable(ctx, tx, spec)
+}
+
+func preflightPGMigration(ctx context.Context, tx *sql.Tx, old c.Definition, addition c.SchemaAddition, alteration c.SchemaAlteration, preview bool) error {
+	before, err := postgresManagedTable(old)
+	if err != nil {
+		return err
+	}
+	if err := verifyPostgresManagedTable(ctx, tx, before); err != nil {
+		return err
+	}
+	if err := preflightPGAddition(ctx, tx, old, addition); err != nil {
+		return err
+	}
+	// A rebound index keeps its physical name. The catalog check above
+	// proves ownership, so only the new key's uniqueness needs checking.
+	if err := preflightPGUnique(ctx, tx, old, alteration.Rebound, nil); err != nil {
+		return err
+	}
+	if len(alteration.Dropped) > 0 {
+		if err := preflightPGRemoval(ctx, tx, old, alteration.Dropped, preview); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func executePGMigration(ctx context.Context, tx *sql.Tx, spec pgManagedTable, statements []string, args [][]any) error {
+	for i, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt, args[i]...); err != nil {
+			switch postgresErrorCode(err) {
+			case "23505":
+				return problem(422, "migration_unique_conflict", "现有数据与目标唯一索引冲突，请先处理重复值")
+			case "42P07":
+				return problem(409, "unmanaged_table", "索引名称已占用，请核对物理结构")
+			}
+			return err
+		}
+	}
 	return verifyPostgresManagedTable(ctx, tx, spec)
 }

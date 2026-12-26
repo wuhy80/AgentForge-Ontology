@@ -25,6 +25,13 @@ func pgRetirementChanged(old, next *c.Schema) bool {
 // pgRetirementPlan compiles one phase only. Publication checks live dependencies
 // for both phases, even when retirement produces no SQL.
 func pgRetirementPlan(old, next c.Definition) (c.SchemaAlteration, []string, [][]any, error) {
+	if !c.SameSchemaInheritance(old.Schema, next.Schema) {
+		return c.SchemaAlteration{}, nil, nil, problem(422, "unsupported_migration", "继承模型变更须通过继承族迁移")
+	}
+	return pgRetirementStatements(old, next)
+}
+
+func pgRetirementStatements(old, next c.Definition) (c.SchemaAlteration, []string, [][]any, error) {
 	unsupported := func() (c.SchemaAlteration, []string, [][]any, error) {
 		return c.SchemaAlteration{}, []string{}, [][]any{}, problem(422, "unsupported_migration",
 			"PostgreSQL 托管单表仅可单独退役普通字段，或单独移除已退役字段并保留删除标记")

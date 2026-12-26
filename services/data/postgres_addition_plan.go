@@ -18,6 +18,15 @@ func pgAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, [][]any
 	if err != nil {
 		return fail(problem(422, "unsupported_migration", err.Error()))
 	}
+	return pgAdditionStatements(old, next, addition)
+}
+
+// Family validators supply explicit copy instructions on each descendant.
+// They must not be inferred again from the effective Schema.
+func pgAdditionStatements(old, next c.Definition, addition c.SchemaAddition) (c.SchemaAddition, []string, [][]any, error) {
+	fail := func(err error) (c.SchemaAddition, []string, [][]any, error) {
+		return c.SchemaAddition{}, []string{}, [][]any{}, err
+	}
 	// ValidateSchemaAddition ignores retirement for platforms that perform
 	// a separate dependency scan. Do not let an addition bypass that scan.
 	if pgRetirementChanged(old.Schema, next.Schema) {
@@ -31,12 +40,22 @@ func pgAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, [][]any
 	if err != nil {
 		return fail(err)
 	}
-	// ADD COLUMN always appends. Catalog verification compares physical order,
-	// so only virtual properties may be interleaved with the existing columns.
 	addition.Properties = physicalProperties(addition.Properties)
 	n := len(before.columns)
-	if len(after.columns) != n+len(addition.Properties) || !slices.Equal(before.columns, after.columns[:n]) {
+	if len(after.columns) != n+len(addition.Properties) || !after.inherited && !slices.Equal(before.columns, after.columns[:n]) {
 		return fail(problem(422, "unsupported_migration", "PostgreSQL 只能在原有物理列末尾追加属性，不能调整已有列顺序"))
+	}
+	// Metadata puts inherited declarations before local fields. ADD COLUMN
+	// always appends, so address added columns by stable identity.
+	byName := make(map[string]pgManagedColumn, len(after.columns))
+	for _, col := range after.columns {
+		byName[col.name] = col
+	}
+	for _, col := range before.columns {
+		if byName[col.name] != col {
+			return fail(pgManagedCatalogMismatch())
+		}
+		delete(byName, col.name)
 	}
 
 	statements := []string{}
@@ -46,7 +65,16 @@ func pgAdditionPlan(old, next c.Definition) (c.SchemaAddition, []string, [][]any
 		bindings = append(bindings, args)
 	}
 	table := "public." + pgManagedIdent(after.name)
-	columns := after.columns[n:]
+	columns := make([]pgManagedColumn, len(addition.Properties))
+	for i, prop := range addition.Properties {
+		name := columnName(prop.ID)
+		col, ok := byName[name]
+		if !ok {
+			return fail(pgManagedCatalogMismatch())
+		}
+		columns[i] = col
+		delete(byName, name)
+	}
 	if len(columns) > 0 {
 		var sets []string
 		var args []any

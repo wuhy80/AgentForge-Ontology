@@ -81,10 +81,10 @@ func TestPostgreSQLManagedMutationGuards(t *testing.T) {
 		}, "unsupported"},
 		{"reverse without binding", func(d *c.Definition) { d.Schema.Mode = "db_2_schema" }, "unsupported"},
 		{"split layout", func(d *c.Definition) { d.Schema.StorageLayout = "split" }, "unsupported"},
-		{"abstract", func(d *c.Definition) { d.Schema.Abstract = true }, "unsupported"},
+		{"abstract", func(d *c.Definition) { d.Schema.Abstract = true }, "abstract_schema"},
 		{"inheritance", func(d *c.Definition) {
 			d.Schema.BaseSchemaRef = &c.SchemaReference{ID: c.NewID()}
-		}, "unsupported"},
+		}, "invalid_inheritance"},
 		{"mixed definitions", func(d *c.Definition) { d.Link = pgDDLTestLink("N:M").Link }, "unsupported"},
 		{"fulltext", func(d *c.Definition) {
 			d.Schema.Indexes = []c.Index{{ID: c.NewID(), Type: "fulltext", FieldIDs: []string{d.Schema.Properties[0].ID}}}

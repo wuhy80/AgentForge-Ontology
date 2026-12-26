@@ -503,6 +503,9 @@ func validatePostgresMutation(d c.Definition) error {
 	if d.Schema == nil || d.Schema.StorageBinding != nil {
 		return problem(422, "mapped_writes_unsupported", "PostgreSQL 平台库暂不支持外部映射写入")
 	}
+	if d.Schema.Abstract {
+		return problem(422, "abstract_schema", "抽象模型不能直接写入实例，请选择具体子类型")
+	}
 	if err := validatePostgresLifecycle(d.Schema); err != nil {
 		return err
 	}

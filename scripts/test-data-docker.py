@@ -106,6 +106,33 @@ MANAGED_ALTERATIONS += ["TestPostgreSQLManagedAlteration"+case for case in (
     "Impact", "Impact/SavedAfterPreview", "Impact/CSVRemainingChunks", "Impact/UnreadableCSVPlan", "Impact/CSVScanBudget",
     "Recovery", "Recovery/WidenAndRebind", "Recovery/TextToLongtextOnly", "Recovery/RebindOnly")]
 
+SUBTYPE_QUERIES = ["Test"+driver+"Subtype"+scenario
+                   for driver in ("MySQL", "PostgreSQL")
+                   for scenario in ("GlobalOrderingPaginationAndAggregate", "PermissionsFamilyChangesAndAbstractWrites",
+                                    "InheritedCalculationFilterAndSort", "NullSortAndPerTypeRows")]
+FAMILY_CHANGES = ["TestPostgreSQLSchemaFamily"+case for case in (
+    "AbstractDrainsWriterAndRechecksInstances",
+    "AbstractRoundTripAndPendingImports",
+    "AdditionAndRecovery",
+    "AlterationAndIndexSwitch",
+    "AlterationDependenciesAndBudget",
+    "AlterationGrandchildFormula",
+    "CopyUniqueConflict",
+    "CopyValuesAndETags",
+    "IndexOnlyGrandchildUniqueConflict",
+    "LogicalTextWidening",
+    "MetadataNamesAndVirtualFormula",
+    "RemovalHistory",
+    "ReparentNewParentUniqueConflict",
+    "ReparentValuesAndAncestorReservations",
+    "RetirementAndRemoval",
+)]
+INHERITANCE = SUBTYPE_QUERIES + FAMILY_CHANGES + [
+    "TestPostgreSQLManagedInheritanceDDL", "TestPostgreSQLManagedInheritancePublication",
+    "TestDataPlatformCapabilities/mysql", "TestDataPlatformCapabilities/postgresql",
+    "TestPostgreSQLSubtypeEmptyAggregate",
+]
+
 PLATFORM_QUALITY = ["Test"+driver+"DataQuality"+scenario
                     for driver in ("MySQL", "PostgreSQL")
                     for scenario in ("ScopePrecisionAndCorrection", "HiddenRulesRowsAndCursor",
@@ -431,7 +458,7 @@ def fixtures(cleanup, suite):
         return {"MYSQL_TEST_DSN": mysql.dsn("platform"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"),
                 "ONTOLOGY_TEST_CAPACITY": "1"}
 
-    if suite in ("data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing", "data-approvals", "data-files"):
+    if suite in ("data-inheritance", "data-saved", "data-reads", "data-writes", "data-relations", "data-edges", "data-transactions", "data-composition", "data-cascade", "data-snapshot-worker", "data-csv", "data-collaboration", "data-lifecycle-compute", "data-lifecycle", "data-routing", "data-approvals", "data-files"):
         mysql.setup(["platform"])
         pg.setup(["registry"])
         return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform")}
@@ -508,7 +535,10 @@ def verify(events, required, capacity):
             print(test, status)
         if metric and capacity and metric[1].startswith("fixed path exceeded request budget"):
             failures.add(test+"/fixed_path")
-        if metric and test.endswith("/SplitExecutionProcesses/MultiWorkerQueue") and re.fullmatch(
+        if (metric and test == "TestPostgreSQLSchemaFamilyAdditionAndRecovery" and
+                re.fullmatch(r"prepares=4 admitted=[1-4] limited=[0-3] applied=1", metric[1])):
+            print(test, metric[1])
+        elif metric and test.endswith("/SplitExecutionProcesses/MultiWorkerQueue") and re.fullmatch(
                 r"jobs=32 limited=1 worker_claims=\[\d+ \d+\] queue_P95_ms=\d+ queue_P99_ms=\d+ "
                 r"drain_s=\d+\.\d{2} jobs_per_s=\d+\.\d{2}", metric[1]):
             print(test, metric[1])
@@ -583,6 +613,7 @@ def selection(suite):
                 "data-cascade": MANAGED_CASCADE, "data-addition": MANAGED_ADDITIONS,
                 "data-alteration": MANAGED_ALTERATIONS, "data-retirement": MANAGED_RETIREMENT,
                 "data-files": PROPERTY_FILES, "data-mapped-csv": MAPPED_CSV + MAPPED_CSV_CONTROL,
+                "data-inheritance": INHERITANCE,
                 "data-quality": PLATFORM_QUALITY + QUALITY_CONTROL,
                 "data-capabilities": PLATFORM_CAPABILITIES, "data-definition-lifecycle": DEFINITION_LIFECYCLE,
                 "data-mapped": MAPPED_PLATFORM + ["TestPostgresMappedWritesAndPublication"],
@@ -594,7 +625,7 @@ def selection(suite):
                               SAVED_STORES + MANAGED_TABLES + MANAGED_READS + MANAGED_WRITES + MANAGED_RELATIONS + MANAGED_EDGES +
                               MANAGED_TRANSACTIONS + MANAGED_COMPOSITION + MANAGED_CASCADE + MANAGED_ADDITIONS +
                               MANAGED_ALTERATIONS + MANAGED_RETIREMENT + SNAPSHOT_WORKERS + CSV_WORKERS + RECORD_COLLABORATION +
-                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY}.get(suite, SOURCES)
+                              LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE}.get(suite, SOURCES)
     excluded = suite == "regression"
     cases = CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
@@ -1201,44 +1232,55 @@ def readiness_benchmark():
 
 
 def quality_latency_metrics(events):
+    return page_latency_metrics(events, "quality", "TestDataQualityPageLatency", "rows=100 issues=15", ("",))
+
+
+def subtype_latency_metrics(events):
+    return page_latency_metrics(events, "subtype", "TestDataSubtypeLatency", "rows=120", ("/page", "/aggregate"))
+
+
+def page_latency_metrics(events, kind, root, fixture, modes):
     samples = {}
     passed = set()
     for event in events:
         if event["Action"] in ("skip", "fail"):
-            raise RuntimeError("quality latency sample failed or skipped")
+            raise RuntimeError(f"{kind} latency sample failed or skipped")
         name = event.get("Test", "")
         if event["Action"] == "pass":
             passed.add(name)
-        match = re.fullmatch(r"quality_latency_test\.go:\d+: samples=100 rows=100 issues=15 "
+        match = re.fullmatch(rf"{kind}_latency_test\.go:\d+: samples=100 {fixture} "
                              r"p50_ns=(\d+) p95_ns=(\d+) p99_ns=(\d+)", event.get("Output", "").strip())
         if match:
             ranks = [int(x) for x in match.groups()]
             if name in samples or ranks[0] <= 0 or ranks != sorted(ranks):
-                raise RuntimeError("invalid quality latency samples")
+                raise RuntimeError(f"invalid {kind} latency samples")
             samples[name] = ranks
-    required = {"TestDataQualityPageLatency/"+driver for driver in ("mysql", "postgresql")}
+    required = {root+"/"+driver+mode for driver in ("mysql", "postgresql") for mode in modes}
     if set(samples) != required or not required.issubset(passed):
-        raise RuntimeError("missing quality latency samples")
+        raise RuntimeError(f"missing {kind} latency samples")
     return samples
 
 
-def quality_latency_suite():
+def page_latency_suite(subtypes):
+    tag = "subtypebench" if subtypes else "qualitybench"
+    test = "TestDataSubtypeLatency" if subtypes else "TestDataQualityPageLatency"
+    fixture = "rows=120" if subtypes else "rows=100 issues=15"
     with ExitStack() as cleanup:
         settings = fixtures(cleanup, "data-reads")
-        result = subprocess.run(["go", "-C", "services/data", "test", "-tags=qualitybench", "-json",
-                                 "-run=^TestDataQualityPageLatency$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
+        result = subprocess.run(["go", "-C", "services/data", "test", "-tags="+tag, "-json",
+                                 "-run=^"+test+"$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
                                 env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
         events = [json.loads(line) for line in result.stdout.splitlines()]
-        samples = quality_latency_metrics(events)
+        samples = subtype_latency_metrics(events) if subtypes else quality_latency_metrics(events)
         if result.returncode:
-            raise RuntimeError("quality latency tests failed")
+            raise RuntimeError(f"{test} failed")
         for name, (p50, p95, p99) in samples.items():
-            print(f"{name.split('/')[-1]} samples=100 rows=100 issues=15 p50_ns={p50} p95_ns={p95} p99_ns={p99}")
+            print(f"{name.split('/', 1)[1]} samples=100 {fixture} p50_ns={p50} p95_ns={p95} p99_ns={p99}")
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite == "data-quality-latency":
-        return quality_latency_suite()
+    if suite in ("data-quality-latency", "data-subtype-latency"):
+        return page_latency_suite(suite == "data-subtype-latency")
     if suite == "data-readiness-latency":
         return readiness_benchmark()
     if suite in ("data-lifecycle-repeat", "data-routing-repeat", "data-approvals-repeat", "data-files-repeat"):
@@ -1292,8 +1334,8 @@ def run(suite, model_root, go_image, http_driver="both"):
             settings["DATA_TEST_CSV_WORKER"] = "1"
         env = isolated_environment(settings)
         result = subprocess.run(["go", "-C", "services/data", "test", "-json", "-count=1",
-                                 "-timeout=12m", flag, pattern, "."],
-                                env=env, cwd=ROOT, encoding="utf-8", capture_output=True, timeout=900)
+                                 "-timeout=15m" if suite == "regression" else "-timeout=12m", flag, pattern, "."],
+                                env=env, cwd=ROOT, encoding="utf-8", capture_output=True, timeout=1020 if suite == "regression" else 900)
         verify((json.loads(line) for line in result.stdout.splitlines()), required, suite == "capacity")
         if result.returncode:
             raise RuntimeError("Data test process failed")
@@ -1301,7 +1343,7 @@ def run(suite, model_root, go_image, http_driver="both"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")
