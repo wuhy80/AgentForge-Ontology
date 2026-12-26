@@ -261,7 +261,7 @@ func (s *mappedMutationStore) Insert(ctx context.Context, item c.Instance) error
 }
 
 func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c.Instance, changed []string) error {
-	if err := s.checkRelationChanges(ctx, changed); err != nil {
+	if err := s.checkRelationChanges(ctx, old, next, changed); err != nil {
 		return err
 	}
 	if len(changed) == 0 {
@@ -285,7 +285,7 @@ func (s *mappedMutationStore) Update(ctx context.Context, old c.Instance, next c
 }
 
 func (s *mappedMutationStore) Delete(ctx context.Context, item c.Instance) error {
-	if err := s.checkDeleteRelations(ctx); err != nil {
+	if err := s.checkDeleteRelations(ctx, item); err != nil {
 		return err
 	}
 	where := s.idPredicate(item.ID)

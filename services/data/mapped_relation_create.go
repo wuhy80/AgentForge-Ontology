@@ -7,8 +7,7 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-// Inserting a non-null FK creates a Link fact. Only a certified same-source
-// holder insertion is supported; existing FK changes and endpoint deletion stay closed.
+// Inserting a non-null FK creates a Link fact.
 func (s *mappedMutationStore) checkCreateRelations(ctx context.Context, item c.Instance) error {
 	links, err := s.h.readMappedWriteLinks(ctx, s.platformTx, s.p.TenantID, s.current.Definition.ID)
 	if err != nil {
@@ -45,14 +44,18 @@ func (s *mappedMutationStore) checkCreateRelations(ctx context.Context, item c.I
 		if json.Unmarshal(raw, &targetID) != nil || !validWriteID(sqlite, targetID) {
 			return problem(422, "invalid_link_instance", "关系目标必须使用规范主键")
 		}
-		if err := s.createForeignKeyRelation(ctx, definition, item, targetID); err != nil {
+		if err := s.mutateForeignKey(ctx, definition, item, targetID, false, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, definition c.Definition, item c.Instance, targetID string) error {
+func (s *mappedMutationStore) mutateForeignKey(ctx context.Context, definition c.Definition, item c.Instance, targetID string, remove bool, counterpart *c.Instance) error {
+	operation, event := "link.create", "link.created"
+	if remove {
+		operation, event = "link.delete", "link.deleted"
+	}
 	link := definition.Link
 	current, err := s.h.currentLink(ctx, s.p, definition.ID)
 	if err != nil {
@@ -61,7 +64,7 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 	if digest(*current.Definition.Link) != digest(*link) {
 		return problem(409, "definition_changed", "关系定义已改变")
 	}
-	decision, err := s.h.authorizeLink(ctx, s.p, "link.create", current.Definition.ID)
+	decision, err := s.h.authorizeLink(ctx, s.p, operation, current.Definition.ID)
 	if err != nil {
 		return err
 	}
@@ -80,7 +83,7 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 		holderTables, targetTables = plan.targetTables, plan.sourceTables
 	}
 	if holder.ETag != s.current.ETag || holder.Definition.ID != item.SchemaID || len(holderTables) != 1 || holderTables[0].locator() != s.table.locator() || len(targetTables) != 1 || targetTables[0].source.ID != s.table.source.ID {
-		return problem(422, "cross_source_link_unsupported", "关系创建仅支持同一专用来源的单主表")
+		return problem(422, "cross_source_link_unsupported", "关系写入仅支持同一专用来源的单主表")
 	}
 	if s.table.source.Driver == "sqlite" {
 		// BEGIN IMMEDIATE already holds the file writer lock. Validate the
@@ -112,6 +115,13 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 	if err := checkMutationRow(ctx, s, holder.Definition.Schema, item.Values, ownerDecision.RowFilter); err != nil {
 		return err
 	}
+	// A nullable transition has only one edge event. Both holder images
+	// must still be visible, even when one of them has no target.
+	if counterpart != nil {
+		if err := checkMutationRow(ctx, s, holder.Definition.Schema, counterpart.Values, ownerDecision.RowFilter); err != nil {
+			return err
+		}
+	}
 	targetStore := &mappedMutationStore{tx: s.tx, table: targetTables[0], current: referenced, p: s.p, state: state, h: s.h}
 	target, exists, err := targetStore.Lookup(ctx, mutationMatch{ID: targetID})
 	if err != nil {
@@ -130,7 +140,7 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 		return err
 	}
 	s.recheckRelations = append(s.recheckRelations, func(ctx context.Context) error {
-		if err := s.h.recheckLink(ctx, s.p, "link.create", current.Definition.ID, decision); err != nil {
+		if err := s.h.recheckLink(ctx, s.p, operation, current.Definition.ID, decision); err != nil {
 			return err
 		}
 		if err := s.h.recheck(ctx, s.p, "instance.read", holder.Definition.ID, ownerDecision); err != nil {
@@ -147,6 +157,6 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 	if err != nil {
 		return err
 	}
-	_, err = s.tx.ExecContext(ctx, "INSERT INTO af_source_write_outbox(id,tenant_id,schema_id,entity_id,event_type,payload) VALUES(?,?,?,?,?,?)", c.NewID(), s.p.TenantID, current.Definition.ID, edge.ID, "link.created", string(raw))
+	_, err = s.tx.ExecContext(ctx, "INSERT INTO af_source_write_outbox(id,tenant_id,schema_id,entity_id,event_type,payload) VALUES(?,?,?,?,?,?)", c.NewID(), s.p.TenantID, current.Definition.ID, edge.ID, event, string(raw))
 	return err
 }

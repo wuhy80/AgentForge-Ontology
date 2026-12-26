@@ -877,6 +877,17 @@ func applyMutation(ctx context.Context, store mutationStore, current c.CurrentDe
 				changed = append(changed, field)
 			}
 			sort.Strings(changed)
+			if mapped, ok := store.(*mappedMutationStore); ok && req.Operation == "upsert" && mapped.table.source.SQLiteLinkWrites {
+				protected, e := mapped.h.readMappedProtectedWriteFields(ctx, mapped.platformTx, mapped.current)
+				if e != nil {
+					return mutationSavedItem{}, e
+				}
+				for _, id := range changed {
+					if protected[id] {
+						return mutationSavedItem{}, mappedWriteUnsupported("mapped_relation_mutation_unsupported")
+					}
+				}
+			}
 			err = store.Update(ctx, old, item.Instance, changed)
 		}
 		if err != nil {

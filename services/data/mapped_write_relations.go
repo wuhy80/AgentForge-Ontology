@@ -11,6 +11,9 @@ import (
 // Discovery describes conditional create fields; submitted endpoint IDs are
 // checked again with row permissions under the source transaction.
 func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Principal, current c.CurrentDefinition) (map[string]bool, error) {
+	return h.mappedRelationFields(ctx, p, current, false)
+}
+func (h *handler) mappedRelationFields(ctx context.Context, p c.Principal, current c.CurrentDefinition, patch bool) (map[string]bool, error) {
 	protected, err := h.mappedProtectedWriteFields(ctx, current)
 	if err != nil || len(protected) == 0 {
 		return protected, err
@@ -21,7 +24,7 @@ func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Prin
 			return protected, nil
 		}
 	} else {
-		if h.platformPostgres() {
+		if patch || h.platformPostgres() {
 			return protected, nil
 		}
 		source, _, err := h.loadSource(ctx, p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
@@ -45,6 +48,9 @@ func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Prin
 			continue
 		}
 		_, err := h.authorizeLink(ctx, p, "link.create", definition.ID)
+		if patch && err == nil {
+			_, err = h.authorizeLink(ctx, p, "link.delete", definition.ID)
+		}
 		if err == nil {
 			_, err = h.authorize(ctx, p, "instance.read", owner)
 		}
@@ -67,9 +73,7 @@ func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Prin
 	return protected, nil
 }
 
-// Only creation through a mapped foreign key is supported.
-// Keep destructive endpoint changes unavailable rather than relying on a
-// preflight read that could race an independently written relationship.
+// Discovery is advisory. Changes recheck relations under the platform gate.
 func (h *handler) mappedWriteLinks(ctx context.Context, tenant, schema string) ([]c.Definition, error) {
 	return h.readMappedWriteLinks(ctx, h.cfg.Engine.DB(), tenant, schema)
 }
@@ -123,6 +127,12 @@ func (h *handler) readMappedWriteLinks(ctx context.Context, reader compositionRe
 
 func (h *handler) mappedDeleteReadiness(ctx context.Context, current c.CurrentDefinition) (bool, error) {
 	links, err := h.mappedWriteLinks(ctx, current.Definition.TenantID, current.Definition.ID)
+	if err == nil && sqliteBinding(current.Definition.Schema) {
+		source, ok := h.sqliteMappingSource(current.Definition.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
+		if ok && source.AllowLinkWrites {
+			return true, nil
+		}
+	}
 	return err == nil && len(links) == 0, err
 }
 
@@ -159,10 +169,18 @@ func (h *handler) readMappedProtectedWriteFields(ctx context.Context, reader com
 	return protected, nil
 }
 
-func (s *mappedMutationStore) checkDeleteRelations(ctx context.Context) error {
+func (s *mappedMutationStore) checkDeleteRelations(ctx context.Context, item c.Instance) error {
 	links, err := s.h.readMappedWriteLinks(ctx, s.platformTx, s.p.TenantID, s.current.Definition.ID)
 	if err != nil {
 		return err
+	}
+	if s.table.source.Driver == "sqlite" && s.table.source.SQLiteLinkWrites {
+		for _, link := range links {
+			if err := s.restrictSQLiteDelete(ctx, link, item); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if len(links) != 0 {
 		return problem(422, "mapped_relation_mutation_unsupported", "来源关系的原子变更尚未认证，暂不允许删除关系端点")
@@ -187,7 +205,10 @@ func (s *mappedMutationStore) checkInsertRelations(ctx context.Context, item c.I
 	return nil
 }
 
-func (s *mappedMutationStore) checkRelationChanges(ctx context.Context, changed []string) error {
+func (s *mappedMutationStore) checkRelationChanges(ctx context.Context, old, next c.Instance, changed []string) error {
+	if s.table.source.Driver == "sqlite" && s.table.source.SQLiteLinkWrites {
+		return s.changeSQLiteRelations(ctx, old, next, changed)
+	}
 	protected, err := s.h.readMappedProtectedWriteFields(ctx, s.platformTx, s.current)
 	if err != nil || len(protected) == 0 {
 		return err

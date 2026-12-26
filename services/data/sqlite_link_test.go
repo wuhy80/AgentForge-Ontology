@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,14 +226,107 @@ func testSQLiteChildCreate(t *testing.T, f *mappedIntegrationFixture, db *sql.DB
 		t.Fatal("relation rollback", created, err)
 	}
 	path := base + "/" + row.ID
-	if w := f.requestETag("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{fk: raw("2")}}, false, row.ETag); w.Code != 422 {
-		t.Fatalf("rebind %d %s", w.Code, w.Body)
+	patch := func(value json.RawMessage, tag string, status int) c.Instance {
+		t.Helper()
+		w := f.requestETag("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{fk: value}}, false, tag)
+		if w.Code != status {
+			t.Fatalf("patch want %d got %d %s", status, w.Code, w.Body)
+		}
+		if status != 200 {
+			return c.Instance{}
+		}
+		return mutationDecode[c.Instance](t, w)
 	}
-	if w := f.requestETag("DELETE", path, nil, false, row.ETag); w.Code != 422 {
-		t.Fatalf("delete %d %s", w.Code, w.Body)
+	del := func(path, tag string, status int) {
+		t.Helper()
+		if w := f.requestETag("DELETE", path, nil, false, tag); w.Code != status {
+			t.Fatalf("delete want %d got %d %s", status, w.Code, w.Body)
+		}
 	}
+	del(path, row.ETag, 409)
+	patch(raw("2"), row.ETag, 404)
 	q := c.QuerySpec{From: c.Source{SchemaID: parent.ID}, Via: &c.LinkTraversal{LinkID: link.ID, Direction: "in", InstanceID: row.ID}, Select: []string{parent.Schema.Properties[0].ID}, Page: c.Page{Limit: 1}}
 	if page := f.query(q, 200); len(page.Data) != 1 || page.Data[0].ID != "1" {
 		t.Fatal("new relation missing")
+	}
+
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		d.Allow = req.Operation != "link.delete"
+		return d
+	}
+	checkCap := func(allowed bool) {
+		t.Helper()
+		w := f.request("GET", "/data/schemas/"+child.ID+"/write-capabilities", nil, false)
+		if w.Code != 200 {
+			t.Fatalf("capabilities %d %s", w.Code, w.Body)
+		}
+		caps := mutationDecode[c.WriteCapabilities](t, w)
+		for _, op := range caps.Operations {
+			if op.Name == "update" {
+				if !op.Allowed || slices.Contains(op.WriteFields, fk) != allowed {
+					t.Fatalf("invalid patch capabilities %#v", op)
+				}
+				return
+			}
+		}
+		t.Fatal("missing update capability")
+	}
+	checkCap(false)
+	patch(raw("2"), row.ETag, 403)
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		d.Allow = req.Operation != "link.create"
+		return d
+	}
+	patch(raw("2"), row.ETag, 403)
+	f.authorize = nil
+	checkCap(true)
+	patch(raw("99"), row.ETag, 404)
+	count := 0
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		if req.Operation == "link.create" {
+			count++
+			if count == 2 {
+				d.State = "changed"
+			}
+		}
+		return d
+	}
+	patch(raw("2"), row.ETag, 409)
+	f.authorize = nil
+	changed := patch(raw("2"), row.ETag, 200)
+	if page := f.query(q, 200); len(page.Data) != 1 || page.Data[0].ID != "2" {
+		t.Fatal("rebind failed")
+	}
+	patch(raw(nil), row.ETag, 412)
+	parentPath := "/data/schemas/" + parent.ID + "/instances/2"
+	parentRow := mutationDecode[c.Instance](t, f.request("GET", parentPath, nil, false))
+	del(parentPath, parentRow.ETag, 409)
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		if req.ResourceID == child.ID && req.Operation == "instance.read" {
+			d.RowFilter = &c.Expression{Op: "eq", Field: fk, Value: raw("2")}
+		}
+		return d
+	}
+	patch(raw(nil), changed.ETag, 403)
+	f.authorize = nil
+	detached := patch(raw(nil), changed.ETag, 200)
+	if page := f.query(q, 200); len(page.Data) != 0 {
+		t.Fatal("detach failed")
+	}
+	// All outgoing edges removed. Incoming references still protect the parent.
+	del(path, detached.ETag, 204)
+	del(parentPath, parentRow.ETag, 409)
+	if _, e := db.Exec("INSERT INTO parents(id,title) VALUES (9007199254740993,'free')"); e != nil {
+		t.Fatal(e)
+	}
+	freePath := "/data/schemas/" + parent.ID + "/instances/9007199254740993"
+	free := mutationDecode[c.Instance](t, f.request("GET", freePath, nil, false))
+	del(freePath, free.ETag, 204)
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox WHERE schema_id=?", link.ID).Scan(&events); err != nil || events != 4 {
+		t.Fatal("events after rollback", events, err)
 	}
 }

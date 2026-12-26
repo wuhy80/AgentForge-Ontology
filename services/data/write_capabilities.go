@@ -154,12 +154,22 @@ func (h *handler) writeCapabilitiesHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	patchProtected := protectedFields
+	if ready && sqliteBinding(current.Definition.Schema) && len(protectedFields) > 0 {
+		patchProtected, err = h.mappedRelationFields(r.Context(), p, current, true)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	out := c.WriteCapabilities{SchemaID: current.Definition.ID, Operations: []c.WriteOperationCapability{}, Fields: []c.FormField{}, MatchModes: []string{}, UniqueKeys: []c.WriteUniqueKey{}, OverwriteWriteFields: []string{}, OverwriteUniqueKeyIDs: []string{}, MaxBulkItems: c.MaxBulkWriteItems, MaxRequestBytes: c.MaxDataRequestBytes, MaxResponseBytes: c.MaxDataResponseBytes}
 	visible := map[string]bool{}
 	for _, name := range []string{"create", "update", "delete", "upsert", "bulk_create", "bulk_update", "bulk_delete", "bulk_upsert"} {
 		operationProtected := protectedFields
 		if name == "create" || name == "bulk_create" {
 			operationProtected = createProtected
+		} else if name == "update" || name == "bulk_update" {
+			operationProtected = patchProtected
 		}
 		relevant, allow := capabilityDecisions(decisions, name)
 		operation := c.WriteOperationCapability{Name: name, Allowed: ready && allow, WriteFields: []string{}}

@@ -177,6 +177,8 @@ func (h *handler) formDefinitionHTTP(w http.ResponseWriter, r *http.Request) {
 			protectedFields, err = h.mappedProtectedWriteFields(r.Context(), current)
 			if err == nil && operation == "create" {
 				protectedFields, err = h.mappedCreateProtectedWriteFields(r.Context(), p, current)
+			} else if err == nil && operation == "patch" && sqliteBinding(d.Schema) {
+				protectedFields, err = h.mappedRelationFields(r.Context(), p, current, true)
 			}
 			if err != nil {
 				writeError(w, err)
