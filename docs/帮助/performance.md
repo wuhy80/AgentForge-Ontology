@@ -19,6 +19,7 @@ related: query,automation,troubleshooting
 - 查接口耗时可直接看[外部全文首屏延迟](performance#data-mapped-fulltext-latency)、[跨来源关系首屏延迟](performance#data-cross-links-latency)、[跨来源关联行容量](performance#data-cross-links-capacity)、[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。各表按轮次列出 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
 - 查业务验证可看[外部 MySQL 全文检索](performance#data-mapped-fulltext)、[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查本地文件统计可看[SQLite 十万行分组统计](performance#sqlite-grouped)，表中列出每轮平均耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -2281,6 +2282,21 @@ PostgreSQL 平台读取 PostgreSQL 来源时，前两轮 P95 分别为 76.55、2
 | Linux PostgreSQL | 25.8797 | 35.8688 | 39.6337 |
 
 Windows 组使用 Docker Desktop，Linux 组在 WSL 隔离网络内直连临时容器。同期主机负载和连接方式不同，不能据此比较操作系统性能。两次都未经过公网网关或 TLS。
+
+## SQLite 十万行分组统计 {#sqlite-grouped}
+
+2026-12-26，在 Windows amd64、Intel Core i7-13700 上，对本地 SQLite 文件的 10 万行合成整数按 100 个组统计。没有分组索引，每组 1,000 行。下表单位为毫秒，每个数值是该轮连续执行 5 次的平均耗时。
+
+| 查询 | 第 1 轮 | 第 2 轮 | 第 3 轮 |
+| --- | ---: | ---: | ---: |
+| 首次复测 计数 | 35.43 | 36.40 | 41.31 |
+| 首次复测 计数、求和及平均 | 71.71 | 73.26 | 77.88 |
+| 单独复测 计数 | 37.60 | 38.27 | 38.79 |
+| 单独复测 计数、求和及平均 | 76.60 | 77.51 | 80.93 |
+
+初测记录的三轮均值范围为计数 18.24～18.63 毫秒，同时计数、精确求和及平均 37.28～37.48 毫秒。首次复测前运行了 SQLite 功能测试，单独复测只运行基准。两批复测均高于初测，原因尚未确定。
+
+计时包含 SQLite 执行、读取与检查分组结果，不含建库、造数、网络请求、登录或授权。每轮只保留均值，无法由此推算 P95、P99 或并发容量。[查看分组汇总操作](query#visual)。
 
 ## 外部全文首屏延迟 {#data-mapped-fulltext-latency}
 
