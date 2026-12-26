@@ -3,7 +3,7 @@ import type { Definition, DefinitionRecord, QuerySpec } from '../src/lib/types'
 
 // Every API request is intercepted. These tests never access the development
 // tenant, source database or real relationship facts.
-async function fixture(page: Page, dataSourceId = 'knowledge-source') {
+async function fixture(page: Page, dataSourceId = 'knowledge-source', linkWrites = false) {
   const tenantId = 'relation-graph-fixture'
   const base = { tenantId, categoryId: 'knowledge', groupId: 'content' }
   const schema = (id: string, name: string, fieldId: string, fieldName: string): DefinitionRecord => ({
@@ -44,7 +44,7 @@ async function fixture(page: Page, dataSourceId = 'knowledge-source') {
     if (path === '/api/metadata/auth/session') return reply({ user: { id: 'author', tenantId, username: 'author', displayName: '模型作者', enabled: true, administrator: false, roleIds: [], etag: 'account' }, expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'fixture-csrf' })
     if (path === '/api/metadata/capabilities') return reply({ definitions: ['schema', 'enum', 'link', 'action', 'function'], lifecycle: ['draft', 'active'], schemaModes: ['schema_2_db'], storageLayouts: ['single'] })
     if (path === '/api/data/capabilities') return reply({ backend: 'mysql', links: true, maxPageSize: 100, maxSortFields: 1, operations: ['query'] })
-    if (path === '/api/data/sources') return reply({ data: [], hasMore: false })
+    if (path === '/api/data/sources') return reply({ data: linkWrites ? [{ id: dataSourceId, driver: 'sqlite', sqliteWritable: true, sqliteLinkWrites: true, enabled: true, name: '笔记' }] : [], hasMore: false })
     if (path === '/api/metadata/categories') return reply({ data: [{ id: 'knowledge', tenantId, name: '个人知识库' }], hasMore: false })
     if (path === '/api/metadata/groups') return reply({ data: [
       { id: 'content', tenantId, categoryId: 'knowledge', name: '内容资产' },
@@ -216,16 +216,16 @@ test('数据预览只在显式操作后按当前态正反查询，撤权清理�
 
 for (const theme of ['deep', 'light']) {
   for (const width of [1440, 390]) {
-    test(`SQLite 只读外键详情 ${theme} ${width}`, async ({ page }) => {
+    for (const write of [false, true]) test(`SQLite 外键详情 写入=${write} ${theme} ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.addInitScript(value => localStorage.setItem('agentforge.theme', value), theme)
-      await fixture(page, 'sqlite:notes')
+      await fixture(page, 'sqlite:notes', write)
       await page.goto('/#models/note-references')
       const editor = page.getByRole('region', { name: '模型编辑', exact: true })
       const tab = editor.getByRole('tab', { name: '数据映射', exact: true })
       await tab.focus()
       await page.keyboard.press('Enter')
-      const hint = editor.getByText(/MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键/)
+      const hint = editor.getByText(write ? /创建记录时可关联已有对象/ : /MySQL 和 PostgreSQL 平台均可映射同一只读 SQLite 来源的整数外键/)
       await hint.scrollIntoViewIfNeeded()
       await expect(hint).toBeInViewport()
       await expect(editor.getByLabel('外键列', { exact: true })).toHaveValue('source_note_id')

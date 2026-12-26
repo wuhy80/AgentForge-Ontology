@@ -159,8 +159,8 @@ func (h *handler) planLink(ctx context.Context, definition c.Definition) (*linkP
 }
 
 func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, error) {
-	if sqliteBinding(p.source.Definition.Schema) && h.sqliteWritable(p.definition.TenantID, p.definition.Link.StorageBinding.DataSourceID) {
-		return nil, problem(422, "sqlite_mapping_unsupported", "SQLite 关系仅支持只读来源")
+	if s, ok := h.sqliteMappingSource(p.definition.TenantID, p.definition.Link.StorageBinding.DataSourceID); ok && s.AllowWrites && !s.AllowLinkWrites {
+		return nil, problem(422, "sqlite_mapping_unsupported", "可写 SQLite 来源未启用关系写入")
 	}
 	definition := p.definition
 	b := definition.Link.StorageBinding
@@ -266,6 +266,18 @@ func (h *handler) openLinkPlan(ctx context.Context, p *linkPlan) (*linkPlan, err
 		holder, referenced := source, target
 		if b.ForeignKeySide == "target" {
 			holder, referenced = target, source
+		}
+		if holder.source.SQLiteLinkWrites {
+			found := false
+			for _, field := range holder.properties {
+				if field.Mapping.Column == b.ForeignKeyColumn && field.DataType == "int64" && !field.ReadOnly && b.ForeignKeyColumn != holder.keyColumn {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fail(problem(422, "mapped_relation_field_required", "SQLite 关系写入需要将外键列映射为可写 int64 属性"))
+			}
 		}
 		if b.ForeignKeyColumn == holder.tenantColumn {
 			return fail(problem(422, "invalid_link_mapping", "外键列不能占用租户隔离列"))

@@ -5,6 +5,7 @@ import "encoding/json"
 // DataSource credentials belong to Data. Passwords are write-only and encrypted
 // at rest; definitions refer only to stable source IDs and physical mappings.
 type DataSource struct {
+	SQLiteLinkWrites    bool                 `json:"sqliteLinkWrites,omitempty"`
 	SQLiteWritable      bool                 `json:"sqliteWritable,omitempty"`
 	ID                  string               `json:"id"`
 	TenantID            string               `json:"tenantId"`

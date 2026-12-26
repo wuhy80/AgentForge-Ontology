@@ -166,7 +166,7 @@ export function SchemaStorageEditor({ api, schema, onChange, locked, active, cur
       </>}
     </div>
     {tableError && <div className="notice notice-error" role="alert">{tableError}</div>}
-    <p className="muted model-storage-explanation">{sqlite ? `请选择 main 下无附加索引和显式排序规则的 STRICT 行号表，再从主表读取属性。要求单列 INTEGER 主键，业务列支持 INT、INTEGER 和 TEXT。${source?.sqliteWritable ? '此来源允许写入，须由管理员显式初始化写入控制表，实例操作仍需授权。不支持关系映射。' : '仅可查询，不能写入。'}` : !binding ? '平台自动维护表和属性列；选择已配置的数据源后，可显式设置表列映射。' : schema.mode === 'schema_2_db' ? '以模型为准：保存草稿不修改数据库，预览后显式发布，创建或安全增加目标表列；已有未纳管表不会被直接覆盖。' : '以数据库为准：读取并校验已有表结构，不创建、修改或删除源表。源列名称需人工补充中文业务名称。'}</p>
+    <p className="muted model-storage-explanation">{sqlite ? `请选择 main 下无附加索引和显式排序规则的 STRICT 行号表，再从主表读取属性。要求单列 INTEGER 主键，业务列支持 INT、INTEGER 和 TEXT。${source?.sqliteLinkWrites ? '两端均须显式初始化写入控制表。创建时关联已有对象需映射整数外键属性，不支持物理外键约束。' : source?.sqliteWritable ? '此来源允许写入，须由管理员显式初始化写入控制表，实例操作仍需授权。不支持关系映射。' : '仅可查询，不能写入。'}` : !binding ? '平台自动维护表和属性列；选择已配置的数据源后，可显式设置表列映射。' : schema.mode === 'schema_2_db' ? '以模型为准：保存草稿不修改数据库，预览后显式发布，创建或安全增加目标表列；已有未纳管表不会被直接覆盖。' : '以数据库为准：读取并校验已有表结构，不创建、修改或删除源表。源列名称需人工补充中文业务名称。'}</p>
     {binding && schema.mode === 'db_2_schema' && !locked && <button type="button" className="button" disabled={inspecting || !binding.table} onClick={() => void importColumns()}>{inspecting ? <LoaderCircle size={15} className="model-spin" /> : <RefreshCw size={15} />}从主表读取属性</button>}
     </>}
     {section === 'mappings' && error && <div className="notice notice-error" role="alert">{error}</div>}

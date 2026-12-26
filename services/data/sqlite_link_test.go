@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
@@ -11,10 +12,18 @@ import (
 
 func TestSQLiteLinkNavigation(t *testing.T) {
 	for _, platform := range []string{"mysql", "postgresql"} {
-		t.Run(platform, func(t *testing.T) { testSQLiteLinkNavigation(t, newMappedRegistryFixture(t, platform)) })
+		t.Run(platform, func(t *testing.T) {
+			f := newMappedRegistryFixture(t, platform)
+			testSQLiteLinkNavigation(t, f, false)
+		})
 	}
 }
-func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture) {
+func TestSQLiteLinkWrites(t *testing.T) {
+	for _, platform := range []string{"mysql", "postgresql"} {
+		t.Run(platform, func(t *testing.T) { testSQLiteLinkNavigation(t, newMappedRegistryFixture(t, platform), true) })
+	}
+}
+func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture, writable bool) {
 	t.Cleanup(func() {
 		if _, err := f.engine.DB().Exec(newDataHandler(f.config).platformBind("DELETE FROM af_data_outbox WHERE tenant_id=?"), f.tenant); err != nil {
 			t.Error(err)
@@ -26,14 +35,18 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	_, err = db.Exec(`CREATE TABLE parents(id INTEGER PRIMARY KEY,title TEXT NOT NULL) STRICT;
+	ddl := `CREATE TABLE parents(id INTEGER PRIMARY KEY,title TEXT NOT NULL) STRICT;
  CREATE TABLE children(id INTEGER PRIMARY KEY,title TEXT NOT NULL,parent_id INTEGER REFERENCES parents(id)) STRICT;
  INSERT INTO parents VALUES(1,'a'),(2,'b');
- INSERT INTO children VALUES(9,'hidden',1),(10,'a',1),(11,'b',1),(12,'c',2),(13,'d',NULL)`)
+ INSERT INTO children VALUES(9,'hidden',1),(10,'a',1),(11,'b',1),(12,'c',2),(13,'d',NULL)`
+	if writable {
+		ddl = strings.Replace(ddl, " REFERENCES parents(id)", "", 1)
+	}
+	_, err = db.Exec(ddl)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, _ := json.Marshal([]sqliteSource{{ID: "links", Name: "关系", Path: path, Tenant: f.tenant, AllowMapping: true}})
+	config, _ := json.Marshal([]sqliteSource{{ID: "links", Name: "关系", Path: path, Tenant: f.tenant, AllowMapping: true, AllowWrites: writable, AllowLinkWrites: writable}})
 	f.config.SQLiteSources, err = ParseSQLiteSources(string(config))
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +63,10 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture) {
 		f.activate(d, op)
 	}
 	model := func(table string) c.Definition {
-		d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: table, Schema: &c.Schema{Mode: "db_2_schema", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source, Namespace: "main", Table: table, IDColumn: "id"}, Properties: []c.Property{{ID: c.NewID(), Name: "标题", DataType: "text", Required: true, ReadOnly: true, Mapping: &c.PropertyMapping{DataSourceID: source, Namespace: "main", Table: table, Column: "title"}}}}}
+		d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: table, Schema: &c.Schema{Mode: "db_2_schema", StorageLayout: "single", StorageBinding: &c.StorageBinding{DataSourceID: source, Namespace: "main", Table: table, IDColumn: "id"}, Properties: []c.Property{{ID: c.NewID(), Name: "标题", DataType: "text", Required: true, ReadOnly: !writable, Mapping: &c.PropertyMapping{DataSourceID: source, Namespace: "main", Table: table, Column: "title"}}}}}
+		if writable && table == "children" {
+			d.Schema.Properties = append(d.Schema.Properties, c.Property{ID: c.NewID(), Name: "父项", DataType: "int64", Nullable: true, Mapping: &c.PropertyMapping{DataSourceID: source, Namespace: "main", Table: table, Column: "parent_id"}})
+		}
 		publish(d)
 		return d
 	}
@@ -100,6 +116,10 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture) {
 	if result := f.query(q, 200); len(result.Data) != 1 || result.Data[0].ID != "1" {
 		t.Fatal("reverse lookup failed")
 	}
+	if writable {
+		testSQLiteChildCreate(t, f, db, parent, child, link)
+		return
+	}
 	h := newDataHandler(f.config)
 	plan, err := h.planLink(f.ctx, link)
 	if err != nil {
@@ -120,6 +140,10 @@ func testSQLiteLinkNavigation(t *testing.T, f *mappedIntegrationFixture) {
 }
 
 func TestSQLiteLinkSources(t *testing.T) {
+	config, _ := json.Marshal([]sqliteSource{{ID: "links", Tenant: "test", Name: "关系", Path: makeSQLiteSample(t), AllowMapping: true, AllowLinkWrites: true}})
+	if _, err := ParseSQLiteSources(string(config)); err == nil {
+		t.Fatal("link writes without object writes")
+	}
 	from, to := &c.StorageBinding{DataSourceID: "sqlite:a"}, &c.StorageBinding{DataSourceID: "sqlite:b"}
 	link := &c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: from.DataSourceID}
 	if validateLinkSources(link, from, to) == nil {
@@ -130,5 +154,85 @@ func TestSQLiteLinkSources(t *testing.T) {
 	to.DataSourceID = link.DataSourceID
 	if validateLinkSources(link, from, to) == nil {
 		t.Fatal("allowed external junction into SQLite")
+	}
+}
+
+func testSQLiteChildCreate(t *testing.T, f *mappedIntegrationFixture, db *sql.DB, parent, child, link c.Definition) {
+	title, fk := child.Schema.Properties[0].ID, child.Schema.Properties[1].ID
+	base := "/data/schemas/" + child.ID + "/instances"
+	create := func(id string, status int) c.Instance {
+		t.Helper()
+		w := f.request("POST", base, c.WriteRequest{Values: map[string]json.RawMessage{title: raw("new"), fk: raw(id)}, IdempotencyKey: "child-" + id}, false)
+		if w.Code != status {
+			t.Fatalf("create want %d got %d %s", status, w.Code, w.Body)
+		}
+		if status >= 400 {
+			return c.Instance{}
+		}
+		return mutationDecode[c.Instance](t, w)
+	}
+	initModel := func(d c.Definition) {
+		t.Helper()
+		if e := InitializeMappedWrites(f.ctx, f.config, f.tenant, d.ID); e != nil {
+			t.Fatal(e)
+		}
+	}
+	initModel(child)
+	create("1", 422)
+	initModel(parent)
+	create("99", 404)
+	denied := true
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := f.decision
+		if req.Operation == "link.create" && denied {
+			d.Allow = false
+		}
+		if req.Operation == "instance.read" && req.ResourceID == parent.ID {
+			d.RowFilter = &c.Expression{Op: "eq", Field: parent.Schema.Properties[0].ID, Value: raw("a")}
+		}
+		return d
+	}
+	create("1", 403)
+	denied = false
+	create("2", 404)
+	stable := f.authorize
+	checks := 0
+	f.authorize = func(req c.AuthorizationRequest) c.Decision {
+		d := stable(req)
+		if req.Operation == "link.create" {
+			checks++
+			if checks == 2 {
+				d.State = "revoked"
+			}
+		}
+		return d
+	}
+	create("1", 409)
+	var leftovers int
+	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM children WHERE title='new')+(SELECT COUNT(*) FROM af_source_write_outbox)+(SELECT COUNT(*) FROM af_source_write_receipts)").Scan(&leftovers); err != nil || leftovers != 0 {
+		t.Fatal("failed transaction persisted", leftovers, err)
+	}
+	f.authorize = stable
+	row := create("1", 201)
+	if create("1", 200).ID != row.ID {
+		t.Fatal("duplicate relation")
+	}
+	var events, created int
+	if err := db.QueryRow("SELECT COUNT(*) FROM af_source_write_outbox WHERE event_type='link.created' AND schema_id=? AND json_extract(payload,'$.sourceId')='1' AND json_extract(payload,'$.targetId')=?", link.ID, row.ID).Scan(&events); err != nil || events != 1 {
+		t.Fatal("relation event", events, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM children WHERE title='new'").Scan(&created); err != nil || created != 1 {
+		t.Fatal("relation rollback", created, err)
+	}
+	path := base + "/" + row.ID
+	if w := f.requestETag("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{fk: raw("2")}}, false, row.ETag); w.Code != 422 {
+		t.Fatalf("rebind %d %s", w.Code, w.Body)
+	}
+	if w := f.requestETag("DELETE", path, nil, false, row.ETag); w.Code != 422 {
+		t.Fatalf("delete %d %s", w.Code, w.Body)
+	}
+	q := c.QuerySpec{From: c.Source{SchemaID: parent.ID}, Via: &c.LinkTraversal{LinkID: link.ID, Direction: "in", InstanceID: row.ID}, Select: []string{parent.Schema.Properties[0].ID}, Page: c.Page{Limit: 1}}
+	if page := f.query(q, 200); len(page.Data) != 1 || page.Data[0].ID != "1" {
+		t.Fatal("new relation missing")
 	}
 }

@@ -364,7 +364,7 @@ func InitializeMappedWrites(ctx context.Context, cfg Config, tenantID, schemaID 
 			if e != nil {
 				return e
 			}
-			if len(links) != 0 {
+			if len(links) != 0 && !table.source.SQLiteLinkWrites {
 				return mappedWriteUnsupported("sqlite_links_read_only")
 			}
 			if e := validateSQLiteWriteSnapshot(ctx, tx, table); e != nil {

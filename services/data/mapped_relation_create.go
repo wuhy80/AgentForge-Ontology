@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -11,7 +10,7 @@ import (
 // Inserting a non-null FK creates a Link fact. Only a certified same-source
 // holder insertion is supported; existing FK changes and endpoint deletion stay closed.
 func (s *mappedMutationStore) checkCreateRelations(ctx context.Context, item c.Instance) error {
-	links, err := s.h.mappedWriteLinks(ctx, s.p.TenantID, s.current.Definition.ID)
+	links, err := s.h.readMappedWriteLinks(ctx, s.platformTx, s.p.TenantID, s.current.Definition.ID)
 	if err != nil {
 		return err
 	}
@@ -38,12 +37,13 @@ func (s *mappedMutationStore) checkCreateRelations(ctx context.Context, item c.I
 		if string(raw) == "null" {
 			continue
 		}
-		if s.table.tenantColumn != "" || s.table.source.Driver != "mysql" {
+		sqlite := s.table.source.Driver == "sqlite" && s.table.source.SQLiteLinkWrites
+		if s.table.tenantColumn != "" || (!sqlite && s.table.source.Driver != "mysql") {
 			return mappedWriteUnsupported("mapped_relation_mutation_unsupported")
 		}
 		var targetID string
-		if json.Unmarshal(raw, &targetID) != nil || !uuidPattern.MatchString(targetID) || targetID != strings.ToLower(targetID) {
-			return problem(422, "invalid_link_instance", "关系目标必须为规范UUID")
+		if json.Unmarshal(raw, &targetID) != nil || !validWriteID(sqlite, targetID) {
+			return problem(422, "invalid_link_instance", "关系目标必须使用规范主键")
 		}
 		if err := s.createForeignKeyRelation(ctx, definition, item, targetID); err != nil {
 			return err
@@ -82,7 +82,16 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 	if holder.ETag != s.current.ETag || holder.Definition.ID != item.SchemaID || len(holderTables) != 1 || holderTables[0].locator() != s.table.locator() || len(targetTables) != 1 || targetTables[0].source.ID != s.table.source.ID {
 		return problem(422, "cross_source_link_unsupported", "关系创建仅支持同一专用来源的单主表")
 	}
-	if err := validateMappedWriteTable(ctx, referenced.Definition, targetTables); err != nil {
+	if s.table.source.Driver == "sqlite" {
+		// BEGIN IMMEDIATE already holds the file writer lock. Validate the
+		// referenced table on this transaction, never on a second writer.
+		if !targetTables[0].source.SQLiteLinkWrites || targetTables[0].source.ETag != s.table.source.ETag {
+			return mappedWriteUnsupported("sqlite_links_read_only")
+		}
+		if err := validateSQLiteWriteSnapshot(ctx, s.tx, targetTables[0]); err != nil {
+			return err
+		}
+	} else if err := validateMappedWriteTable(ctx, referenced.Definition, targetTables); err != nil {
 		return err
 	}
 	state, enabled, err := readMappedWriteState(ctx, targetTables[0], referenced, s.tx)
@@ -100,7 +109,7 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 	if err != nil {
 		return err
 	}
-	if err := checkRowFilter(ctx, s.tx, holder.Definition.Schema, item.Values, ownerDecision.RowFilter); err != nil {
+	if err := checkMutationRow(ctx, s, holder.Definition.Schema, item.Values, ownerDecision.RowFilter); err != nil {
 		return err
 	}
 	targetStore := &mappedMutationStore{tx: s.tx, table: targetTables[0], current: referenced, p: s.p, state: state, h: s.h}
@@ -111,7 +120,13 @@ func (s *mappedMutationStore) createForeignKeyRelation(ctx context.Context, defi
 	if !exists {
 		return problem(404, "not_found", "关系目标不存在或不可访问")
 	}
-	if err := checkRowFilter(ctx, s.tx, referenced.Definition.Schema, target.Values, targetDecision.RowFilter); err != nil {
+	if s.table.source.Driver == "sqlite" {
+		// A filtered target and a missing target must be indistinguishable.
+		err = mutationCheckOld(ctx, s, referenced.Definition.Schema, target, []c.Decision{targetDecision}, false)
+	} else {
+		err = checkRowFilter(ctx, s.tx, referenced.Definition.Schema, target.Values, targetDecision.RowFilter)
+	}
+	if err != nil {
 		return err
 	}
 	s.recheckRelations = append(s.recheckRelations, func(ctx context.Context) error {

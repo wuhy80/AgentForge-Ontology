@@ -24,13 +24,14 @@ import (
 // Each must be dedicated to one tenant, with no shared physical aliases.
 type SQLiteRegistry struct{ sources []sqliteSource }
 type sqliteSource struct {
-	AllowWrites  bool   `json:"allowWrites,omitempty"`
-	AllowMapping bool   `json:"allowMapping,omitempty"`
-	Tenant       string `json:"tenantId"`
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Path         string `json:"path"`
-	file         os.FileInfo
+	AllowLinkWrites bool   `json:"allowLinkWrites,omitempty"`
+	AllowWrites     bool   `json:"allowWrites,omitempty"`
+	AllowMapping    bool   `json:"allowMapping,omitempty"`
+	Tenant          string `json:"tenantId"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Path            string `json:"path"`
+	file            os.FileInfo
 }
 type sqliteSummary struct {
 	ID   string `json:"id"`
@@ -55,7 +56,7 @@ func ParseSQLiteSources(raw string) (*SQLiteRegistry, error) {
 	}
 	for i := range reg.sources {
 		s := &reg.sources[i]
-		if s.AllowWrites && !s.AllowMapping || !sqliteID.MatchString(s.ID) || s.Tenant == "" || len(s.Tenant) > 128 || strings.TrimSpace(s.Tenant) != s.Tenant || strings.IndexFunc(s.Tenant, unicode.IsControl) >= 0 ||
+		if s.AllowLinkWrites && !s.AllowWrites || s.AllowWrites && !s.AllowMapping || !sqliteID.MatchString(s.ID) || s.Tenant == "" || len(s.Tenant) > 128 || strings.TrimSpace(s.Tenant) != s.Tenant || strings.IndexFunc(s.Tenant, unicode.IsControl) >= 0 ||
 			s.Name == "" || strings.TrimSpace(s.Name) != s.Name || utf8.RuneCountInString(s.Name) > 128 || strings.IndexFunc(s.Name, unicode.IsControl) >= 0 ||
 			!filepath.IsAbs(s.Path) || strings.HasPrefix(filepath.ToSlash(s.Path), "//") {
 			return nil, invalid
@@ -96,7 +97,7 @@ func (s sqliteSource) current() bool {
 }
 
 func (s sqliteSource) mappingSource() c.DataSource {
-	return c.DataSource{ID: "sqlite:" + s.ID, TenantID: s.Tenant, Name: s.Name, Driver: "sqlite", SQLiteWritable: s.AllowWrites, Database: "main", TenantIsolation: "dedicated", Enabled: true, ETag: digest(s)}
+	return c.DataSource{ID: "sqlite:" + s.ID, TenantID: s.Tenant, Name: s.Name, Driver: "sqlite", SQLiteWritable: s.AllowWrites, SQLiteLinkWrites: s.AllowLinkWrites, Database: "main", TenantIsolation: "dedicated", Enabled: true, ETag: digest(s)}
 }
 
 func (s sqliteSource) open(ctx context.Context) (*sql.DB, error) {

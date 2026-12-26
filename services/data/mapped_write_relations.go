@@ -12,12 +12,22 @@ import (
 // checked again with row permissions under the source transaction.
 func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Principal, current c.CurrentDefinition) (map[string]bool, error) {
 	protected, err := h.mappedProtectedWriteFields(ctx, current)
-	if err != nil || len(protected) == 0 || h.platformPostgres() {
+	if err != nil || len(protected) == 0 {
 		return protected, err
 	}
-	source, _, err := h.loadSource(ctx, p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
-	if err != nil || source.TenantIsolation == "column" || source.Driver != "mysql" {
-		return protected, err
+	if sqliteBinding(current.Definition.Schema) {
+		s, ok := h.sqliteMappingSource(p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
+		if !ok || !s.AllowLinkWrites {
+			return protected, nil
+		}
+	} else {
+		if h.platformPostgres() {
+			return protected, nil
+		}
+		source, _, err := h.loadSource(ctx, p.TenantID, current.Definition.Schema.StorageBinding.DataSourceID)
+		if err != nil || source.TenantIsolation == "column" || source.Driver != "mysql" {
+			return protected, err
+		}
 	}
 	links, err := h.mappedWriteLinks(ctx, p.TenantID, current.Definition.ID)
 	if err != nil {
@@ -57,7 +67,7 @@ func (h *handler) mappedCreateProtectedWriteFields(ctx context.Context, p c.Prin
 	return protected, nil
 }
 
-// External Link facts have not yet received a source-local mutation protocol.
+// Only creation through a mapped foreign key is supported.
 // Keep destructive endpoint changes unavailable rather than relying on a
 // preflight read that could race an independently written relationship.
 func (h *handler) mappedWriteLinks(ctx context.Context, tenant, schema string) ([]c.Definition, error) {
@@ -161,11 +171,10 @@ func (s *mappedMutationStore) checkDeleteRelations(ctx context.Context) error {
 }
 
 func (s *mappedMutationStore) checkInsertRelations(ctx context.Context, item c.Instance) error {
-	if !s.h.platformPostgres() {
+	if !s.h.platformPostgres() || s.table.source.Driver == "sqlite" {
 		return s.checkCreateRelations(ctx, item)
 	}
-	// Only a MySQL platform can run the dedicated MySQL FK creation
-	// protocol. A non-null FK on insert would create a Link fact.
+	// Other PostgreSQL platform mappings cannot create Link facts.
 	protected, err := s.h.readMappedProtectedWriteFields(ctx, s.platformTx, s.current)
 	if err != nil {
 		return err

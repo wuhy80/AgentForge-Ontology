@@ -29,7 +29,7 @@ func (h *handler) lockLinkSources(ctx context.Context, tx *sql.Tx, tenant string
 				// and have no af_data_sources row. Recheck the registered file.
 				if table.source.Driver == "sqlite" {
 					s, ok := h.sqliteMappingSource(tenant, id)
-					if !ok || s.AllowWrites || !s.current() || s.mappingSource().ETag != etag {
+					if !ok || s.AllowWrites && !s.AllowLinkWrites || !s.current() || s.mappingSource().ETag != etag {
 						return problem(409, "source_changed", "SQLite 关系来源已改变，请重新核对")
 					}
 					continue

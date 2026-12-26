@@ -265,7 +265,7 @@ export interface DataSource {
   compatibility?: SourceCompatibility
 }
 // SQLite is provisioned by the operator, never editable as a network connection.
-export type MappingSource = Omit<DataSource, 'driver'> & { driver: DataSourceDriver | 'sqlite'; sqliteWritable?: boolean }
+export type MappingSource = Omit<DataSource, 'driver'> & { driver: DataSourceDriver | 'sqlite'; sqliteWritable?: boolean; sqliteLinkWrites?: boolean }
 export interface DataSourceInput {
   name: string
   driver: DataSourceDriver
