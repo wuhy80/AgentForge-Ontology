@@ -20,10 +20,6 @@ OPA = "openpolicyagent/opa:1.21.2-static"
 # of its children skipped because a fixture variable was missing.
 SOURCES = """
 TestSourceCloudPostgresTLS
-TestCrossSourceNavigationKeyTypes/mysql_edges
-TestCrossSourceNavigationKeyTypes/postgres_edges
-TestCrossSourceNavigationKeyTypes/two_mysql_uuid
-TestCrossSourceNavigationKeyTypes/two_postgres_uuid
 TestForwardFulltextStorageRequirements/postgresql
 TestForwardFulltextStorageRequirements/wrong_ngram
 TestMappedDataQualityEnforcesWrites/postgresql
@@ -36,7 +32,6 @@ TestMappedForwardPublicationAndInterruptedMultiTableResume/mysql_to_postgresql
 TestMappedImportMatchExactIdentity/mysql
 TestMappedImportMatchExactIdentity/postgresql
 TestMappedSourceIntegration/mysql_to_postgresql
-TestMySQLCrossSourceLinkNavigation
 TestMySQLMappedWritesAndSourcePublication/cross_schema_cascade_visible_with_global_references
 TestMySQLMappedWritesAndSourcePublication/hidden_trigger_requires_metadata_visibility
 TestPostgresMappedCSVImport/column
@@ -73,7 +68,12 @@ TestPostgreSQLSourceHTTPConnectionAndCatalogRealDrivers/postgresql
 MAPPED_LINKS = [name+suffix for name in (
     "TestMappedLinksExecuteDatabaseJoinsAndPermissions", "TestPostgreSQLPlatformMappedLinks", "TestPostgreSQLMappedLinkLifecycle")
     for suffix in ("", "/mysql", "/postgresql")]
-SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY + MAPPED_LINKS))
+CROSS_LINKS = ["TestMySQLCrossSourceLinkNavigation", "TestPostgreSQLCrossSourceLinkNavigation",
+               "TestPostgreSQLCrossSourceLinkLifecycle", "TestPostgreSQLCrossSourceLinkLifecycle/mysql_edges",
+               "TestPostgreSQLCrossSourceLinkLifecycle/postgres_edges"]
+CROSS_LINKS += [name+suffix for name in ("TestCrossSourceNavigationKeyTypes", "TestPostgreSQLCrossSourceNavigationKeyTypes")
+                for suffix in ("", "/mysql_edges", "/postgres_edges", "/two_mysql_uuid", "/two_postgres_uuid")]
+SOURCES = sorted(set(SOURCES + SOURCE_REGISTRY + MAPPED_LINKS + CROSS_LINKS))
 
 SAVED_STORES = ["Test"+driver+case
                 for driver in ("MySQL", "PostgreSQL")
@@ -419,17 +419,11 @@ MANAGED_CASCADE += ["TestPostgreSQLManagedCascadeReferences"+case
 RECOVERY = ["TestMySQLTransactionLinksAfterThrottling/" + case
             for case in ("queue_timeout", "queue_full", "revoked_before_retry")]
 
-CAPACITY = """
-TestMySQLQueryCapacityBaseline
-TestMySQLMixedWriteCapacityBaseline
-TestMySQLConcurrentCapacityBaseline
-TestCrossSourceRowCapacity/first_page
-TestCrossSourceRowCapacity/continuation
-TestCrossSourceRowCapacity/aggregate
-TestCrossSourceRowCapacity/large_second_relation
-TestCrossSourceRowCapacity/edge_budget
-TestCrossSourceRowCapacity/aggregate_path_limit
-""".split()
+CROSS_CAPACITY_CASES = ("first_page", "continuation", "aggregate", "large_second_relation", "edge_budget", "aggregate_path_limit")
+MYSQL_CROSS_CAPACITY = ["TestCrossSourceRowCapacity/"+case for case in CROSS_CAPACITY_CASES]
+CROSS_LINKS_CAPACITY = MYSQL_CROSS_CAPACITY + ["TestPostgreSQLCrossSourceRowCapacity/"+case for case in CROSS_CAPACITY_CASES]
+CAPACITY = ["TestMySQLQueryCapacityBaseline", "TestMySQLMixedWriteCapacityBaseline",
+            "TestMySQLConcurrentCapacityBaseline"] + MYSQL_CROSS_CAPACITY
 
 
 def docker(*args, sql=None, variables=None, timeout=60):
@@ -545,6 +539,12 @@ def fixtures(cleanup, suite):
     require_local([MYSQL, POSTGRES])
     mysql = Database(cleanup, MYSQL)
     pg = Database(cleanup, POSTGRES)
+    if suite == "data-cross-links-capacity":
+        mysql.setup(["platform"])
+        pg.setup(["registry", "source"])
+        return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
+                "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source"), "ONTOLOGY_TEST_CAPACITY": "1"}
+
     if suite == "capacity":
         mysql.setup(["platform"])
         pg.setup(["source"])
@@ -571,11 +571,14 @@ def fixtures(cleanup, suite):
                 "MAPPED_POSTGRES_WRITE_TEST_DSN": pg.dsn("dedicated"),
                 "MAPPED_POSTGRES_SHARED_WRITE_TEST_DSN": pg.dsn("shared")}
 
-    if suite in ("data-registry", "data-semantic", "data-mapped-links"):
+    if suite in ("data-registry", "data-semantic", "data-mapped-links", "data-cross-links"):
         mysql.setup(["platform", "source"])
-        pg.setup(["registry", "source"])
-        return {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
-                "MYSQL_SOURCE_TEST_DSN": mysql.dsn("source"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source")}
+        pg.setup(["registry", "source", "other"] if suite == "data-cross-links" else ["registry", "source"])
+        settings = {**migrate_data_platform(pg), "MYSQL_TEST_DSN": mysql.dsn("platform"),
+                    "MYSQL_SOURCE_TEST_DSN": mysql.dsn("source"), "POSTGRES_SOURCE_TEST_DSN": pg.dsn("source")}
+        if suite == "data-cross-links":
+            settings["POSTGRES_SECOND_SOURCE_TEST_DSN"] = pg.dsn("other")
+        return settings
 
     wrong = Database(cleanup, MYSQL, "--ngram-token-size=3")
     mysql.setup(["platform", "source", "dedicated", "shared", "referencing"])
@@ -711,7 +714,8 @@ def storage_suite():
 def selection(suite):
     # The regression run excludes only the separately measured suites.
     required = {"capacity": CAPACITY, "models": MODELS, "recovery": RECOVERY, "data-registry": SOURCE_REGISTRY,
-                "data-mapped-links": MAPPED_LINKS,
+                "data-mapped-links": MAPPED_LINKS, "data-cross-links": CROSS_LINKS,
+                "data-cross-links-capacity": CROSS_LINKS_CAPACITY,
                 "data-saved": SAVED_STORES, "data-managed": MANAGED_TABLES, "data-reads": MANAGED_READS,
                 "data-writes": MANAGED_WRITES, "data-relations": MANAGED_RELATIONS, "data-edges": MANAGED_EDGES,
                 "data-transactions": MANAGED_TRANSACTIONS, "data-composition": MANAGED_COMPOSITION,
@@ -735,7 +739,7 @@ def selection(suite):
                               LIFECYCLE_COMPUTE + RECORD_LIFECYCLE + LIFECYCLE_ROUTING + STAGE_APPROVALS + PROPERTY_FILES + MAPPED_PLATFORM + MAPPED_COMMAND + MAPPED_CSV + DEFINITION_LIFECYCLE + PLATFORM_CAPABILITIES + PLATFORM_QUALITY + INHERITANCE + RUNTIME_READS + FULLTEXT + SEMANTIC +
                               [case for case in MAPPED_PROJECTION if case not in SOURCES]}.get(suite, SOURCES)
     excluded = suite == "regression"
-    cases = CAPACITY + MODELS if excluded else required
+    cases = CAPACITY + CROSS_LINKS_CAPACITY + MODELS if excluded else required
     roots = sorted({name.split("/")[0] for name in cases})
     return required, "-skip" if excluded else "-run", "^(" + "|".join(roots) + ")$"
 
@@ -1449,17 +1453,23 @@ def mapped_links_latency_metrics(events):
                                 "edges=120 page=25", ("/mysql", "/postgresql"))
 
 
+def cross_source_links_latency_metrics(events):
+    return page_latency_metrics(events, "cross_source_links", "TestDataCrossSourceLinksLatency",
+                                "edges=120 page=25", ("/source_edges", "/target_edges"))
+
+
 def page_latency_suite(suite):
     tag, test, fixture, metrics = {
         "data-quality-latency": ("qualitybench", "TestDataQualityPageLatency", "rows=100 issues=15", quality_latency_metrics),
         "data-subtype-latency": ("subtypebench", "TestDataSubtypeLatency", "rows=120", subtype_latency_metrics),
+        "data-cross-links-latency": ("crosslinksbench", "TestDataCrossSourceLinksLatency", "edges=120 page=25", cross_source_links_latency_metrics),
         "data-mapped-links-latency": ("mappedlinksbench", "TestDataMappedLinksLatency", "edges=120 page=25", mapped_links_latency_metrics),
         "data-semantic-latency": ("semanticbench", "TestDataSemanticLatency", "rows=40 visible=32", semantic_latency_metrics),
         "data-fulltext-latency": ("fulltextbench", "TestDataFulltextLatency", "rows=120 page=25", fulltext_latency_metrics),
         "data-projection-latency": ("projectionbench", "TestDataProjectionLatency", "rows=120 page=50", projection_latency_metrics),
     }[suite]
     with ExitStack() as cleanup:
-        settings = fixtures(cleanup, "data-registry" if tag in ("projectionbench", "mappedlinksbench") else "data-reads")
+        settings = fixtures(cleanup, "data-registry" if tag in ("projectionbench", "mappedlinksbench", "crosslinksbench") else "data-reads")
         result = subprocess.run(["go", "-C", "services/data", "test", "-tags="+tag, "-json",
                                  "-run=^"+test+"$", "-count=1", "-timeout=3m", "."], cwd=ROOT,
                                 env=isolated_environment(settings), encoding="utf-8", capture_output=True, timeout=230)
@@ -1472,7 +1482,7 @@ def page_latency_suite(suite):
 
 
 def run(suite, model_root, go_image, http_driver="both"):
-    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency", "data-mapped-links-latency"):
+    if suite in ("data-quality-latency", "data-subtype-latency", "data-projection-latency", "data-fulltext-latency", "data-semantic-latency", "data-mapped-links-latency", "data-cross-links-latency"):
         return page_latency_suite(suite)
     if suite == "data-readiness-latency":
         return readiness_benchmark()
@@ -1533,14 +1543,14 @@ def run(suite, model_root, go_image, http_driver="both"):
         result = subprocess.run(["go", "-C", "services/data", "test", "-json", "-count=1",
                                  "-timeout=15m" if suite == "regression" else "-timeout=12m", flag, pattern, "."],
                                 env=env, cwd=ROOT, encoding="utf-8", capture_output=True, timeout=1020 if suite == "regression" else 900)
-        verify((json.loads(line) for line in result.stdout.splitlines()), required, suite == "capacity")
+        verify((json.loads(line) for line in result.stdout.splitlines()), required, suite in ("capacity", "data-cross-links-capacity"))
         if result.returncode:
             raise RuntimeError("Data test process failed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
+    parser.add_argument("suite", choices=("data-cross-links-capacity", "data-cross-links", "data-cross-links-latency", "data-mapped-links-latency", "data-mapped-links", "data-semantic", "data-semantic-latency", "data-fulltext", "data-fulltext-latency", "data-projection-latency", "data-projection", "data-mapped-command", "data-runtime", "data-process", "data-subtype-latency", "data-inheritance", "data-quality-latency", "data-quality", "data-readiness-latency", "data-capabilities", "data-definition-lifecycle", "data-mapped-csv", "data-mapped", "data-files-http", "data-files-repeat", "data-files", "data-retirement", "data-approvals-repeat", "data-approvals", "data-routing-repeat", "data-routing", "data-lifecycle-repeat", "data-lifecycle-http", "data-lifecycle", "data-lifecycle-compute", "data-collaboration-http", "data-collaboration", "data-queue-http", "data-csv", "data-snapshot-worker", "data-alteration", "data-addition", "data-cascade", "data-composition", "data-transactions", "data-edges", "data-relations", "data-writes", "data-reads", "data-managed", "data-saved", "data-registry", "data-migration", "identity", "metadata", "execution", "storage", "sources", "regression", "capacity", "models", "recovery"))
     parser.add_argument("--execution-http-driver", choices=("both", "mysql", "postgresql"), default="both",
                         help="Execution HTTP tests only. The module tests always check both databases.")
     parser.add_argument("--go-image", default="agentforge-go:1.26.10")

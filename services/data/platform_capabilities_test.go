@@ -56,17 +56,22 @@ func TestDataPlatformCapabilities(t *testing.T) {
 			expect("mappedRelationFilter", true)
 			expect("linkStorageModes", []any{"managed", "junction", "foreign_key"})
 			expect("mappedLinkOperations", []any{"query"})
+			expect("crossSourceLinks", false)
+			expect("crossSourceLinkNavigation", "mysql-junction-int64")
+			expect("crossSourceLinkDrivers", []any{"mysql", "postgresql"})
+			expect("crossSourceLinkKeyTypes", []any{"int64", "uuid"})
+			expect("crossSourceRelationFilter", "bounded-junction")
+			expect("maxCrossSourceLinkKeys", float64(crossSourceLinkKeyLimit))
+			expect("maxCrossSourceRelationEdges", float64(crossSourceLinkKeyLimit))
+			expect("crossSourceRowQueries", map[string]any{"joinTypes": []any{"inner", "left"}, "maxJoins": float64(maxRowQueryJoins), "aggregates": true,
+				"maxEdgesPerJoin": float64(crossSourceLinkKeyLimit), "maxIntermediateRows": float64(crossSourceLinkKeyLimit),
+				"maxAggregateIntermediateRows": float64(maxCrossSourceAggregatePaths), "maxInputBytes": float64(c.MaxDataResponseBytes)})
 			if driver == "postgresql" {
-				expect("crossSourceLinkNavigation", "")
-				expect("crossSourceRelationFilter", "")
-				expect("maxCrossSourceLinkKeys", float64(0))
 				expect("schemaFamilyChanges", []any{"safe-additions", c.SchemaFamilyMetadataV1, c.SchemaFamilyAlterationV1, c.SchemaFamilyRetirementV1, c.SchemaFamilyRemovalV1, c.SchemaFamilyCopyV1, c.SchemaFamilyAbstractV1, c.SchemaFamilyReparentV1})
 			}
 			if driver == "mysql" {
 				mysqlShape = fields
 			} else {
-				expect("crossSourceRowQueries", map[string]any{"joinTypes": []any{}, "maxJoins": float64(0), "aggregates": false,
-					"maxEdgesPerJoin": float64(0), "maxIntermediateRows": float64(0), "maxAggregateIntermediateRows": float64(0), "maxInputBytes": float64(0)})
 				if mysqlShape != nil {
 					if len(mysqlShape) != len(fields) {
 						t.Fatal("capability keys changed across platforms")

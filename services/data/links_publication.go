@@ -6,10 +6,48 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+// Sources precede Schema and Link gates. A path may revisit the same
+// registration from either direction, so compare every observed revision
+// and acquire each row once in stable order, independent of join order.
+func (h *handler) lockLinkSources(ctx context.Context, tx *sql.Tx, tenant string, publishing bool, plans ...*linkPlan) error {
+	sources := map[string]string{}
+	for _, plan := range plans {
+		for _, tables := range [][]*mappedTable{plan.sourceTables, plan.targetTables} {
+			for _, table := range tables {
+				id, etag := table.source.ID, table.source.ETag
+				if prior, ok := sources[id]; ok && prior != etag {
+					return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
+				}
+				sources[id] = etag
+			}
+		}
+	}
+	query := "SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=?"
+	if publishing {
+		query += " FOR UPDATE"
+	} else {
+		query += " FOR SHARE"
+	}
+	query = h.platformBind(query)
+	for _, id := range slices.Sorted(maps.Keys(sources)) {
+		var etag string
+		err := tx.QueryRowContext(ctx, query, tenant, id).Scan(&etag)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err != nil || etag != sources[id] {
+			return problem(409, "source_changed", "关联数据源配置已改变，请重新查询或预览")
+		}
+	}
+	return nil
+}
 
 // Endpoint gates always precede the Link gate. Managed instance writes hold an
 // endpoint gate too, so relation changes and endpoint deletion serialize without
@@ -19,10 +57,10 @@ func (h *handler) linkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan
 }
 
 func (h *handler) lockLinkGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *linkPlan, link *c.CurrentDefinition, readOnly bool) error {
-	// The two endpoints are opened separately. Lock the source revision
+	// The two endpoints are opened separately. Lock all source revisions
 	// before taking endpoint gates so a change cannot mix two catalogs.
 	if readOnly && plan.postgres && link != nil && link.Definition.Link.StorageBinding.Mode != "managed" {
-		if err := h.lockPostgresLinkSource(ctx, tx, plan, false); err != nil {
+		if err := h.lockLinkSources(ctx, tx, p.TenantID, false, plan); err != nil {
 			return err
 		}
 	}

@@ -20,7 +20,7 @@ func verifyCrossSourceRows(t *testing.T, f *mappedIntegrationFixture, models []c
 		Joins: []c.RowQueryJoin{{From: "n0", To: "n1", LinkID: link.ID, Direction: "out"}},
 	}, Select: []string{label, amount, observed, flag}, OrderBy: []c.Order{{Field: amount, Direction: "desc"}}, Page: c.Page{Limit: 1}}
 	rows := allRowPages(t, f, q)
-	if len(rows) != 2 || len(rows[0].Entities) != 2 || rows[0].Entities[1].InstanceID != first || rows[1].Entities[1].InstanceID != second ||
+	if len(rows) != 2 || len(rows[0].Entities) != 2 || len(rows[1].Entities) != 2 || rows[0].Entities[1].InstanceID != first || rows[1].Entities[1].InstanceID != second ||
 		string(rows[0].Values[amount]) != `"9007199254740993.0010"` || string(rows[0].Values[observed]) != `"2026-11-15T12:00:00.123456Z"` || string(rows[1].Values[observed]) != "null" ||
 		string(rows[0].Values[flag]) != "true" || string(rows[1].Values[flag]) != "false" {
 		t.Fatalf("cross-source typed row pages: %+v", rows)
@@ -74,13 +74,14 @@ func verifyCrossSourceRows(t *testing.T, f *mappedIntegrationFixture, models []c
 	if len(paths) != 2 || len(paths[0].Entities) != 2 || len(paths[1].Entities) != 3 || paths[1].Entities[2].InstanceID != first {
 		t.Fatal("nullable same-source FK in a cross-source path")
 	}
-	f.authorize = func(r c.AuthorizationRequest) c.Decision {
+	hideNeighbors := func(r c.AuthorizationRequest) c.Decision {
 		d := f.decision
 		if r.Operation == "instance.query" && r.ResourceID == models[1].ID {
 			d.RowFilter = &c.Expression{Op: "eq", Field: models[1].Schema.Properties[0].ID, Value: raw("no match")}
 		}
 		return d
 	}
+	f.authorize = hideNeighbors
 	if hidden := f.query(q, 200); len(hidden.Rows) != 0 {
 		t.Fatal("hidden neighbor in INNER join")
 	}
@@ -126,6 +127,56 @@ func verifyCrossSourceRows(t *testing.T, f *mappedIntegrationFixture, models []c
 	if paths := allRowPages(t, f, q); len(paths) != 4 || len(paths[0].Entities) != 5 || paths[0].Entities[4].InstanceID != root {
 		t.Fatalf("four-hop cross-source path: %+v", paths)
 	}
+	// Keep the mixed path above for the budget checks. Compare all INNER and
+	// all LEFT over the same roles, including counts of null-extended roles.
+	four := q
+	four.Rows = &c.RowQuery{Nodes: q.Rows.Nodes, Joins: slices.Clone(q.Rows.Joins)}
+	four.Rows.Joins[0].Type = ""
+	lastLabel := "n4." + models[0].Schema.Properties[0].ID
+	four.Select = append(slices.Clone(q.Select), lastLabel)
+	paths = allRowPages(t, f, four)
+	if len(paths) != 4 {
+		t.Fatalf("four-hop INNER returned %d paths", len(paths))
+	}
+	targets := []string{first, second}
+	for i, path := range paths {
+		want := []string{root, targets[i/2], root, targets[i%2], root}
+		if len(path.Entities) != len(want) || string(path.Values[lastLabel]) != `"root"` {
+			t.Fatalf("four-hop INNER path %d: %+v", i, path)
+		}
+		for j, id := range want {
+			node := four.Rows.Nodes[j]
+			if path.Entities[j] != (c.QueryRowEntity{NodeID: node.ID, SchemaID: node.SchemaID, InstanceID: id}) {
+				t.Fatalf("four-hop INNER path %d role %s: %+v", i, node.ID, path.Entities[j])
+			}
+		}
+	}
+	checkCounts := func(rows, neighbors, ends string) {
+		t.Helper()
+		spec := c.QuerySpec{From: four.From, Rows: four.Rows, Page: four.Page, Aggregate: &c.AggregateQuery{
+			GroupBy: []string{label}, Measures: []c.AggregateMeasure{
+				{ID: "mRows", Op: "count"}, {ID: "mNeighbors", Op: "countDistinct", Field: "n3"}, {ID: "mEnds", Op: "count", Field: "n4"},
+			}}}
+		page := f.query(spec, 200)
+		if !page.AggregateMode || page.HasMore || len(page.AggregateRows) != 1 {
+			t.Fatalf("four-hop groups: %+v", page)
+		}
+		values := page.AggregateRows[0].Values
+		if string(values[label]) != `"root"` || string(values["mRows"]) != rows || string(values["mNeighbors"]) != neighbors || string(values["mEnds"]) != ends {
+			t.Fatalf("four-hop group counts: %+v", page.AggregateRows)
+		}
+	}
+	checkCounts(`"4"`, `"2"`, `"4"`)
+	for i := range four.Rows.Joins {
+		four.Rows.Joins[i].Type = "left"
+	}
+	f.authorize = hideNeighbors
+	if left := allRowPages(t, f, four); len(left) != 1 || len(left[0].Entities) != 1 || left[0].Entities[0].InstanceID != root || string(left[0].Values[lastLabel]) != "null" {
+		t.Fatalf("four-hop LEFT with hidden neighbors: %+v", left)
+	}
+	checkCounts(`"1"`, `"0"`, `"0"`)
+	f.authorize = nil
+
 	if root == "-9007199254740993" && first == "9007199254740993" {
 		// With 32 targets the out/in/out expansion has 1,024 tuples before LIMIT 1.
 		rightTable := f.qualified(1, models[1].Schema.StorageBinding.Table)

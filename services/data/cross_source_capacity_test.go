@@ -10,10 +10,19 @@ import (
 )
 
 func TestCrossSourceRowCapacity(t *testing.T) {
+	testCrossSourceRowCapacity(t, "mysql")
+}
+
+func TestPostgreSQLCrossSourceRowCapacity(t *testing.T) {
+	testCrossSourceRowCapacity(t, "postgresql")
+}
+
+func testCrossSourceRowCapacity(t *testing.T, platform string) {
+	t.Helper()
 	if os.Getenv("ONTOLOGY_TEST_CAPACITY") != "1" {
 		t.Skip("set ONTOLOGY_TEST_CAPACITY=1 to measure bounded cross-source queries")
 	}
-	f := newMappedIntegrationFixture(t, "postgresql", os.Getenv("POSTGRES_SOURCE_TEST_DSN"))
+	f := newMappedPlatformSourcePair(t, platform, "mysql", os.Getenv("MYSQL_TEST_DSN"), "postgresql", os.Getenv("POSTGRES_SOURCE_TEST_DSN"))
 	suffix := strings.ReplaceAll(c.NewID(), "-", "")[:10]
 	names := []string{"cap_root_" + suffix, "cap_target_" + suffix}
 	var models []c.Definition
@@ -44,11 +53,11 @@ func TestCrossSourceRowCapacity(t *testing.T) {
 		Nodes: []c.RowQueryNode{{ID: "n0", SchemaID: models[0].ID, Alias: "根"}, {ID: "n1", SchemaID: models[1].ID, Alias: "邻居"}, {ID: "n2", SchemaID: models[0].ID, Alias: "返回"}},
 		Joins: []c.RowQueryJoin{{From: "n0", To: "n1", LinkID: link.ID, Direction: "out"}, {From: "n1", To: "n2", LinkID: link.ID, Direction: "in"}}},
 		Select: []string{field}, Page: c.Page{Limit: 50}}
-	// Both are server-wide counters. Run this baseline with exclusive use of
+	// Both are server-wide MySQL counters on the root source. Run this baseline with exclusive use of
 	// the fixture databases; take the first sample after schema and data setup.
 	counters := func() (connections, lockWaits uint64) {
 		t.Helper()
-		err := f.engine.DB().QueryRowContext(f.ctx, `SELECT
+		err := f.dbs[0].QueryRowContext(f.ctx, `SELECT
  MAX(CASE WHEN VARIABLE_NAME='Connections' THEN CAST(VARIABLE_VALUE AS UNSIGNED) END),
  MAX(CASE WHEN VARIABLE_NAME='Innodb_row_lock_waits' THEN CAST(VARIABLE_VALUE AS UNSIGNED) END)
  FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Connections','Innodb_row_lock_waits')`).Scan(&connections, &lockWaits)

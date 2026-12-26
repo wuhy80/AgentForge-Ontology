@@ -64,8 +64,18 @@ func TestPostgreSQLRuntimeSearchGuards(t *testing.T) {
 	if err := handler.validateLinkEndpoints(binding, a, b); err != nil {
 		t.Fatal(err)
 	}
-	if err := handler.validateLinkEndpoints(binding, a, endpoint(c.NewID())); err == nil {
-		t.Fatal("exposed cross-source relationship")
+	other := endpoint(c.NewID())
+	for _, pair := range [][2]*c.Schema{{a, other}, {other, a}} {
+		if err := handler.validateLinkEndpoints(binding, pair[0], pair[1]); err != nil {
+			t.Fatalf("cross-source junction at either endpoint: %v", err)
+		}
+	}
+	if err := handler.validateLinkEndpoints(binding, endpoint(c.NewID()), other); err == nil {
+		t.Fatal("accepted a third source for the junction")
+	}
+	fk := &c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: binding.DataSourceID}
+	if err := handler.validateLinkEndpoints(fk, a, other); err == nil {
+		t.Fatal("accepted a cross-source foreign key")
 	}
 	if err := handler.validateLinkEndpoints(binding, a, &c.Schema{}); err == nil {
 		t.Fatal("accepted mixed storage")

@@ -45,7 +45,7 @@ class DataDrillTest(unittest.TestCase):
             self.assertRegex(case.split("/")[0], recovery)
         for name in required:
             self.assertNotRegex(name.split("/")[0], pattern)
-        for suite in ("capacity", "models"):
+        for suite in ("capacity", "data-cross-links-capacity", "models"):
             cases, flag, selected = drill.selection(suite)
             self.assertEqual(flag, "-run")
             for name in cases:
@@ -491,6 +491,42 @@ class DataDrillTest(unittest.TestCase):
         for bad in (events[:-2], events[:-1], events+[events[0]], events+[{"Action": "skip"}]):
             with self.assertRaises(RuntimeError):
                 drill.mapped_links_latency_metrics(bad)
+
+    def test_cross_source_latency_requires_both_junction_locations(self):
+        events = []
+        for platform in ("mysql", "postgresql"):
+            for location in ("source_edges", "target_edges"):
+                name = "TestDataCrossSourceLinksLatency/"+platform+"/"+location
+                events.extend([{"Action": "output", "Test": name,
+                                "Output": "cross_source_links_latency_test.go:97: samples=100 edges=120 page=25 p50_ns=2 p95_ns=4 p99_ns=5"},
+                               {"Action": "pass", "Test": name}])
+        self.assertEqual(len(drill.cross_source_links_latency_metrics(events)), 4)
+        for bad in (events[:-2], events[:-1], events+[events[0]], events+[{"Action": "skip"}]):
+            with self.assertRaises(RuntimeError):
+                drill.cross_source_links_latency_metrics(bad)
+
+    def test_cross_source_capacity_keeps_original_suite_mysql_only(self):
+        required, mode, pattern = drill.selection("data-cross-links-capacity")
+        self.assertEqual(mode, "-run")
+        self.assertEqual(len(set(required)), 12)
+        for name in required:
+            root = name.split("/")[0]
+            self.assertRegex(root, pattern)
+            self.assertEqual(name in drill.CAPACITY, root == "TestCrossSourceRowCapacity")
+
+    def test_cross_source_links_required_on_both_platforms(self):
+        required, flag, pattern = drill.selection("data-cross-links")
+        self.assertEqual(flag, "-run")
+        self.assertEqual(len(required), 15)
+        for case in required:
+            self.assertRegex(case.split("/")[0], pattern)
+            for suite in ("sources", "regression", "data-cross-links"):
+                self.assertEqual(drill.selection(suite)[0].count(case), 1)
+        for root in ("TestCrossSourceNavigationKeyTypes", "TestPostgreSQLCrossSourceNavigationKeyTypes"):
+            for suffix in ("", "/mysql_edges", "/postgres_edges", "/two_mysql_uuid", "/two_postgres_uuid"):
+                self.assertIn(root+suffix, required)
+        self.assertIn("TestPostgreSQLCrossSourceLinkLifecycle/postgres_edges", required)
+        self.assertIn("TestPostgreSQLCrossSourceLinkLifecycle/mysql_edges", required)
 
     def test_mapped_links_cover_both_platforms_and_sources(self):
         required, flag, pattern = drill.selection("data-mapped-links")

@@ -95,23 +95,29 @@ func testMappedLinksExecuteDatabaseJoinsAndPermissions(t *testing.T, f *mappedIn
 		f.createTable(0, otherName, columns)
 		other := makeSchema(0, otherName)
 		publish(other)
-		for _, mode := range []string{"junction", "foreign_key"} {
+		rejectCross := func(cardinality string, binding c.LinkStorageBinding, want string) {
+			t.Helper()
 			cross := link
 			value := *link.Link
 			cross.ID, cross.Link = c.NewID(), &value
 			cross.Link.TargetSchemaID = other.ID
-			if mode == "foreign_key" {
-				cross.Link.Cardinality = "N:1"
-				cross.Link.StorageBinding = &c.LinkStorageBinding{Mode: mode, DataSourceID: f.sources[index].ID, ForeignKeySide: "source", ForeignKeyColumn: "fk"}
-			}
+			cross.Link.Cardinality, cross.Link.StorageBinding = cardinality, &binding
 			req := c.PrepareRequest{Definition: cross, OperationID: c.NewID(), Digest: digest(cross)}
 			for _, step := range []string{"preview", "prepare"} {
 				response := f.request("POST", "/internal/publications/"+step, req, true)
-				if response.Code != 422 || mutationDecode[c.Error](t, response).Code != "cross_source_link_unsupported" {
-					t.Fatalf("cross-source %s %s: %d %s", mode, step, response.Code, response.Body)
+				if response.Code != 422 || mutationDecode[c.Error](t, response).Code != want {
+					t.Fatalf("cross-source %s %s: want 422 %s, got %d %s", binding.Mode, step, want, response.Code, response.Body)
 				}
 			}
 		}
+		// The primary key supports forward lookups only. Cross-source publication
+		// must check the real junction indexes even when the DSNs coincide.
+		junction := *link.Link.StorageBinding
+		rejectCross("N:M", junction, "link_lookup_index_required")
+		junction.DataSourceID = c.NewID()
+		rejectCross("N:M", junction, "cross_source_link_unsupported")
+		rejectCross("N:1", c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: f.sources[index].ID, ForeignKeySide: "source", ForeignKeyColumn: "fk"}, "cross_source_link_unsupported")
+		rejectCross("1:N", c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: f.sources[0].ID, ForeignKeySide: "target", ForeignKeyColumn: "fk"}, "cross_source_link_unsupported")
 	}
 	publish(link)
 	assertReadOnly := func(id string) {

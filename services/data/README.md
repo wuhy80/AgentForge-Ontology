@@ -18,7 +18,7 @@ PostgreSQL 平台支持[托管全文检索与重建](#全文检索入口)，并�
 
 ## Data 平台能力发现与就绪检查
 
-2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射支持[跨来源只读投影](../../docs/模块/Schema.md#属性跨源映射2026-11-07-已确认)，返回 `crossSourceProjection=true`、`maxMappedTables=8`。写入限显式初始化的单表，关系声明 `managed`、`junction` 和 `foreign_key`。`mappedLinkOperations=["query"]`、`mappedRelationFilter=true` 适用于[同源单表映射关系](../../docs/模块/Link.md#postgresql-平台同源外部关系)。托管模型开放 `schemaInheritance`、`subtypeQueries` 和 `schemaFamilyMigrations`，`schemaFamilyChanges` 列出[八类变更](../../docs/发布与迁移.md#postgresql-继承族迁移)。关闭跨来源关系筛选、导航、关联行及对应预算。语义检索与知识问答按各自的服务配置返回能力。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
+2026-12-26，`GET /data/capabilities` 在 PostgreSQL 平台按实际驱动返回 `backend=postgresql`。保留顶层键和类型，模型写能力仍需逐项查询。[数据质量扫描](../../docs/数据质量.md#数据质量扫描双库复验)已在两种平台复验，`dataQuality` 返回 `true`。外部映射支持[跨来源只读投影](../../docs/模块/Schema.md#属性跨源映射2026-11-07-已确认)，返回 `crossSourceProjection=true`、`maxMappedTables=8`。写入限显式初始化的单表，关系声明 `managed`、`junction` 和 `foreign_key`。`mappedLinkOperations=["query"]`、`mappedRelationFilter=true` 适用于[同源单表映射关系](../../docs/模块/Link.md#postgresql-平台同源外部关系)及[跨来源关联表](../../docs/模块/Link.md#postgresql-平台跨来源关系)。托管模型开放 `schemaInheritance`、`subtypeQueries` 和 `schemaFamilyMigrations`，`schemaFamilyChanges` 列出[八类变更](../../docs/发布与迁移.md#postgresql-继承族迁移)。两种平台声明相同的有界跨来源关系查询能力和预算。语义检索与知识问答按各自的服务配置返回能力。映射及多目标 CSV、保存查询快照仍要求同时配置引擎和会话校验器。能力查询需要当前身份，不代替业务操作的逐次授权。
 
 `GET /healthz` 只表示进程可响应。`GET /readyz` 在 2 秒预算内检查连接。PostgreSQL 还在同一只读快照中检查 public 下的 34 张持久普通控制表及迁移日志表，核对分词函数实现，要求 Data 迁移 ID 集合、状态与校验和匹配当前清单。其他服务的记录不影响结果。异常只返回 503 和 `not_ready`，不返回数据库诊断，不创建或修复任何表。此检查不核对每个列、索引、约束、业务表或来源连通性。MySQL 维持既有连接检查。
 
@@ -298,7 +298,7 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 2026-12-12 公共绑定、查询、保存模板与 OntologySQL 已支持[托管关系属性查询](../../docs/数据查询/DataSet.md#托管关系属性查询)，复用既有明细行接口和分页授权检查。
 
-固定实例跨源导航保留已有能力标记 `crossSourceLinkNavigation: "mysql-junction-int64"`。客户端可用新增的 `crossSourceLinkDrivers`、`crossSourceLinkKeyTypes` 与 `maxCrossSourceLinkKeys` 判断支持的来源、端点键及预算。跨源存在性筛选另声明 `crossSourceRelationFilter: "bounded-junction"`，`maxCrossSourceRelationEdges` 表示每次筛选允许的租户边数。`crossSourceRowQueries` 声明支持的 joinTypes、maxJoins、aggregates，以及 maxEdgesPerJoin、maxIntermediateRows、maxAggregateIntermediateRows 和 maxInputBytes。查询规则见 [DataSet](../../docs/数据查询/DataSet.md#有界跨源关联行)，配置见 [Link](../../docs/模块/Link.md#跨源只读-link-首批候选)。
+`crossSourceLinks=false` 不表示禁用下列有界查询。两种平台的固定实例跨源导航均保留已有能力标记 `crossSourceLinkNavigation: "mysql-junction-int64"`。客户端可用新增的 `crossSourceLinkDrivers`、`crossSourceLinkKeyTypes` 与 `maxCrossSourceLinkKeys` 判断支持的来源、端点键及预算。跨源存在性筛选另声明 `crossSourceRelationFilter: "bounded-junction"`，`maxCrossSourceRelationEdges` 表示每次筛选允许的租户边数。`crossSourceRowQueries` 声明支持的 joinTypes、maxJoins、aggregates，以及 maxEdgesPerJoin、maxIntermediateRows、maxAggregateIntermediateRows 和 maxInputBytes。查询规则见 [DataSet](../../docs/数据查询/DataSet.md#有界跨源关联行)，配置见 [Link](../../docs/模块/Link.md#跨源只读-link-首批候选)。
 
 默认存储迁入专用来源使用[独立离线工具](../../tools/storage_relocation/README.md)，没有公开重绑接口，也不在启动或普通请求中执行。Data 负责校验来源与目标归属、整批关闭 gate 并排空已准入事务、复用映射 DDL 编译器复制及逐字段核验，最后由协调器在 Metadata 提交并核验后整批激活。源表保留，目标已有不同内容时拒绝覆盖；完整范围、预算与恢复要求统一见[默认存储迁入专用源](../../docs/发布与迁移.md#默认存储迁入专用源2026-11-07)。离线迁移本身不启用来源实例写入；当前[个人知识库](../../docs/应用场景/个人知识库.md#配置复核与专用来源迁移当前)已沿此路径迁入专属数据库，导入器以保存清单做只读核对。
 
@@ -370,7 +370,7 @@ Schema 单继承首批以 Metadata 编译的完整有效定义运行，字段保
 
 `reparent-v1` 按[受控更换父类](../../docs/发布与迁移.md#继承族受控更换父类)严格核验私有清单`context`的新旧祖先完整快照，统一锁成员及祖先；移动成员同时暂停，祖先保持业务ready并持久禁止其他结构变更。原列/索引/值/来源保留，新增父字段仅安全追加；必要行ETag与完成证据同事务轮换一次，纯元数据换父不轮换。全部权威定义提交后统一激活并释放预留，未知结果不单独放行。沿用043/044控制表，无新平台迁移。
 
-关系映射、生命周期与实际协议统一见 [Link](../../docs/模块/Link.md#当前关系数据库实现2026-11-07)，公共查询规则见 [DataSet](../../docs/数据查询/DataSet.md)。`POST /data/query` 接受可选 `via={linkId,direction,instanceId}`，`from` 为返回端；在数据库内通过参数化关系条件完成正向或反向单跳，端点权限过滤先于排序分页。平台默认 MySQL 关系事实可增删，外部同源 MySQL/PostgreSQL 关联表和外键只读，跨源关系明确拒绝。
+关系映射、生命周期与实际协议统一见 [Link](../../docs/模块/Link.md#当前关系数据库实现2026-11-07)，公共查询规则见 [DataSet](../../docs/数据查询/DataSet.md)。`POST /data/query` 接受可选 `via={linkId,direction,instanceId}`，`from` 为返回端；在数据库内通过参数化关系条件完成正向或反向单跳，端点权限过滤先于排序分页。平台托管关系事实可增删，外部同源 MySQL/PostgreSQL 关联表和外键只读。跨来源只读导航通过[分阶段取键](../../docs/数据查询/DataSet.md#跨源单跳执行候选)完成。
 
 | HTTP | 用途 |
 | --- | --- |

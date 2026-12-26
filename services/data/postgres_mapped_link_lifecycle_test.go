@@ -13,51 +13,70 @@ func TestPostgreSQLMappedLinkLifecycle(t *testing.T) {
 		t.Run(backend.driver, func(t *testing.T) {
 			dsn := os.Getenv(backend.env)
 			f := newMappedPlatformSourcePair(t, "postgresql", backend.driver, dsn, backend.driver, dsn)
-			sourceID := f.sources[0].ID
-			suffix := strings.ReplaceAll(c.NewID(), "-", "")[:12]
-			other := strings.ToUpper(f.tenant)
-			endpoint := func(table string) c.Definition {
-				t.Helper()
-				f.createTable(0, table, "tenant VARCHAR(128) NOT NULL,id BIGINT NOT NULL,code VARCHAR(255) NOT NULL,fk BIGINT NULL,PRIMARY KEY(tenant,id)")
-				// Distinct IDs also work with a case-insensitive MySQL primary key.
-				f.exec(0, "INSERT INTO "+f.qualified(0, table)+" (tenant,id,code,fk) VALUES (?,1,'a',NULL),(?,2,'b',2)", f.tenant, other)
-				d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: table,
-					Schema: &c.Schema{Mode: "db_2_schema", StorageLayout: "single",
-						StorageBinding: &c.StorageBinding{DataSourceID: sourceID, Table: table, IDColumn: "id", TenantColumn: "tenant"},
-						Properties: []c.Property{{ID: c.NewID(), Name: "编码", DataType: "string", Required: true,
-							Mapping: &c.PropertyMapping{DataSourceID: sourceID, Column: "code"}}}}}
-				publishRowDefinition(t, f, d)
-				return d
-			}
-			left, right := endpoint("lc_left_"+suffix), endpoint("lc_right_"+suffix)
-			edge := "lc_edge_" + suffix
-			f.createTable(0, edge, "tenant VARCHAR(128) NOT NULL,src BIGINT NOT NULL,dst BIGINT NOT NULL,PRIMARY KEY(tenant,src,dst)")
-			insert := "INSERT INTO " + f.qualified(0, edge) + " (tenant,src,dst) VALUES "
-			f.exec(0, insert+"(?,2,2)", other)
-			for _, tc := range []struct {
-				cardinality string
-				binding     c.LinkStorageBinding
-				seed        string
-			}{
-				{"N:M", c.LinkStorageBinding{Mode: "junction", DataSourceID: sourceID, Table: edge, SourceColumn: "src", TargetColumn: "dst", TenantColumn: "tenant"}, insert + "(?,1,1)"},
-				{"N:1", c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: sourceID, ForeignKeySide: "source", ForeignKeyColumn: "fk"},
-					"UPDATE " + f.qualified(0, left.Schema.StorageBinding.Table) + " SET fk=1 WHERE tenant=? AND id=1"},
-				{"1:N", c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: sourceID, ForeignKeySide: "target", ForeignKeyColumn: "fk"},
-					"UPDATE " + f.qualified(0, right.Schema.StorageBinding.Table) + " SET fk=1 WHERE tenant=? AND id=1"},
-			} {
-				d := pgDDLTestLink(tc.cardinality)
-				d.TenantID, d.CategoryID, d.GroupID = f.tenant, left.CategoryID, left.GroupID
-				d.Name = "映射关系" + tc.binding.Mode + tc.binding.ForeignKeySide
-				d.Link.SourceSchemaID, d.Link.TargetSchemaID = left.ID, right.ID
-				d.Link.ForwardName, d.Link.ReverseName, d.Link.StorageBinding = "指向", "来自", &tc.binding
-				publishRowDefinition(t, f, d)
-				checkPostgreSQLMappedLinkLifecycle(t, f, d, right, tc.seed)
-			}
+			testPostgreSQLMappedLinkLifecycle(t, f, 0, 0)
 		})
 	}
 }
 
-func checkPostgreSQLMappedLinkLifecycle(t *testing.T, f *mappedIntegrationFixture, d, target c.Definition, seed string) {
+func TestPostgreSQLCrossSourceLinkLifecycle(t *testing.T) {
+	for owner, name := range []string{"mysql_edges", "postgres_edges"} {
+		t.Run(name, func(t *testing.T) {
+			f := newMappedPlatformSourcePair(t, "postgresql", "mysql", os.Getenv("MYSQL_SOURCE_TEST_DSN"), "postgresql", os.Getenv("POSTGRES_SOURCE_TEST_DSN"))
+			testPostgreSQLMappedLinkLifecycle(t, f, 1, owner)
+		})
+	}
+}
+
+func testPostgreSQLMappedLinkLifecycle(t *testing.T, f *mappedIntegrationFixture, targetIndex, edgeOwner int) {
+	t.Helper()
+	suffix := strings.ReplaceAll(c.NewID(), "-", "")[:12]
+	other := strings.ToUpper(f.tenant)
+	endpoint := func(index int, table string) c.Definition {
+		t.Helper()
+		sourceID := f.sources[index].ID
+		f.createTable(index, table, "tenant VARCHAR(128) NOT NULL,id BIGINT NOT NULL,code VARCHAR(255) NOT NULL,fk BIGINT NULL,PRIMARY KEY(tenant,id)")
+		// Distinct IDs also work with a case-insensitive MySQL primary key.
+		f.exec(index, "INSERT INTO "+f.qualified(index, table)+" (tenant,id,code,fk) VALUES (?,1,'a',NULL),(?,2,'b',2)", f.tenant, other)
+		d := c.Definition{ID: c.NewID(), TenantID: f.tenant, CategoryID: c.NewID(), GroupID: c.NewID(), Kind: c.KindSchema, Name: table,
+			Schema: &c.Schema{Mode: "db_2_schema", StorageLayout: "single",
+				StorageBinding: &c.StorageBinding{DataSourceID: sourceID, Table: table, IDColumn: "id", TenantColumn: "tenant"},
+				Properties: []c.Property{{ID: c.NewID(), Name: "编码", DataType: "string", Required: true,
+					Mapping: &c.PropertyMapping{DataSourceID: sourceID, Column: "code"}}}}}
+		publishRowDefinition(t, f, d)
+		return d
+	}
+	left, right := endpoint(0, "lc_left_"+suffix), endpoint(targetIndex, "lc_right_"+suffix)
+	run := func(cardinality string, binding c.LinkStorageBinding, seed string) {
+		t.Helper()
+		d := pgDDLTestLink(cardinality)
+		d.TenantID, d.CategoryID, d.GroupID = f.tenant, left.CategoryID, left.GroupID
+		d.Name = "映射关系" + binding.Mode + binding.ForeignKeySide
+		d.Link.SourceSchemaID, d.Link.TargetSchemaID = left.ID, right.ID
+		d.Link.ForwardName, d.Link.ReverseName, d.Link.StorageBinding = "指向", "来自", &binding
+		publishRowDefinition(t, f, d)
+		checkPostgreSQLMappedLinkLifecycle(t, f, d, right, targetIndex, func() { f.exec(edgeOwner, seed, f.tenant) })
+	}
+
+	edge := "lc_edge_" + suffix
+	table := f.qualified(edgeOwner, edge)
+	f.createTable(edgeOwner, edge, "tenant VARCHAR(128) NOT NULL,src BIGINT NOT NULL,dst BIGINT NOT NULL,PRIMARY KEY(tenant,src,dst)")
+	if targetIndex != 0 {
+		f.exec(edgeOwner, "CREATE INDEX lc_reverse_"+suffix+" ON "+table+" (tenant,dst,src)")
+	}
+	insert := "INSERT INTO " + table + " (tenant,src,dst) VALUES "
+	f.exec(edgeOwner, insert+"(?,2,2)", other)
+	sourceID := f.sources[edgeOwner].ID
+	run("N:M", c.LinkStorageBinding{Mode: "junction", DataSourceID: sourceID, Table: edge, SourceColumn: "src", TargetColumn: "dst", TenantColumn: "tenant"}, insert+"(?,1,1)")
+	if targetIndex != 0 {
+		return
+	}
+	run("N:1", c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: sourceID, ForeignKeySide: "source", ForeignKeyColumn: "fk"},
+		"UPDATE "+f.qualified(0, left.Schema.StorageBinding.Table)+" SET fk=1 WHERE tenant=? AND id=1")
+	run("1:N", c.LinkStorageBinding{Mode: "foreign_key", DataSourceID: sourceID, ForeignKeySide: "target", ForeignKeyColumn: "fk"},
+		"UPDATE "+f.qualified(0, right.Schema.StorageBinding.Table)+" SET fk=1 WHERE tenant=? AND id=1")
+}
+
+func checkPostgreSQLMappedLinkLifecycle(t *testing.T, f *mappedIntegrationFixture, d, target c.Definition, targetIndex int, seed func()) {
 	t.Helper()
 	client := pgLinkLifecycleClient{
 		internal: &managedReadFixture{d: d, app: f.app},
@@ -77,6 +96,17 @@ func checkPostgreSQLMappedLinkLifecycle(t *testing.T, f *mappedIntegrationFixtur
 		t.Fatalf("paused endpoint returned %q", unavailable.Code)
 	}
 	f.changePlatformRow(t, setStatus, "ready", f.tenant, target.ID)
+
+	// Keep both gates ready so impact reaches the actual source catalog.
+	rename := "ALTER TABLE " + f.qualified(targetIndex, target.Schema.StorageBinding.Table) + " RENAME COLUMN "
+	f.exec(targetIndex, rename+"code TO missing_code")
+	var drift c.Error
+	client.internal.request(t, "GET", client.base+"storage-impact", nil, client.headers, 409, &drift)
+	if drift.Code != "source_drift" {
+		t.Fatalf("changed endpoint column returned %q", drift.Code)
+	}
+	f.exec(targetIndex, rename+"missing_code TO code")
+	client.impact(t, false)
 	client.post(t, deletion, false, false, 409, "mapping_unavailable")
 	client.post(t, lifecycle, false, true, 204, "")
 	client.impact(t, false)
@@ -86,28 +116,16 @@ func checkPostgreSQLMappedLinkLifecycle(t *testing.T, f *mappedIntegrationFixtur
 	}
 	client.internal.request(t, "GET", client.base+"storage-impact", nil, client.headers, 409, nil)
 
-	// Even registrations of the same physical database have distinct identities.
-	cross := cloneMigrationDefinition(target)
-	cross.Schema.StorageBinding.DataSourceID = f.sources[1].ID
-	cross.Schema.Properties[0].Mapping.DataSourceID = f.sources[1].ID
-	f.mu.Lock()
-	original := f.current[target.ID]
-	f.current[target.ID] = c.CurrentDefinition{Definition: cross, ETag: digest(cross), Status: "active"}
-	f.mu.Unlock()
-	var rejected c.Error
-	client.internal.request(t, "GET", client.base+"storage-impact", nil, client.headers, 422, &rejected)
-	if rejected.Code != "cross_source_link_unsupported" {
-		t.Fatalf("cross-source storage impact returned %q", rejected.Code)
-	}
+	// A paused Link still has to revalidate the physical mapping for both operations.
+	f.exec(targetIndex, rename+"code TO missing_code")
 	client.post(t, deletion, false, false, 409, "mapping_unavailable")
 	client.post(t, lifecycle, true, false, 409, "mapping_unavailable")
-	f.mu.Lock()
-	f.current[target.ID] = original
-	f.mu.Unlock()
+	f.exec(targetIndex, rename+"missing_code TO code")
+	client.post(t, deletion, false, false, 204, "")
 
 	// Only the fixture writes to the external source. Deletion must re-read
 	// it after pausing. Restore only needs a valid mapping.
-	f.exec(0, seed, f.tenant)
+	seed()
 	for _, preview := range []bool{true, false} {
 		client.post(t, deletion, false, preview, 409, "definition_data_in_use")
 	}

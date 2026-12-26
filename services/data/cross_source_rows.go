@@ -233,26 +233,23 @@ func crossRowInput(ctx context.Context, plan *rowQueryPlan, tenant string, neede
 	}
 	slices.SortFunc(paths, slices.Compare[[]string])
 	columns := []string{}
-	addColumn := func(name, kind string) {
+	addColumn := func(name string, field c.Property, key bool) error {
+		kind, err := crossRowSQLType(plan.driver, field, key)
+		if err != nil {
+			return err
+		}
 		columns = append(columns, fmt.Sprintf("%s %s PATH '$[%d]' ERROR ON ERROR", quote(name), kind, len(columns)))
+		return nil
 	}
 	for i, role := range roles {
 		node := plan.nodes[i]
-		keyType, err := sqlType(mappedKeyProperty(node.table))
-		if err != nil {
+		if err := addColumn(node.node.ID+"_id", mappedKeyProperty(node.table), true); err != nil {
 			return "", "", err
 		}
-		addColumn(node.node.ID+"_id", keyType)
 		for _, field := range role.fields {
-			kind, err := sqlType(field)
-			if err != nil {
+			if err := addColumn(node.node.ID+"_"+columnName(field.ID), field, false); err != nil {
 				return "", "", err
 			}
-			switch field.DataType {
-			case "string", "text", "longtext":
-				kind += " CHARACTER SET utf8mb4"
-			}
-			addColumn(node.node.ID+"_"+columnName(field.ID), kind)
 		}
 	}
 	flat := make([][]json.RawMessage, 0, len(paths))
@@ -271,7 +268,29 @@ func crossRowInput(ctx context.Context, plan *rowQueryPlan, tenant string, neede
 	if err != nil {
 		return "", "", crossRowBudgetError()
 	}
-	return "WITH af_rows AS (SELECT * FROM JSON_TABLE(?, '$[*]' COLUMNS (" + strings.Join(columns, ",") + ")) AS af_input) ", string(payload), nil
+	input := "?"
+	if plan.driver == "postgresql" {
+		input = "CAST(? AS jsonb)"
+	}
+	return "WITH af_rows AS (SELECT * FROM JSON_TABLE(" + input + ", '$[*]' COLUMNS (" + strings.Join(columns, ",") + ")) AS af_input) ", string(payload), nil
+}
+
+func crossRowSQLType(driver string, field c.Property, key bool) (string, error) {
+	if driver == "postgresql" {
+		// Keys have already passed canonicalLinkUUID. Ordinary UUID fields
+		// from MySQL may use mixed case. Preserve their exact text in groups.
+		if !key && field.DataType == "uuid" {
+			return "varchar(36)", nil
+		}
+		// Typed columns parse the original int64 and decimal strings directly.
+		return mappedType(driver, field)
+	}
+	kind, err := sqlType(field)
+	switch field.DataType {
+	case "string", "text", "longtext":
+		kind += " CHARACTER SET utf8mb4"
+	}
+	return kind, err
 }
 
 func compileCrossSourceRows(ctx context.Context, plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret string) (rowCompiledQuery, error) {
@@ -279,7 +298,7 @@ func compileCrossSourceRows(ctx context.Context, plan *rowQueryPlan, p c.Princip
 	// can verify a continuation only after its authorized input is known.
 	first := q
 	first.Page.Cursor = ""
-	compiled, err := compileRowQuery(plan, p, first, secret)
+	compiled, err := compileRowStatement(plan, p, first, secret)
 	if err != nil {
 		return compiled, err
 	}
@@ -291,12 +310,13 @@ func compileCrossSourceRows(ctx context.Context, plan *rowQueryPlan, p c.Princip
 	if err != nil {
 		return compiled, err
 	}
-	plan.physical = digest([]any{plan.physical, sha256.Sum256([]byte(payload))})
-	compiled, err = compileRowQuery(plan, p, q, secret)
+	bound := *plan
+	bound.physical = digest([]any{plan.physical, sha256.Sum256([]byte(payload))})
+	compiled, err = compileRowStatement(&bound, p, q, secret)
 	if err != nil {
 		return compiled, err
 	}
-	compiled.SQL = prefix + compiled.SQL
+	compiled.SQL = plan.bind(prefix + compiled.SQL)
 	compiled.Args = append([]any{payload}, compiled.Args...)
 	return compiled, nil
 }

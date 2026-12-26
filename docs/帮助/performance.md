@@ -16,9 +16,9 @@ related: query,automation,troubleshooting
 
 **2026-12-26 双库测试速查**
 
-- 查接口耗时可直接看[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。每组列出两轮 P50、P95 和 P99。
+- 查接口耗时可直接看[跨来源关系首屏延迟](performance#data-cross-links-latency)、[跨来源关联行容量](performance#data-cross-links-capacity)、[外部关系首屏延迟](performance#data-mapped-links-latency)、[语义检索与问答延迟](performance#data-semantic-latency)、[全文检索首屏延迟](performance#data-fulltext-latency)、[跨来源首屏延迟](performance#data-projection-latency)、[受限账号查询延迟](performance#data-process-latency)、[子类型查询延迟](performance#data-subtype-latency)、[质量扫描单页延迟](performance#data-quality-latency)和[就绪接口单次延迟](performance#data-ready-latency)。各表按轮次列出 P50、P95 和 P99。
 - 查服务能否启动、登录和重启，可看[独立进程联调](performance#data-process)、[运行路径](performance#data-runtime)和[启动前迁移](performance#data-process-migration)。
-- 查业务验证可看[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
+- 查业务验证可看[跨来源只读关系](performance#data-cross-links)、[同源外部关系](performance#data-mapped-links)、[语义检索与引用](performance#data-semantic)、[托管全文检索](performance#data-fulltext)、[跨来源只读查询](performance#data-projection)、[继承族迁移](performance#data-inheritance)、[托管文件](performance#data-files)、[来源写入初始化](performance#data-mapped-command)、[外部映射写入](performance#data-mapped)、[映射 CSV 导入](performance#data-mapped-csv)和[定义存储生命周期](performance#data-definition-lifecycle)。这些表记录的是用例耗时。
 - 查测试覆盖可看[平台能力和就绪检查](performance#data-capabilities)及[各批回归用时](performance#data-runs)。
 
 ## 快速查看本地持续测试结果 {#sustained-summary}
@@ -2100,6 +2100,51 @@ PostgreSQL 17.11 临时平台库，使用合成记录及模拟的定义和授权
 
 测试包分别用时 88.107、100.545 秒。整包还包含登录、发布和环境准备。不同测试在本机同时运行，耗时只供复验参考。PostgreSQL 平台本轮只测 Data 处理器，未验真实登录全流程或生产导入容量。
 
+## 跨来源关系首屏延迟 {#data-cross-links-latency}
+
+2026-12-26，使用本机隔离的 MySQL 26.7.0 和 PostgreSQL 17.11。起点固定在 MySQL，终点固定在 PostgreSQL。第一列先写 Data 平台库，再写关联表位置。每次沿同一起点读取 25 个可见邻居，单位为毫秒。
+
+| 平台、关联表位置及轮次 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| MySQL 起点 首轮 | 32.3944 | 34.7016 | 35.4683 |
+| MySQL 终点 首轮 | 35.4108 | 37.6273 | 38.2753 |
+| PostgreSQL 起点 首轮 | 35.3164 | 35.6441 | 37.6244 |
+| PostgreSQL 终点 首轮 | 41.1435 | 43.2766 | 43.3531 |
+| MySQL 起点 复测 | 31.5428 | 33.0807 | 34.0320 |
+| MySQL 终点 复测 | 35.7694 | 37.7778 | 39.0485 |
+| PostgreSQL 起点 复测 | 35.5710 | 38.0809 | 39.4627 |
+| PostgreSQL 终点 复测 | 41.3970 | 43.5991 | 45.2198 |
+
+PostgreSQL 平台上，关联表在起点时两轮 P95 分别为 35.64 和 38.08 毫秒，在终点时为 43.28 和 43.60 毫秒。这组数据只能说明本次环境中的差异。
+
+- 120 条合成关联中，40 条属于其他租户，40 条因终点行权限不可见。每次核对返回顺序、字段、实际值和续页游标。每组预热 10 次，串行测量 100 次，两轮共 800 次。
+- 计时覆盖请求构造、Data 处理器、回环模拟 Metadata、平台及两端来源库访问和响应解码。使用测试身份和授权策略。没有测量公网、真实登录或浏览器渲染。复测与其他回归并行。
+- 对照[同一来源的导航](performance#data-mapped-links-latency)，或查看[生命周期和权限验证](performance#data-cross-links)。
+
+## 跨来源关联行容量 {#data-cross-links-capacity}
+
+MySQL 起点、PostgreSQL 终点，关联表位于终点。一个起点关联 1,000 个终点，再反向回到起点。每条路径金额为 9007199254740993.01，两跳汇总为 9007199254740993010.00。下表中次数是每轮的测量数，单位为毫秒。两轮均为单并发，复测与整合回归并行。
+
+| 平台及场景 | 次数 | 首轮 P50 | 首轮 P95 | 首轮 P99 | 复测 P50 | 复测 P95 | 复测 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| MySQL 首屏 50 行 | 30 | 44.8500 | 47.0740 | 47.5490 | 45.7972 | 48.5770 | 48.9687 |
+| MySQL 续页 50 行 | 30 | 47.0359 | 49.4231 | 50.5216 | 45.8242 | 47.7372 | 48.3913 |
+| MySQL 两跳汇总 | 30 | 46.2863 | 49.8615 | 49.9098 | 45.1085 | 46.0845 | 46.6969 |
+| MySQL 第二跳 10 万条边 | 20 | 77.3203 | 79.4603 | 79.6040 | 77.0685 | 81.5057 | 81.5148 |
+| MySQL 三跳 4096 条路径 | 20 | 50.1221 | 51.9585 | 52.0574 | 49.2009 | 50.5433 | 51.5653 |
+| MySQL 拒绝第 1001 条边 | 30 | 36.4383 | 39.6325 | 43.1433 | 35.9893 | 37.9622 | 38.0299 |
+| PostgreSQL 首屏 50 行 | 30 | 51.3738 | 53.5837 | 55.5549 | 49.4199 | 51.4418 | 51.4984 |
+| PostgreSQL 续页 50 行 | 30 | 51.0730 | 55.3359 | 57.2507 | 49.4239 | 51.5916 | 53.3654 |
+| PostgreSQL 两跳汇总 | 30 | 48.9658 | 51.0909 | 51.2018 | 47.5744 | 51.2532 | 53.3695 |
+| PostgreSQL 第二跳 10 万条边 | 20 | 85.3294 | 89.3022 | 89.4401 | 81.1198 | 85.1343 | 85.1983 |
+| PostgreSQL 三跳 4096 条路径 | 20 | 54.4765 | 58.5015 | 58.6759 | 53.3088 | 57.3486 | 57.3996 |
+| PostgreSQL 拒绝第 1001 条边 | 30 | 37.4505 | 39.0662 | 39.1537 | 35.6139 | 37.5685 | 38.0342 |
+
+- 两轮共 640 次测量，其中 520 次正常返回，120 次核对超限拒绝耗时。每轮测 30 次的组先预热 3 次，测 20 次的组先预热 2 次。计时覆盖处理器请求和结果核对。小样本的 P99 是本轮最大值。
+- 第二跳使用含 10 万条边的另一张关联表，只匹配已选的 1,000 条路径。额外插入一条匹配边后整次查询拒绝。表中“拒绝第 1001 条边”单独测量首跳超过预算时返回 HTTP 422 的耗时。
+- 三跳按 64 × 64 展开，明细超限，汇总可返回 4,096 条路径的精确总额 36893488147419107368.96。扩大到 65 × 65 后汇总也被拒绝。去重根对象数始终按可见路径核对。
+- 两轮容量测试包用时 24.210 和 22.199 秒。MySQL 起点来源的全局新连接增量在 MySQL 平台两轮均为 205，在 PostgreSQL 平台均为 206。四组 InnoDB 行锁等待增量均为 0。这些计数不含 PostgreSQL 锁等待。
+
 ## 外部关系首屏延迟 {#data-mapped-links-latency}
 
 2026-12-26，使用本机临时 MySQL 26.7.0 和 PostgreSQL 17.11。下表左侧先列 Data 平台库，再列存放端点和关联表的外部来源。每次从一个起点读取 25 条可见记录，单位为毫秒。
@@ -2125,6 +2170,30 @@ PostgreSQL 平台读取 PostgreSQL 来源时，前两轮 P95 分别为 76.55、2
 - 计时包含请求构造、Data 处理器、回环模拟 Metadata、平台库与来源库访问、响应解码和字段元数据检查。记录值在计时后核对。账号与策略由测试程序模拟，没有测量公网、跨来源关联或真实业务流量。
 - 首次采集误用了 PostgreSQL 来源的环境变量名，缺少两组样本，脚本判定失败。修正后重新采集。前两轮与其他数据库回归并行，第三轮在这些回归退出后单独运行。主机还有其他活动，结果会受负载和缓存状态影响。
 
+## 跨来源只读关系 {#data-cross-links}
+
+每轮通过 5 个顶层、10 个子用例，零跳过。下表第一项是平台库，耗时以秒计，包含建表、发布、查询核对和清理。混合来源均从 MySQL 指向 PostgreSQL。起点持表组用整数连接 UUID，终点持表组用 UUID 连接整数。
+
+| 平台与测试场景 | 首轮 | 复测 |
+| --- | ---: | ---: |
+| MySQL 两个 MySQL 整数键 | 5.150 | 7.510 |
+| MySQL 两个 MySQL UUID | 1.170 | 1.320 |
+| MySQL 混合来源起点持表 | 2.230 | 2.520 |
+| MySQL 混合来源终点持表 | 2.310 | 2.480 |
+| MySQL 两个 PostgreSQL UUID | 3.190 | 3.260 |
+| PostgreSQL 两个 MySQL 整数键 | 1.940 | 2.430 |
+| PostgreSQL 两个 MySQL UUID | 1.310 | 1.390 |
+| PostgreSQL 混合来源起点持表 | 2.400 | 2.680 |
+| PostgreSQL 混合来源终点持表 | 2.800 | 2.800 |
+| PostgreSQL 两个 PostgreSQL UUID | 3.470 | 3.410 |
+| PostgreSQL 生命周期 起点持表 | 1.000 | 1.110 |
+| PostgreSQL 生命周期 终点持表 | 1.070 | 1.060 |
+| 专项合计 | 26.937 | 30.688 |
+
+- 核对双向索引、正反向导航、存在和不存在筛选、四跳内关联与左关联、分组、精确小数与时间、分页和游标失效。另验租户隔离、行列授权、交付前撤权及超限拒绝。查询延迟见[首屏](performance#data-cross-links-latency)和[关联行容量](performance#data-cross-links-capacity)。
+- PostgreSQL 平台分别在两端存放关联表，核对空表可停用、有数据拒绝停用、停用后重新出现数据阻止删除、端点列变更和恢复。另跑同源关联表与外键专项，3 个顶层、6 个子用例通过，用时 18.543 秒。
+- 首次调试时，测试在交付复查中同步更新被查询持锁的来源登记，一项用例返回 HTTP 504。改为从另一连接按不等待模式检查两端配置锁，再分别验证加锁前的配置变化会返回 HTTP 409。表内是调整后完整通过的两轮。
+
 ## 同源外部关系 {#data-mapped-links}
 
 以下为完整用例时间，包含建表、发布、核对和清理，单位为秒。每轮均通过 3 个顶层和 6 个子用例，零跳过。各行按平台与来源分别列出。
@@ -2139,7 +2208,7 @@ PostgreSQL 平台读取 PostgreSQL 来源时，前两轮 P95 分别为 76.55、2
 | PostgreSQL 生命周期 → PostgreSQL | 3.310 | 3.500 |
 
 - 导航和关联行用例覆盖正反方向、分页、权限、租户隔离、关联计数、外键持有端、基数不符、约束丢失后按原操作恢复。复测增加同一操作重复激活、旧操作拒绝、展示名修改和未建平台关系表的检查。
-- 生命周期专项分别验证关联表和两种方向的外键。存在当前租户的关系数据时不能停用，停用后重新出现的关系会阻止删除。来源登记不同，即使指向同一个物理库，PostgreSQL 平台也拒绝跨来源关系。
+- 生命周期专项分别验证关联表和两种方向的外键。存在当前租户的关系数据时不能停用，停用后重新出现的关系会阻止删除。该轮仅覆盖同源映射。后续[跨来源关系复验](performance#data-cross-links)按登记标识区分来源，即使两个登记指向同一个物理库也需核对双向索引。
 
 ## 语义检索与问答延迟 {#data-semantic-latency}
 
@@ -3248,6 +3317,7 @@ API 重启后可读取原排队任务。Worker 重新核对会话后执行有效
 | 托管全文检索 | 709 | 1716 | 710.50 |
 | 语义检索与问答 | 718 | 1719 | 714.89 |
 | 同源外部关系 | 725 | 1738 | 521.61 |
+| 跨来源只读关系 | 736 | 1761 | 519.52 |
 
 ## 数据服务隔离回归覆盖情况 {#data-regression}
 

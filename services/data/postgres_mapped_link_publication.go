@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -45,32 +44,9 @@ func (g *mappedPublicationGate) checkMappedLink(req c.PrepareRequest, step pgPub
 	return nil
 }
 
-// The planner opens the two single-table endpoints independently. Lock their
-// common source before the endpoint gates and compare both observed versions.
-func (h *handler) lockPostgresLinkSource(ctx context.Context, tx *sql.Tx, plan *linkPlan, publishing bool) error {
-	d := plan.definition
-	id := d.Link.StorageBinding.DataSourceID
-	query := "SELECT etag FROM af_data_sources WHERE tenant_id=$1 AND id=$2"
-	if publishing {
-		query += " FOR UPDATE"
-	} else {
-		query += " FOR SHARE"
-	}
-	var etag string
-	err := tx.QueryRowContext(ctx, query, d.TenantID, id).Scan(&etag)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	from, to := plan.sourceTables[0].source, plan.targetTables[0].source
-	if err != nil || from.ID != id || to.ID != id || from.ETag != etag || to.ETag != etag {
-		return problem(409, "source_changed", "关系数据源配置已改变，请重新预览")
-	}
-	return nil
-}
-
 func (h *handler) pgMappedLinkInputs(ctx context.Context, tx *sql.Tx, plan *linkPlan) error {
 	d := plan.definition
-	if err := h.lockPostgresLinkSource(ctx, tx, plan, true); err != nil {
+	if err := h.lockLinkSources(ctx, tx, d.TenantID, true, plan); err != nil {
 		return err
 	}
 	if err := h.linkGates(ctx, tx, c.Principal{TenantID: d.TenantID}, plan, nil); err != nil {

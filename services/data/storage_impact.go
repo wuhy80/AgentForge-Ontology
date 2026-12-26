@@ -40,7 +40,7 @@ func (h *handler) storageImpact(r *http.Request) (c.StorageDefinitionImpact, err
 		return out, problem(503, "metadata_unavailable", "当前定义与请求不一致")
 	}
 	if h.platformPostgres() && !h.supportsPostgresStorageImpact(d) {
-		return out, problem(422, "unsupported_storage_impact", "PostgreSQL 平台库仅支持普通托管或映射 Schema、托管 Link 及同一来源映射 Link 的存储影响检查")
+		return out, problem(422, "unsupported_storage_impact", "PostgreSQL 平台库仅支持普通托管或映射 Schema、托管 Link 及映射 Link 的存储影响检查")
 	}
 	if d.Kind == c.KindSchema && d.Schema != nil && d.Schema.StorageLayout == "single" && d.Schema.StorageBinding != nil {
 		return h.mappedStorageImpact(ctx, tenant, current)

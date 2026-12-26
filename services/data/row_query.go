@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -24,7 +23,6 @@ type rowQueryNode struct {
 	current                      c.CurrentDefinition
 	definitionDecision, decision c.Decision
 	table                        *mappedTable
-	federated                    bool
 }
 
 // mappedTable.managed describes forward DDL ownership, which also applies to
@@ -55,13 +53,15 @@ func (p *rowQueryPlan) close() {
 	}
 }
 
-func (p *rowQueryPlan) managedPostgres() bool {
-	return p.driver == "postgresql" && p.nodes[0].platformStorage()
+// Both managed joins and bounded cross-source queries finish on the platform.
+// A single external source always executes its own SQL, even on the same driver.
+func (p *rowQueryPlan) platformPostgres() bool {
+	return p.driver == "postgresql" && (p.federated || p.nodes[0].platformStorage())
 }
 
 func (p *rowQueryPlan) bind(statement string) string {
-	if p.nodes[0].platformStorage() {
-		return managedSQL(statement, p.driver == "postgresql")
+	if p.platformPostgres() {
+		return managedSQL(statement, true)
 	}
 	// External identifiers have already been quoted for their own catalog.
 	return sourceBind(p.driver, statement)
@@ -221,26 +221,32 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 			plan.nodes[i+1].table = toTables[0]
 		}
 	}
+	if err := plan.finalize(); err != nil {
+		return fail(err)
+	}
+	return plan, nil
+}
+
+// Start with the platform driver. Only a single-source query runs directly
+// on its source. Bind the execution dialect together with the physical plan.
+func (plan *rowQueryPlan) finalize() error {
 	primary := plan.nodes[0].table
-	plan.driver = primary.source.Driver
+	plan.federated = false
 	for _, node := range plan.nodes {
 		if node.table == nil || node.platformStorage() != plan.nodes[0].platformStorage() {
-			return fail(problem(422, "cross_source_link_unsupported", "关联路径不能混用平台存储与外部映射"))
+			return problem(422, "cross_source_link_unsupported", "关联路径不能混用平台存储与外部映射")
 		}
 		if node.table.source.ID != primary.source.ID {
 			plan.federated = true
 		} else if node.table.source.ETag != primary.source.ETag || node.table.source.Database != primary.source.Database || node.table.source.Driver != primary.source.Driver {
-			return fail(problem(409, "source_changed", "关联数据源配置已改变，请重新查询"))
+			return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
 		}
 	}
-	if plan.federated {
-		plan.driver = "mysql" // The platform evaluates the final query over authorized, bounded tuples.
-		for i := range plan.nodes {
-			plan.nodes[i].federated = true
-		}
+	if !plan.federated {
+		plan.driver = primary.source.Driver
 	}
 	definitions, authorization, physical := []any{}, []any{}, []string{}
-	if plan.managedPostgres() {
+	if plan.platformPostgres() {
 		// Keep existing MySQL fingerprints and distinguish the new platform.
 		physical = append(physical, plan.driver)
 	}
@@ -259,7 +265,7 @@ func (h *handler) planRowQuery(ctx context.Context, p c.Principal, q c.QuerySpec
 		}
 	}
 	plan.definitions, plan.authorization, plan.physical = digest(definitions), digest(authorization), digest(physical)
-	return plan, nil
+	return nil
 }
 
 func rowNodeByID(plan *rowQueryPlan, id string) *rowQueryNode {
@@ -288,19 +294,20 @@ func rowQuerySelect(driver string) string {
 func rowColumn(node rowQueryNode, column string) string {
 	return node.table.quoted(node.node.ID) + "." + node.table.quoted(column)
 }
-func rowIDColumn(node rowQueryNode) string {
-	if node.federated {
+func (plan *rowQueryPlan) rowIDColumn(node rowQueryNode) string {
+	if plan.federated {
 		return quote(node.node.ID + "_id")
 	}
 	return rowColumn(node, node.table.keyColumn)
 }
-func rowKey(node rowQueryNode) (string, string) {
-	column := rowIDColumn(node)
-	if node.federated {
-		if mappedKeyProperty(node.table).DataType == "uuid" {
-			return "BINARY " + column, "BINARY ?"
+func (plan *rowQueryPlan) rowKey(node rowQueryNode) (string, string) {
+	column := plan.rowIDColumn(node)
+	if plan.federated {
+		kind := mappedKeyProperty(node.table).DataType
+		if plan.driver == "mysql" && kind == "uuid" {
+			column = "BINARY " + column
 		}
-		return column, "?"
+		return column, crossSourceKeyParameter(plan.driver, kind)
 	}
 	if node.platformStorage() {
 		return column, "?"
@@ -314,23 +321,24 @@ func rowKey(node rowQueryNode) (string, string) {
 	}
 	return column, "?"
 }
-func rowFieldColumn(node rowQueryNode, property c.Property, comparison bool) (string, error) {
+func (plan *rowQueryPlan) rowFieldColumn(node rowQueryNode, property c.Property, comparison bool) (string, error) {
 	if property.Calculation != nil {
 		return "", problem(422, "unsupported_calculation", "关联查询暂不支持计算属性")
 	}
-	column := columnName(property.ID)
-	if !node.platformStorage() {
-		if !primarySQLProperty(node.current.Definition, property) {
-			return "", problem(422, "row_projection_unsupported", "关联行查询当前只支持各对象的主表属性；跨表或跨源属性须单模型读取")
-		}
-		column = property.Mapping.Column
+	if !primarySQLProperty(node.current.Definition, property) {
+		return "", problem(422, "row_projection_unsupported", "关联行查询当前只支持各对象的主表属性；跨表或跨源属性须单模型读取")
 	}
-	result := rowColumn(node, column)
-	if node.federated {
+	var result string
+	switch {
+	case plan.federated:
 		result = quote(node.node.ID + "_" + columnName(property.ID))
+	case node.platformStorage():
+		result = rowColumn(node, columnName(property.ID))
+	default:
+		result = rowColumn(node, property.Mapping.Column)
 	}
 	if comparison && (property.DataType == "string" || property.DataType == "text" || property.DataType == "longtext" || property.DataType == "uuid") {
-		if node.federated || node.table.source.Driver == "mysql" {
+		if plan.driver == "mysql" {
 			result = "BINARY " + result
 		} else {
 			result = "CAST(" + result + " AS text) COLLATE \"C\""
@@ -420,7 +428,7 @@ func rowKeysAfter(plan *rowQueryPlan, keyArgs []any) (string, []any) {
 	for i, node := range plan.nodes {
 		terms := []string{}
 		for j := 0; j < i; j++ {
-			column, mark := rowKey(plan.nodes[j])
+			column, mark := plan.rowKey(plan.nodes[j])
 			if keyArgs[j] == nil {
 				terms = append(terms, column+" IS NULL")
 				continue
@@ -428,7 +436,7 @@ func rowKeysAfter(plan *rowQueryPlan, keyArgs []any) (string, []any) {
 			terms = append(terms, column+"="+mark)
 			args = append(args, keyArgs[j])
 		}
-		column, mark := rowKey(node)
+		column, mark := plan.rowKey(node)
 		if keyArgs[i] == nil {
 			terms = append(terms, column+" IS NOT NULL")
 		} else {
@@ -467,7 +475,7 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, asOf string
 			*nodeConditions = append(*nodeConditions, column+"="+mark)
 			*nodeArgs = append(*nodeArgs, p.TenantID)
 		}
-		authCompiler := expressionCompiler{schema: node.current.Definition.Schema, allowed: []string{"*"}, column: func(property c.Property) (string, error) { return rowFieldColumn(node, property, true) }, parameter: mappedParameter(plan.driver)}
+		authCompiler := expressionCompiler{schema: node.current.Definition.Schema, allowed: []string{"*"}, column: func(property c.Property) (string, error) { return plan.rowFieldColumn(node, property, true) }, parameter: mappedParameter(plan.driver)}
 		condition, authArgs, e := authCompiler.compile(node.decision.RowFilter, 0)
 		if e != nil {
 			return "", nil, nil, e
@@ -478,8 +486,8 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, asOf string
 	from := rowTableSQL(plan.nodes[0]) + " AS " + plan.nodes[0].table.quoted(plan.nodes[0].node.ID)
 	for _, edge := range plan.edges {
 		origin, target := *rowNodeByID(plan, edge.join.From), *rowNodeByID(plan, edge.join.To)
-		originKey, _ := rowKey(origin)
-		targetKey, _ := rowKey(target)
+		originKey, _ := plan.rowKey(origin)
+		targetKey, _ := plan.rowKey(target)
 		binding := edge.current.Definition.Link.StorageBinding
 		if binding.Mode == "managed" || binding.Mode == "junction" {
 			edgeAlias := "e" + target.node.ID
@@ -561,7 +569,7 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, asOf string
 			}
 			key, _ := referenced.table.column(referenced.table.keyColumn)
 			foreign := linkExactColumn(holder.table, rowColumn(holder, binding.ForeignKeyColumn), key)
-			reference, _ := rowKey(referenced)
+			reference, _ := plan.rowKey(referenced)
 			join, on := " JOIN ", foreign+"="+reference
 			if edge.join.Type == "left" {
 				predicate := right[target.node.ID]
@@ -577,6 +585,16 @@ func rowQueryFrom(plan *rowQueryPlan, p c.Principal, aggregate bool, asOf string
 }
 
 func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret string) (rowCompiledQuery, error) {
+	compiled, err := compileRowStatement(plan, p, q, secret)
+	if err == nil {
+		compiled.SQL = plan.bind(compiled.SQL)
+	}
+	return compiled, err
+}
+
+// Keep placeholders unnumbered until the entire statement is assembled.
+// Cross-source queries prepend a JSON_TABLE input before every other argument.
+func compileRowStatement(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret string) (rowCompiledQuery, error) {
 	compiled := rowCompiledQuery{Limit: q.Page.Limit}
 	if err := normalizeQueryAsOf(&q); err != nil {
 		return compiled, err
@@ -614,7 +632,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 	var edgeKeys postgresRowEdgeKeys
 	columnFor := func(property c.Property, comparison bool) (string, error) {
 		if strings.HasPrefix(property.ID, "en") {
-			if plan.managedPostgres() {
+			if plan.platformPostgres() {
 				return edgeKeys.column(property, comparison)
 			}
 			return rowEdgeColumn(property, comparison)
@@ -628,11 +646,11 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			compiled.needed[property.ID] = true
 		}
 		original.ID = strings.TrimPrefix(property.ID, node.node.ID+".")
-		return rowFieldColumn(node, original, comparison)
+		return plan.rowFieldColumn(node, original, comparison)
 	}
 	columns := []string{}
 	for _, node := range plan.nodes {
-		columns = append(columns, rowIDColumn(node))
+		columns = append(columns, plan.rowIDColumn(node))
 	}
 	seen := map[string]bool{}
 	for _, id := range q.Select {
@@ -711,13 +729,13 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 					scale := fields[index].Scale
 					decimal := fmt.Sprintf("DECIMAL(65,%d)", scale)
 					inputType := decimal
-					if plan.managedPostgres() {
+					if plan.platformPostgres() {
 						// As in single-model AVG, retain guard digits for a bigint
 						// divisor until rounding to the declared output scale.
 						inputType = fmt.Sprintf("NUMERIC(85,%d)", scale+20)
 					}
 					expression = fmt.Sprintf("CAST(ROUND(AVG(CAST(%s AS %s)),%d) AS %s)", column, inputType, scale, decimal)
-				} else if measure.Op == "sum" && plan.managedPostgres() {
+				} else if measure.Op == "sum" && plan.platformPostgres() {
 					expression = fmt.Sprintf("CAST(%s AS NUMERIC(65,%d))", expression, fields[index].Scale)
 				}
 				columns = append(columns, expression)
@@ -725,7 +743,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			}
 			expression := "COUNT(*)"
 			if measure.Field != "" {
-				key, _ := rowKey(*rowNodeByID(plan, measure.Field))
+				key, _ := plan.rowKey(*rowNodeByID(plan, measure.Field))
 				if measure.Op == "countDistinct" {
 					key = "DISTINCT " + key
 				}
@@ -754,7 +772,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 			}
 			statement += " ORDER BY " + strings.Join(order, ",") + " LIMIT " + strconv.Itoa(c.MaxAggregateGroups+1)
 		}
-		compiled.SQL = plan.bind(statement)
+		compiled.SQL = statement
 		compiled.Args = args
 		token := q.Page.Cursor
 		q.Page.Cursor = ""
@@ -805,7 +823,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		}
 	}
 	for _, node := range plan.nodes {
-		column, _ := rowKey(node)
+		column, _ := plan.rowKey(node)
 		order := column + " ASC"
 		if plan.driver == "postgresql" && leftRowTarget(plan, node.node.ID) {
 			order += " NULLS FIRST"
@@ -886,7 +904,7 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 		from = "(SELECT " + strings.Join(keys, ",") + ") AS af_keys CROSS JOIN " + from
 		args = append(keyArgs, args...)
 	}
-	compiled.SQL = plan.bind(prefix + strings.Join(columns, ",") + " FROM " + from + " WHERE " + strings.Join(conditions, " AND ") + " ORDER BY " + strings.Join(orderParts, ",") + " LIMIT ?")
+	compiled.SQL = prefix + strings.Join(columns, ",") + " FROM " + from + " WHERE " + strings.Join(conditions, " AND ") + " ORDER BY " + strings.Join(orderParts, ",") + " LIMIT ?"
 	compiled.Args = append(args, compiled.Limit+1)
 	compiled.Fields = safeQueryProperties(compiled.Fields)
 	return compiled, nil
@@ -894,25 +912,12 @@ func compileRowQuery(plan *rowQueryPlan, p c.Principal, q c.QuerySpec, secret st
 
 func (h *handler) rowQueryGates(ctx context.Context, tx *sql.Tx, p c.Principal, plan *rowQueryPlan) error {
 	if !plan.nodes[0].platformStorage() {
-		sources := map[string]string{}
-		for _, edge := range plan.edges {
-			for _, tables := range [][]*mappedTable{edge.plan.sourceTables, edge.plan.targetTables} {
-				for _, table := range tables {
-					if prior, ok := sources[table.source.ID]; ok && prior != table.source.ETag {
-						return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
-					}
-					sources[table.source.ID] = table.source.ETag
-				}
-			}
+		links := make([]*linkPlan, len(plan.edges))
+		for i, edge := range plan.edges {
+			links[i] = edge.plan
 		}
-		for _, id := range slices.Sorted(maps.Keys(sources)) {
-			var etag string
-			if err := tx.QueryRowContext(ctx, h.platformBind("SELECT etag FROM af_data_sources WHERE tenant_id=? AND id=? FOR SHARE"), p.TenantID, id).Scan(&etag); err != nil {
-				return err
-			}
-			if etag != sources[id] {
-				return problem(409, "source_changed", "关联数据源配置已改变，请重新查询")
-			}
+		if err := h.lockLinkSources(ctx, tx, p.TenantID, false, links...); err != nil {
+			return err
 		}
 	}
 	for _, currents := range [][]c.CurrentDefinition{func() []c.CurrentDefinition {
@@ -998,7 +1003,7 @@ func readRowQuery(ctx context.Context, runner rowQueryRunner, plan *rowQueryPlan
 	}
 	rows, err := runner.QueryContext(ctx, compiled.SQL, compiled.Args...)
 	if err != nil {
-		if plan.managedPostgres() {
+		if plan.platformPostgres() {
 			return result, last, err
 		}
 		return result, last, problem(422, "source_query_failed", "无法执行关联行查询，请核对源结构及数据库读取权限")
@@ -1101,8 +1106,8 @@ func (h *handler) executeRowQuery(ctx context.Context, p c.Principal, q c.QueryS
 		} else if !plan.nodes[0].platformStorage() {
 			runner = plan.nodes[0].table.db
 		}
-		if plan.managedPostgres() {
-			// Match the managed MySQL join deadline without changing pool state.
+		if plan.platformPostgres() {
+			// Match the MySQL join deadline without changing pool state.
 			if _, err := tx.ExecContext(ctx, "SET LOCAL statement_timeout = '10s'"); err != nil {
 				return err
 			}
@@ -1113,7 +1118,7 @@ func (h *handler) executeRowQuery(ctx context.Context, p c.Principal, q c.QueryS
 			result, last, err = readRowQuery(ctx, runner, plan, compiled)
 		}
 		if err != nil {
-			if plan.managedPostgres() {
+			if plan.platformPostgres() {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -1123,6 +1128,10 @@ func (h *handler) executeRowQuery(ctx context.Context, p c.Principal, q c.QueryS
 				}
 				if q.Aggregate != nil && code == "22003" {
 					return problem(422, "aggregate_numeric_range", "关联聚合超出受支持的精度或范围")
+				}
+				if plan.federated && code == "22P05" {
+					// PostgreSQL jsonb cannot represent an embedded NUL from MySQL.
+					return problem(409, "source_drift", "跨源关联值无法转换为平台文本")
 				}
 				if code == "22003" || code == "22P02" {
 					return problem(409, "source_drift", "关系属性值超出声明的类型或范围")

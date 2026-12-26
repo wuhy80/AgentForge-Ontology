@@ -126,9 +126,6 @@ func (h *handler) validateLinkEndpoints(link *c.LinkStorageBinding, source, targ
 		return err
 	}
 	if h.platformPostgres() && link.Mode != "managed" {
-		if from.DataSourceID != to.DataSourceID {
-			return problem(422, "cross_source_link_unsupported", "PostgreSQL 平台的外部关系要求两端属于同一数据源")
-		}
 		if !singleMappedDefinition(source) || !singleMappedDefinition(target) {
 			return problem(422, "unsupported_link_mapping", "PostgreSQL 平台的外部关系仅支持单表映射端点")
 		}
