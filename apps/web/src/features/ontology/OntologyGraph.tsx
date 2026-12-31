@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesInitialized, useNodesState, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps, type Viewport } from '@xyflow/react'
 import { Box, Braces, GitBranch, List, Maximize2, RotateCcw, ScanSearch, Waypoints, Workflow, ZoomIn, ZoomOut } from 'lucide-react'
 import type { DefinitionRecord, Kind, Organization } from '../../lib/types'
@@ -69,7 +69,9 @@ export function OntologyGraph(props: OntologyGraphProps) {
 }
 
 function OntologyGraphContent({ records, categories, categoryId, mode, selectedId, focusId, rootIds, onSelect, onFocus, layoutKey }: OntologyGraphProps) {
-  const model = useMemo(() => buildOntologyGraph({ records, categories, categoryId, mode, selectedId, focusId, rootIds }), [records, categories, categoryId, mode, selectedId, focusId, rootIds])
+  const [focusDepth, setFocusDepth] = useState<1 | 2 | 3>(1)
+  useEffect(() => setFocusDepth(1), [focusId])
+  const model = useMemo(() => buildOntologyGraph({ records, categories, categoryId, mode, selectedId, focusId, focusDepth, rootIds }), [records, categories, categoryId, mode, selectedId, focusId, focusDepth, rootIds])
   const [nodes, setNodes, onNodesChange] = useNodesState<OntologyNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<OntologyEdge>([])
   const flow = useReactFlow<OntologyNode, OntologyEdge>()
@@ -77,7 +79,7 @@ function OntologyGraphContent({ records, categories, categoryId, mode, selectedI
   const latestModel = useRef<OntologyGraphModel>(model); latestModel.current = model
   const selectedRecord = records.find(record => record.definition.id === selectedId)
   const storageName = `agentforge:ontology-layout:${layoutKey}:${categoryId}:${mode}`
-  const scope = `${storageName}:${focusId ?? ''}`
+  const scope = `${storageName}:${focusId ?? ''}:${focusDepth}`
   const previousScope = useRef('')
   const previousMembership = useRef('')
   const initialViewport = useRef<Viewport | undefined>(undefined)
@@ -202,7 +204,12 @@ function OntologyGraphContent({ records, categories, categoryId, mode, selectedI
       <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--grid)" />
     </ReactFlow> : <div className="ontology-graph-empty"><ScanSearch size={30} /><strong>当前范围没有可显示的{mode === 'relations' ? '对象关系' : '定义依赖'}</strong><p>可调整目录筛选，或选择其他分类。</p></div>}</div>
     <div className="ontology-graph-footer"><span><i className={mode === 'relations' ? 'ontology-legend-relation' : 'ontology-legend-dependency'} />{mode === 'relations' ? 'Link 业务关系' : '定义引用 · 虚线'}</span><span>当前画布 {model.nodes.length} 个节点 · {model.edges.length} 条连线</span></div>
-    {focusId && <div className="ontology-graph-focus"><span>仅显示当前对象的相邻定义</span><button type="button" onClick={() => onFocus(undefined)}>展开当前范围</button></div>}
+    {focusId && <div className="ontology-graph-focus">
+      {mode === 'relations' ? <div role="group" aria-label="关系探索范围">范围
+        {([1, 2, 3] as const).map(depth => <button key={depth} type="button" aria-pressed={depth === focusDepth} onClick={() => setFocusDepth(depth)}>{depth} 跳</button>)}
+      </div> : <span>仅显示当前定义的相邻依赖</span>}
+      <button type="button" onClick={() => onFocus(undefined)}>展开当前范围</button>
+    </div>}
     {model.unavailableRelations && <p className="ontology-graph-hint" role="status">部分关系端点当前不可查看，相关连线未绘制。</p>}
     {(model.omittedNodes > 0 || model.omittedEdges > 0) && <p className="ontology-graph-budget" role="status">已达到画布显示上限（120个节点、240条连线），当前未显示全部已加载定义。请搜索、筛选或聚焦相邻定义。</p>}
   </section>

@@ -15,6 +15,29 @@ const enumProperty = (id: string, enumId: string): Property => ({ id, name: id, 
 const build = (records: DefinitionRecord[], extra: Partial<Parameters<typeof buildOntologyGraph>[0]> = {}) => buildOntologyGraph({ records, categories, categoryId: 'knowledge', mode: 'dependencies', ...extra })
 
 describe('本体全景稳定引用', () => {
+  it('按跳数双向展开，保留自环与平行边，遵守筛选和可见定义范围', () => {
+    const link = (sourceSchemaId: string, targetSchemaId: string, id = sourceSchemaId + targetSchemaId) => {
+      const entry = record(id, 'link')
+      Object.assign(entry.definition.link!, { sourceSchemaId, targetSchemaId })
+      return entry
+    }
+    const records = [...['a', 'b', 'c', 'd', 'e'].map(id => record(id)), record('x', 'schema', 'knowledge', 'other'),
+      link('a', 'a'), link('a', 'b'), link('a', 'b', 'parallel'), link('c', 'b'), link('c', 'd'), link('e', 'd'), link('x', 'b')]
+    const explore = (focusDepth: 1 | 2 | 3, rootIds?: string[]) => build(records, { mode: 'relations', focusId: 'a', focusDepth, rootIds })
+    expect(explore(1).edges.map(edge => edge.record.definition.id).sort()).toEqual(['aa', 'ab', 'parallel'])
+    expect(explore(2).nodes.map(node => node.id)).toEqual(['a', 'b', 'c'])
+    expect(explore(3).nodes.map(node => node.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(explore(3, ['ab']).nodes.map(node => node.id)).toEqual(['a', 'b'])
+    expect(explore(3).unavailableRelations).toBe(true)
+
+    // The second frontier sorts before the bridge alphabetically.
+    for (let i = 0; i < 125; i++) records.push(record(String(i)), link('b', String(i)))
+    const bounded = explore(2)
+    expect(bounded.nodes).toHaveLength(120)
+    expect(bounded.nodes.slice(0, 2).map(node => node.id)).toEqual(['a', 'b'])
+    expect(bounded.omittedNodes).toBe(8)
+  })
+
   it('只提取Schema属性、动作对象/函数和输入输出的真实ID，保留参数作用域', () => {
     const schema = record('note'), action = record('summarize', 'action'), fn = record('calculator', 'function'), link = record('note-tags', 'link')
     schema.definition.schema!.properties = [enumProperty('state', 'state-enum')]

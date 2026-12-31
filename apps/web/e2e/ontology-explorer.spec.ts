@@ -115,6 +115,32 @@ test('本体全景没有分层设置，切换关系和依赖视图时保留所�
   assertReadOnly(state)
 })
 
+for (const width of [1440, 390]) test(`对象关系图在 ${width}px 双主题可按跳数探索并收起`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 })
+  const state = await ontologyFixture(page)
+  await page.goto('/#ontology')
+  for (const theme of ['深空蓝', '精密白']) {
+    await page.getByRole('group', { name: '界面主题', exact: true }).getByRole('button', { name: theme, exact: true }).click()
+    if (width === 390) await page.getByRole('group', { name: '浏览区域' }).getByRole('button', { name: '目录' }).click()
+    await directory(page).getByRole('button', { name: '查看对象模型：标签', exact: true }).click()
+    await page.getByRole('button', { name: width === 390 ? '在画布中聚焦' : '聚焦所选定义', exact: true }).click()
+    const controls = relationGraph(page).getByRole('group', { name: '关系探索范围' })
+    await expect(controls.getByRole('button', { name: '1 跳' })).toHaveAttribute('aria-pressed', 'true')
+    for (const depth of [2, 3, 1]) {
+      const button = controls.getByRole('button', { name: `${depth} 跳` })
+      await button.press('Enter')
+      await expect(button).toBeFocused()
+      await expect(button).toHaveAttribute('aria-pressed', 'true')
+      await expect(button).toBeInViewport()
+      await expect(relationGraph(page).getByRole('button', { name: '选择关系：笔记引用笔记', exact: true })).toHaveCount(depth === 1 ? 0 : 1)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await relationGraph(page).getByRole('button', { name: '展开当前范围' }).click()
+    await expect(controls).toHaveCount(0)
+  }
+  assertReadOnly(state)
+})
+
 test('390px目录、详情对话框和画布聚焦可用且页面无横向溢出', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const state = await ontologyFixture(page)

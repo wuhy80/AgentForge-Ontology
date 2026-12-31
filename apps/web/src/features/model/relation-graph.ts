@@ -30,6 +30,7 @@ export interface RelationGraphInput {
   categories: Organization[]
   categoryId: string
   focusSchemaId?: string
+  focusDepth?: 1 | 2 | 3
   selectedLinkId?: string
 }
 export interface RelationLayout {
@@ -55,11 +56,27 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphMode
   for (const record of links.filter(authorized)) {
     const link = record.definition.link
     if (!link || !record.definition.id || !link.sourceSchemaId || !link.targetSchemaId) continue
-    if (focusSchemaId && link.sourceSchemaId !== focusSchemaId && link.targetSchemaId !== focusSchemaId && record.definition.id !== selectedLinkId) continue
     distinctLinks.set(`${record.definition.id}:${record.status}`, record)
   }
-  const candidateLinks = [...distinctLinks.values()].sort((left, right) =>
+  const depth = input.focusDepth ?? 1
+  const distance = new Map<string, number>()
+  if (focusSchemaId) {
+    distance.set(focusSchemaId, 0)
+    // Expand only the previous frontier, independent of catalog ordering.
+    for (let hop = 1; hop < depth; hop++) {
+      for (const { definition } of distinctLinks.values()) {
+        const { sourceSchemaId: a, targetSchemaId: b } = definition.link!
+        if (distance.get(a) === hop - 1 && !distance.has(b) && allSchemas.has(b)) distance.set(b, hop)
+        if (distance.get(b) === hop - 1 && !distance.has(a) && allSchemas.has(a)) distance.set(a, hop)
+      }
+    }
+  }
+  const rank = ({ definition }: DefinitionRecord) => Math.min(
+    distance.get(definition.link!.sourceSchemaId) ?? depth, distance.get(definition.link!.targetSchemaId) ?? depth)
+  const candidateLinks = [...distinctLinks.values()].filter(record =>
+    !focusSchemaId || rank(record) < depth || record.definition.id === selectedLinkId).sort((left, right) =>
     Number(right.definition.id === selectedLinkId) - Number(left.definition.id === selectedLinkId)
+    || rank(left) - rank(right)
     || left.definition.name.localeCompare(right.definition.name, 'zh-CN')
     || left.status.localeCompare(right.status))
   const focusedIds = new Set<string>(focusSchemaId ? [focusSchemaId] : [])
@@ -72,6 +89,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphMode
   const priority = (record: DefinitionRecord) => Number(record.definition.id === focusSchemaId) * 2
     + Number(record.definition.id === selected?.sourceSchemaId || record.definition.id === selected?.targetSchemaId)
   candidateSchemas.sort((left, right) => priority(right) - priority(left)
+    || (distance.get(left.definition.id) ?? depth) - (distance.get(right.definition.id) ?? depth)
     || left.definition.name.localeCompare(right.definition.name, 'zh-CN'))
   const nodes: RelationGraphNode[] = candidateSchemas.slice(0, MAX_RELATION_NODES).map((record) => ({
     id: record.definition.id, record, restricted: false, position: { x: 0, y: 0 },

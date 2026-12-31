@@ -65,6 +65,7 @@ export interface OntologyGraphInput {
   mode: OntologyGraphMode
   selectedId?: string
   focusId?: string
+  focusDepth?: 1 | 2 | 3
   rootIds?: string[]
   panorama?: boolean
   focusedGroup?: string
@@ -93,7 +94,7 @@ export function buildOntologyGraph(input: OntologyGraphInput): OntologyGraphMode
       : focus?.definition.kind === 'link' ? focus.definition.link?.sourceSchemaId : undefined
     const model = buildRelationGraph({
       schemas: [...current.values()].filter(record => scope.has(record.definition.id)), links: validLinks,
-      categories, categoryId, focusSchemaId,
+      categories, categoryId, focusSchemaId, focusDepth: input.focusDepth,
       selectedLinkId: current.get(selectedId ?? '')?.definition.kind === 'link' ? selectedId : undefined,
     })
     const selectedSchema = current.get(selectedId ?? '')
