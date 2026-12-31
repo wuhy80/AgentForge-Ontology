@@ -8,7 +8,7 @@ import { PropertyEditor } from './PropertyEditor'
 import { DiscardDraftButton } from './DiscardDraftButton'
 import { SchemaStorageEditor } from './SchemaStorageEditor'
 import { SchemaClassificationEditor } from './SchemaClassificationEditor'
-import { SchemaSuggestionButton } from './SchemaSuggestionButton'
+import { SchemaSuggestionButton, type BundleState } from './SchemaSuggestionButton'
 import { SchemaInheritanceEditor } from './SchemaInheritanceEditor'
 import { SchemaFamilyPublicationPanel, familyInProgress, type FamilyPending } from './SchemaFamilyPublication'
 import { SchemaPropertiesEditor } from './SchemaPropertiesEditor'
@@ -48,6 +48,7 @@ const schemaTabs = [
 type EditorTab = typeof schemaTabs[number]['id']
 
 export interface ModelEditorProps {
+  bundleState?: BundleState
   api: ApiClient
   categoryId: string
   categories: Organization[]
@@ -79,7 +80,7 @@ export function ModelEditor(props: ModelEditorProps) {
     : <LegacyModelEditor {...props} />
 }
 
-function LegacyModelEditor({ api, categoryId, categories, entries, currentEntries, initialRecord, initialKind, openBasics, pending, onClose, onDeleted, onOrganizations, onSources, onSaved, onPending, onPublished, onNavigationGuard, active = true }: ModelEditorProps) {
+function LegacyModelEditor({ api, bundleState, categoryId, categories, entries, currentEntries, initialRecord, initialKind, openBasics, pending, onClose, onDeleted, onOrganizations, onSources, onSaved, onPending, onPublished, onNavigationGuard, active = true }: ModelEditorProps) {
   const [record, setRecord] = useState(initialRecord)
   const [definition, setDefinition] = useState(() => initialRecord ? cloneDefinition(initialRecord.definition) : newDefinition(initialKind, categoryId))
   const [initialDefinition] = useState(() => initialRecord ? cloneDefinition(initialRecord.definition) : newDefinition(initialKind, categoryId))
@@ -464,7 +465,11 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
         <section className="model-editor-panel" {...panelProps('basics')}>
         {!record && active && lifecycleCapabilities?.schemaSuggestions && definition.schema?.mode === 'schema_2_db' &&
           definition.schema.storageLayout === 'single' && !definition.schema.storageBinding && !definition.schema.baseSchemaRef && !definition.schema.abstract &&
-          <SchemaSuggestionButton key={directoryCategoryId} api={api} definition={definition} disabled={disabled} onApply={update} />}
+          <SchemaSuggestionButton key={directoryCategoryId} api={api} definition={definition} disabled={disabled} onApply={update}
+            bundle={lifecycleCapabilities.schemaBundleSuggestions && category && bundleState ? {
+              ...bundleState, tenantId: category.tenantId, records: [...entries, ...(currentEntries ?? [])],
+              fill: next => { setDefinition(next); setTab('basics'); setMessage(''); setError(''); setPreview(undefined) },
+            } : undefined} />}
         <div className="form-grid model-basics">
           <label>业务名称<input className="field" autoFocus value={definition.name} maxLength={128} onChange={(event) => update({ name: event.target.value })} placeholder="例如：生产设备" /></label>
           <label>类型<select className="field" disabled={!!record} value={definition.kind} onChange={(event) => { setDefinition(newDefinition(event.target.value as Kind, categoryId, definition.groupId)); setTab('basics') }}>{Object.entries(kindLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}</select></label>

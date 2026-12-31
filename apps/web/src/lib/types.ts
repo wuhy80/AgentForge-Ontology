@@ -620,7 +620,13 @@ export interface SchemaSuggestion {
   name: string
   properties: { name: string; dataType: 'string' | 'text' | 'int64' | 'decimal' | 'boolean' | 'timestamp'; required: boolean }[]
 }
+export interface SchemaBundleSuggestion {
+  schemas: { name: string; properties: (SchemaSuggestion['properties'][number] & { enumName?: string })[] }[]
+  enums: { name: string; items: { code: string; label: string }[] }[]
+  links: { name: string; sourceName: string; targetName: string; cardinality: Link['cardinality'] }[]
+}
 export interface MetadataCapabilities {
+  schemaBundleSuggestions?: boolean
   schemaSuggestions?: boolean
   dataQuality?: boolean
   callableLifecycle?: 'pure-only'

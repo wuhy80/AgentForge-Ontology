@@ -2,13 +2,32 @@
 
 ## 建模建议
 
-工作台通过 `GET /metadata/capabilities` 的 `schemaSuggestions` 判断服务是否已配置。未配置或旧版本缺少此字段时隐藏入口。此标记不表示当前用户有编辑权限，也不保证模型在线。
+工作台通过 `GET /metadata/capabilities` 的 `schemaSuggestions` 判断单模型服务是否已配置，另以 `schemaBundleSuggestions` 判断是否提供多模型建议。未配置或旧版本缺少相应字段时隐藏对应入口。标记不表示当前用户有编辑权限，也不保证模型在线。
 
 `POST /metadata/schema-suggestions` 接收 `{"prompt":"管理图书，书名必填"}`，请求体上限 16 KiB，需求去除首尾空白后须为 1～1000 个字符。要求工作台会话、CSRF 和新建 Schema 的 `definition.edit` 权限，调用模型前与返回建议前复核身份及权限。服务凭据及外部连接不可调用。
 
 成功返回示例为 `{"name":"图书","properties":[{"name":"书名","dataType":"string","required":true}]}`。支持 1～20 个属性，名称按现有命名规则规范化，属性不可重名。`dataType` 仅允许 `string`、`text`、`int64`、`decimal`、`boolean`、`timestamp`，必须显式提供布尔值 `required`。仅作[表单预览](../../docs/模块/Schema.md#ai-辅助建模)。
 
 每个 Metadata 进程独立限制建模请求，最多 4 个并发，同租户同账号一次只允许 1 个请求，首个请求起一分钟内最多 8 次。超额返回 429，未配置或上游不可用返回 503，模型内容不完整或不符合建议结构返回 502。不会返回上游错误正文。场景配置见[模型服务](../../docs/模型服务.md#场景配置)。
+
+### 多模型建议
+
+同一接口接收 `{"prompt":"设计读者借阅图书的模型，图书有借阅状态","scope":"bundle"}`。省略 `scope` 仍按单模型处理，其他范围值返回 422。多模型请求在调用前和交付前均校验 Schema、Enum、Link 三类新建定义的 `definition.edit`，与单模型共用限流和服务配置。只发送需求和固定规则，不读取目录或写入草稿。
+
+成功响应示例
+
+```json
+{
+  "schemas": [
+    {"name":"图书","properties":[{"name":"状态","dataType":"string","required":true,"enumName":"借阅状态"}]},
+    {"name":"读者","properties":[{"name":"姓名","dataType":"string","required":true}]}
+  ],
+  "enums": [{"name":"借阅状态","items":[{"code":"available","label":"可借"},{"code":"borrowed","label":"已借"}]}],
+  "links": [{"name":"借阅","sourceName":"读者","targetName":"图书","cardinality":"1:N"}]
+}
+```
+
+三个数组必须齐全，允许 1～6 个对象、0～6 个枚举、0～12 个关系。单个对象的属性沿用单模型限制，只有 `string` 可以用 `enumName` 引用本批枚举。每个枚举包含 1～20 项，编码最多 128 字节，编码与标签分别唯一。关系两端只引用本批对象，基数允许 `1:1`、`1:N`、`N:1`、`N:M`，名称应为默认反向名预留 4 字符。建议中的定义跨类型不得重名。服务端按定义名称规范化引用，模型生成的 JSON 超过 32 KiB、存在无效引用或其他不合法项时拒绝整份建议。返回值没有稳定 ID，选用后仍按[建模流程](../../docs/模块/Schema.md#ai-辅助建模)逐项处理。
 
 ## PostgreSQL 空库迁移
 

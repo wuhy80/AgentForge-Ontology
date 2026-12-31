@@ -336,6 +336,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		visitor := login(tenant, "schema-visitor")
 		visitor.t = t
 		verifySchemaAssistant(t, &editor, visitor, metaServer.URL, suggestionCalls, group)
+		verifyBundleSuggestions(t, &editor, visitor, metaServer.URL, suggestionCalls, publish)
 	})
 	t.Run("HelpAssistant", func(t *testing.T) {
 		browser := login(tenant, "admin")

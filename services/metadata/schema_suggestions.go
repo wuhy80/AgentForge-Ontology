@@ -21,49 +21,79 @@ const schemaSuggestionPrompt = `根据用户描述为一个业务对象建议中
 type schemaSuggestion struct {
 	Name       string `json:"name"`
 	Properties []struct {
-		Name     string `json:"name"`
-		DataType string `json:"dataType"`
-		Required *bool  `json:"required"`
+		Name     string              `json:"name"`
+		DataType string              `json:"dataType"`
+		Required *bool               `json:"required"`
+		EnumName suggestionReference `json:"enumName,omitempty"`
 	} `json:"properties"`
 }
 
-func parseSchemaSuggestion(content string) (schemaSuggestion, error) {
-	invalid := problem(502, "schema_ai_invalid_response", "AI 未返回有效的模型建议，请调整描述后重试")
-	var out schemaSuggestion
+func decodeSuggestion(content string, out any) bool {
 	decoder := json.NewDecoder(strings.NewReader(content))
 	decoder.DisallowUnknownFields()
-	if len(content) > 32<<10 || decoder.Decode(&out) != nil || decoder.Decode(new(any)) != io.EOF || len(out.Properties) < 1 || len(out.Properties) > 20 {
-		return schemaSuggestion{}, invalid
+	return len(content) <= 32<<10 && decoder.Decode(out) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
+func parseSchemaSuggestion(content string) (schemaSuggestion, error) {
+	var out schemaSuggestion
+	if !decodeSuggestion(content, &out) || !out.normalize(nil) {
+		return schemaSuggestion{}, problem(502, "schema_ai_invalid_response", "AI 未返回有效的模型建议，请调整描述后重试")
+	}
+	return out, nil
+}
+
+func (out *schemaSuggestion) normalize(enums map[string]string) bool {
+	if len(out.Properties) < 1 || len(out.Properties) > 20 {
+		return false
 	}
 	name, _, err := normalizeName(out.Name)
 	if err != nil {
-		return schemaSuggestion{}, invalid
+		return false
 	}
 	out.Name = name
 	seen := map[string]bool{}
 	for i, field := range out.Properties {
 		name, key, err := normalizeName(field.Name)
 		if err != nil || seen[key] || field.Required == nil {
-			return schemaSuggestion{}, invalid
+			return false
 		}
 		switch field.DataType {
 		case "string", "text", "int64", "decimal", "boolean", "timestamp":
 		default:
-			return schemaSuggestion{}, invalid
+			return false
+		}
+		if field.EnumName != "" {
+			_, enumKey, err := normalizeName(string(field.EnumName))
+			if err != nil || field.DataType != "string" || enums[enumKey] == "" {
+				return false
+			}
+			out.Properties[i].EnumName = suggestionReference(enums[enumKey])
 		}
 		out.Properties[i].Name = name
 		seen[key] = true
 	}
-	return out, nil
+	return true
 }
 
 func (h *handler) suggestSchema(w http.ResponseWriter, r *http.Request, p contracts.Principal) error {
 	var input struct {
-		Prompt string `json:"prompt"`
+		Prompt string          `json:"prompt"`
+		Scope  json.RawMessage `json:"scope"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := decode(r, &input); err != nil {
 		return err
+	}
+	kinds := []contracts.Kind{contracts.KindSchema}
+	systemPrompt, maxTokens := schemaSuggestionPrompt, 2400
+	bundle := input.Scope != nil
+	if bundle {
+		var scope string
+		if json.Unmarshal(input.Scope, &scope) != nil || scope != "bundle" {
+			return problem(422, "invalid_schema_scope", "多模型建议仅支持 bundle 范围，单模型请省略 scope")
+		}
+		kinds = append(kinds, contracts.KindEnum, contracts.KindLink)
+		systemPrompt, maxTokens = schemaBundlePrompt, 6000
 	}
 	input.Prompt = strings.TrimSpace(input.Prompt)
 	if input.Prompt == "" || utf8.RuneCountInString(input.Prompt) > 1000 {
@@ -81,7 +111,12 @@ func (h *handler) suggestSchema(w http.ResponseWriter, r *http.Request, p contra
 		if err != nil || !session.User.Enabled || session.ExpiresAt <= time.Now().Unix() || session.User.TenantID != p.TenantID || session.User.ID != p.Subject || session.AccessTokenID != "" {
 			return "", problem(401, "unauthenticated", "会话已变化，请重新登录后生成建议")
 		}
-		return session.User.ETag, h.authorize(r.Context(), p, "definition.edit", "", contracts.KindSchema)
+		for _, kind := range kinds {
+			if err := h.authorize(r.Context(), p, "definition.edit", "", kind); err != nil {
+				return "", err
+			}
+		}
+		return session.User.ETag, nil
 	}
 	initial, err := verify()
 	if err != nil {
@@ -96,8 +131,8 @@ func (h *handler) suggestSchema(w http.ResponseWriter, r *http.Request, p contra
 	}
 	defer release()
 	body := map[string]any{
-		"messages":    []map[string]string{{"role": "system", "content": schemaSuggestionPrompt}, {"role": "user", "content": input.Prompt}},
-		"temperature": 0, "max_tokens": 2400, "response_format": map[string]string{"type": "json_object"},
+		"messages":    []map[string]string{{"role": "system", "content": systemPrompt}, {"role": "user", "content": input.Prompt}},
+		"temperature": 0, "max_tokens": maxTokens, "response_format": map[string]string{"type": "json_object"},
 	}
 	var completion struct {
 		Choices []struct {
@@ -113,7 +148,13 @@ func (h *handler) suggestSchema(w http.ResponseWriter, r *http.Request, p contra
 	if len(completion.Choices) != 1 || completion.Choices[0].FinishReason != "stop" {
 		return problem(502, "schema_ai_invalid_response", "AI 未返回完整的模型建议，请调整描述后重试")
 	}
-	out, err := parseSchemaSuggestion(completion.Choices[0].Message.Content)
+	content := completion.Choices[0].Message.Content
+	var out any
+	if bundle {
+		out, err = parseSchemaBundle(content)
+	} else {
+		out, err = parseSchemaSuggestion(content)
+	}
 	if err != nil {
 		return err
 	}

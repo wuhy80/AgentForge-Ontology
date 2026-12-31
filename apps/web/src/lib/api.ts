@@ -1,5 +1,5 @@
 import type {
-  SchemaSuggestion,
+  SchemaSuggestion, SchemaBundleSuggestion,
   FulltextSearchRequest, FulltextSearchResult, DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, ScheduleRequest, ScheduleSummary, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
   WriteCapabilities, UpsertRequest, WriteResult, BulkWriteRequest, BulkWriteResult, WriteOperation,
   Organization, Page, Preview, Publication, SchemaFamilyPreview, SchemaFamilyPublication, QueryResult, QuerySpec, Values,
@@ -143,6 +143,9 @@ export class ApiClient {
   askHelp(question: string, revision: string, signal?: AbortSignal): Promise<HelpAnswer> { return this.request('/api/metadata/help/ask', { method: 'POST', body: { question, revision }, signal }) }
   suggestSchema(prompt: string, signal?: AbortSignal): Promise<SchemaSuggestion> {
     return this.request('/api/metadata/schema-suggestions', { method: 'POST', body: { prompt }, signal })
+  }
+  suggestSchemaBundle(prompt: string, signal?: AbortSignal): Promise<SchemaBundleSuggestion> {
+    return this.request('/api/metadata/schema-suggestions', { method: 'POST', body: { prompt, scope: 'bundle' }, signal })
   }
   semanticSearch(input: SemanticRequest, signal?: AbortSignal): Promise<SemanticResult> { return this.request('/api/data/semantic-search', { method: 'POST', body: input, signal }) }
   askKnowledge(input: SemanticRequest, signal?: AbortSignal): Promise<KnowledgeAnswer> { return this.request('/api/data/knowledge/ask', { method: 'POST', body: input, signal }) }

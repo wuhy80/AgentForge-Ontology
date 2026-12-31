@@ -184,6 +184,51 @@ describe('模型工作流', () => {
     expect(within(editor).queryByRole('button', { name: '删除对象属性第1项' })).toBeNull()
   })
 
+  it('多模型方案仅在同一用户和分类的新建表单中接续，编辑内容不会被覆盖', async () => {
+    const api = {
+      ...client(),
+      metadataCapabilities: vi.fn().mockResolvedValue({ schemaSuggestions: true, schemaBundleSuggestions: true }),
+      suggestSchemaBundle: vi.fn().mockResolvedValue({ schemas: [
+        { name: '台账', properties: [{ name: '状态', dataType: 'string', required: true, enumName: '登记状态' }] },
+      ], enums: [{ name: '登记状态', items: [{ code: 'new', label: '待登记' }] }], links: [] }),
+    }
+    function app(scope = 'tenant:user', categoryId = 'category', entries: DefinitionRecord[] = []) {
+      return <ModelsPage api={api as unknown as ApiClient} categoryId={categoryId}
+        categories={[...categories, { id: 'other', tenantId: 'tenant', name: '其他分类' }]} entries={entries}
+        layoutScope={scope} onRefresh={vi.fn()} onQuery={vi.fn()} onOrganizations={vi.fn()} />
+    }
+    const view = render(app())
+    const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
+    const open = async () => { await click('新建定义'); await click('AI 辅助建模') }
+    const back = async () => { await click('取消'); await click('返回模型列表') }
+    await open()
+    fireEvent.change(screen.getByLabelText('建议范围'), { target: { value: 'bundle' } })
+    fireEvent.change(screen.getByLabelText('业务需求'), { target: { value: '生成台账' } })
+    await click('生成建议')
+    expect((await screen.findByRole('button', { name: '填入台账' }) as HTMLButtonElement).disabled).toBe(true)
+    await back()
+    for (const next of [app('tenant:other'), app('tenant:user', 'other')]) {
+      view.rerender(next)
+      await open()
+      expect((screen.getByLabelText('建议范围') as HTMLSelectElement).value).toBe('single')
+      await back()
+    }
+    const published: DefinitionRecord = { status: 'active', etag: 'active', definition: {
+      id: 'status', tenantId: 'tenant', categoryId: 'category', groupId: 'group', kind: 'enum', name: '登记状态',
+      enum: { values: [{ code: 'new', label: '待登记' }] },
+    } }
+    view.rerender(app(undefined, undefined, [published]))
+    await open()
+    await click('填入台账')
+    expect((screen.getByLabelText('业务名称') as HTMLInputElement).value).toBe('台账')
+    await click('AI 辅助建模')
+    expect((screen.getByRole('button', { name: '填入台账' }) as HTMLButtonElement).disabled).toBe(true)
+    await click('清除方案')
+    expect(screen.queryByRole('button', { name: '填入台账' })).toBeNull()
+    expect(api.suggestSchemaBundle).toHaveBeenCalledTimes(1)
+    expect(api.createDefinition).not.toHaveBeenCalled()
+  })
+
   it('新建定义固定绑定顶部当前分类，仅允许该分类的分组', async () => {
     const secondCategory = { id: 'quality', tenantId: 'tenant', name: '质量管理' }
     const secondGroup = { id: 'quality-group', tenantId: 'tenant', categoryId: 'quality', name: '质检资料' }

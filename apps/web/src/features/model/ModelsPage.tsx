@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Box, Braces, Check, ChevronDown, ChevronRight, CircleDashed, Database, FilePenLine, Folder, FolderCog, GitBranch, LayoutGrid, List, LoaderCircle, Plus, RefreshCw, Search, Workflow } from 'lucide-react'
 import { ApiError, type ApiClient } from '../../lib/api'
-import type { Definition, DefinitionRecord, Kind, Organization } from '../../lib/types'
+import type { Definition, DefinitionRecord, Kind, Organization, SchemaBundleSuggestion } from '../../lib/types'
 import { ModelEditor, type PendingPublication } from './ModelEditor'
 import { kindDescriptions, kindLabels } from './model-helpers'
 import { modelListRoute, modelRouteKind } from './model-routes'
@@ -64,6 +64,17 @@ export function ModelsPage({ api, categoryId, categories, entries, currentEntrie
   const directoryRef = useRef({ entries, draftDirectoryDenied })
   directoryRef.current = { entries, draftDirectoryDenied }
   const category = categories.find((item) => item.id === categoryId)
+  const [plans, setPlans] = useState(() => new Map<string, SchemaBundleSuggestion>())
+  const planKey = JSON.stringify([layoutScope, category?.tenantId, categoryId])
+  const bundleState = {
+    value: plans.get(planKey),
+    change: (plan?: SchemaBundleSuggestion) => setPlans(previous => {
+      const next = new Map(previous)
+      if (plan) next.set(planKey, plan)
+      else next.delete(planKey)
+      return next
+    }),
+  }
   const listRoute = (value = kind) => layout === 'graph' ? 'models?view=graph' : modelListRoute(value)
 
   function closeEditor(navigate = true) {
@@ -284,7 +295,8 @@ export function ModelsPage({ api, categoryId, categories, entries, currentEntrie
     })
   }
 
-  const editing = editor && editor.categoryId === categoryId ? <ModelEditor key={`${categoryId}:${editor.token}`} api={api} active={active} categoryId={categoryId} categories={categories} entries={models} currentEntries={currentEntries} initialKind={editor.kind} openBasics={new URLSearchParams(route?.split('?')[1]).get('tab') === 'basics'} initialRecord={editor.record} initialLink={editor.initialLink} embedded={layout === 'graph' && editor.kind === 'link'} layoutScope={layoutScope} onDefinitionChange={(definition, dirty) => definitionChanged(definition, dirty, editor.token)} onGraph={() => { setLayout('graph'); onNavigate?.(editor.record ? `models/${encodeURIComponent(editor.record.definition.id)}?view=graph` : 'models/new?kind=link&view=graph', true) }} pending={editor.record ? pending[editor.record.definition.id] : undefined} onClose={() => closeEditor()} onDeleted={() => {
+  const editing = editor && editor.categoryId === categoryId ? <ModelEditor key={`${categoryId}:${editor.token}`} api={api}
+    bundleState={bundleState} active={active} categoryId={categoryId} categories={categories} entries={models} currentEntries={currentEntries} initialKind={editor.kind} openBasics={new URLSearchParams(route?.split('?')[1]).get('tab') === 'basics'} initialRecord={editor.record} initialLink={editor.initialLink} embedded={layout === 'graph' && editor.kind === 'link'} layoutScope={layoutScope} onDefinitionChange={(definition, dirty) => definitionChanged(definition, dirty, editor.token)} onGraph={() => { setLayout('graph'); onNavigate?.(editor.record ? `models/${encodeURIComponent(editor.record.definition.id)}?view=graph` : 'models/new?kind=link&view=graph', true) }} pending={editor.record ? pending[editor.record.definition.id] : undefined} onClose={() => closeEditor()} onDeleted={() => {
     if (editor.token !== editorSequence.current) return
     closeEditor()
     void refresh()
