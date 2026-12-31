@@ -8,6 +8,7 @@ import { PropertyEditor } from './PropertyEditor'
 import { DiscardDraftButton } from './DiscardDraftButton'
 import { SchemaStorageEditor } from './SchemaStorageEditor'
 import { SchemaClassificationEditor } from './SchemaClassificationEditor'
+import { SchemaSuggestionButton } from './SchemaSuggestionButton'
 import { SchemaInheritanceEditor } from './SchemaInheritanceEditor'
 import { SchemaFamilyPublicationPanel, familyInProgress, type FamilyPending } from './SchemaFamilyPublication'
 import { SchemaPropertiesEditor } from './SchemaPropertiesEditor'
@@ -461,6 +462,9 @@ function LegacyModelEditor({ api, categoryId, categories, entries, currentEntrie
       {definition.schema && <div className="model-editor-tabs" role="tablist" aria-label="模型配置">{visibleSchemaTabs.map((item, index) => <button type="button" role="tab" key={item.id} id={`${tabId}-tab-${item.id}`} aria-controls={`${tabId}-panel-${item.id}`} aria-selected={tab === item.id} tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)} onKeyDown={(event) => navigateTabs(event, index)}>{item.label}{(item.id === 'properties' || item.id === 'indexes') && <span aria-hidden="true">{item.id === 'properties' ? definition.schema!.properties.length : definition.schema!.indexes?.length ?? 0}</span>}</button>)}</div>}
       <fieldset disabled={disabled} className="model-fieldset">
         <section className="model-editor-panel" {...panelProps('basics')}>
+        {!record && active && lifecycleCapabilities?.schemaSuggestions && definition.schema?.mode === 'schema_2_db' &&
+          definition.schema.storageLayout === 'single' && !definition.schema.storageBinding && !definition.schema.baseSchemaRef && !definition.schema.abstract &&
+          <SchemaSuggestionButton key={directoryCategoryId} api={api} definition={definition} disabled={disabled} onApply={update} />}
         <div className="form-grid model-basics">
           <label>业务名称<input className="field" autoFocus value={definition.name} maxLength={128} onChange={(event) => update({ name: event.target.value })} placeholder="例如：生产设备" /></label>
           <label>类型<select className="field" disabled={!!record} value={definition.kind} onChange={(event) => { setDefinition(newDefinition(event.target.value as Kind, categoryId, definition.groupId)); setTab('basics') }}>{Object.entries(kindLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}</select></label>

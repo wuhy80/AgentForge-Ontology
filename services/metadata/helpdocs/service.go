@@ -14,12 +14,12 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform/modelclient"
+	"github.com/wuhy80/AgentForge-Ontology/services/metadata/internal/ailimit"
 )
 
 //go:embed catalog.generated.json
@@ -77,19 +77,12 @@ func (e *Error) Error() string                       { return e.Message }
 func failure(status int, code, message string) error { return &Error{status, code, message} }
 
 type Config struct{ Endpoint, Model, APIKey, Provider, BaseURL string }
-type allowance struct {
-	started time.Time
-	count   int
-	busy    bool
-}
 type Service struct {
 	catalog Catalog
 	config  Config
 	model   modelclient.Config
 	client  *http.Client
-	slots   chan struct{}
-	mu      sync.Mutex
-	callers map[string]allowance
+	limit   ailimit.Limiter
 }
 
 func New(config Config) (*Service, error) {
@@ -109,7 +102,7 @@ func New(config Config) (*Service, error) {
 			return nil, fmt.Errorf("帮助AI提供商配置无效")
 		}
 	}
-	s := &Service{config: config, model: model, client: &http.Client{Timeout: 25 * time.Second}, slots: make(chan struct{}, 4), callers: map[string]allowance{}}
+	s := &Service{config: config, model: model, client: &http.Client{Timeout: 25 * time.Second}}
 	if err := json.Unmarshal(catalogue, &s.catalog); err != nil || s.catalog.FormatVersion != 1 || len(s.catalog.Revision) != 64 || len(s.catalog.Articles) == 0 {
 		return nil, fmt.Errorf("帮助目录无效，须重新生成并构建")
 	}
@@ -183,39 +176,14 @@ func (s *Service) Search(question string) []Source {
 }
 
 func (s *Service) acquire(caller string) (func(), error) {
-	now := time.Now()
-	s.mu.Lock()
-	for key, value := range s.callers {
-		if !value.busy && now.Sub(value.started) > time.Minute {
-			delete(s.callers, key)
-		}
-	}
-	value := s.callers[caller]
-	if value.busy || value.count >= 8 || len(s.callers) >= 4096 {
-		s.mu.Unlock()
+	release, result := s.limit.Acquire(caller)
+	switch result {
+	case ailimit.Limited:
 		return nil, failure(429, "help_rate_limited", "帮助提问过于频繁，请稍后重试或使用普通搜索")
-	}
-	select {
-	case s.slots <- struct{}{}:
-	default:
-		s.mu.Unlock()
+	case ailimit.Busy:
 		return nil, failure(429, "help_busy", "帮助AI正在处理其他问题，请稍后重试或使用普通搜索")
 	}
-	if value.started.IsZero() {
-		value.started = now
-	}
-	value.count++
-	value.busy = true
-	s.callers[caller] = value
-	s.mu.Unlock()
-	return func() {
-		<-s.slots
-		s.mu.Lock()
-		value := s.callers[caller]
-		value.busy = false
-		s.callers[caller] = value
-		s.mu.Unlock()
-	}, nil
+	return release, nil
 }
 
 func (s *Service) Ask(ctx context.Context, caller, question, revision string) (Answer, error) {

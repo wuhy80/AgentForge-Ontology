@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
+	"github.com/wuhy80/AgentForge-Ontology/libs/platform/modelclient"
 	"github.com/wuhy80/AgentForge-Ontology/libs/storage"
 	metadata "github.com/wuhy80/AgentForge-Ontology/services/metadata"
 	"github.com/wuhy80/AgentForge-Ontology/services/metadata/helpdocs"
@@ -99,7 +100,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	app := metadata.NewHandler(metadata.Config{Engine: e, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: os.Getenv("ONTOLOGY_DATA_URL"), ExecutionURL: os.Getenv("ONTOLOGY_EXECUTION_URL"), ServiceToken: service, Help: help})
+	var schemaAI *modelclient.Config
+	model := modelclient.Config{
+		Provider: os.Getenv("ONTOLOGY_SCHEMA_AI_PROVIDER"),
+		BaseURL:  os.Getenv("ONTOLOGY_SCHEMA_AI_BASE_URL"),
+		Model:    os.Getenv("ONTOLOGY_SCHEMA_AI_MODEL"),
+		APIKey:   os.Getenv("ONTOLOGY_SCHEMA_AI_API_KEY"),
+	}
+	if model != (modelclient.Config{}) {
+		if err := modelclient.Validate(model, "chat"); err != nil {
+			return fmt.Errorf("建模AI提供商配置无效")
+		}
+		schemaAI = &model
+	}
+	app := metadata.NewHandler(metadata.Config{Engine: e, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: os.Getenv("ONTOLOGY_DATA_URL"), ExecutionURL: os.Getenv("ONTOLOGY_EXECUTION_URL"), ServiceToken: service, Help: help, SchemaAI: schemaAI})
 	mux := http.NewServeMux()
 	mux.Handle("/metadata/auth/", accounts.NewHandler())
 	mux.Handle("/metadata/admin/", accounts.NewHandler())

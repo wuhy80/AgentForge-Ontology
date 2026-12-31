@@ -1,4 +1,5 @@
 import type {
+  SchemaSuggestion,
   FulltextSearchRequest, FulltextSearchResult, DataCapabilities, DefinitionInput, DefinitionRecord, PropertyInput, Instance, Kind, MetadataCapabilities, ExecutionCapabilities, ScheduleRequest, ScheduleSummary, Invocation, InvocationPage, ScriptRuntime, SourceToolResult,
   WriteCapabilities, UpsertRequest, WriteResult, BulkWriteRequest, BulkWriteResult, WriteOperation,
   Organization, Page, Preview, Publication, SchemaFamilyPreview, SchemaFamilyPublication, QueryResult, QuerySpec, Values,
@@ -140,6 +141,9 @@ export class ApiClient {
   setCSRFToken(token: string): void { this.csrfToken = token }
   helpStatus(signal?: AbortSignal): Promise<HelpStatus> { return this.request('/api/metadata/help', { signal }) }
   askHelp(question: string, revision: string, signal?: AbortSignal): Promise<HelpAnswer> { return this.request('/api/metadata/help/ask', { method: 'POST', body: { question, revision }, signal }) }
+  suggestSchema(prompt: string, signal?: AbortSignal): Promise<SchemaSuggestion> {
+    return this.request('/api/metadata/schema-suggestions', { method: 'POST', body: { prompt }, signal })
+  }
   semanticSearch(input: SemanticRequest, signal?: AbortSignal): Promise<SemanticResult> { return this.request('/api/data/semantic-search', { method: 'POST', body: input, signal }) }
   askKnowledge(input: SemanticRequest, signal?: AbortSignal): Promise<KnowledgeAnswer> { return this.request('/api/data/knowledge/ask', { method: 'POST', body: input, signal }) }
   executionCapabilities(signal?: AbortSignal): Promise<ExecutionCapabilities> { return this.request('/api/execution/capabilities', { signal }) }

@@ -1,5 +1,11 @@
 .model-page { width: 100%; }
 .model-inline-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.schema-suggestion { display: grid; gap: 12px; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+.schema-suggestion label { display: grid; gap: 8px; }
+.schema-suggestion textarea { resize: vertical; }
+.schema-suggestion ul { padding: 0; margin: 0; }
+.schema-suggestion li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.schema-suggestion li .muted { font-size: 12px; }
 .model-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 7px 0 22px; }
 .model-filter-controls { display: flex; align-items: center; gap: 12px; }
 .model-search { display: flex; align-items: center; gap: 10px; width: min(290px, 40vw); padding: 10px 13px; border: 1px solid var(--line); background: var(--surface); border-radius: 7px; color: var(--muted); }

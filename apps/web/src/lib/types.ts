@@ -616,7 +616,12 @@ export interface QueryPathCandidate { id: string; fromAlias: string; steps: Quer
 export interface QueryPathsResult { requestId: string; textHash: string; candidates: QueryPathCandidate[]; diagnostics: SQLDiagnostic[]; truncated: boolean }
 export interface QueryFieldInsertionRequest extends OntologySQLRequest { schemaId: string; fieldId: string; alias?: string; selectionFrom: number; selectionTo: number }
 export interface QueryFieldInsertionResult { requestId: string; textHash: string; text: string; from: number; to: number; diagnostics: SQLDiagnostic[] }
+export interface SchemaSuggestion {
+  name: string
+  properties: { name: string; dataType: 'string' | 'text' | 'int64' | 'decimal' | 'boolean' | 'timestamp'; required: boolean }[]
+}
 export interface MetadataCapabilities {
+  schemaSuggestions?: boolean
   dataQuality?: boolean
   callableLifecycle?: 'pure-only'
   writeCallableLifecycle?: boolean

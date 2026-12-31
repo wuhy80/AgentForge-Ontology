@@ -1,5 +1,15 @@
 # Metadata 开发入口
 
+## 建模建议
+
+工作台通过 `GET /metadata/capabilities` 的 `schemaSuggestions` 判断服务是否已配置。未配置或旧版本缺少此字段时隐藏入口。此标记不表示当前用户有编辑权限，也不保证模型在线。
+
+`POST /metadata/schema-suggestions` 接收 `{"prompt":"管理图书，书名必填"}`，请求体上限 16 KiB，需求去除首尾空白后须为 1～1000 个字符。要求工作台会话、CSRF 和新建 Schema 的 `definition.edit` 权限，调用模型前与返回建议前复核身份及权限。服务凭据及外部连接不可调用。
+
+成功返回示例为 `{"name":"图书","properties":[{"name":"书名","dataType":"string","required":true}]}`。支持 1～20 个属性，名称按现有命名规则规范化，属性不可重名。`dataType` 仅允许 `string`、`text`、`int64`、`decimal`、`boolean`、`timestamp`，必须显式提供布尔值 `required`。仅作[表单预览](../../docs/模块/Schema.md#ai-辅助建模)。
+
+每个 Metadata 进程独立限制建模请求，最多 4 个并发，同租户同账号一次只允许 1 个请求，首个请求起一分钟内最多 8 次。超额返回 429，未配置或上游不可用返回 503，模型内容不完整或不符合建议结构返回 502。不会返回上游错误正文。场景配置见[模型服务](../../docs/模型服务.md#场景配置)。
+
 ## PostgreSQL 空库迁移
 
 默认或显式设置 `ONTOLOGY_METADATA_DB_DRIVER=mysql` 时，原有服务启动、管理员初始化和 MySQL 迁移流程保持不变。使用全新独立的 PostgreSQL 17.11 库时，设置 `ONTOLOGY_METADATA_DB_DRIVER=postgresql`，从本目录显式执行 `go run ./cmd/server -migrate`。通过 `ONTOLOGY_METADATA_POSTGRES_DSN` 提供专用地址，连接要求见[存储模块](../../libs/storage/README.md#显式注册-postgresql)。未提供地址或连接失败时直接退出，不会改用 MySQL。

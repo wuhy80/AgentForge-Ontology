@@ -290,7 +290,8 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	mappedFulltextReceipts := &mappedFulltextReceiptTransport{RoundTripper: familyReceipts}
 	metadataClient := &http.Client{Transport: mappedFulltextReceipts, Timeout: client.Timeout}
 	helpFixture := newHelpInferenceFixture(t)
-	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient, Help: helpFixture.service}))
+	schemaAI, suggestionCalls := newSchemaAssistantFixture(t)
+	metaMux.Handle("/", metadata.NewHandler(metadata.Config{Engine: me, Authorizer: accounts, SessionChecker: accounts, CallablePolicyReferences: accounts, DataURL: dataServer.URL, ExecutionURL: executionURL, ServiceToken: serviceToken, HTTPClient: metadataClient, Help: helpFixture.service, SchemaAI: schemaAI}))
 	login := func(id, username string) *publicSecurityHTTP {
 		browser := &publicSecurityHTTP{t: t, client: client}
 		var session c.Session
@@ -326,6 +327,16 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		admin.request("GET", definitionURL(draft.Definition.ID), nil, nil, 200, &current)
 		return current
 	}
+	t.Run("SchemaAssistant", func(t *testing.T) {
+		editor := *admin
+		editor.t = t
+		editor.request("POST", metaServer.URL+"/metadata/admin/users", c.UserInput{
+			Username: "schema-visitor", Password: password, DisplayName: "无定义编辑权限", Enabled: true,
+		}, nil, 201, nil)
+		visitor := login(tenant, "schema-visitor")
+		visitor.t = t
+		verifySchemaAssistant(t, &editor, visitor, metaServer.URL, suggestionCalls, group)
+	})
 	t.Run("HelpAssistant", func(t *testing.T) {
 		browser := login(tenant, "admin")
 		browser.t = t
