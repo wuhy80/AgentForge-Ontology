@@ -94,6 +94,8 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
   await page.setViewportSize({ width, height: 900 })
   await fixture(page, true)
   let denied = false
+  const destination = '11111111-1111-4111-8111-111111111111'
+  let pathStatus = 'found'
   await page.route('**/api/data/links/hierarchy/neighborhood?*', (route) => {
     const params = new URL(route.request().url()).searchParams
     expect(params.get('instanceId')).toBe('note-1')
@@ -101,9 +103,18 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
     expect(params.get('depth')).toBe('4')
     expect(params.getAll('additionalLinkId')).toEqual(['outline'])
     if (denied) return route.fulfill({ status: 403, json: { code: 'forbidden', message: '当前无权读取关系' } })
+    const target = params.get('targetInstanceId')
+    if (target) {
+      expect(target).toBe(destination)
+      if (pathStatus !== 'found') return route.fulfill({ json: {
+        pathStatus, nodes: [{ id: 'note-1', depth: 0 }], edges: [], truncated: false,
+      } })
+    }
+    const leaf = target ?? 'note-leaf'
     return route.fulfill({ json: {
-      nodes: [{ id: 'note-1', depth: 0 }, { id: 'note-child', depth: 1 }, { id: 'note-leaf', depth: 2 }],
-      edges: [{ sourceId: 'note-1', targetId: 'note-child', linkId: 'hierarchy' }, { sourceId: 'note-child', targetId: 'note-leaf', linkId: 'outline' }], truncated: false,
+      ...(target ? { pathStatus } : {}),
+      nodes: [{ id: 'note-1', depth: 0 }, { id: 'note-child', depth: 1 }, { id: leaf, depth: 2 }],
+      edges: [{ sourceId: 'note-1', targetId: 'note-child', linkId: 'hierarchy' }, { sourceId: 'note-child', targetId: leaf, linkId: 'outline' }], truncated: false,
     } })
   })
   await page.goto('/#models/notes')
@@ -119,12 +130,39 @@ for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层�
   await run.focus()
   await expect(run).toBeFocused()
   await page.keyboard.press('Enter')
-  await graph.getByText('查看记录标识和关系', { exact: true }).click()
+  const input = graph.getByRole('textbox', { name: '目标记录 ID' })
+  const search = graph.getByRole('button', { name: '查找最短路径' })
   for (const theme of ['精密白', '深空蓝']) {
     await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await expect(graph.getByRole('status')).toContainText('直接关联 1 条 · 间接关联 1 条')
+    await graph.getByText('查看记录标识和关系', { exact: true }).click()
     await expect(graph.getByText('note-leaf', { exact: true })).toBeVisible()
     await expect(graph.getByRole('listitem').filter({ hasText: '提纲分支' })).toBeVisible()
+    await input.fill('invalid')
+    await expect(input).toBeFocused()
+    await expect(search).toBeDisabled()
+    await expect(graph.locator('canvas')).toHaveCount(0)
+    await input.fill(destination)
+    await search.focus()
+    await expect(search).toBeFocused()
+    pathStatus = 'found'
+    await search.press('Enter')
+    await expect(graph.getByRole('status')).toContainText('最短路径 2 跳')
+    const canvas = graph.getByRole('region', { name: '滚动查看关系图' })
+    await canvas.focus()
+    await expect(canvas).toBeFocused()
+    await graph.getByText('查看记录标识和关系', { exact: true }).click()
+    await expect(graph.getByText(destination, { exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    pathStatus = 'depth_limit'
+    await search.click()
+    await expect(graph.getByRole('status')).toContainText('已达到 4 层上限')
+    await expect(graph.locator('canvas')).toHaveCount(0)
+    pathStatus = 'unreachable'
+    await search.click()
+    await expect(graph.getByRole('status')).toContainText('没有到达目标的可见路径')
+    await input.fill('')
+    await run.click()
   }
   denied = true
   await run.click()

@@ -528,9 +528,10 @@ export class ApiClient {
   updateLinkValidity(edge: LinkInstance, validity: LinkValidity): Promise<LinkInstance> {
     return this.request(`/api/data/links/${encodeURIComponent(edge.linkId)}/instances/${encodeURIComponent(edge.id)}/validity`, { method: 'PUT', etag: edge.etag, body: validity })
   }
-  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = [], contextId?: string): Promise<LinkNeighborhood> {
+  linkNeighborhood(linkId: string, instanceId: string, direction: 'out' | 'in', depth: number, signal?: AbortSignal, additionalLinkIds: string[] = [], contextId?: string, targetInstanceId?: string): Promise<LinkNeighborhood> {
     const params = new URLSearchParams({ instanceId, direction, depth: String(depth), limit: '40' })
     if (contextId) params.set('contextId', contextId)
+    if (targetInstanceId) params.set('targetInstanceId', targetInstanceId)
     for (const id of additionalLinkIds) params.append('additionalLinkId', id)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/neighborhood?${params}`, { signal })
   }

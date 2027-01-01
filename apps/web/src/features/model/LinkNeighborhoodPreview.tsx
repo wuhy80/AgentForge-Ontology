@@ -8,6 +8,8 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hi
   api: ApiClient; linkId: string; instanceId: string; direction: 'out' | 'in'; hierarchies: SchemaLink[]
 }) {
   const [depth, setDepth] = useState(3)
+  const [target, setTarget] = useState('')
+  const invalidTarget = !!target && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(target)
   const [included, setIncluded] = useState<string[]>([])
   const choices = hierarchies.filter(item => item.linkRef.id !== linkId)
   const [result, setResult] = useState<LinkNeighborhood>()
@@ -24,7 +26,10 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hi
     request.current = controller
     setLoading(true); setResult(undefined); setError('')
     try {
-      const data = await api.linkNeighborhood(linkId, instanceId, direction, depth, controller.signal, included, ...(contextId ? [contextId] : []))
+      const data = await api.linkNeighborhood(linkId, instanceId, direction, depth, controller.signal, included, contextId, target || undefined)
+      if (target && (!data.pathStatus || !['found', 'unreachable', 'depth_limit'].includes(data.pathStatus))) {
+        throw new Error('未返回最短路径状态，请确认数据服务已支持路径查询。')
+      }
       if (!controller.signal.aborted) setResult(data)
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
@@ -43,19 +48,43 @@ export function LinkNeighborhoodPreview({ api, linkId, instanceId, direction, hi
           setResult(undefined); setError('')
         }} /> {item.name}</label>)}
     </fieldset>}
-    <div className="model-preview-toolbar">
+    <div className="model-preview-toolbar neighborhood-search">
       <label>遍历层数<select className="field" value={depth} disabled={loading} onChange={(event) => {
         setDepth(Number(event.target.value)); setResult(undefined); setError('')
       }}>{Array.from({ length: 8 }, (_, i) => i + 1).map((level) => <option key={level}>{level}</option>)}</select></label>
-      <button type="button" className="button subtle" disabled={loading} onClick={() => void run()}>查看{label}关系图</button>
+      <label>目标记录 ID<input className="field" placeholder="选填，输入 UUID 查最短路径" value={target}
+        disabled={loading} aria-invalid={invalidTarget} autoComplete="off" spellCheck={false}
+        onChange={event => { setTarget(event.target.value.trim()); setResult(undefined); setError('') }} /></label>
+      <button type="button" className="button subtle" disabled={loading || invalidTarget} onClick={() => void run()}>
+        {target ? '查找最短路径' : `查看${label}关系图`}
+      </button>
       {loading && <span role="status">正在读取关系图…</span>}
     </div>
+    {invalidTarget && <p className="muted">请输入完整的目标记录 UUID，或留空浏览{label}。</p>}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {result && <>
-      {result.nodes.length === 1 ? <p className="model-inline-empty">没有可见的{label}。</p> : <NeighborhoodGraph result={result} hierarchies={hierarchies} />}
-      {result.truncated && <p className="muted">已达到 40 个关联节点的显示上限。</p>}
+      <NeighborhoodSummary result={result} label={label} depth={depth} />
+      {result.nodes.length > 1 && <NeighborhoodGraph result={result} hierarchies={hierarchies} />}
     </>}
   </section>
+}
+
+function NeighborhoodSummary({ result, label, depth }: { result: LinkNeighborhood; label: string; depth: number }) {
+  if (result.pathStatus === 'found') return <p role="status">
+    可见{label}最短路径 {result.nodes.length - 1} 跳{result.nodes.length === 1 && '，起点与终点相同'}。
+  </p>
+  if (result.pathStatus === 'depth_limit') return <p role="status">
+    已达到 {depth} 层上限，尚未找到可见路径。{depth < 8 && '可以增加遍历层数后重试。'}
+  </p>
+  if (result.pathStatus === 'unreachable') return <p role="status">沿所选关系的{label}方向，没有到达目标的可见路径。</p>
+  if (result.nodes.length === 1) return <p className="model-inline-empty" role="status">没有可见的{label}。</p>
+  const counts = Array<number>(depth + 1).fill(0)
+  for (const node of result.nodes) counts[node.depth]++
+  return <div role="status" className="neighborhood-summary">
+    <strong>{label}影响范围 · 直接关联 {counts[1]} 条 · 间接关联 {result.nodes.length - counts[1] - 1} 条</strong>
+    <span>{counts.map((count, level) => level && count ? `第 ${level} 层 ${count} 条` : '').filter(Boolean).join(' · ')}</span>
+    <span className="muted">仅统计 {depth} 层内已返回的可见记录，按最短距离去重。{result.truncated && '已达到 40 个关联节点的显示上限，统计不完整。'}</span>
+  </div>
 }
 
 function NeighborhoodGraph({ result, hierarchies }: { result: LinkNeighborhood; hierarchies: SchemaLink[] }) {
@@ -69,7 +98,8 @@ function NeighborhoodGraph({ result, hierarchies }: { result: LinkNeighborhood; 
     }
     return grouped
   }, [result.nodes])
-  const labels = useMemo(() => new Map(result.nodes.map((node, index) => [node.id, index ? `记录 ${index}` : '起点'])), [result.nodes])
+  const labels = useMemo(() => new Map(result.nodes.map((node, index) =>
+    [node.id, !index ? '起点' : result.pathStatus === 'found' && index === result.nodes.length - 1 ? '终点' : `记录 ${index}`])), [result])
   const width = layers.size * 140
   const height = Math.max(...Array.from(layers.values(), (nodes) => nodes.length)) * 44 + 16
   useEffect(() => {

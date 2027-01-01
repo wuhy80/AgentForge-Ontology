@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
@@ -36,13 +37,17 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		if key == "additionalLinkId" && len(values) < c.MaxNeighborhoodLinks {
 			continue
 		}
-		if (key != "direction" && key != "instanceId" && key != "depth" && key != "limit" && key != "contextId") || len(values) != 1 {
+		if (key != "direction" && key != "instanceId" && key != "depth" && key != "limit" && key != "contextId" && key != "targetInstanceId") || len(values) != 1 {
 			return out, problem(422, "invalid_link_query", "层级查询包含未知或重复参数")
 		}
 	}
 	direction, anchor := parameters.Get("direction"), parameters.Get("instanceId")
 	depth, depthErr := strconv.Atoi(parameters.Get("depth"))
 	limit, limitErr := strconv.Atoi(parameters.Get("limit"))
+	target := parameters.Get("targetInstanceId")
+	if parameters.Has("targetInstanceId") && (!uuidPattern.MatchString(target) || limit < depth) {
+		return out, problem(422, "invalid_link_query", "最短路径需要目标实例 UUID，节点上限不能小于遍历层数")
+	}
 	if depthErr != nil || limitErr != nil || depth < 1 || depth > 8 || limit < 1 || limit > 100 ||
 		(direction != "in" && direction != "out") || !uuidPattern.MatchString(anchor) {
 		return out, problem(422, "invalid_link_query", "层级查询需要方向、实例 UUID、1 至 8 层及 1 至 100 个节点")
@@ -121,7 +126,11 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 			}
 			edges = append(edges, part...)
 		}
-		out = buildNeighborhood(edges, anchor, direction, depth, limit)
+		if target == "" {
+			out = buildNeighborhood(edges, anchor, direction, depth, limit)
+		} else {
+			out = shortestVisiblePath(edges, strings.ToLower(anchor), strings.ToLower(target), direction, depth)
+		}
 		for i, current := range relations {
 			if err := h.recheckLink(ctx, p, "link.query", current.Definition.ID, grants[i]); err != nil {
 				return err
@@ -183,6 +192,16 @@ func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Defini
 }
 
 func buildNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, direction string, depth, limit int) c.LinkNeighborhood {
+	return traverseNeighborhood(edges, anchor, "", direction, depth, limit)
+}
+
+// Only the authorized edge set is searched. A missing target and a hidden one
+// are indistinguishable. The display limit must never prune the BFS frontier.
+func shortestVisiblePath(edges []c.LinkNeighborhoodEdge, anchor, target, direction string, depth int) c.LinkNeighborhood {
+	return traverseNeighborhood(edges, anchor, target, direction, depth, maxTopologyEdges)
+}
+
+func traverseNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, goal, direction string, depth, limit int) c.LinkNeighborhood {
 	out := c.LinkNeighborhood{Nodes: []c.LinkNeighborhoodNode{{ID: anchor}}, Edges: []c.LinkNeighborhoodEdge{}}
 	adjacent := make(map[string][]c.LinkNeighborhoodEdge)
 	endpoints := func(edge c.LinkNeighborhoodEdge) (string, string) {
@@ -196,9 +215,32 @@ func buildNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, direction string,
 		adjacent[from] = append(adjacent[from], edge)
 	}
 	seen := map[string]bool{anchor: true}
+	var parents map[string]c.LinkNeighborhoodEdge
+	if goal != "" {
+		parents = make(map[string]c.LinkNeighborhoodEdge)
+		out.PathStatus = "unreachable"
+	}
 	for i := 0; i < len(out.Nodes); i++ {
 		node := out.Nodes[i]
+		if goal != "" && node.ID == goal {
+			path := c.LinkNeighborhood{PathStatus: "found", Nodes: make([]c.LinkNeighborhoodNode, node.Depth+1), Edges: make([]c.LinkNeighborhoodEdge, node.Depth)}
+			for step, id := node.Depth, goal; step > 0; step-- {
+				path.Nodes[step] = c.LinkNeighborhoodNode{ID: id, Depth: step}
+				path.Edges[step-1] = parents[id]
+				id, _ = endpoints(parents[id])
+			}
+			path.Nodes[0] = out.Nodes[0]
+			return path
+		}
 		if node.Depth >= depth {
+			if goal != "" {
+				for _, edge := range adjacent[node.ID] {
+					if _, next := endpoints(edge); !seen[next] {
+						out.PathStatus = "depth_limit"
+						break
+					}
+				}
+			}
 			continue
 		}
 		for _, edge := range adjacent[node.ID] {
@@ -209,10 +251,18 @@ func buildNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, direction string,
 					continue
 				}
 				seen[target] = true
+				if goal != "" {
+					parents[target] = edge
+				}
 				out.Nodes = append(out.Nodes, c.LinkNeighborhoodNode{ID: target, Depth: node.Depth + 1})
 			}
-			out.Edges = append(out.Edges, edge)
+			if goal == "" {
+				out.Edges = append(out.Edges, edge)
+			}
 		}
+	}
+	if goal != "" {
+		out.Nodes = out.Nodes[:1]
 	}
 	return out
 }

@@ -3,12 +3,35 @@ package data
 import (
 	"context"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 	"github.com/wuhy80/AgentForge-Ontology/libs/platform"
 )
+
+func assertNeighborhoodPath(t *testing.T, result c.LinkNeighborhood, status, direction string, ids ...string) {
+	t.Helper()
+	if result.PathStatus != status || len(result.Nodes) != len(ids) || len(result.Edges) != len(ids)-1 || result.Truncated {
+		t.Fatalf("expected %s with %d path nodes; got %s with %d nodes, %d edges, truncated=%v", status, len(ids), result.PathStatus, len(result.Nodes), len(result.Edges), result.Truncated)
+	}
+	for i, id := range ids {
+		if result.Nodes[i].ID != id || result.Nodes[i].Depth != i {
+			t.Fatalf("wrong path node or depth at position %d", i)
+		}
+		if i == 0 {
+			continue
+		}
+		from, to := ids[i-1], id
+		if direction == "in" {
+			from, to = to, from
+		}
+		if edge := result.Edges[i-1]; edge.SourceID != from || edge.TargetID != to {
+			t.Fatalf("wrong physical orientation for %s path edge %d", direction, i)
+		}
+	}
+}
 
 func TestMySQLManagedLinkNeighborhood(t *testing.T) {
 	f, link := newTransactionLinkTopologyFixture(t, "N:M", "dag")
@@ -36,7 +59,7 @@ func TestMySQLManagedLinkNeighborhood(t *testing.T) {
 		return mutationDecode[c.LinkNeighborhood](t, w)
 	}
 	out := get(anchor.ID, "out", "&depth=2&limit=10", 200)
-	if len(out.Nodes) != 4 || len(out.Edges) != 4 || out.Nodes[3].ID != leaf.ID || out.Nodes[3].Depth != 2 {
+	if out.PathStatus != "" || len(out.Nodes) != 4 || len(out.Edges) != 4 || out.Nodes[3].ID != leaf.ID || out.Nodes[3].Depth != 2 {
 		t.Fatalf("DAG merge did not preserve edges and deduplicate nodes: %+v", out)
 	}
 	if bounded := get(anchor.ID, "out", "&depth=1&limit=1", 200); len(bounded.Nodes) != 2 || !bounded.Truncated {
@@ -53,6 +76,16 @@ func TestMySQLManagedLinkNeighborhood(t *testing.T) {
 	}
 	get(hidden.ID, "in", "&depth=2&limit=10", 404)
 	get(anchor.ID, "out", "&depth=9&limit=10", 422)
+	to := "&depth=2&limit=10&targetInstanceId="
+	assertNeighborhoodPath(t, get(anchor.ID, "out", to+leaf.ID, 200), "found", "out", anchor.ID, alternate.ID, leaf.ID)
+	assertNeighborhoodPath(t, get(leaf.ID, "in", to+anchor.ID, 200), "found", "in", leaf.ID, alternate.ID, anchor.ID)
+	assertNeighborhoodPath(t, get(anchor.ID, "out", to+anchor.ID, 200), "found", "out", anchor.ID)
+	assertNeighborhoodPath(t, get(leaf.ID, "out", to+anchor.ID, 200), "unreachable", "out", leaf.ID)
+	assertNeighborhoodPath(t, get(anchor.ID, "out", "&depth=1&limit=10&targetInstanceId="+leaf.ID, 200), "depth_limit", "out", anchor.ID)
+	for _, id := range []string{hidden.ID, c.NewID()} {
+		assertNeighborhoodPath(t, get(anchor.ID, "out", to+id, 200), "unreachable", "out", anchor.ID)
+	}
+	get(hidden.ID, "out", to+hidden.ID, 404)
 	alternative := f.addLinkDefinition(t, "1:N", "tree")
 	extra := "&depth=4&limit=10&additionalLinkId=" + alternative.Definition.ID
 	fresh := f.create("MORE")
@@ -75,6 +108,12 @@ func TestMySQLManagedLinkNeighborhood(t *testing.T) {
 	if counts[link.Definition.ID] != 2 || counts[alternative.Definition.ID] != 3 {
 		t.Fatal("incorrect relationship identity on merged edges")
 	}
+	path := get(anchor.ID, "out", extra+"&targetInstanceId="+fresh.ID, 200)
+	assertNeighborhoodPath(t, path, "found", "out", anchor.ID, alternate.ID, leaf.ID, fresh.ID)
+	if !slices.Contains([]string{link.Definition.ID, alternative.Definition.ID}, path.Edges[0].LinkID) ||
+		path.Edges[1].LinkID != link.Definition.ID || path.Edges[2].LinkID != alternative.Definition.ID {
+		t.Fatal("merged path lost relationship IDs")
+	}
 	get(anchor.ID, "out", extra+"&additionalLinkId="+alternative.Definition.ID, 422)
 	get(anchor.ID, "out", extra+strings.Repeat("&additionalLinkId="+c.NewID(), 3), 422)
 	previous := f.core.cfg.Authorizer
@@ -94,4 +133,5 @@ func TestMySQLManagedLinkNeighborhood(t *testing.T) {
 		t.Fatal("additional relationship permission was not checked before delivery")
 	}
 	get(anchor.ID, "out", extra, 403)
+	get(anchor.ID, "out", extra+"&targetInstanceId="+fresh.ID, 403)
 }

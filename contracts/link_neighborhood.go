@@ -14,7 +14,8 @@ type LinkNeighborhoodEdge struct {
 }
 
 type LinkNeighborhood struct {
-	Nodes     []LinkNeighborhoodNode `json:"nodes"`
-	Edges     []LinkNeighborhoodEdge `json:"edges"`
-	Truncated bool                   `json:"truncated"`
+	PathStatus string                 `json:"pathStatus,omitempty"`
+	Nodes      []LinkNeighborhoodNode `json:"nodes"`
+	Edges      []LinkNeighborhoodEdge `json:"edges"`
+	Truncated  bool                   `json:"truncated"`
 }

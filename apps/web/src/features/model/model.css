@@ -210,6 +210,12 @@
 .model-data-preview-toolbar .field { width: 78px; padding: 6px 8px; }
 .model-data-preview-toolbar .button, .model-preview-toolbar .button { min-height: 30px; padding: 5px 9px; font-size: 11px; }
 .model-preview-toolbar code, .model-data-preview-record code { overflow-wrap: anywhere; }
+.neighborhood-search { align-items: end; }
+.neighborhood-search label { display: grid; gap: 4px; min-width: 0; }
+.neighborhood-search label:last-of-type { flex: 1 1 260px; max-width: 360px; }
+.neighborhood-search .field { width: 100%; min-width: 0; min-height: 30px; padding: 6px 8px; font-size: 12px; }
+.neighborhood-summary { display: grid; gap: 5px; margin-block: 12px; font-size: 12px; line-height: 1.6; }
+.model-preview-link-card details li { overflow-wrap: anywhere; }
 .model-data-preview-table table { min-width: 580px; }
 .model-data-preview-table th, .model-data-preview-table td, .model-preview-result-table th, .model-preview-result-table td { padding: 7px 10px; font-size: 11px; vertical-align: middle; }
 .model-data-preview-table tbody tr { cursor: pointer; }

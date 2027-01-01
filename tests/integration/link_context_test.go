@@ -61,6 +61,22 @@ func verifyContextTopology(t *testing.T, admin, foreign *publicSecurityHTTP, met
 	if len(graph.Edges) != 1 || graph.Edges[0].SourceID != a.ID {
 		t.Fatal("neighborhood crossed contexts")
 	}
+	for _, tc := range []struct{ contextID, status string }{{x.ID, "found"}, {y.ID, "unreachable"}} {
+		var result c.LinkNeighborhood
+		url := neighborhood + tc.contextID + "&targetInstanceId=" + a.ID
+		admin.request("GET", url, nil, nil, 200, &result)
+		if result.PathStatus != tc.status || result.Truncated || len(result.Nodes) != len(result.Edges)+1 || result.Nodes[0].ID != leaf.ID {
+			t.Fatal("incorrect shortest path scope")
+		}
+		if tc.status == "found" {
+			if len(result.Edges) != 1 || result.Edges[0].SourceID != a.ID || result.Nodes[1].ID != a.ID {
+				t.Fatal("ancestor path lost the physical edge direction")
+			}
+		} else if len(result.Edges) != 0 {
+			t.Fatal("unreachable path disclosed unrelated records")
+		}
+		foreign.request("GET", url, nil, nil, 404, nil)
+	}
 	create := c.TransactionLinkCreate{LinkID: link, ContextID: x.ID, ClientKey: "new", Source: c.TransactionEndpoint{ID: b.ID}, Target: c.TransactionEndpoint{ID: leaf.ID}}
 	remove := c.TransactionLinkDelete{LinkID: link, ContextID: x.ID, ClientKey: "old", ID: first.ID, IfMatch: `"` + first.ETag + `"`}
 	body := c.WriteTransactionRequest{IdempotencyKey: c.NewID(), LinkDeletes: []c.TransactionLinkDelete{remove}, Links: []c.TransactionLinkCreate{create}}

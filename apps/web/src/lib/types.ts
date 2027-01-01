@@ -416,6 +416,7 @@ export interface LinkWriteCapabilities {
 export interface LinkValidity { validFrom: string; validTo?: string }
 export interface LinkInstance { validFrom?: string; validTo?: string; values?: LinkValues; contextId?: string; id: string; linkId: string; sourceId: string; targetId: string; etag: string }
 export interface LinkNeighborhood {
+  pathStatus?: 'found' | 'unreachable' | 'depth_limit'
   nodes: { id: string; depth: number }[]
   edges: { sourceId: string; targetId: string; linkId?: string }[]
   truncated: boolean

@@ -108,6 +108,13 @@ func TestPostgreSQLNeighborhoodTraversal(t *testing.T) {
 	if out := f.get(t, base+"&depth=2&limit=1"); !out.Truncated || !slices.Equal(out.Nodes, want[:2]) || len(out.Edges) != 1 {
 		t.Fatal("node limit should exclude the anchor and omit edges to truncated nodes")
 	}
+	// The displayed neighborhood cannot contain both siblings and the leaf
+	// with this limit. Path search must still traverse the full visible graph.
+	to := base + "&depth=2&limit=2&targetInstanceId="
+	assertNeighborhoodPath(t, f.get(t, to+leaf), "found", "out", root, a, leaf)
+	assertNeighborhoodPath(t, f.get(t, to+tail), "unreachable", "out", root)
+	assertNeighborhoodPath(t, f.get(t, to+root), "found", "out", root)
+	assertNeighborhoodPath(t, f.get(t, base+"&depth=1&limit=1&targetInstanceId="+leaf), "depth_limit", "out", root)
 
 	// The union has a parallel edge and a cycle, although each Link is acyclic.
 	treeEdges := [][2]string{{root, a}, {leaf, tail}, {tail, root}}
@@ -115,6 +122,11 @@ func TestPostgreSQLNeighborhoodTraversal(t *testing.T) {
 		f.tree.connect(t, c.LinkInstance{SourceID: pair[0], TargetID: pair[1]})
 	}
 	path := base + "&depth=4&limit=10&additionalLinkId=" + f.tree.edge.ID
+	shortest := f.get(t, path+"&targetInstanceId="+tail)
+	assertNeighborhoodPath(t, shortest, "found", "out", root, a, leaf, tail)
+	if shortest.Edges[1].LinkID != f.edge.ID || shortest.Edges[2].LinkID != f.tree.edge.ID {
+		t.Fatal("shortest path lost the identities of the traversed Links")
+	}
 	out = f.get(t, path)
 	if len(out.Nodes) != 5 || out.Nodes[4].ID != tail || out.Nodes[4].Depth != 3 || len(out.Edges) != 7 || out.Truncated {
 		t.Fatal("merged traversal did not follow the tree once through the DAG")
@@ -170,11 +182,15 @@ func TestPostgreSQLNeighborhoodContextAndRowFilters(t *testing.T) {
 		return d
 	}
 	f.reject(t, forward+"&contextId="+two, 404, "not_found")
+	f.reject(t, forward+"&contextId="+two+"&targetInstanceId="+leaf, 404, "not_found")
 	for _, id := range []string{noRead, noQuery, c.NewID()} {
 		f.reject(t, base+id+"&direction=out&contextId="+one, 404, "not_found")
+		assertNeighborhoodPath(t, f.get(t, forward+"&contextId="+one+"&targetInstanceId="+id), "unreachable", "out", root)
 	}
 	for _, tc := range []struct{ from, to, direction string }{{root, leaf, "out"}, {leaf, root, "in"}} {
-		out := f.get(t, base+tc.from+"&direction="+tc.direction+"&contextId="+one)
+		path := base + tc.from + "&direction=" + tc.direction + "&contextId=" + one
+		assertNeighborhoodPath(t, f.get(t, path+"&targetInstanceId="+tc.to), "found", tc.direction, tc.from, middle, tc.to)
+		out := f.get(t, path)
 		if !slices.Equal(out.Nodes, []c.LinkNeighborhoodNode{{ID: tc.from}, {ID: middle, Depth: 1}, {ID: tc.to, Depth: 2}}) ||
 			len(out.Edges) != 2 || out.Truncated {
 			t.Fatalf("%s traversal ignored a context or endpoint row filter", tc.direction)
@@ -215,6 +231,11 @@ func TestPostgreSQLNeighborhoodAuthorization(t *testing.T) {
 			f.reject(t, path, 403, "forbidden")
 			if checks != revokeAt {
 				t.Fatalf("%s was not checked at authorization stage %d", tc.op, revokeAt)
+			}
+			checks = 0
+			f.reject(t, path+"&targetInstanceId="+leaf, 403, "forbidden")
+			if checks != revokeAt {
+				t.Fatalf("%s path check did not reach authorization stage %d", tc.op, revokeAt)
 			}
 		}
 	}
@@ -259,6 +280,9 @@ func TestPostgreSQLNeighborhoodValidation(t *testing.T) {
 	for _, suffix := range []string{
 		"&direction=both&depth=2&limit=10", "&direction=out&depth=9&limit=10", "&direction=in&depth=1&limit=101",
 		valid + "&depth=1", valid + "&unknown=1", valid + "&additionalLinkId=bad",
+		valid + "&targetInstanceId=", valid + "&targetInstanceId=bad",
+		valid + "&targetInstanceId=" + c.NewID() + "&targetInstanceId=" + c.NewID(),
+		"&direction=out&depth=2&limit=1&targetInstanceId=" + c.NewID(),
 		valid + "&additionalLinkId=" + f.edge.ID, valid + extra + extra, tooMany,
 	} {
 		f.reject(t, base+suffix, 422, "invalid_link_query")
@@ -290,4 +314,5 @@ func TestPostgreSQLNeighborhoodSharedEdgeBudget(t *testing.T) {
 	}
 	f.tree.connect(t, c.LinkInstance{SourceID: root, TargetID: tail})
 	f.reject(t, path+"&additionalLinkId="+f.tree.edge.ID, 422, "link_topology_budget")
+	f.reject(t, path+"&additionalLinkId="+f.tree.edge.ID+"&targetInstanceId="+tail, 422, "link_topology_budget")
 }
