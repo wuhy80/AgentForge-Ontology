@@ -131,3 +131,28 @@ class LinkWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportFailure, "草稿"):
             self.publish()
         self.assertEqual(self.client.request.call_count, 1)
+
+    def test_feature_cardinalities_with_and_without_properties(self):
+        del self.item["cardinality"]
+        for feature in ("temporal", "ordered"):
+            for card in ("1:1", "1:N", "N:1", "N:M"):
+                for props in (False, True):
+                    item = self.item | {feature: "true", feature + "Cardinality": card}
+                    if props:
+                        item.update(projection(), propertyCardinality=card)
+                    link = link_payload("t", "c", GROUP, item, self.models)["link"]
+                    self.assertIs(link[feature], True)
+                    self.assertEqual(link["cardinality"], card)
+                    self.assertEqual("properties" in link, props)
+
+    def test_reject_incomplete_or_conflicting_annotations(self):
+        del self.item["cardinality"]
+        for changes in (dict(temporal="true"), dict(temporalCardinality="1:N"),
+                        dict(ordered="false", orderedCardinality="1:N"),
+                        dict(ordered="true", orderedCardinality="1:N", cardinality="1:N"),
+                        dict(ordered="true", orderedCardinality="1:N", temporal="true", temporalCardinality="1:N"),
+                        dict(projection(), temporal="true", temporalCardinality="N:M"),
+                        dict(projection(), ordered="true", orderedCardinality="1:1")):
+            with self.subTest(changes=changes), self.assertRaises(ImportFailure):
+                publish_link(self.client, "t", "c", GROUP, self.item | changes, self.models, self.record)
+        self.client.request.assert_not_called()

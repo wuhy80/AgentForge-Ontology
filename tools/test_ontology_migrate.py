@@ -296,7 +296,27 @@ class MigrationTests(unittest.TestCase):
             self.run_cli()
         self.assertFalse(self.path.exists())
 
-    def test_property_link_rejects_special_features_before_writing(self):
+    def test_feature_switch_invalidates_approval_before_endpoint_creation(self):
+        self.ordinary_link()
+        edge = self.source["edge"]
+        edge["temporalCardinality"] = edge.pop("cardinality")
+        edge["temporal"] = "true"
+        preview = self.run_cli()
+        step = preview["steps"][1]
+        self.assertIs(step["link"]["temporal"], True)
+        self.assertIn("时间", step["storageEffect"])
+        edge["orderedCardinality"] = edge.pop("temporalCardinality")
+        edge["ordered"] = edge.pop("temporal")
+        changed = self.run_cli()["steps"][1]
+        self.assertIs(changed["link"]["ordered"], True)
+        self.assertNotIn("temporal", changed["link"])
+        self.assertIn("有序", changed["storageEffect"])
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        with self.assertRaisesRegex(ImportFailure, "摘要"):
+            self.run_cli()
+        self.assertFalse(self.path.exists())
+
+    def test_property_link_rejects_incomplete_or_unsupported_features_before_writing(self):
         self.ordinary_link()
         edge = self.source["edge"]
         edge["propertyCardinality"] = edge.pop("cardinality")

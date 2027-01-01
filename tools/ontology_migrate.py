@@ -97,9 +97,10 @@ def link_step(payload, item, created):
         step = created.get(title.casefold())
         relation[side] = ({"name": title, "createStep": step} if step else
                           {"name": title, "schemaId": identity})
+    storage = "时间关系表" if relation.get("temporal") else "有序成员关系表" if relation.get("ordered") else "关系表"
     return {"name": item["name"], "kind": "link", "action": "create", "id": None,
             "description": item["description"], "groupId": payload["groupId"], "link": relation,
-            "storageEffect": "在默认平台库创建托管关系表，不迁移关系事实"}
+            "storageEffect": f"在默认平台库创建托管{storage}，不迁移关系事实"}
 
 
 def candidates(plan, source, catalog, group, managed_links=()):
@@ -224,13 +225,13 @@ def migrate(args, client):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="预览枚举、托管单表和普通关系迁移，显式提供摘要和新回执路径后执行")
+    parser = argparse.ArgumentParser(description="预览枚举、托管单表和关系迁移，显式提供摘要和新回执路径后执行")
     parser.add_argument("source", type=Path)
     for option in ("url", "tenant", "username", "category", "group"):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--apply")
     parser.add_argument("--managed-link", action="append", default=[], metavar="业务名",
-                        help="显式选择新建托管普通关系，可重复指定不同关系")
+                        help="显式选择新建普通、时间或有序托管关系，可重复指定不同关系")
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args(argv)
     try:
