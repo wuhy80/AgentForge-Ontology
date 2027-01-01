@@ -55,7 +55,7 @@
 
 本模块实现组织管理、五类定义草稿与当前态、名称解析、方向发现、与 Data 协作的持久发布操作，以及本地账号、会话和权限管理。身份及管理接口协议见 [identity](identity/README.md)，公共权限规则以[权限设计](../../docs/权限/权限设计.md)为主要说明；架构、组织及定义生效分别见[总体架构](../../docs/总体架构.md)、[组织与隔离](../../docs/组织与隔离.md)及[发布与迁移](../../docs/发布与迁移.md)。
 
-`schemaFamilyMigrations` 能力及 `family-preview`、`family-publish`、`schema-family-publications/{id}` 状态/恢复接口提供[继承族安全追加](../../docs/发布与迁移.md#继承族安全追加)。完整子树及祖先摘要在租户锁内复核；全体有效快照、依赖和审计在一个事务内切换。新增显式迁移 `008_schema_family_publications`，不由启动或普通请求自动创建。
+`schemaFamilyMigrations` 能力及 `family-preview`、`family-publish`、`schema-family-publications/{id}` 状态/恢复接口提供[继承族安全追加](../../docs/发布与迁移.md#继承族安全追加)。若发布响应丢失，可使用 `GET /metadata/definitions/{id}/family-publication?planETag=...` 唯一定位原操作。完整子树及祖先摘要在租户锁内复核。全体有效快照、依赖和审计在一个事务内切换。新增显式迁移 `008_schema_family_publications`，不由启动或普通请求自动创建。
 
 `schemaFamilyChanges` 区分 `safe-additions` 与[展示名/虚拟公式更新](../../docs/发布与迁移.md#继承族展示名与虚拟公式更新)的 `metadata-v1`。后者沿同一管理接口返回 `changeKind`，只传播根的本地声明差异；历史缺省清单保持原追加语义及摘要，无新控制表迁移。
 

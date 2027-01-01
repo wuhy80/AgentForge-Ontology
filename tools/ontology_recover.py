@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
+from tools.ontology_properties import canonical_uuid
 from tools.ontology_receipt import inspect_receipt
 from tools.ontology_target import read_group, read_target
 
@@ -52,7 +53,8 @@ def family_state(publication, pending, tenant, catalog, state):
     tags = pending["familyETags"]
     status = publication.get("status")
     members = publication.get("members")
-    if (publication.get("tenantId") != tenant or publication.get("id") != pending["publicationId"]
+    if (publication.get("tenantId") != tenant or not canonical_uuid(publication.get("id"))
+            or ("publicationId" in pending and publication["id"] != pending["publicationId"])
             or publication.get("rootId") != pending["id"] or publication.get("planETag") != pending["planETag"]
             or publication.get("changeKind") or publication.get("ancestors")
             or status not in ("preparing", "prepare_failed", "committed", "activation_pending", "succeeded", "rejected")
@@ -93,10 +95,15 @@ def recover(args, client):
         raise ImportFailure("回执没有未决步骤，请使用 ontology_receipt 核对进度")
     operation = pending.get("publicationId")
     resume = args.resume_family
-    if resume is not None and (not operation or resume != pending.get("planETag")):
-        raise ImportFailure("恢复须使用回执中的继承族发布操作及原计划摘要")
+    if resume is not None and (not pending.get("familyETags") or resume != pending.get("planETag")):
+        raise ImportFailure("恢复须使用回执中的继承族原计划摘要")
+    path = None
     if operation:
         path = "/api/metadata/schema-family-publications/" + operation
+    elif pending.get("familyETags"):
+        if not canonical_uuid(pending["id"]):
+            raise ImportFailure("回执中的继承族根模型标识无效")
+        path = f"/api/metadata/definitions/{pending['id']}/family-publication?planETag={pending['planETag']}"
     user = client.login(args.tenant, args.username, getpass.getpass("密码："))["user"]
     if user["tenantId"] != args.tenant:
         raise ImportFailure("实际登录租户与请求不一致")
@@ -106,7 +113,14 @@ def recover(args, client):
         if group["name"] != target["groupName"]:
             raise ImportFailure("目标分组已变更，请人工核对")
         catalog = read_target(client, args.tenant, args.category)
-        publication = client.request("GET", path) if operation else None
+        publication = None
+        if path:
+            try:
+                publication = client.request("GET", path)
+            except ApiFailure as error:
+                if not operation and error.status in (404, 409):
+                    raise ImportFailure(f"无法唯一定位原整族发布（HTTP {error.status}），请人工核对发布记录，勿重放。") from None
+                raise
         return group, catalog, publication
 
     def check():
@@ -114,24 +128,25 @@ def recover(args, client):
         if (group, catalog, publication) != snapshot() or inspect_receipt(args.path) != receipt:
             raise ImportFailure("核对期间目标目录、发布记录或回执发生变化，请重试")
         state = classify(pending, catalog, group["id"])
-        if operation:
+        if path:
             state = family_state(publication, pending, args.tenant, catalog, state)
         return state, publication
 
     state, publication = check()
+    if path:
+        operation = publication["id"]
     if resume is not None and state != "active_match":
         if state not in ("activation_pending", "prepare_pending"):
             raise ImportFailure("当前状态不允许恢复继承族发布，请重新核对")
-        response = client.request("POST", path + "/resume", etag=resume)
+        response = client.request("POST", "/api/metadata/schema-family-publications/" + operation + "/resume",
+                                  etag=resume)
         state, publication = check()
-        if state != "active_match" or response != publication:
+        if state != "active_match" or publication["id"] != operation or response != publication:
             raise ImportFailure("整族恢复结果未确认，请重新只读核对")
     result = {"sha256": receipt["sha256"], "index": pending["index"], "state": state,
               "guidance": GUIDANCE[state]}
     if operation:
         result.update(publicationId=operation, publicationStatus=publication["status"], planETag=pending["planETag"])
-    elif pending.get("familyETags"):
-        result["guidance"] += " 回执缺少发布操作 ID，无法确认整族激活状态。"
     return result
 
 

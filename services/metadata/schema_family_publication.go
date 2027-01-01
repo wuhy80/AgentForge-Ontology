@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -841,12 +842,62 @@ func (h *handler) publishSchemaFamily(w http.ResponseWriter, r *http.Request, p 
 	return h.runSchemaFamily(w, r, p, f)
 }
 
+// A caller that lost the original response can identify a persisted operation
+// by the approved plan. Never choose a winner across repeated submissions.
+func (h *handler) lookupSchemaFamilyPublication(w http.ResponseWriter, r *http.Request, p c.Principal) error {
+	if err := familyEmptyBody(r); err != nil {
+		return err
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	plan := query.Get("planETag")
+	if err != nil || len(query) != 1 || len(query["planETag"]) != 1 || len(plan) != 64 ||
+		strings.Trim(plan, "0123456789abcdef") != "" {
+		return problem(400, "invalid_schema_family_request", "请提供唯一的继承族计划摘要")
+	}
+	ctx := r.Context()
+	root, err := h.definitionWriteID(ctx, p.TenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	for _, op := range []string{"definition.read", "definition.edit"} {
+		if err := h.authorize(ctx, p, op, root, c.KindSchema); err != nil {
+			return err
+		}
+	}
+	var count int
+	var operation sql.NullString
+	err = h.db.QueryRowContext(ctx, `SELECT COUNT(*), MIN(operation_id) FROM
+		(SELECT operation_id FROM af_meta_schema_family_publications
+		 WHERE tenant_id=? AND root_id=? AND plan_etag=? LIMIT 2) AS matches`, p.TenantID, root, plan).Scan(&count, &operation)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	if count != 1 {
+		return problem(409, "schema_family_ambiguous", "存在多条匹配的继承族发布记录，请按操作标识核对")
+	}
+	f, err := h.loadSchemaFamily(ctx, h.db, p.TenantID, operation.String)
+	if err != nil {
+		return err
+	}
+	if f.manifest.RootID != root || f.planETag != plan {
+		return problem(503, "invalid_schema_family", "继承族发布记录不一致")
+	}
+	return h.writeSchemaFamilyPublication(w, r, p, f)
+}
+
 func (h *handler) getSchemaFamilyPublication(w http.ResponseWriter, r *http.Request, p c.Principal) error {
 	f, err := h.loadSchemaFamily(r.Context(), h.db, p.TenantID, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	if err = h.authorizeFamily(r.Context(), p, &f, false); err != nil {
+	return h.writeSchemaFamilyPublication(w, r, p, f)
+}
+
+func (h *handler) writeSchemaFamilyPublication(w http.ResponseWriter, r *http.Request, p c.Principal, f schemaFamilyPublication) error {
+	if err := h.authorizeFamily(r.Context(), p, &f, false); err != nil {
 		return err
 	}
 	w.Header().Set("ETag", etagHeader(f.planETag))

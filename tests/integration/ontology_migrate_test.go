@@ -181,7 +181,14 @@ func verifyOntologyMigration(t *testing.T, ctx context.Context, accounts *identi
 	}
 	verifyState := func(file, state, status string, args ...string) recovery {
 		t.Helper()
+		original, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
 		out, e := recoverStep(file, args...)
+		if after, err := os.ReadFile(file); err != nil || !bytes.Equal(after, original) {
+			t.Fatal("recovery modified the supplied migration receipt")
+		}
 		var got recovery
 		if e != nil || json.Unmarshal([]byte(out), &got) != nil || got.State != state ||
 			got.Index != expected || got.SHA256 != digest || (status != "" &&
@@ -190,6 +197,19 @@ func verifyOntologyMigration(t *testing.T, ctx context.Context, accounts *identi
 		}
 		return got
 	}
+	truncate := func(stage string) string {
+		t.Helper()
+		last := bytes.LastIndex(events, []byte(`"stage":"`+stage+`"`))
+		if last < 0 || bytes.IndexByte(events[last:], '\n') < 0 {
+			t.Fatalf("missing %s event", stage)
+		}
+		pending := filepath.Join(folder, stage+".jsonl")
+		if err := os.WriteFile(pending, events[:last+bytes.IndexByte(events[last:], '\n')+1], 0600); err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	withoutID := truncate("publishing")
 	if interrupted {
 		state, status := "activation_pending", "activation_pending"
 		if prepare {
@@ -199,7 +219,15 @@ func verifyOntologyMigration(t *testing.T, ctx context.Context, accounts *identi
 		if pending.PublicationID != progress.Pending.PublicationID || pending.PlanETag != progress.Pending.PlanETag {
 			t.Fatal("online recovery changed publication identity")
 		}
-		if out, e := recoverStep(receipt, "--resume-family", strings.Repeat("0", 64)); e == nil || !strings.Contains(out, "摘要") {
+		located := verifyState(withoutID, state, status)
+		if located != pending {
+			t.Fatal("lost response lookup did not resolve the original family operation")
+		}
+		resumeFile := receipt
+		if !prepare {
+			resumeFile = withoutID
+		}
+		if out, e := recoverStep(resumeFile, "--resume-family", strings.Repeat("0", 64)); e == nil || !strings.Contains(out, "摘要") {
 			t.Fatal("expected mismatched resume digest rejection")
 		}
 		var op c.SchemaFamilyPublication
@@ -207,27 +235,17 @@ func verifyOntologyMigration(t *testing.T, ctx context.Context, accounts *identi
 		if op.Status != status || op.PlanETag != pending.PlanETag {
 			t.Fatal("read-only check or wrong digest resumed the operation")
 		}
-		resumed := verifyState(receipt, "active_match", "succeeded", "--resume-family", pending.PlanETag)
+		resumed := verifyState(resumeFile, "active_match", "succeeded", "--resume-family", pending.PlanETag)
 		if resumed.PublicationID != pending.PublicationID || resumed.PlanETag != pending.PlanETag {
 			t.Fatal("resume did not complete the original family operation")
 		}
+	} else if bytes.LastIndex(events, []byte(`"stage":"family_publication"`)) > bytes.LastIndex(events, []byte(`"stage":"publishing"`)) {
+		located := verifyState(withoutID, "active_match", "succeeded")
+		if located != verifyState(truncate("family_publication"), "active_match", "succeeded") {
+			t.Fatal("completed family lookup did not match the recorded publication")
+		}
 	} else {
-		truncate := func(stage string) string {
-			t.Helper()
-			last := bytes.LastIndex(events, []byte(`"stage":"`+stage+`"`))
-			if last < 0 || bytes.IndexByte(events[last:], '\n') < 0 {
-				t.Fatalf("missing %s event", stage)
-			}
-			pending := filepath.Join(folder, stage+".jsonl")
-			if err := os.WriteFile(pending, events[:last+bytes.IndexByte(events[last:], '\n')+1], 0600); err != nil {
-				t.Fatal(err)
-			}
-			return pending
-		}
-		verifyState(truncate("publishing"), "active_match", "")
-		if bytes.Contains(events, []byte(`"familyETags":`)) {
-			verifyState(truncate("family_publication"), "active_match", "succeeded")
-		}
+		verifyState(withoutID, "active_match", "")
 	}
 	if after, e := os.ReadFile(receipt); e != nil || !bytes.Equal(after, events) {
 		t.Fatal("recovery modified the original migration receipt")

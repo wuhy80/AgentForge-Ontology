@@ -218,6 +218,9 @@ func testSchemaFamilyPublication(t *testing.T, driver string) {
 	publish := func(draft c.CurrentDefinition, plan c.SchemaFamilyPreview) *httptest.ResponseRecorder {
 		return request("POST", "/metadata/definitions/"+rootID+"/family-publish", draft.ETag, c.SchemaFamilyPublishRequest{PlanETag: plan.ETag})
 	}
+	lookup := func(plan c.SchemaFamilyPreview) string {
+		return "/metadata/definitions/" + rootID + "/family-publication?planETag=" + plan.ETag
+	}
 	guard := func() string {
 		var active string
 		if e := db.QueryRow("SELECT publication_id FROM af_meta_tenant_guards WHERE tenant_id=?", tenant).Scan(&active); e != nil {
@@ -240,12 +243,32 @@ func testSchemaFamilyPublication(t *testing.T, driver string) {
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", "", nil), 428, nil)
 		check(request("POST", "/metadata/definitions/"+rootID+"/family-preview", strings.Repeat("a", 64), nil), 412, nil)
 		plan := preview(draft)
+		check(request("GET", lookup(plan), "", nil), 404, nil)
+		for _, suffix := range []string{"&planETag=" + plan.ETag, "&extra=1", "0", "&bad=%xx"} {
+			check(request("GET", lookup(plan)+suffix, "", nil), 400, nil)
+		}
+		check(request("GET", lookup(plan), "", map[string]string{"unexpected": "body"}), 400, nil)
 		prepares, _ := counts()
 		if plan.ETag != preview(draft).ETag || prepares != 0 || guard() != "" {
 			t.Fatal("preview changed state or nondeterministic plan")
 		}
 		var out c.SchemaFamilyPublication
 		check(publish(draft, plan), 200, &out)
+		var found c.SchemaFamilyPublication
+		response := request("GET", lookup(plan), "", nil)
+		check(response, 200, &found)
+		if familyHash(found) != familyHash(out) || response.Header().Get("ETag") != etagHeader(plan.ETag) {
+			t.Fatal("lookup must return the same publication and approved plan")
+		}
+		check(requestAs("author", "another-tenant", "GET", lookup(plan), "", nil), 404, nil)
+		check(request("GET", strings.Replace(lookup(plan), rootID, childID, 1), "", nil), 404, nil)
+		setDeny("author")
+		denied := request("GET", lookup(plan), "", nil)
+		setDeny("")
+		check(denied, 403, nil)
+		if strings.Contains(denied.Body.String(), childID) || strings.Contains(denied.Body.String(), out.ID) {
+			t.Fatal("publication lookup exposed an unauthorized family")
+		}
 		prepares, activations := counts()
 		if out.Status != "succeeded" || guard() != "" || prepares != 1 || activations != 1 {
 			t.Fatal("bad completion")
@@ -384,6 +407,7 @@ func testSchemaFamilyPublication(t *testing.T, driver string) {
 		if lastReceived().OperationID == out.ID {
 			t.Fatal("new publication reused a rejected operation")
 		}
+		check(request("GET", lookup(plan), "", nil), 409, nil)
 	})
 
 	t.Run("revocation before commit requires authorized recovery", func(t *testing.T) {

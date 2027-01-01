@@ -96,6 +96,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /metadata/definitions/{id}/publish", h.wrap(h.publish))
 	mux.HandleFunc("POST /metadata/definitions/{id}/family-preview", h.wrap(h.previewSchemaFamily))
 	mux.HandleFunc("POST /metadata/definitions/{id}/family-publish", h.wrap(h.publishSchemaFamily))
+	mux.HandleFunc("GET /metadata/definitions/{id}/family-publication", h.wrap(h.lookupSchemaFamilyPublication))
 	mux.HandleFunc("GET /metadata/schema-family-publications/{id}", h.wrap(h.getSchemaFamilyPublication))
 	mux.HandleFunc("POST /metadata/schema-family-publications/{id}/resume", h.wrap(h.resumeSchemaFamilyPublication))
 	mux.HandleFunc("GET /metadata/definitions/{id}/delete-preview", h.wrap(h.deleteDefinition(true)))

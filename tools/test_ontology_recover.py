@@ -47,24 +47,59 @@ class RecoverTests(unittest.TestCase):
         catalog["drafts"]["c"] = definition("c")
         self.assertEqual(classify(pending, catalog, "g"), "changed")
 
-    def family_receipt(self):
+    def family_receipt(self, with_id=True):
         self.operation = "11111111-2222-4333-8444-555555555555"
         self.plan = "b" * 64
-        self.tags = {"d": "d" * 64, "c": "c" * 64}
+        self.root = "d" if with_id else "22222222-2222-4333-8444-555555555555"
+        self.tags = {self.root: "d" * 64, "c": "c" * 64}
         with Receipt(self.path, "a" * 64, 1, target=self.target) as record:
             record(stage="step", index=1, action="append", kind="schema", name="目标")
-            record(stage="publishing", id="d", etag=self.tags["d"], familyETags=self.tags, planETag=self.plan)
-            record(stage="family_publication", publicationId=self.operation)
+            record(stage="publishing", id=self.root, etag=self.tags[self.root], familyETags=self.tags, planETag=self.plan)
+            if with_id:
+                record(stage="family_publication", publicationId=self.operation)
 
     def family_pages(self, status):
         before = status in ("preparing", "prepare_failed", "rejected")
         members = [dict(definitionId=k, etag=self.tags[k], previousETag=k, name="目标", status=status)
-                   for k in ("c", "d")]
-        current = [dict(definition(k), etag=k if before else self.tags[k]) for k in ("c", "d")]
-        draft = page(dict(definition("d", status="draft"), etag=self.tags["d"])) if before else page()
-        publication = dict(id=self.operation, rootId="d", tenantId="t", planETag=self.plan,
+                   for k in sorted(self.tags)]
+        current = [dict(definition(k), etag=k if before else self.tags[k]) for k in sorted(self.tags)]
+        draft = page(dict(definition(self.root, status="draft"), etag=self.tags[self.root])) if before else page()
+        publication = dict(id=self.operation, rootId=self.root, tenantId="t", planETag=self.plan,
                            members=members, status=status)
         return [page(self.group), page(category()), page(*current), draft, publication]
+
+    def test_missing_id_requires_unique_stable_publication(self):
+        self.family_receipt(with_id=False)
+        for status in (403, 404, 409):
+            self.api.reset_mock()
+            pages = self.family_pages("activation_pending")
+            pages[-1] = ApiFailure(status, "secret", "secret")
+            self.api.request.side_effect = pages
+            self.assertIn(str(status), self.invoke(fail=True, resume=self.plan))
+        for key, value in (("id", "../other"), ("rootId", "other"), ("tenantId", "foreign"),
+                           ("planETag", "0" * 64)):
+            self.api.reset_mock()
+            pages = self.family_pages("activation_pending")
+            pages[-1][key] = value
+            self.api.request.side_effect = pages * 2
+            self.invoke(fail=True, resume=self.plan)
+        self.api.reset_mock()
+        pages = self.family_pages("activation_pending")
+        other = self.family_pages("activation_pending")
+        other[-1]["id"] = self.root
+        self.api.request.side_effect = pages + other
+        self.invoke(fail=True, resume=self.plan)
+
+    def test_missing_id_recovers_only_resolved_operation(self):
+        self.family_receipt(with_id=False)
+        after = self.family_pages("succeeded")
+        self.api.request.side_effect = self.family_pages("activation_pending") * 2 + [after[-1]] + after * 2
+        result = self.invoke(resume=self.plan, writes=1)
+        self.assertEqual(result["publicationId"], self.operation)
+        self.assertEqual(self.api.request.call_args_list[4].args,
+                         ("GET", f"/api/metadata/definitions/{self.root}/family-publication?planETag={self.plan}"))
+        self.assertEqual(self.api.request.call_args_list[10].args,
+                         ("POST", f"/api/metadata/schema-family-publications/{self.operation}/resume"))
 
     def test_family_read_only_reports_activation_separately(self):
         self.family_receipt()
