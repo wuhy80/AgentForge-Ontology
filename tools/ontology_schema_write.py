@@ -118,7 +118,7 @@ def _local_declarations(schema, parent, tenant, category, item):
             schema[key] = members[len(inherited):]
 
 
-def schema_payload(tenant, category, group, item, current, enums=None, parent=None):
+def schema_payload(tenant, category, group, item, current, enums=None, parent=None, *, family=False):
     if item["kind"] != "schema" or bool(item.get("parent")) != (parent is not None):
         raise ImportFailure("子模型须解析已生效父模型")
     if current is None:
@@ -136,9 +136,10 @@ def schema_payload(tenant, category, group, item, current, enums=None, parent=No
             raise ImportFailure("追加对象的当前定义与计划不一致")
     schema = payload["schema"]
     if (schema["mode"] != "schema_2_db" or schema["storageLayout"] != "single"
-            or any(schema.get(key) for key in ("abstract", "storageBinding",
+            or (schema.get("abstract") and not family)
+            or any(schema.get(key) for key in ("storageBinding",
                                                "inheritedDroppedFields", "retainedDeclarations"))):
-        raise ImportFailure("只支持默认平台具体单表对象")
+        raise ImportFailure("仅支持默认平台单表，已有抽象模型须通过整族步骤追加")
     if current is not None and parent is not None:
         _local_declarations(schema, parent, tenant, category, item)
     elif schema.get("baseSchemaRef") or schema.get("ancestorIds"):

@@ -9,8 +9,8 @@ import (
 )
 
 type inheritedAppendCase struct {
-	name                        string
-	leaf, middle, enum, newEnum bool
+	name                                  string
+	leaf, middle, enum, newEnum, abstract bool
 }
 
 func inheritedAppendFixture(admin *publicSecurityHTTP, dataURL string, tc inheritedAppendCase) migrationFixture {
@@ -22,7 +22,7 @@ func inheritedAppendFixture(admin *publicSecurityHTTP, dataURL string, tc inheri
 		appendToParent := !tc.leaf
 		var ancestor, targetEnum c.CurrentDefinition
 		family := func(category, group string, baseFields, fields []c.Property) (c.CurrentDefinition, c.CurrentDefinition) {
-			model := &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: baseFields}
+			model := &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: baseFields, Abstract: tc.abstract}
 			if tc.middle {
 				root := publish(c.Definition{CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "馆藏",
 					Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{field("编号")}}})
@@ -69,15 +69,17 @@ func inheritedAppendFixture(admin *publicSecurityHTTP, dataURL string, tc inheri
 		parentURL := dataURL + "/data/schemas/" + parent.Definition.ID + "/instances"
 		if appendToParent {
 			existing = parent
-			admin.request("POST", parentURL, c.WriteRequest{IdempotencyKey: c.NewID(),
-				Values: map[string]json.RawMessage{title: raw("丁")}}, nil, 201, &parentRow)
+			if !tc.abstract {
+				admin.request("POST", parentURL, c.WriteRequest{IdempotencyKey: c.NewID(),
+					Values: map[string]json.RawMessage{title: raw("丁")}}, nil, 201, &parentRow)
+			}
 		}
 		return existing, func(t *testing.T, current map[string]c.CurrentDefinition, _ string) {
 			updated := current["笔记"].Definition
 			base := current["资料"]
 			if (base.ETag != parent.ETag) != appendToParent || base.Definition.ID != parent.Definition.ID ||
 				base.Definition.GroupID != originalGroup || current["笔记"].ETag == leaf.ETag ||
-				updated.ID != leaf.Definition.ID || updated.GroupID != originalGroup || updated.Schema == nil ||
+				updated.ID != leaf.Definition.ID || updated.GroupID != originalGroup || updated.Schema == nil || updated.Schema.Abstract ||
 				updated.Schema.BaseSchemaRef == nil || updated.Schema.BaseSchemaRef.ID != parent.Definition.ID ||
 				!slices.Equal(updated.Schema.AncestorIDs, leaf.Definition.Schema.AncestorIDs) || len(updated.Schema.Properties) != len(leaf.Definition.Schema.Properties)+1 {
 				t.Fatal("unexpected inheritance revision, model identity, group or ancestor chain")
@@ -123,10 +125,22 @@ func inheritedAppendFixture(admin *publicSecurityHTTP, dataURL string, tc inheri
 					admin.request("POST", url, c.WriteRequest{IdempotencyKey: c.NewID(),
 						Values: map[string]json.RawMessage{added: raw("unknown")}}, nil, 422, nil)
 				}
-				var row c.Instance
-				admin.request("GET", parentURL+"/"+parentRow.ID, nil, nil, 200, &row)
-				if string(row.Values[title]) != `"丁"` || string(row.Values[added]) != "null" {
-					t.Fatal("parent data changed during family append")
+				if base.Definition.Schema.Abstract != tc.abstract {
+					t.Fatal("append changed the parent abstract flag")
+				}
+				if tc.abstract {
+					var rejected c.Error
+					admin.request("POST", parentURL, c.WriteRequest{IdempotencyKey: c.NewID(),
+						Values: map[string]json.RawMessage{title: raw("丁")}}, nil, 422, &rejected)
+					if rejected.Code != "abstract_schema" {
+						t.Fatal("abstract parent must reject direct instance creation")
+					}
+				} else {
+					var row c.Instance
+					admin.request("GET", parentURL+"/"+parentRow.ID, nil, nil, 200, &row)
+					if string(row.Values[title]) != `"丁"` || string(row.Values[added]) != "null" {
+						t.Fatal("parent data changed during family append")
+					}
 				}
 			} else if fields[i].InheritedFrom != "" {
 				t.Fatal("new leaf field must be a local declaration")

@@ -156,7 +156,8 @@ def candidates(plan, source, catalog, group, managed_links=()):
             collection = "properties"
             refs = bindings(item, enums, created)
             parent = parent_record(item, models)
-            payload = schema_payload(*args, enums=enums, parent=parent)
+            family = old is not None and old["definition"]["id"] in parents
+            payload = schema_payload(*args, enums=enums, parent=parent, family=family)
         # Materialize each planned definition locally for later steps. Synthetic
         # IDs match server ID lengths for budgets and never enter write requests.
         projected = payload
@@ -180,11 +181,12 @@ def candidates(plan, source, catalog, group, managed_links=()):
                     if prop.get("enumId", "").startswith("pending:"):
                         del prop["enumId"]
             steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
-            if old and payload["id"] in parents:
+            if family:
                 expected, ancestors = family_projection(catalog, payload, enums)
                 if ancestors:
                     steps[-1]["familyAncestors"] = [
-                        dict(id=row["definition"]["id"], name=row["definition"]["name"], etag=row["etag"])
+                        dict(id=row["definition"]["id"], name=row["definition"]["name"], etag=row["etag"],
+                             abstract=row["definition"]["schema"].get("abstract", False))
                         for row in ancestors]
                 members = []
                 for identity, definition in expected.items():
@@ -193,6 +195,7 @@ def candidates(plan, source, catalog, group, managed_links=()):
                         raise ImportFailure("整族追加不能同时修改后代的本地声明")
                     models[title] = dict(status="active", etag="0" * 64, definition=definition)
                     members.append(dict(id=identity, name=definition["name"],
+                                        abstract=definition["schema"].get("abstract", False),
                                         etag=catalog["current"][identity]["etag"]))
                 steps[-1].update(familyMembers=members,
                                  storageEffect="整族暂停读写，逐表追加可空列并刷新存量记录 ETag，统一激活")
@@ -256,7 +259,7 @@ def migrate(args, client):
                                  else binding["schemaId"])
                     options["parent"] = catalog["current"][parent_id]
                 if "familyMembers" in step:
-                    payload = schema_payload(*params[1:6], **options)
+                    payload = schema_payload(*params[1:6], family=True, **options)
                     expected, ancestors = family_projection(catalog, payload, options["enums"])
                     current = {key: catalog["current"][key] for key in expected}
                     updated = publish_family(client, args.tenant, current, expected, record,

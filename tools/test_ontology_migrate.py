@@ -149,7 +149,7 @@ class MigrationTests(unittest.TestCase):
         self.plan["steps"].insert(0, dict(kind="enum", name="state", action="create"))
         preview = self.run_cli()
         step = preview["steps"][1]
-        self.assertEqual(step["familyAncestors"], [dict(id="root", name="root", etag="root")])
+        self.assertEqual(step["familyAncestors"], [dict(id="root", name="root", etag="root", abstract=False)])
         self.assertEqual([m["id"] for m in step["familyMembers"]], ["child", "leaf"])
         self.assertEqual(step["enumBindings"], [dict(field="new", enum="state", createStep=1)])
         self.assertNotIn("pending:", str(preview))
@@ -166,8 +166,23 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportFailure, "枚举"):
             self.run_cli()
 
+    def test_family_preserves_abstract_members_and_binds_flags(self):
+        self.family()
+        preview = self.run_cli()
+        for key in ("root", "child"):
+            self.catalog["current"][key]["definition"]["schema"]["abstract"] = True
+        updated = self.run_cli()
+        self.assertNotEqual(preview["sha256"], updated["sha256"])
+        self.assertEqual([m["abstract"] for m in updated["steps"][0]["familyMembers"]], [True, True, False])
+        self.middle_family()
+        for key in ("root", "child"):
+            self.catalog["current"][key]["definition"]["schema"]["abstract"] = True
+        step, = self.run_cli()["steps"]
+        self.assertTrue(step["familyAncestors"][0]["abstract"])
+        self.assertEqual([m["abstract"] for m in step["familyMembers"]], [True, False])
+
     def test_family_blocks_conflict_draft_disabled_or_mixed_change(self):
-        for case in ("conflict", "draft", "disabled", "mixed", "abstract"):
+        for case in ("conflict", "draft", "disabled", "mixed", "invalid_abstract"):
             self.family()
             leaf = self.catalog["current"]["leaf"]
             if case == "conflict":
@@ -176,8 +191,8 @@ class MigrationTests(unittest.TestCase):
                 leaf["status"] = "disabled"
             elif case == "mixed":
                 self.plan["steps"].append(dict(kind="schema", name="child", action="append"))
-            elif case == "abstract":
-                leaf["definition"]["schema"]["abstract"] = True
+            elif case == "invalid_abstract":
+                leaf["definition"]["schema"]["abstract"] = "false"
             else:
                 self.catalog["drafts"]["leaf"] = leaf
             with self.subTest(case=case), self.assertRaises(ImportFailure):

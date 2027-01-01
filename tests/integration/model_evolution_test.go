@@ -506,6 +506,9 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 	for _, tc := range []inheritedAppendCase{
 		{name: "OntologyLeafMigrate", leaf: true},
 		{name: "OntologyFamilyMigrate"},
+		{name: "OntologyAbstractMigrate", abstract: true},
+		{name: "OntologyAbstractMiddleMigrate", abstract: true, middle: true},
+		{name: "OntologyAbstractEnumMigrate", abstract: true, middle: true, enum: true, newEnum: true},
 		{name: "OntologyMiddleMigrate", middle: true},
 		{name: "OntologyFamilyEnumMigrate", enum: true},
 		{name: "OntologyMiddleNewEnumMigrate", middle: true, enum: true, newEnum: true},

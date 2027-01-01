@@ -58,6 +58,7 @@ def _members(response, current, expected, draft, status):
             raise ImportFailure("继承族成员或修订与计划不一致")
         tags[identity] = etag
         if status == "preview":
+            # Abstract members keep an empty managed table and need the same DDL.
             previous = {p["id"] for p in current[identity]["definition"]["schema"]["properties"]}
             added = [p for p in expected[identity]["schema"]["properties"] if p["id"] not in previous]
             if not added or not any(member.get("statements") == _statements(identity, added, pg)
@@ -79,6 +80,10 @@ def publish_family(client, tenant, current, expected, record, *, ancestors=(), e
     """The first expected definition owns the draft and the single step receipt."""
     root = next(iter(expected))
     payload = expected[root]
+    for key, definition in expected.items():
+        abstract = current[key]["definition"]["schema"].get("abstract", False)
+        if not isinstance(abstract, bool) or definition["schema"].get("abstract", False) is not abstract:
+            raise ImportFailure("继承族追加不能改变成员的抽象性质")
     if ([row["definition"]["id"] for row in ancestors] != payload["schema"].get("ancestorIds", [])
             or any(row["status"] != "active" or not row["etag"] for row in ancestors)):
         raise ImportFailure("继承族外部祖先与计划不一致")

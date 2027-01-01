@@ -60,6 +60,33 @@ class FamilyPublishTests(unittest.TestCase):
             self.assertEqual([c.kwargs["stage"] for c in self.record.call_args_list],
                              ["updating", "draft", "publishing", "active"])
 
+    def test_abstract_parent_requires_physical_addition_and_preserves_flag(self):
+        for pg in (False, True):
+            for omit in (False, True):
+                replies = self.responses(pg)
+                for definition in (self.current["root"]["definition"], self.expected["root"],
+                                   replies[0]["definition"], replies[3]["definition"]):
+                    definition["schema"]["abstract"] = True
+                if omit:
+                    replies[1]["members"][0]["statements"] = []
+                    with self.assertRaisesRegex(ImportFailure, "表变更"):
+                        self.run_publish(replies)
+                    self.assertEqual(self.client.request.call_count, 2)
+                else:
+                    rows = self.run_publish(replies)
+                    self.assertTrue(rows["root"]["definition"]["schema"]["abstract"])
+
+    def test_rejects_abstract_conversion_before_saving_draft(self):
+        for key in ("root", "leaf"):
+            for previous in (False, True):
+                replies = self.responses()
+                self.current[key]["definition"]["schema"]["abstract"] = previous
+                self.expected[key]["schema"]["abstract"] = not previous
+                with self.assertRaisesRegex(ImportFailure, "抽象性质"):
+                    self.run_publish(replies)
+                self.client.request.assert_not_called()
+                self.record.assert_not_called()
+
     def test_middle_addition_binds_ancestor_revision_without_writing_ancestor(self):
         for revision in ("e", "f"):
             replies = self.responses()

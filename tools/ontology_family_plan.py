@@ -1,4 +1,4 @@
-"""Project a concrete root's nullable additions onto its visible subtree."""
+"""Project nullable additions onto a visible subtree without changing abstract flags."""
 from copy import deepcopy
 
 from tools.knowledge_base.client import ImportFailure
@@ -49,11 +49,13 @@ def family_projection(catalog, payload, enums):
         if (row["status"] != "active" or not row["etag"] or definition["id"] != identity
                 or definition["tenantId"] != tenant or definition["categoryId"] != category
                 or model["mode"] != "schema_2_db" or model["storageLayout"] != "single"
-                or any(model.get(k) for k in ("abstract", "storageBinding", "droppedFieldIds",
+                or type(model.get("abstract", False)) is not bool
+                or model.get("abstract", False) != row["definition"]["schema"].get("abstract", False)
+                or any(model.get(k) for k in ("storageBinding", "droppedFieldIds",
                                               "inheritedDroppedFields", "retainedDeclarations"))
                 or any(p.get(k) for p in model["properties"] for k in
                        ("deprecated", "fileKind", "mapping", "calculation", "backfillFromFieldId"))):
-            raise ImportFailure("整族追加仅支持同分类生效的具体托管单表和标量或枚举字段")
+            raise ImportFailure("整族追加仅支持同分类生效的托管单表和标量或枚举字段，不能改变抽象性质")
         parent = parent_id(row)
         if identity != root:
             item = dict(name=definition["name"], parent=expected[parent]["name"])
