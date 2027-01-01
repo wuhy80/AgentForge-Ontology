@@ -13,10 +13,15 @@ class ImportFailure(RuntimeError):
 
 
 class ApiFailure(ImportFailure):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, *, publication=None):
         super().__init__(f"HTTP {status} {code}: {message}")
         self.status = status
         self.code = code
+        self.publication = None
+        if isinstance(publication, dict):
+            keys = ("id", "tenantId", "rootId", "planETag")
+            if all(isinstance(publication.get(key), str) for key in keys):
+                self.publication = {key: publication[key] for key in keys}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -65,14 +70,16 @@ class Client:
                     raise ImportFailure("文件预览响应超过 8 MiB")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as error:
+            publication = None
             try:
                 detail = json.loads(error.read())
+                publication = detail.get("publication")
                 detail = detail.get("error", detail)
                 code = detail.get("code", "api_error")
                 message = detail.get("message", "服务拒绝请求")
             except (ValueError, AttributeError):
                 code, message = "api_error", "服务返回非 JSON 错误，请检查本地日志"
-            raise ApiFailure(error.code, code, message) from None
+            raise ApiFailure(error.code, code, message, publication=publication) from None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             # Do not print request bodies, credentials, cookies, or source text.
             raise ImportFailure(f"无法确认 API 结果（{type(error).__name__}）；保留状态后重新执行可恢复") from None

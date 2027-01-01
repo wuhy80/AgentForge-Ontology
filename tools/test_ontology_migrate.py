@@ -57,6 +57,8 @@ class MigrationTests(unittest.TestCase):
 
     def test_family_activation_pending_requires_original_plan(self):
         self.check_recovery(503, "schema_family_activation_pending", "按原发布计划恢复")
+        for code in ("schema_family_not_completed", "schema_family_commit_pending"):
+            self.check_recovery(503, code, "ontology_recover")
 
     def check_recovery(self, http_status, code, message):
         failure = self.cli.ApiFailure(http_status, code, "内部详情")

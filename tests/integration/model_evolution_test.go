@@ -446,7 +446,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t = t
 		verifyOntologyPreflight(t, ctx, accounts, &client, metaServer, tenant, password, publish, python)
 	})
-	// Each selected migration starts up to eight independent CLI sessions.
+	// Each selected migration starts up to nine independent CLI sessions.
 	// Leave room for setup and other cases under the public 60/minute limit.
 	var migrationWindow time.Time
 	var migrationCases int
@@ -522,6 +522,22 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			paceMigration()
 			verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 1,
 				abstractStandaloneFixture(&client, dataServer.URL, tc.leaf))
+		})
+	}
+	for _, recovery := range []struct {
+		name    string
+		prepare bool
+	}{{"OntologyFamilyRecoveryMigrate", false}, {"OntologyFamilyPrepareRecoveryMigrate", true}} {
+		t.Run(recovery.name, func(t *testing.T) {
+			python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+			if python == "" {
+				t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+			}
+			client := *admin
+			client.t = t
+			paceMigration()
+			verifyOntologyMigration(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 1,
+				inheritedAppendFixture(&client, dataServer.URL, inheritedAppendCase{}), familyReceipts, recovery.prepare)
 		})
 	}
 	for _, tc := range []inheritedAppendCase{

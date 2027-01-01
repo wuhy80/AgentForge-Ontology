@@ -8,6 +8,7 @@ import re
 import sys
 
 from tools.knowledge_base.client import ImportFailure
+from tools.ontology_properties import canonical_uuid
 
 
 MAX_LINE = 64 * 1024
@@ -53,6 +54,11 @@ class Progress:
                 require(all(isinstance(value, str) and value.strip() for value in target.values()))
                 self.target = target
             self.plan, self.total = plan, total
+        elif stage == "family_publication":
+            require(self.pending and self.pending["stage"] == "publishing"
+                    and "familyETags" in self.pending and "publicationId" not in self.pending
+                    and set(event) == {"stage", "publicationId"} and canonical_uuid(event["publicationId"]))
+            self.pending.update(event)
         elif stage == "complete":
             require(self.pending is None and self.completed == self.total)
             self.complete = True

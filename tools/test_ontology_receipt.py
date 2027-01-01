@@ -53,6 +53,24 @@ class ReceiptTests(unittest.TestCase):
         self.assertIsNone(report["target"])
         self.assertNotIn(b"secret", self.path.read_bytes())
 
+    def test_family_publication_binds_prior_plan_and_operation(self):
+        operation = "4d85b68e-0200-44c3-882f-273f21773abc"
+        tags = {"root": "b" * 64, "child": "c" * 64}
+        with Receipt(self.path, PLAN, 1) as record:
+            record(stage="step", index=1, name="资料", kind="schema", action="append")
+            with self.assertRaises(ImportFailure):
+                record(stage="family_publication", publicationId=operation)
+            record(stage="publishing", id="root", etag=tags["root"], planETag=PLAN, familyETags=tags)
+            for invalid in (None, "", "bad/path", operation.upper()):
+                with self.assertRaises(ImportFailure):
+                    record(stage="family_publication", publicationId=invalid)
+            record(stage="family_publication", publicationId=operation)
+            with self.assertRaises(ImportFailure):
+                record(stage="family_publication", publicationId=operation)
+        self.assertEqual(inspect_receipt(self.path)["pending"],
+                         dict(stage="family_publication", index=1, name="资料", kind="schema", action="append",
+                              publicationId=operation, id="root", etag=tags["root"], planETag=PLAN, familyETags=tags))
+
     def test_rejects_invalid_transitions(self):
         with Receipt(self.path, PLAN, 1) as record:
             for event in [dict(stage="done", index=1, id="premature"), dict(stage="complete"),

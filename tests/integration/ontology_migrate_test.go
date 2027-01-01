@@ -44,6 +44,12 @@ func enumMigrationFixture(source, sourceGroup, target, originalGroup string,
 func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity.Store, admin *publicSecurityHTTP,
 	meta, data *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string,
 	expected int, fixture migrationFixture, options ...string) {
+	verifyOntologyMigration(t, ctx, accounts, admin, meta, data, tenant, password, publish, python, expected, fixture, nil, false, options...)
+}
+
+func verifyOntologyMigration(t *testing.T, ctx context.Context, accounts *identity.Store, admin *publicSecurityHTTP,
+	meta, data *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string,
+	expected int, fixture migrationFixture, faults *familyReceiptTransport, prepare bool, options ...string) {
 	group := func(category, name string) string {
 		var g c.Organization
 		admin.request("POST", meta.URL+"/metadata/groups", map[string]string{"name": name, "categoryId": category}, nil, 201, &g)
@@ -130,44 +136,101 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		}
 	}
 	digest := preview()
+	if faults != nil {
+		faults.losePrepare.Store(prepare)
+		defer faults.losePrepare.Store(false)
+		faults.loseActivate.Store(!prepare)
+		defer faults.loseActivate.Store(false)
+	}
 	output, err := apply(digest)
-	var result struct{ Completed int }
-	if err != nil || json.Unmarshal([]byte(output), &result) != nil || result.Completed != expected {
-		t.Fatalf("expected %d completed migration steps: %s", expected, output)
+	interrupted := faults != nil
+	if interrupted {
+		if err == nil || faults.loseActivate.Load() || faults.losePrepare.Load() {
+			t.Fatal("expected lost family acknowledgement")
+		}
+	} else {
+		var result struct{ Completed int }
+		if err != nil || json.Unmarshal([]byte(output), &result) != nil || result.Completed != expected {
+			t.Fatalf("expected %d completed migration steps: %s", expected, output)
+		}
 	}
 	output, err = runPythonCLI(ctx, python, "tools.ontology_receipt", certificate, "", receipt)
 	var progress struct {
 		SHA256    string
 		Completed int
 		Complete  bool
+		Pending   struct{ Stage, PublicationID, PlanETag string }
 	}
-	if err != nil || json.Unmarshal([]byte(output), &progress) != nil || !progress.Complete ||
-		progress.Completed != expected || progress.SHA256 != digest {
-		t.Fatal("expected a complete migration receipt matching the approved plan")
+	if err != nil || json.Unmarshal([]byte(output), &progress) != nil || progress.Complete == interrupted ||
+		progress.SHA256 != digest || (!interrupted && progress.Completed != expected) ||
+		(interrupted && (progress.Completed != expected-1 || progress.Pending.Stage != "family_publication")) {
+		t.Fatal("migration receipt did not match the approved plan and execution state")
 	}
 	// Simulate losing the response to the final publish. Keep the complete receipt untouched.
 	events, err := os.ReadFile(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := bytes.LastIndex(events, []byte(`"stage":"publishing"`))
-	if last < 0 || bytes.IndexByte(events[last:], '\n') < 0 {
-		t.Fatal("missing publish event")
+	recoverStep := func(file string, args ...string) (string, error) {
+		return runPythonCLI(ctx, python, "tools.ontology_recover", certificate, password,
+			append(append(common, file, "--category", target), args...)...)
 	}
-	pending := filepath.Join(folder, "pending.jsonl")
-	if err := os.WriteFile(pending, events[:last+bytes.IndexByte(events[last:], '\n')+1], 0600); err != nil {
-		t.Fatal(err)
+	type recovery struct {
+		State, SHA256, PublicationID, PublicationStatus, PlanETag string
+		Index                                                     int
 	}
-	output, err = runPythonCLI(ctx, python, "tools.ontology_recover", certificate, password,
-		append(common, pending, "--category", target)...)
-	var recovery struct {
-		State  string
-		Index  int
-		SHA256 string
+	verifyState := func(file, state, status string, args ...string) recovery {
+		t.Helper()
+		out, e := recoverStep(file, args...)
+		var got recovery
+		if e != nil || json.Unmarshal([]byte(out), &got) != nil || got.State != state ||
+			got.Index != expected || got.SHA256 != digest || (status != "" &&
+			(got.PublicationStatus != status || got.PublicationID == "" || len(got.PlanETag) != 64)) {
+			t.Fatalf("online recovery did not identify expected state %s / %s", state, status)
+		}
+		return got
 	}
-	if err != nil || json.Unmarshal([]byte(output), &recovery) != nil || recovery.State != "active_match" ||
-		recovery.Index != expected || recovery.SHA256 != digest {
-		t.Fatal("online recovery did not identify the active definition")
+	if interrupted {
+		state, status := "activation_pending", "activation_pending"
+		if prepare {
+			state, status = "prepare_pending", "prepare_failed"
+		}
+		pending := verifyState(receipt, state, status)
+		if pending.PublicationID != progress.Pending.PublicationID || pending.PlanETag != progress.Pending.PlanETag {
+			t.Fatal("online recovery changed publication identity")
+		}
+		if out, e := recoverStep(receipt, "--resume-family", strings.Repeat("0", 64)); e == nil || !strings.Contains(out, "摘要") {
+			t.Fatal("expected mismatched resume digest rejection")
+		}
+		var op c.SchemaFamilyPublication
+		admin.request("GET", meta.URL+"/metadata/schema-family-publications/"+pending.PublicationID, nil, nil, 200, &op)
+		if op.Status != status || op.PlanETag != pending.PlanETag {
+			t.Fatal("read-only check or wrong digest resumed the operation")
+		}
+		resumed := verifyState(receipt, "active_match", "succeeded", "--resume-family", pending.PlanETag)
+		if resumed.PublicationID != pending.PublicationID || resumed.PlanETag != pending.PlanETag {
+			t.Fatal("resume did not complete the original family operation")
+		}
+	} else {
+		truncate := func(stage string) string {
+			t.Helper()
+			last := bytes.LastIndex(events, []byte(`"stage":"`+stage+`"`))
+			if last < 0 || bytes.IndexByte(events[last:], '\n') < 0 {
+				t.Fatalf("missing %s event", stage)
+			}
+			pending := filepath.Join(folder, stage+".jsonl")
+			if err := os.WriteFile(pending, events[:last+bytes.IndexByte(events[last:], '\n')+1], 0600); err != nil {
+				t.Fatal(err)
+			}
+			return pending
+		}
+		verifyState(truncate("publishing"), "active_match", "")
+		if bytes.Contains(events, []byte(`"familyETags":`)) {
+			verifyState(truncate("family_publication"), "active_match", "succeeded")
+		}
+	}
+	if after, e := os.ReadFile(receipt); e != nil || !bytes.Equal(after, events) {
+		t.Fatal("recovery modified the original migration receipt")
 	}
 	output, err = run()
 	var remaining struct {

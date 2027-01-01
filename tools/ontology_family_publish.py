@@ -4,8 +4,9 @@ import json
 import re
 from urllib.parse import quote
 
-from tools.knowledge_base.client import ImportFailure
+from tools.knowledge_base.client import ApiFailure, ImportFailure
 from tools.ontology_enum_write import ROOT
+from tools.ontology_properties import canonical_uuid
 from tools.ontology_schema_write import _resolved_schema
 
 
@@ -106,9 +107,21 @@ def publish_family(client, tenant, current, expected, record, *, ancestors=(), e
     if plan != _plan_etag(tenant, root, tag, current, tags, ancestors):
         raise ImportFailure("继承族预览摘要与成员或外部祖先修订不一致")
     record(stage="publishing", name=title, id=root, etag=tag, familyETags=tags, planETag=plan)
-    result = client.request("POST", path + "/family-publish", {"planETag": plan}, etag=tag)
-    if (result.get("status") != "succeeded" or result.get("tenantId") != tenant
-            or not result.get("id") or result.get("error") or result.get("planETag") != plan
+
+    def record_publication(publication):
+        if (not isinstance(publication, dict) or publication.get("tenantId") != tenant
+                or publication.get("rootId") != root or publication.get("planETag") != plan
+                or not canonical_uuid(publication.get("id"))):
+            return False
+        record(stage="family_publication", publicationId=publication["id"])
+        return True
+
+    try:
+        result = client.request("POST", path + "/family-publish", {"planETag": plan}, etag=tag)
+    except ApiFailure as error:
+        record_publication(error.publication)
+        raise
+    if (not record_publication(result) or result.get("status") != "succeeded" or result.get("error")
             or _members(result, current, expected, tag, "succeeded") != tags):
         raise ImportFailure("继承族发布未确认，请核对回执")
     rows = {}

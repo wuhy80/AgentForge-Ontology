@@ -304,6 +304,8 @@ def main(argv=None):
     except ApiFailure as error:
         if error.status == 503 and error.code == "schema_family_activation_pending":
             print("继承族定义已提交，但尚未确认全部激活。请核对回执，按原发布计划恢复，勿重新迁移。", file=sys.stderr)
+        elif error.status == 503 and error.code in ("schema_family_not_completed", "schema_family_commit_pending"):
+            print("继承族准备或提交尚未确认。请用 ontology_recover 核对原发布，勿重新迁移。", file=sys.stderr)
         elif error.status == 422 and error.code == "composition_orphans":
             print("存量部件缺少组合归属，未确认发布。请核对回执和草稿，先处理部件归属。", file=sys.stderr)
         else:

@@ -1,4 +1,4 @@
-"""Compare one unfinished migration step with visible metadata, without replay."""
+"""Inspect a pending step and optionally resume the exact family publication."""
 import argparse
 import getpass
 import json
@@ -15,13 +15,16 @@ GUIDANCE = {
     "draft_match": "可见草稿与回执一致。请在工作台核对草稿和发布记录，处理后重新预览。",
     "changed": "可见定义状态或内容与回执不同。请人工核对当前定义、草稿和发布记录。",
     "unknown": "缺少可验证的草稿标识、摘要或可见记录。请核对权限和目标状态，勿直接重放。",
+    "activation_pending": "当前定义已提交，整族激活尚未确认。核对原计划后可显式恢复。",
+    "prepare_pending": "整族准备或提交尚未确认。核对原计划后可显式恢复。",
+    "rejected": "整族发布已被拒绝，请核对草稿并重新预览。",
 }
 
 
 def classify(pending, catalog, group):
     identity, etag = pending.get("id"), pending.get("etag")
     # The updating event carries the old current ETag, never the intended result.
-    if not identity or not etag or pending["stage"] not in ("draft", "publishing", "active"):
+    if not identity or not etag or pending["stage"] not in ("draft", "publishing", "family_publication", "active"):
         return "unknown"
     current = catalog["current"].get(identity)
     draft = catalog["drafts"].get(identity)
@@ -45,6 +48,40 @@ def classify(pending, catalog, group):
     return "draft_match" if draft else "active_match"
 
 
+def family_state(publication, pending, tenant, catalog, state):
+    tags = pending["familyETags"]
+    status = publication.get("status")
+    members = publication.get("members")
+    if (publication.get("tenantId") != tenant or publication.get("id") != pending["publicationId"]
+            or publication.get("rootId") != pending["id"] or publication.get("planETag") != pending["planETag"]
+            or publication.get("changeKind") or publication.get("ancestors")
+            or status not in ("preparing", "prepare_failed", "committed", "activation_pending", "succeeded", "rejected")
+            or not isinstance(members, list) or len(members) != len(tags)
+            or {m["definitionId"]: m["etag"] for m in members} != tags
+            or any(m.get("status") != status for m in members)):
+        raise ImportFailure("继承族发布记录与回执不一致")
+    if state in ("changed", "unknown"):
+        return state
+    before = status in ("preparing", "prepare_failed", "rejected")
+    if state != ("draft_match" if before else "active_match"):
+        return "changed"
+    for member in members:
+        key = member["definitionId"]
+        row = catalog["current"].get(key)
+        if not row:
+            return "unknown"
+        if (row["status"] != "active" or row["definition"]["kind"] != "schema"
+                or row["definition"]["name"] != member["name"]
+                or (before and row["etag"] != member["previousETag"])
+                or (key != pending["id"] and key in catalog["drafts"])):
+            return "changed"
+    if status == "rejected":
+        return "rejected"
+    if before:
+        return "prepare_pending"
+    return "active_match" if status == "succeeded" else "activation_pending"
+
+
 def recover(args, client):
     receipt = inspect_receipt(args.path)
     target, pending = receipt.get("target"), receipt["pending"]
@@ -54,6 +91,12 @@ def recover(args, client):
         raise ImportFailure("回执缺少目标绑定或与指定环境不一致")
     if not pending:
         raise ImportFailure("回执没有未决步骤，请使用 ontology_receipt 核对进度")
+    operation = pending.get("publicationId")
+    resume = args.resume_family
+    if resume is not None and (not operation or resume != pending.get("planETag")):
+        raise ImportFailure("恢复须使用回执中的继承族发布操作及原计划摘要")
+    if operation:
+        path = "/api/metadata/schema-family-publications/" + operation
     user = client.login(args.tenant, args.username, getpass.getpass("密码："))["user"]
     if user["tenantId"] != args.tenant:
         raise ImportFailure("实际登录租户与请求不一致")
@@ -62,18 +105,39 @@ def recover(args, client):
         group = read_group(client, args.tenant, args.category, target["groupId"])
         if group["name"] != target["groupName"]:
             raise ImportFailure("目标分组已变更，请人工核对")
-        return group, read_target(client, args.tenant, args.category)
+        catalog = read_target(client, args.tenant, args.category)
+        publication = client.request("GET", path) if operation else None
+        return group, catalog, publication
 
-    group, catalog = snapshot()
-    if (group, catalog) != snapshot() or inspect_receipt(args.path) != receipt:
-        raise ImportFailure("核对期间目标目录或回执发生变化，请重试")
-    state = classify(pending, catalog, group["id"])
-    return {"sha256": receipt["sha256"], "index": pending["index"], "state": state,
-            "guidance": GUIDANCE[state]}
+    def check():
+        group, catalog, publication = snapshot()
+        if (group, catalog, publication) != snapshot() or inspect_receipt(args.path) != receipt:
+            raise ImportFailure("核对期间目标目录、发布记录或回执发生变化，请重试")
+        state = classify(pending, catalog, group["id"])
+        if operation:
+            state = family_state(publication, pending, args.tenant, catalog, state)
+        return state, publication
+
+    state, publication = check()
+    if resume is not None and state != "active_match":
+        if state not in ("activation_pending", "prepare_pending"):
+            raise ImportFailure("当前状态不允许恢复继承族发布，请重新核对")
+        response = client.request("POST", path + "/resume", etag=resume)
+        state, publication = check()
+        if state != "active_match" or response != publication:
+            raise ImportFailure("整族恢复结果未确认，请重新只读核对")
+    result = {"sha256": receipt["sha256"], "index": pending["index"], "state": state,
+              "guidance": GUIDANCE[state]}
+    if operation:
+        result.update(publicationId=operation, publicationStatus=publication["status"], planETag=pending["planETag"])
+    elif pending.get("familyETags"):
+        result["guidance"] += " 回执缺少发布操作 ID，无法确认整族激活状态。"
+    return result
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="只读核对迁移回执的未决步骤，不重放请求")
+    parser = argparse.ArgumentParser(description="默认只读核对未决步骤，可显式恢复原继承族发布")
+    parser.add_argument("--resume-family", metavar="planETag", help="仅恢复回执绑定的原整族操作")
     parser.add_argument("path", type=Path)
     for option in ("url", "tenant", "username", "category"):
         parser.add_argument("--" + option, required=True)

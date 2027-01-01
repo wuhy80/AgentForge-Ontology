@@ -47,18 +47,78 @@ class RecoverTests(unittest.TestCase):
         catalog["drafts"]["c"] = definition("c")
         self.assertEqual(classify(pending, catalog, "g"), "changed")
 
-    def invoke(self, fail=False):
+    def family_receipt(self):
+        self.operation = "11111111-2222-4333-8444-555555555555"
+        self.plan = "b" * 64
+        self.tags = {"d": "d" * 64, "c": "c" * 64}
+        with Receipt(self.path, "a" * 64, 1, target=self.target) as record:
+            record(stage="step", index=1, action="append", kind="schema", name="目标")
+            record(stage="publishing", id="d", etag=self.tags["d"], familyETags=self.tags, planETag=self.plan)
+            record(stage="family_publication", publicationId=self.operation)
+
+    def family_pages(self, status):
+        before = status in ("preparing", "prepare_failed", "rejected")
+        members = [dict(definitionId=k, etag=self.tags[k], previousETag=k, name="目标", status=status)
+                   for k in ("c", "d")]
+        current = [dict(definition(k), etag=k if before else self.tags[k]) for k in ("c", "d")]
+        draft = page(dict(definition("d", status="draft"), etag=self.tags["d"])) if before else page()
+        publication = dict(id=self.operation, rootId="d", tenantId="t", planETag=self.plan,
+                           members=members, status=status)
+        return [page(self.group), page(category()), page(*current), draft, publication]
+
+    def test_family_read_only_reports_activation_separately(self):
+        self.family_receipt()
+        for status, expected in (("committed", "activation_pending"), ("activation_pending", "activation_pending"),
+                                 ("prepare_failed", "prepare_pending"), ("rejected", "rejected"),
+                                 ("succeeded", "active_match")):
+            self.api.reset_mock()
+            self.api.request.side_effect = self.family_pages(status) * 2
+            result = self.invoke()
+            self.assertEqual((result["state"], result["publicationStatus"]), (expected, status))
+
+    def test_resume_rechecks_before_and_after_post(self):
+        self.family_receipt()
+        after = self.family_pages("succeeded")
+        self.api.request.side_effect = self.family_pages("prepare_failed") * 2 + [after[-1]] + after * 2
+        result = self.invoke(resume=self.plan, writes=1)
+        self.assertEqual(result["state"], "active_match")
+        post = self.api.request.call_args_list[10]
+        self.assertEqual(post.args, ("POST", "/api/metadata/schema-family-publications/" + self.operation + "/resume"))
+        self.assertEqual(post.kwargs, dict(etag=self.plan))
+        self.api.reset_mock()
+        self.api.request.side_effect = after * 2
+        self.assertEqual(self.invoke(resume=self.plan)["state"], "active_match")
+
+    def test_resume_rejects_plan_or_member_drift(self):
+        self.family_receipt()
+        self.invoke(fail=True, resume="0" * 64)
+        self.api.login.assert_not_called()
+        for change in ("plan", "member", "catalog", "rejected", "status"):
+            self.api.reset_mock()
+            pages = self.family_pages("rejected" if change == "rejected" else "activation_pending")
+            if change == "plan":
+                pages[-1]["planETag"] = "0" * 64
+            elif change == "member":
+                pages[-1]["members"].pop()
+            elif change == "catalog":
+                pages[2]["data"][0]["etag"] = "changed"
+            self.api.request.side_effect = pages + (self.family_pages("succeeded") if change == "status" else pages)
+            self.invoke(fail=True, resume=self.plan)
+
+    def invoke(self, fail=False, resume=None, writes=0):
         before = self.path.read_bytes()
         with patch("tools.ontology_recover.Client", return_value=self.api), \
                 patch("getpass.getpass", return_value="secret"), \
                 patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
             code = main([str(self.path), "--url", self.api.base_url, "--tenant", "t",
-                         "--username", "reader", "--category", "c"])
+                         "--username", "reader", "--category", "c"] +
+                        (["--resume-family", resume] if resume else []))
         self.assertEqual(code, int(fail), err.getvalue())
         self.assertEqual(before, self.path.read_bytes())
         self.assertNotIn("secret", out.getvalue() + err.getvalue())
         self.api.logout.assert_called_once()
-        self.assertTrue(all(call.args[0] == "GET" for call in self.api.request.call_args_list))
+        self.assertEqual([call.args[0] for call in self.api.request.call_args_list if call.args[0] != "GET"],
+                         ["POST"] * writes)
         if fail:
             self.assertEqual(out.getvalue(), "")
             return err.getvalue()

@@ -1,13 +1,17 @@
+import io
+import json
 import unittest
+from urllib.error import HTTPError
 from copy import deepcopy
 from unittest.mock import Mock, call
 
-from tools.knowledge_base.client import ImportFailure
+from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_enum_write import ROOT
 from tools.ontology_family_publish import publish_family
 
 
 PLAN = "c68cc44610ce64c3b8953be2cb10cdf262adbb37aa5f2e2be7574f9a716547d0"
+OPERATION = "4d85b68e-0200-44c3-882f-273f21773abc"
 MIDDLE_PLAN = "ae87d3ed9ceff1be96220292f277248b70c09436f363d12cfa9e9e4a9ea13506"
 
 
@@ -39,7 +43,7 @@ class FamilyPublishTests(unittest.TestCase):
                                 status="preview", statements=statements))
         draft = dict(rows[0], status="draft")
         preview = dict(rootId="root", etag=PLAN, members=members)
-        published = dict(id="operation", rootId="root", tenantId="t", status="succeeded", planETag=PLAN,
+        published = dict(id=OPERATION, rootId="root", tenantId="t", status="succeeded", planETag=PLAN,
                          members=[dict(m, status="succeeded", statements=[]) for m in reversed(members)])
         return deepcopy([draft, preview, published, *rows])
 
@@ -58,7 +62,30 @@ class FamilyPublishTests(unittest.TestCase):
                 call("POST", path + "/family-publish", {"planETag": PLAN}, etag="a" * 64),
                 call("GET", path), call("GET", ROOT + "/leaf")])
             self.assertEqual([c.kwargs["stage"] for c in self.record.call_args_list],
-                             ["updating", "draft", "publishing", "active"])
+                             ["updating", "draft", "publishing", "family_publication", "active"])
+            self.assertEqual(self.record.call_args_list[-2], call(stage="family_publication", publicationId=OPERATION))
+
+    def test_api_failure_records_only_matching_operation_id(self):
+        for changes in ({}, {"id": "bad/path"}, {"planETag": "0" * 64}, {"rootId": "other"}, {"tenantId": "x"}):
+            replies = self.responses()
+            publication = dict(replies[2], error="private details", **changes)
+            response = dict(error=dict(code="schema_family_activation_pending", message="pending"),
+                            publication=publication)
+            client = Client("https://example.test")
+            client.opener = Mock()
+            client.opener.open.side_effect = HTTPError("https://example.test", 503, "pending", {},
+                                                       io.BytesIO(json.dumps(response).encode()))
+            with self.assertRaises(ApiFailure) as captured:
+                client.request("POST", ROOT + "/root/family-publish")
+            failure = captured.exception
+            self.assertEqual(set(failure.publication), {"id", "tenantId", "rootId", "planETag"})
+            with self.assertRaises(ApiFailure):
+                self.run_publish([*replies[:2], failure])
+            self.assertNotIn("private details", str(self.record.call_args_list))
+            if changes:
+                self.assertEqual(self.record.call_args.kwargs["stage"], "publishing")
+            else:
+                self.record.assert_called_with(stage="family_publication", publicationId=OPERATION)
 
     def test_abstract_parent_requires_physical_addition_and_preserves_flag(self):
         for pg in (False, True):
@@ -141,11 +168,13 @@ class FamilyPublishTests(unittest.TestCase):
             self.assertEqual(self.record.call_args.kwargs["stage"], "draft")
 
     def test_unconfirmed_family_never_records_active(self):
-        for change in (lambda r: r[2].update(planETag="f" * 64), lambda r: r[2].update(status="committed"),
+        for change in (lambda r: r[2].update(planETag="f" * 64), lambda r: r[2].update(id="../invalid"),
+                       lambda r: r[2].update(status="committed"),
                        lambda r: r[2]["members"][0].update(etag="f" * 64),
                        lambda r: r[4].update(etag="f" * 64), lambda r: r[4]["definition"].update(name="other")):
             replies = self.responses()
             change(replies)
             with self.assertRaises(ImportFailure):
                 self.run_publish(replies)
-            self.assertEqual(self.record.call_args.kwargs["stage"], "publishing")
+            matched = replies[2]["planETag"] == PLAN and replies[2]["id"] == OPERATION
+            self.assertEqual(self.record.call_args.kwargs["stage"], "family_publication" if matched else "publishing")
