@@ -86,7 +86,7 @@ class MigrationTests(unittest.TestCase):
     def test_visible_child_draft_blocks_parent_append_before_any_write(self):
         self.plan["steps"][1].update(kind="schema", action="append")
         self.catalog["current"]["parent"] = {
-            "definition": dict(name="b", kind="schema", id="parent", schema={})}
+            "status": "active", "definition": dict(name="b", kind="schema", id="parent", schema={})}
         self.catalog["drafts"]["child"] = {
             "definition": dict(name="child", kind="schema", schema={"baseSchemaRef": {"id": "parent"}})}
         with self.assertRaisesRegex(ImportFailure, "子模型"):
@@ -105,7 +105,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(field["name"], "Title")
         self.args.apply, self.args.receipt = preview["sha256"], self.path
 
-        def interrupt(*args):
+        def interrupt(*args, enums):
             args[-1](stage="publishing", id="new", etag="draft")
             raise TimeoutError
 
@@ -126,3 +126,49 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.run_cli()
         self.write.assert_called_once()
+
+    def enum_model(self):
+        self.args.group = self.group["id"] = "11111111-2222-4333-8444-555555555555"
+        self.plan["steps"][1]["kind"] = "schema"
+        self.source["b"] = dict(name="b", kind="schema", description="", parent=None, fields={
+            "status": dict(name="Status", range="string", description="", enum="a")})
+
+    def test_new_enum_preview_uses_step_then_published_id(self):
+        self.enum_model()
+        preview = self.run_cli()
+        first, second = preview["steps"]
+        self.assertIsNone(first["id"])
+        self.assertNotIn("pending:", str(preview))
+        self.assertEqual(second["enumBindings"], [dict(field="Status", enum="a", createStep=1)])
+        self.assertNotIn("enumId", second["properties"][0])
+        active = dict(status="active", etag="etag", definition=dict(
+            name="a", id="actual", tenantId="t", categoryId="c", kind="enum",
+            enum={"values": first["values"]}))
+        self.write.return_value = active
+        self.read.side_effect = [deepcopy(self.catalog), dict(self.catalog, current={"actual": active})]
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        with patch.object(self.cli, "publish_schema", return_value={"definition": {"id": "model"}}) as publish:
+            self.assertEqual(self.run_cli()["completed"], 2)
+            self.assertEqual(publish.call_args.kwargs["enums"], {"a": active})
+
+    def test_existing_enum_and_append_budget(self):
+        self.enum_model()
+        self.plan["steps"].pop(0)
+        self.catalog["current"]["existing"] = dict(status="active", etag="old", definition=dict(
+            name="a", id="existing", tenantId="t", categoryId="c", groupId="original", kind="enum",
+            enum={"values": [{"code": "ok", "label": "有效"}]}))
+        step, = self.run_cli()["steps"]
+        self.assertEqual(step["enumBindings"], [dict(field="Status", enum="a", enumId="existing")])
+        self.assertEqual(step["properties"][0]["enumId"], "existing")
+        self.plan["steps"].insert(0, dict(name="a", kind="enum", action="append"))
+        for index in range(800):
+            self.source["a"]["options"][str(index)] = dict(name="字"*120, description="")
+        with self.assertRaisesRegex(ImportFailure, "256"):
+            self.run_cli()
+        self.write.assert_not_called()
+
+    def test_missing_enum_rejected(self):
+        self.enum_model()
+        self.plan["steps"].pop(0)
+        with self.assertRaisesRegex(ImportFailure, "枚举"):
+            self.run_cli()

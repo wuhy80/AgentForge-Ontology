@@ -56,7 +56,7 @@ def publish_enum(client, tenant, category, group, item, current, record):
     return publish_definition(client, tenant, payload, current, record, lambda statements: not statements)
 
 
-def publish_definition(client, tenant, payload, current, record, accept_statements):
+def publish_definition(client, tenant, payload, current, record, accept_statements, *, resolve_active=None):
     """Save exactly one reviewed payload and guard publication with the draft ETag."""
     title = payload["name"]
     if current is None:
@@ -84,7 +84,9 @@ def publish_definition(client, tenant, payload, current, record, accept_statemen
     if result["status"] != "succeeded" or result["tenantId"] != tenant or result["definitionId"] != identity:
         raise ImportFailure("定义发布未确认，请核对回执")
     active = client.request("GET", path)
-    if active["status"] != "active" or active["etag"] != etag or active["definition"] != expected:
+    resolved = resolve_active(expected) if resolve_active else expected
+    if active["status"] != "active" or active["etag"] != etag or active["definition"] != resolved:
         raise ImportFailure("发布后定义与草稿不一致，请核对回执")
     record(stage="active", name=title, id=identity, etag=etag)
-    return active
+    # Subsequent steps compare against the directory, which returns stored definitions.
+    return dict(active, definition=expected)

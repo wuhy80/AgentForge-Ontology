@@ -16,6 +16,30 @@ from tools.ontology_schema_write import publish_schema, schema_payload
 from tools.ontology_target import MAX_ITEMS, read_group, read_target
 
 
+def active_enums(catalog):
+    return {name(row["definition"]["name"]).casefold(): row
+            for row in catalog["current"].values()
+            if row["status"] == "active" and row["definition"]["kind"] == "enum"}
+
+
+def bindings(item, enums, created):
+    result = []
+    for _, field in sorted(item["fields"].items()):
+        if not field.get("enum"):
+            continue
+        ref = field["enum"].casefold()
+        if ref not in enums:
+            raise ImportFailure("枚举未在目标分类生效或缺少前置创建步骤")
+        definition = enums[ref]["definition"]
+        binding = {"field": field["name"], "enum": definition["name"]}
+        if ref in created:
+            binding["createStep"] = created[ref]
+        else:
+            binding["enumId"] = definition["id"]
+        result.append(binding)
+    return result
+
+
 def candidates(plan, source, catalog, group):
     if plan["blocked"]:
         raise ImportFailure("计划含冲突或待复核步骤，请先运行 ontology_preflight")
@@ -23,6 +47,8 @@ def candidates(plan, source, catalog, group):
     parents = {(row["definition"]["schema"].get("baseSchemaRef") or {}).get("id")
                for view in ("current", "drafts") for row in catalog[view].values()
                if row["definition"]["kind"] == "schema"}
+    enums = active_enums(catalog)
+    created = {}
     steps = []
     for step in plan["steps"]:
         kind = step["kind"]
@@ -36,14 +62,34 @@ def candidates(plan, source, catalog, group):
         directory = catalog["category"]
         if kind == "schema" and old and old["definition"]["id"] in parents:
             raise ImportFailure("目标模型有可见子模型或子模型草稿，暂不支持继承族追加")
-        build, collection = (enum_payload, "values") if kind == "enum" else (schema_payload, "properties")
-        payload = build(directory["tenantId"], directory["id"], group, item, old)
+        args = (directory["tenantId"], directory["id"], group, item, old)
+        if kind == "enum":
+            collection = "values"
+            payload = enum_payload(*args)
+            projected = payload
+            if not old:
+                # These references exist only in the local validation pass. Execution
+                # rebuilds the map exclusively from active, server-assigned IDs.
+                created[key] = len(steps) + 1
+                projected = dict(payload, tenantId=directory["tenantId"], id=f"pending:{created[key]:028d}")
+            # Use the final option set, including appended and retired values,
+            # with the same ID and digest byte lengths as the published metadata.
+            enums[key] = dict(status="active", etag="0" * 64, definition=projected)
+        else:
+            collection = "properties"
+            refs = bindings(item, enums, created)
+            payload = schema_payload(*args, enums=enums)
         offset = len(old["definition"][kind][collection]) if old else 0
         steps.append({"name": item["name"], "kind": kind, "action": step["action"],
                       "description": item["description"],
                       "groupId": payload["groupId"], "id": payload.get("id"),
                       collection: payload[kind][collection][offset:]})
         if kind == "schema":
+            if refs:
+                steps[-1]["enumBindings"] = refs
+                for prop in steps[-1]["properties"]:
+                    if prop.get("enumId", "").startswith("pending:"):
+                        del prop["enumId"]
             steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
     if len(catalog["current"]) + sum(s["id"] is None for s in steps) > MAX_ITEMS:
         raise ImportFailure("创建后超过目标目录复核预算")
@@ -72,9 +118,12 @@ def migrate(args, client):
                     or catalog != read_target(client, args.tenant, args.category)):
                 raise ImportFailure("执行期间目标目录发生变化，请检查回执并重新预览")
             record(stage="step", index=index, name=step["name"], action=step["action"], kind=step["kind"])
-            publish = publish_enum if step["kind"] == "enum" else publish_schema
-            active = publish(client, args.tenant, args.category, args.group,
-                             source[step["name"].casefold()], catalog["current"].get(step["id"]), record)
+            item = source[step["name"].casefold()]
+            params = (client, args.tenant, args.category, args.group, item, catalog["current"].get(step["id"]), record)
+            if step["kind"] == "enum":
+                active = publish_enum(*params)
+            else:
+                active = publish_schema(*params, enums=active_enums(catalog))
             identity = active["definition"]["id"]
             if identity != step["id"] and (step["id"] or identity in catalog["current"]):
                 raise ImportFailure("发布后的定义标识与预期不符")

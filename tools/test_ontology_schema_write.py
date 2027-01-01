@@ -21,6 +21,9 @@ class SchemaWriteTests(unittest.TestCase):
         self.existing = dict(id="key", name="订单", description="来源", tenantId="t", categoryId="c",
                              groupId=ORIGINAL, kind="schema", schema=model)
         self.current = dict(definition=self.existing, etag="before", status="active")
+        self.choice = dict(id="target", name="Status", tenantId="t", categoryId="c",
+                           kind="enum", enum=dict(values=[dict(code="A", label="有效")]))
+        self.enums = {"status": dict(definition=self.choice, etag="v2", status="active")}
 
     def payload(self, current):
         return schema_payload("t", "c", GROUP, self.item, current)
@@ -66,6 +69,72 @@ class SchemaWriteTests(unittest.TestCase):
             self.item["fields"]["价格"] = dict(name="价格", range="decimal") | changes
             with self.assertRaises(ImportFailure):
                 self.payload(None)
+
+    def test_resolves_and_preserves_enum_ids_without_derived_values(self):
+        self.item["fields"]["编号"]["enum"] = "Status"
+        self.item["fields"]["审批"] = dict(name="审批", range="string", enum="Status")
+        self.existing["schema"]["properties"][0].update(enumId="target", enumEtag="v1",
+                                                      enumValues=[dict(code="A", label="有效")])
+        before = deepcopy(self.existing)
+        for current in (None, self.current):
+            body = schema_payload("t", "c", GROUP, self.item, current, self.enums)
+            props = body["schema"]["properties"]
+            self.assertEqual({p["name"]: p.get("enumId") for p in props},
+                             {"编号": "target", "价格": None, "审批": "target"})
+            self.assertTrue(all("enumEtag" not in p and "enumValues" not in p for p in props))
+        self.assertEqual(self.existing, before)
+
+    def test_rejects_rebinding_wrong_scope_and_non_string(self):
+        self.item["fields"]["编号"]["enum"] = "Status"
+        for changes in (dict(id="other"), dict(tenantId="x"), dict(categoryId="y"), dict(kind="other"),
+                        dict(name="Other")):
+            self.existing["schema"]["properties"][0]["enumId"] = "target"
+            row = dict(self.enums["status"], definition=dict(self.choice, **changes))
+            with self.assertRaises(ImportFailure):
+                schema_payload("t", "c", GROUP, self.item, self.current, {"status": row})
+        self.item["fields"]["价格"]["enum"] = "Status"
+        with self.assertRaises(ImportFailure):
+            schema_payload("t", "c", GROUP, self.item, None, self.enums)
+
+    def test_repeated_enum_budget_counts_every_field(self):
+        self.choice["enum"]["values"] = [dict(code=str(i), label="值"*100) for i in range(450)]
+        self.item["fields"]["编号"]["enum"] = "Status"
+        schema_payload("t", "c", GROUP, self.item, None, self.enums)
+        self.item["fields"]["审批"] = dict(name="审批", range="string", enum="Status")
+        with self.assertRaisesRegex(ImportFailure, "256 KiB"):
+            schema_payload("t", "c", GROUP, self.item, None, self.enums)
+
+    def test_distinct_enum_budget(self):
+        for i in range(33):
+            key = str(i)
+            self.enums[key] = dict(self.enums["status"], definition=dict(self.choice, id=key, name=key))
+            self.item["fields"][key] = dict(name=key, range="string", enum=key)
+        with self.assertRaisesRegex(ImportFailure, "32"):
+            schema_payload("t", "c", GROUP, self.item, None, self.enums)
+        del self.item["fields"]["32"]
+        schema_payload("t", "c", GROUP, self.item, None, self.enums)
+
+    def test_active_requires_exact_enum_metadata_and_returns_stored_shape(self):
+        self.item["fields"]["编号"]["enum"] = "Status"
+        stored = dict(schema_payload("t", "c", GROUP, self.item, None, self.enums), tenantId="t", id="key")
+        for changes in [None, {}, dict(enumEtag="old"), dict(enumValues=[])]:
+            resolved = deepcopy(stored)
+            prop = next(p for p in resolved["schema"]["properties"] if p.get("enumId"))
+            if changes is not None:
+                prop.update(enumValues=self.choice["enum"]["values"], enumEtag="v2")
+                prop.update(changes)
+            client = Mock()
+            client.request.side_effect = [
+                dict(definition=stored, status="draft", etag="after"),
+                dict(status="preview", statements=["CREATE TABLE t (p VARCHAR(20))"]),
+                dict(status="succeeded", tenantId="t", definitionId="key"),
+                dict(definition=resolved, status="active", etag="after")]
+            args = (client, "t", "c", GROUP, self.item, None, Mock(), self.enums)
+            if changes == {}:
+                self.assertEqual(publish_schema(*args)["definition"], stored)
+            else:
+                with self.assertRaises(ImportFailure):
+                    publish_schema(*args)
 
     def test_checks_storage_preview_before_publication(self):
         for current, statements, allowed in [

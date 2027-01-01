@@ -90,6 +90,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		}
 		return byName
 	}
+	initial := list("current")
 	stale := preview()
 	preserved := publish(c.Definition{CategoryID: target, GroupID: originalGroup, Kind: c.KindEnum, Name: "目标独有",
 		Enum: &c.Enum{Values: []c.EnumValue{{Code: "ok", Label: "有效"}}}})
@@ -98,14 +99,21 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		t.Fatalf("expected stale migration digest rejection: %s", output)
 	}
 	before := list("current")
-	if len(before) != 2 || before[existing.Definition.Name].ETag != existing.ETag || len(list("draft")) != 0 {
+	if len(before) != len(initial)+1 || before[existing.Definition.Name].ETag != existing.ETag || len(list("draft")) != 0 {
 		t.Fatal("preview or stale migration changed the destination")
 	}
+	for key, row := range initial {
+		if before[key].ETag != row.ETag {
+			t.Fatal("stale migration changed an existing definition")
+		}
+	}
+	// Each fixture appends to each existing definition and creates one counterpart.
+	expected := 2 * len(initial)
 	digest := preview()
 	output, err := run("--apply", digest, "--receipt", receipt)
 	var result struct{ Completed int }
-	if err != nil || json.Unmarshal([]byte(output), &result) != nil || result.Completed != 2 {
-		t.Fatalf("expected two completed migration steps: %s", output)
+	if err != nil || json.Unmarshal([]byte(output), &result) != nil || result.Completed != expected {
+		t.Fatalf("expected %d completed migration steps: %s", expected, output)
 	}
 	output, err = runPythonCLI(ctx, python, "tools.ontology_receipt", certificate, "", receipt)
 	var progress struct {
@@ -114,7 +122,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		Complete  bool
 	}
 	if err != nil || json.Unmarshal([]byte(output), &progress) != nil || !progress.Complete ||
-		progress.Completed != 2 || progress.SHA256 != digest {
+		progress.Completed != expected || progress.SHA256 != digest {
 		t.Fatal("expected a complete migration receipt matching the approved plan")
 	}
 	// Simulate losing the response to the final publish. Keep the complete receipt untouched.
@@ -138,7 +146,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		SHA256 string
 	}
 	if err != nil || json.Unmarshal([]byte(output), &recovery) != nil || recovery.State != "active_match" ||
-		recovery.Index != 2 || recovery.SHA256 != digest {
+		recovery.Index != expected || recovery.SHA256 != digest {
 		t.Fatal("online recovery did not identify the active definition")
 	}
 	output, err = run()
@@ -149,7 +157,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		t.Fatal("expected no remaining changes after successful migration")
 	}
 	current := list("current")
-	if len(current) != 3 || current["目标独有"].ETag != preserved.ETag || len(list("draft")) != 0 {
+	if len(current) != expected+1 || current["目标独有"].ETag != preserved.ETag || len(list("draft")) != 0 {
 		t.Fatal("migration changed unrelated definitions or left drafts")
 	}
 	check(t, current, newGroup)
