@@ -7,17 +7,25 @@ from tools.ontology_link_preview import creation_preview
 from tools.ontology_order import ordered_cardinality
 from tools.ontology_property_write import link_properties
 from tools.ontology_temporal import CARDINALITIES, temporal_cardinality
+from tools.ontology_topology import topology_cardinality
 
 
 LINK_KEYS = {"name", "kind", "description", "source", "target", "properties",
              "forwardLabel", "reverseLabel", "cardinality", "propertyCardinality",
-             "ordered", "orderedCardinality", "temporal", "temporalCardinality"}
+             "ordered", "orderedCardinality", "temporal", "temporalCardinality",
+             "topology", "topologyCardinality", "context"}
+
+
+def model_roles(item):
+    return ("source", "target", "context") if "context" in item else ("source", "target")
 
 
 def _constraints(item):
-    features = [key for key in ("ordered", "temporal") if key in item or key + "Cardinality" in item]
-    if len(features) > 1 or any(item.get(key) != "true" for key in features):
-        raise ImportFailure("有序和时间关系须使用单一有效标记")
+    features = [key for key in ("ordered", "temporal", "topology") if key in item or key + "Cardinality" in item]
+    if len(features) > 1 or any(item.get(key) != "true" for key in features if key != "topology"):
+        raise ImportFailure("有序、时间和拓扑关系须使用单一有效标记")
+    if "topology" in features and item.get("topology") not in ("tree", "dag"):
+        raise ImportFailure("关系拓扑须为树或 DAG")
     keys = {key + "Cardinality" for key in features}
     if item["properties"]:
         keys.add("propertyCardinality")
@@ -29,7 +37,7 @@ def _constraints(item):
     cardinality = item[next(iter(keys))]
     if cardinality not in CARDINALITIES or any(item[key] != cardinality for key in keys):
         raise ImportFailure("关系基数无效或与属性基数不一致")
-    return {"cardinality": cardinality, **{key: True for key in features}}
+    return {"cardinality": cardinality, **{key: item[key] if key == "topology" else True for key in features}}
 
 
 def _endpoint(tenant, category, title, models):
@@ -49,18 +57,19 @@ def _endpoint(tenant, category, title, models):
 
 def link_payload(tenant, category, group, item, models):
     if item.get("kind") != "link" or item.keys() - LINK_KEYS or not isinstance(item.get("properties"), dict):
-        raise ImportFailure("仅支持新建普通、有序或时间托管关系")
+        raise ImportFailure("仅支持新建普通、有序、时间、树或 DAG 托管关系")
     constraints = _constraints(item)
-    for key in ("name", "source", "target", "forwardLabel", "reverseLabel"):
+    for key in ("name", *model_roles(item), "forwardLabel", "reverseLabel"):
         value = item.get(key)
         if (not isinstance(value, str) or not 1 <= len(value) <= 128
                 or value != unicodedata.normalize("NFC", value.strip())
                 or any(unicodedata.category(c) == "Cc" for c in value)):
             raise ImportFailure("关系名称、方向名称或端点名称无效")
-    link = dict(sourceSchemaId=_endpoint(tenant, category, item["source"], models),
-                targetSchemaId=_endpoint(tenant, category, item["target"], models),
-                forwardName=item["forwardLabel"], reverseName=item["reverseLabel"],
+    link = dict(forwardName=item["forwardLabel"], reverseName=item["reverseLabel"],
                 onDelete="restrict", storageBinding={"mode": "managed"}, **constraints)
+    for role in model_roles(item):
+        link[role + "SchemaId"] = _endpoint(tenant, category, item[role], models)
+    topology_cardinality(link)
     ordered_cardinality(link)
     temporal_cardinality(link)
     if item["properties"]:
@@ -73,7 +82,7 @@ def link_payload(tenant, category, group, item, models):
 
 def publish_link(client, tenant, category, group, item, models, record):
     payload = link_payload(tenant, category, group, item, models)
-    if any(payload["link"][side].startswith("pending:") for side in ("sourceSchemaId", "targetSchemaId")):
+    if any(payload["link"][role + "SchemaId"].startswith("pending:") for role in model_roles(item)):
         raise ImportFailure("关系端点仍是预览标识，不能发布")
     return publish_definition(client, tenant, payload, None, record,
                               lambda statements: creation_preview(statements, payload["link"]))

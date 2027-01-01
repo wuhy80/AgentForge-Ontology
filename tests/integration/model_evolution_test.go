@@ -524,6 +524,26 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				linkMigrationFixture(&client, dataServer, tc.link), "--managed-link", migrationLinkName)
 		})
 	}
+	for _, tc := range []struct {
+		name  string
+		spec  topologyRelation
+		steps int
+	}{
+		{"OntologyTreeLinkMigrate", topologyRelation{name: "节点树", kind: "tree", cardinality: "1:N"}, 1},
+		{"OntologyContextDAGMigrate", topologyRelation{name: "项目依赖", kind: "dag", cardinality: "N:M"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+			if python == "" {
+				t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+			}
+			client := *admin
+			client.t = t
+			paceMigration()
+			verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, tc.steps,
+				topologyMigrationFixture(&client, dataServer.URL, tc.spec), "--managed-link", tc.spec.name)
+		})
+	}
 	t.Run("OntologyExport", func(t *testing.T) {
 		python := os.Getenv("ONTOLOGY_TEST_EXPORT_PYTHON")
 		if python == "" {

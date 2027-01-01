@@ -267,6 +267,41 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(publish.call_args.args[5], {"base": active, "existing": current["target"]})
         self.assertTrue(inspect_receipt(self.path)["complete"])
 
+    def test_scoped_dag_binds_published_context_and_existing_node(self):
+        self.ordinary_link()
+        edge = self.source["edge"]
+        edge.update(source="existing", topology="dag", topologyCardinality="N:M", context="base")
+        del edge["cardinality"]
+        preview = self.run_cli()
+        link = preview["steps"][1]["link"]
+        self.assertEqual(link["source"], link["target"])
+        self.assertEqual(link["context"], dict(name="base", createStep=1))
+        self.assertNotIn("pending:", str(preview))
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        current = self.catalog["current"]
+        active = deepcopy(current["target"])
+        active["definition"].update(name="base", id="project")
+        self.read.side_effect = [deepcopy(self.catalog), dict(self.catalog, current=dict(current, project=active))]
+        with patch.object(self.cli, "publish_schema", return_value=active), \
+                patch.object(self.cli, "publish_link", return_value={"definition": {"id": "link"}}) as publish:
+            self.assertEqual(self.run_cli()["completed"], 2)
+        self.assertEqual(publish.call_args.args[5], {"base": active, "existing": current["target"]})
+
+    def test_existing_context_is_part_of_confirmation(self):
+        self.ordinary_link()
+        edge = self.source["edge"]
+        edge.update(target="base", topology="tree", topologyCardinality="1:N", context="existing")
+        del edge["cardinality"]
+        preview = self.run_cli()
+        link = preview["steps"][1]["link"]
+        self.assertEqual(link["context"], dict(name="existing", schemaId="target"))
+        self.assertEqual(link["source"], dict(name="base", createStep=1))
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        del edge["context"]
+        with self.assertRaisesRegex(ImportFailure, "摘要"):
+            self.run_cli()
+        self.assertFalse(self.path.exists())
+
     def test_repreview_keeps_matching_managed_link_only(self):
         self.ordinary_link()
         self.plan["steps"].pop()

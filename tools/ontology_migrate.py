@@ -10,7 +10,7 @@ from rdflib.exceptions import ParserError
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_enum_write import enum_payload, publish_enum
 from tools.ontology_import import digest, name
-from tools.ontology_link_write import link_payload, publish_link
+from tools.ontology_link_write import link_payload, model_roles, publish_link
 from tools.ontology_preflight import inspect_target
 from tools.ontology_receipt import Receipt
 from tools.ontology_schema_write import publish_schema, schema_payload
@@ -91,13 +91,21 @@ def managed_selection(requested, source, current):
 
 def link_step(payload, item, created):
     relation = dict(payload["link"])
-    for side in ("source", "target"):
+    for side in model_roles(item):
         title = item[side]
         identity = relation.pop(side + "SchemaId")
         step = created.get(title.casefold())
         relation[side] = ({"name": title, "createStep": step} if step else
                           {"name": title, "schemaId": identity})
-    storage = "时间关系表" if relation.get("temporal") else "有序成员关系表" if relation.get("ordered") else "关系表"
+    storage = "关系表"
+    if relation.get("temporal"):
+        storage = "时间关系表"
+    elif relation.get("ordered"):
+        storage = "有序成员关系表"
+    elif relation.get("topology"):
+        storage = "树关系表" if relation["topology"] == "tree" else "DAG 关系表"
+        if "context" in relation:
+            storage += "，按上下文实例隔离"
     return {"name": item["name"], "kind": "link", "action": "create", "id": None,
             "description": item["description"], "groupId": payload["groupId"], "link": relation,
             "storageEffect": f"在默认平台库创建托管{storage}，不迁移关系事实"}
@@ -200,7 +208,7 @@ def migrate(args, client):
                 active = publish_enum(*params)
             elif step["kind"] == "link":
                 models = {}
-                for side in ("source", "target"):
+                for side in model_roles(item):
                     binding = step["link"][side]
                     endpoint = (published[binding["createStep"]] if "createStep" in binding
                                 else binding["schemaId"])
@@ -231,7 +239,7 @@ def main(argv=None):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--apply")
     parser.add_argument("--managed-link", action="append", default=[], metavar="业务名",
-                        help="显式选择新建普通、时间或有序托管关系，可重复指定不同关系")
+                        help="显式选择新建普通、时间、有序、树或 DAG 托管关系，可重复指定不同关系")
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args(argv)
     try:

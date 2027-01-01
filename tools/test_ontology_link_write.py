@@ -156,3 +156,35 @@ class LinkWriteTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ImportFailure):
                 publish_link(self.client, "t", "c", GROUP, self.item | changes, self.models, self.record)
         self.client.request.assert_not_called()
+
+    def topology_item(self, topology, cardinality):
+        item = dict(self.item, source="Book", topology=topology, topologyCardinality=cardinality)
+        del item["cardinality"]
+        return item
+
+    def test_topology_cardinality_and_optional_context(self):
+        for topology, cards in (("tree", ("1:N", "1:1")), ("dag", ("1:N", "1:1", "N:1", "N:M"))):
+            for card in cards:
+                item = self.topology_item(topology, card)
+                bare = link_payload("t", "c", GROUP, item, self.models)["link"]
+                self.assertNotIn("contextSchemaId", bare)
+                self.assertEqual(bare["topology"], topology)
+                self.assertEqual(bare["sourceSchemaId"], bare["targetSchemaId"])
+                item.update(projection(), propertyCardinality=card, context="Shelf")
+                scoped = link_payload("t", "c", GROUP, item, self.models)["link"]
+                self.assertEqual(scoped["contextSchemaId"], "Shelf-id")
+                self.assertEqual(scoped["cardinality"], card)
+                self.assertEqual(len(scoped["properties"]), 4)
+
+    def test_invalid_topology_never_writes(self):
+        tree = self.topology_item("tree", "1:N")
+        for changes in (dict(topology="other"), dict(topologyCardinality="N:1"),
+                        dict(topologyCardinality="N:M"), dict(source="Shelf"),
+                        dict(context="Missing"), dict(context=""), dict(ordered="true", orderedCardinality="1:N"),
+                        dict(temporal="true", temporalCardinality="1:N"), dict(projection(), propertyCardinality="1:1")):
+            with self.subTest(changes=changes), self.assertRaises(ImportFailure):
+                publish_link(self.client, "t", "c", GROUP, tree | changes, self.models, self.record)
+        self.models["shelf"]["definition"]["id"] = "pending:3"
+        with self.assertRaisesRegex(ImportFailure, "预览标识"):
+            publish_link(self.client, "t", "c", GROUP, dict(tree, context="Shelf"), self.models, self.record)
+        self.client.request.assert_not_called()
