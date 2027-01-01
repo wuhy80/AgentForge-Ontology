@@ -23,6 +23,15 @@ def record(identity, kind, body, status="active", **extra):
 
 
 class ExportTests(unittest.TestCase):
+    def test_null_properties_export_only_for_abstract_schema(self):
+        item = record("root", "schema", dict(abstract=True, properties=None))
+        graph = export_graph({"root": item}, BASE)
+        self.assertIn(b'vocab/abstract> "true"', graph)
+        self.assertIsNone(item["definition"]["schema"]["properties"])
+        item["definition"]["schema"]["abstract"] = False
+        with self.assertRaises(ImportFailure):
+            export_graph({"root": item}, BASE)
+
     @unittest.skipUnless(importlib.util.find_spec("rdflib"), "optional RDFLib interoperability check")
     def test_graph_parses_as_rdf_and_keeps_literal_value(self):
         from rdflib import Graph, Literal, URIRef

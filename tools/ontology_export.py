@@ -65,6 +65,14 @@ def catalog(client, tenant, category):
 
 
 def export_graph(records, base, client=None):
+    def schema_fields(schema):
+        fields = schema["properties"]
+        if fields is None and schema.get("abstract") is True:
+            return []
+        if not isinstance(fields, list):
+            raise ImportFailure("模型字段列表无效")
+        return fields
+
     triples = set()
     compositions = []
     byte_count = 0
@@ -74,7 +82,7 @@ def export_graph(records, base, client=None):
     enums = {key for key, value in definitions.items() if value["kind"] == "enum"}
     declared_fields = {
         (key, field["id"]): field
-        for key in schemas for field in definitions[key]["schema"]["properties"]
+        for key in schemas for field in schema_fields(definitions[key]["schema"])
         if not field.get("inheritedFrom") and not field.get("deprecated") and not field.get("fileKind")
     }
 
@@ -122,7 +130,7 @@ def export_graph(records, base, client=None):
             parent = (schema.get("baseSchemaRef") or {}).get("id")
             if parent in schemas:
                 link(subject, RDFS + "subClassOf", entity("schema", parent))
-            for field in schema["properties"]:
+            for field in schema_fields(schema):
                 if field.get("deprecated") or field.get("fileKind"):
                     continue
                 declared = field.get("inheritedFrom") or key

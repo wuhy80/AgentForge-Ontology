@@ -508,6 +508,22 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				inheritanceMigrationFixture(&client, dataServer.URL, tc.abstract))
 		})
 	}
+	for _, tc := range []struct {
+		name string
+		leaf bool
+	}{{"OntologyAbstractStandaloneMigrate", false}, {"OntologyAbstractLeafMigrate", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+			if python == "" {
+				t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+			}
+			client := *admin
+			client.t = t
+			paceMigration()
+			verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 1,
+				abstractStandaloneFixture(&client, dataServer.URL, tc.leaf))
+		})
+	}
 	for _, tc := range []inheritedAppendCase{
 		{name: "OntologyLeafMigrate", leaf: true},
 		{name: "OntologyFamilyMigrate"},

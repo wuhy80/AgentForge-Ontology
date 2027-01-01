@@ -23,6 +23,16 @@ def client(*pages):
 
 
 class TargetTest(unittest.TestCase):
+    def test_null_properties_only_normalized_for_abstract_schema(self):
+        abstract, concrete = definition("a"), definition("b")
+        abstract["definition"]["schema"].update(abstract=True, properties=None)
+        concrete["definition"]["schema"]["properties"] = None
+        api = client(page(category()), page(abstract, concrete), page())
+        rows = read_target(api, "t", "c")["current"]
+        self.assertEqual(rows["a"]["definition"]["schema"]["properties"], [])
+        self.assertEqual(rows["a"]["etag"], "a")
+        self.assertIsNone(rows["b"]["definition"]["schema"]["properties"])
+
     def test_all_kinds_and_views(self):
         current = [definition(str(i), kind) for i, kind in enumerate(
             ("schema", "enum", "link", "action", "function"))]

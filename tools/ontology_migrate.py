@@ -157,7 +157,7 @@ def candidates(plan, source, catalog, group, managed_links=()):
             refs = bindings(item, enums, created)
             parent = parent_record(item, models)
             family = old is not None and old["definition"]["id"] in parents
-            payload = schema_payload(*args, enums=enums, parent=parent, family=family)
+            payload = schema_payload(*args, enums=enums, parent=parent)
         # Materialize each planned definition locally for later steps. Synthetic
         # IDs match server ID lengths for budgets and never enter write requests.
         projected = payload
@@ -183,8 +183,9 @@ def candidates(plan, source, catalog, group, managed_links=()):
                     if prop.get("enumId", "").startswith("pending:"):
                         del prop["enumId"]
             steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
-            if not old and steps[-1].get("abstract"):
-                steps[-1]["storageEffect"] = "创建抽象模型的托管空表，禁止直接创建实例"
+            if steps[-1].get("abstract"):
+                steps[-1]["storageEffect"] = ("向抽象模型的托管空表追加可空列，仍禁止直接创建实例"
+                                              if old else "创建抽象模型的托管空表，禁止直接创建实例")
             if family:
                 expected, ancestors = family_projection(catalog, payload, enums)
                 if ancestors:
@@ -263,7 +264,7 @@ def migrate(args, client):
                                  else binding["schemaId"])
                     options["parent"] = catalog["current"][parent_id]
                 if "familyMembers" in step:
-                    payload = schema_payload(*params[1:6], family=True, **options)
+                    payload = schema_payload(*params[1:6], **options)
                     expected, ancestors = family_projection(catalog, payload, options["enums"])
                     current = {key: catalog["current"][key] for key in expected}
                     updated = publish_family(client, args.tenant, current, expected, record,

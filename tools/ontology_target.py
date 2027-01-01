@@ -43,6 +43,10 @@ def _directory(client, tenant, category=None, view=None):
                         or kind not in KINDS or not isinstance(item.get(kind), dict)
                         or record.get("status") not in statuses or not _text(record.get("etag"))):
                     raise ImportFailure("目标定义不完整或不属于指定分类和视图")
+                # A Go nil slice is encoded as null on a fieldless abstract schema.
+                if (kind == "schema" and item[kind].get("abstract") is True
+                        and "properties" in item[kind] and item[kind]["properties"] is None):
+                    item[kind]["properties"] = []
             elif item.get("categoryId", "") != (category or ""):
                 raise ImportFailure("目标分类或分组不属于指定目录")
             after = item["id"]

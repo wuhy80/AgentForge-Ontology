@@ -8,6 +8,63 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func abstractStandaloneFixture(admin *publicSecurityHTTP, dataURL string, leaf bool) migrationFixture {
+	return func(source, sourceGroup, target, originalGroup string,
+		publish func(c.Definition) c.CurrentDefinition) (c.CurrentDefinition, migrationCheck) {
+		field := func(name string) c.Property {
+			return c.Property{ID: c.NewID(), Name: name, DataType: "string", Nullable: true}
+		}
+		added := field("说明")
+		create := func(category, group string) (c.CurrentDefinition, c.CurrentDefinition) {
+			var parent c.CurrentDefinition
+			model := &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Abstract: true}
+			if leaf {
+				parent = publish(c.Definition{CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "资料",
+					Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{field("标题")}}})
+				model.BaseSchemaRef = &c.SchemaReference{ID: parent.Definition.ID}
+				model.Properties = append(model.Properties, field("编号"))
+			}
+			if category == source {
+				model.Properties = append(model.Properties, added)
+			}
+			return parent, publish(c.Definition{CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "抽象档案", Schema: model})
+		}
+		create(source, sourceGroup)
+		parent, existing := create(target, originalGroup)
+		return existing, func(t *testing.T, current map[string]c.CurrentDefinition, _ string) {
+			updated := current["抽象档案"]
+			model, old := updated.Definition.Schema, existing.Definition.Schema
+			if updated.ETag == existing.ETag || updated.Definition.ID != existing.Definition.ID ||
+				updated.Definition.GroupID != originalGroup || model == nil || !model.Abstract ||
+				!slices.Equal(model.AncestorIDs, old.AncestorIDs) || len(model.Properties) != len(old.Properties)+1 {
+				t.Fatal("standalone append changed the abstract model identity, group or ancestry")
+			}
+			if leaf {
+				if current["资料"].ETag != parent.ETag || model.BaseSchemaRef == nil || model.BaseSchemaRef.ID != parent.Definition.ID {
+					t.Fatal("abstract leaf append changed parent or binding")
+				}
+			} else if model.BaseSchemaRef != nil || len(old.Properties) != 0 {
+				t.Fatal("expected an initially empty abstract root")
+			}
+			for i, prop := range old.Properties {
+				if model.Properties[i].ID != prop.ID || model.Properties[i].InheritedFrom != prop.InheritedFrom {
+					t.Fatal("abstract leaf append lost an existing field or its declaration origin")
+				}
+			}
+			prop := model.Properties[len(old.Properties)]
+			if prop.Name != added.Name || prop.ID == "" || prop.ID == added.ID || prop.InheritedFrom != "" || !prop.Nullable {
+				t.Fatal("new abstract field must be local, nullable and target-bound")
+			}
+			var rejected c.Error
+			admin.request("POST", dataURL+"/data/schemas/"+updated.Definition.ID+"/instances",
+				c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{prop.ID: raw("甲")}}, nil, 422, &rejected)
+			if rejected.Code != "abstract_schema" {
+				t.Fatal("abstract model must still reject direct instance creation")
+			}
+		}
+	}
+}
+
 type inheritedAppendCase struct {
 	name                                  string
 	leaf, middle, enum, newEnum, abstract bool

@@ -126,6 +126,23 @@ class MigrationTests(unittest.TestCase):
         self.source["root"]["fields"]["new"] = dict(name="new", range="string")
         self.plan["steps"] = [dict(kind="schema", name="root", action="append")]
 
+    def test_standalone_abstract_append_keeps_local_binding(self):
+        self.family()
+        for key in ("child", "leaf"):
+            del self.catalog["current"][key]
+            del self.source[key]
+        self.catalog["current"]["root"]["definition"]["schema"]["abstract"] = True
+        self.source["root"]["abstract"] = True
+        step, = self.run_cli()["steps"]
+        self.assertTrue(step["abstract"])
+        self.assertEqual(step["id"], "root")
+        self.assertNotIn("familyMembers", step)
+        self.assertIn("仍禁止直接创建实例", step["storageEffect"])
+        self.assertEqual([p["name"] for p in step["properties"]], ["new"])
+        del self.source["root"]["abstract"]
+        with self.assertRaisesRegex(ImportFailure, "抽象性质"):
+            self.run_cli()
+
     def test_family_preview_binds_target_only_descendants(self):
         self.family()
         del self.source["leaf"]

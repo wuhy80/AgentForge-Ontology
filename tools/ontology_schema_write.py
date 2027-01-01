@@ -118,7 +118,7 @@ def _local_declarations(schema, parent, tenant, category, item):
             schema[key] = members[len(inherited):]
 
 
-def schema_payload(tenant, category, group, item, current, enums=None, parent=None, *, family=False):
+def schema_payload(tenant, category, group, item, current, enums=None, parent=None):
     abstract = item.get("abstract", False)
     if type(abstract) is not bool:
         raise ImportFailure("模型抽象标记无效")
@@ -143,10 +143,9 @@ def schema_payload(tenant, category, group, item, current, enums=None, parent=No
     if schema.get("abstract", False) is not abstract:
         raise ImportFailure("来源与目标抽象性质不同，请核对来源图，不支持自动转换")
     if (schema["mode"] != "schema_2_db" or schema["storageLayout"] != "single"
-            or (current is not None and abstract and not family)
             or any(schema.get(key) for key in ("storageBinding",
                                                "inheritedDroppedFields", "retainedDeclarations"))):
-        raise ImportFailure("仅支持默认平台单表，已有抽象模型须通过整族步骤追加")
+        raise ImportFailure("仅支持默认平台托管单表追加")
     if current is not None and parent is not None:
         _local_declarations(schema, parent, tenant, category, item)
     elif schema.get("baseSchemaRef") or schema.get("ancestorIds"):
