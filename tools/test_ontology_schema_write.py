@@ -1,0 +1,90 @@
+from copy import deepcopy
+import unittest
+from unittest.mock import Mock
+from uuid import UUID
+
+from tools.knowledge_base.client import ImportFailure
+from tools.ontology_schema_write import publish_schema, schema_payload
+
+
+GROUP = "11111111-2222-4333-8444-555555555555"
+ORIGINAL = "21111111-2222-4333-8444-555555555555"
+
+
+class SchemaWriteTests(unittest.TestCase):
+    def setUp(self):
+        self.item = dict(kind="schema", name="订单", description="来源", parent=None, fields={
+            "编号": dict(name="编号", range="string"), "价格": dict(name="价格", range="decimal")})
+        model = dict(mode="schema_2_db", storageLayout="single", tags=["交易"],
+                     properties=[dict(id="p", name="编号", dataType="string", required=True, default="A")],
+                     indexes=[dict(id="ix", name="编号索引", fieldIds=["p"], unique=False)])
+        self.existing = dict(id="key", name="订单", description="来源", tenantId="t", categoryId="c",
+                             groupId=ORIGINAL, kind="schema", schema=model)
+        self.current = dict(definition=self.existing, etag="before", status="active")
+
+    def payload(self, current):
+        return schema_payload("t", "c", GROUP, self.item, current)
+
+    def test_create_supported_types_and_repeatable_ids(self):
+        for field in ("long", "boolean", "dateTime"):
+            self.item["fields"][field.lower()] = dict(name=field, range=field)
+        result = self.payload(None)
+        self.item["fields"] = dict(reversed(self.item["fields"].items()))
+        self.assertEqual(result, self.payload(None))
+        props = result["schema"]["properties"]
+        self.assertEqual({p["dataType"] for p in props}, {"int64", "boolean", "timestamp", "string", "decimal"})
+        self.assertEqual(len({UUID(p["id"]) for p in props}), 5)
+        self.assertTrue(all(p["nullable"] and "default" not in p for p in props))
+        self.assertEqual(result["groupId"], GROUP)
+
+    def test_appends_without_changing_original_fields(self):
+        before = deepcopy(self.existing)
+        result = self.payload(self.current)
+        self.assertEqual(before, self.existing)
+        price = result["schema"]["properties"].pop()
+        self.assertEqual(result, before)
+        self.assertEqual(price, dict(id=price["id"], name="价格", dataType="decimal",
+                                     precision=38, scale=10, nullable=True))
+        self.existing["schema"]["droppedFieldIds"] = [price["id"]]
+        with self.assertRaises(ImportFailure):
+            self.payload(self.current)
+
+    def test_rejects_unsafe_model_and_binding(self):
+        for changes in (dict(mode="db_2_schema"), dict(storageBinding={"table": "T"}), dict(abstract=True),
+                        dict(baseSchemaRef={"id": "b"}), dict(storageLayout="split")):
+            current = deepcopy(self.current)
+            current["definition"]["schema"].update(changes)
+            with self.assertRaises(ImportFailure):
+                self.payload(current)
+        for changes in (dict(calculation={"mode": "virtual"}), dict(enumId="e"), dict(deprecated=True),
+                        dict(name="其他"), dict(dataType="int64")):
+            current = deepcopy(self.current)
+            current["definition"]["schema"]["properties"][0].update(changes)
+            with self.assertRaises(ImportFailure):
+                self.payload(current)
+        for changes in ({"enum": "状态"}, {"description": "额外信息"}, {"range": "unmapped"}):
+            self.item["fields"]["价格"] = dict(name="价格", range="decimal") | changes
+            with self.assertRaises(ImportFailure):
+                self.payload(None)
+
+    def test_checks_storage_preview_before_publication(self):
+        for current, statements, allowed in [
+                (None, ["CREATE TABLE t (a INT)"], True),
+                (None, ["CREATE TABLE t (a INT); DROP TABLE x"], False),
+                (self.current, ["ALTER TABLE t ADD COLUMN a INT NULL", "UPDATE t SET etag=UUID()"], True),
+                (self.current, ["ALTER TABLE t DROP COLUMN a", "UPDATE t SET etag=UUID()"], False),
+                (self.current, [], False)]:
+            with self.subTest(statements=statements):
+                client = Mock()
+                definition = dict(self.payload(current), tenantId="t", id="key")
+                draft = dict(definition=definition, status="draft", etag="after")
+                active = dict(draft, status="active")
+                client.request.side_effect = [draft, dict(status="preview", statements=statements),
+                                              dict(status="succeeded", tenantId="t", definitionId="key"), active]
+                args = (client, "t", "c", GROUP, self.item, current, Mock())
+                if allowed:
+                    self.assertEqual(publish_schema(*args), active)
+                else:
+                    with self.assertRaises(ImportFailure):
+                        publish_schema(*args)
+                    self.assertEqual(client.request.call_count, 2)

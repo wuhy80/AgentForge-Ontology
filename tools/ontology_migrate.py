@@ -1,4 +1,4 @@
-"""Preview or explicitly apply enum-only changes to an existing category."""
+"""Preview or explicitly apply enum and flat managed schema additions."""
 import argparse
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ from tools.ontology_enum_write import enum_payload, publish_enum
 from tools.ontology_import import digest, name
 from tools.ontology_preflight import inspect_target
 from tools.ontology_receipt import Receipt
+from tools.ontology_schema_write import publish_schema, schema_payload
 from tools.ontology_target import MAX_ITEMS, read_group, read_target
 
 
@@ -19,22 +20,31 @@ def candidates(plan, source, catalog, group):
     if plan["blocked"]:
         raise ImportFailure("计划含冲突或待复核步骤，请先运行 ontology_preflight")
     current = {name(row["definition"]["name"]).casefold(): row for row in catalog["current"].values()}
+    parents = {(row["definition"]["schema"].get("baseSchemaRef") or {}).get("id")
+               for view in ("current", "drafts") for row in catalog[view].values()
+               if row["definition"]["kind"] == "schema"}
     steps = []
     for step in plan["steps"]:
-        if step["kind"] != "enum" or step["action"] not in ("create", "append"):
-            raise ImportFailure("仅支持枚举创建与追加，发现其他变更，整批停止")
+        kind = step["kind"]
+        if kind not in ("enum", "schema") or step["action"] not in ("create", "append"):
+            raise ImportFailure("仅支持枚举和平台单表模型创建与追加，发现其他变更，整批停止")
         key = step["name"].casefold()
         item = source[key]
         old = current.get(key)
         if (old is None) != (step["action"] == "create"):
-            raise ImportFailure("枚举与当前状态不一致")
+            raise ImportFailure("定义与当前状态不一致")
         directory = catalog["category"]
-        payload = enum_payload(directory["tenantId"], directory["id"], group, item, old)
-        offset = len(old["definition"]["enum"]["values"]) if old else 0
-        steps.append({"name": item["name"], "action": step["action"],
+        if kind == "schema" and old and old["definition"]["id"] in parents:
+            raise ImportFailure("目标模型有可见子模型或子模型草稿，暂不支持继承族追加")
+        build, collection = (enum_payload, "values") if kind == "enum" else (schema_payload, "properties")
+        payload = build(directory["tenantId"], directory["id"], group, item, old)
+        offset = len(old["definition"][kind][collection]) if old else 0
+        steps.append({"name": item["name"], "kind": kind, "action": step["action"],
                       "description": item["description"],
                       "groupId": payload["groupId"], "id": payload.get("id"),
-                      "values": payload["enum"]["values"][offset:]})
+                      collection: payload[kind][collection][offset:]})
+        if kind == "schema":
+            steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
     if len(catalog["current"]) + sum(s["id"] is None for s in steps) > MAX_ITEMS:
         raise ImportFailure("创建后超过目标目录复核预算")
     return steps
@@ -50,23 +60,24 @@ def migrate(args, client):
     steps = candidates(report["plan"], source, catalog, args.group)
     plan = {"target": dict(report["target"], groupId=args.group, groupName=group["name"]),
             "sourceSha256": report["sourceSha256"], "steps": steps}
-    checksum = digest({"operation": "enum-migration", "preflight": report["sha256"],
+    checksum = digest({"operation": "definition-migration", "preflight": report["sha256"],
                        "group": group, "plan": plan})
     if args.apply is None:
         return dict(plan, sha256=checksum, previewOnly=True)
     if args.apply != checksum:
         raise ImportFailure("执行摘要不一致，请重新预览")
-    with Receipt(args.receipt, checksum, len(steps)) as record:
+    with Receipt(args.receipt, checksum, len(steps), target=plan["target"]) as record:
         for index, step in enumerate(steps, 1):
             if (group != read_group(client, args.tenant, args.category, args.group)
                     or catalog != read_target(client, args.tenant, args.category)):
                 raise ImportFailure("执行期间目标目录发生变化，请检查回执并重新预览")
-            record(stage="step", index=index, name=step["name"], action=step["action"])
-            active = publish_enum(client, args.tenant, args.category, args.group,
-                                  source[step["name"].casefold()], catalog["current"].get(step["id"]), record)
+            record(stage="step", index=index, name=step["name"], action=step["action"], kind=step["kind"])
+            publish = publish_enum if step["kind"] == "enum" else publish_schema
+            active = publish(client, args.tenant, args.category, args.group,
+                             source[step["name"].casefold()], catalog["current"].get(step["id"]), record)
             identity = active["definition"]["id"]
             if identity != step["id"] and (step["id"] or identity in catalog["current"]):
-                raise ImportFailure("发布后的枚举标识与预期不符")
+                raise ImportFailure("发布后的定义标识与预期不符")
             catalog["current"][identity] = active
             record(stage="done", index=index, id=identity)
         record(stage="complete")
@@ -74,7 +85,7 @@ def migrate(args, client):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="预览枚举迁移，显式提供摘要和新回执路径后执行")
+    parser = argparse.ArgumentParser(description="预览枚举和平台单表模型迁移，显式提供摘要和新回执路径后执行")
     parser.add_argument("source", type=Path)
     for option in ("url", "tenant", "username", "category", "group"):
         parser.add_argument("--" + option, required=True)

@@ -1,4 +1,4 @@
-"""Durable, append-only enum migration progress and offline inspection."""
+"""Durable, append-only definition migration progress and offline inspection."""
 import argparse
 import hashlib
 import json
@@ -34,6 +34,7 @@ def line(event, previous):
 class Progress:
     def __init__(self):
         self.plan = None
+        self.target = None
         self.total = self.completed = self.count = 0
         self.pending = None
         self.complete = False
@@ -46,6 +47,11 @@ class Progress:
             plan, total = event.get("sha256"), event.get("total")
             require(stage == "start" and isinstance(plan, str) and re.fullmatch("[0-9a-f]{64}", plan))
             require(type(total) is int and 0 <= total <= 1000)
+            if "target" in event:
+                target = event["target"]
+                require(isinstance(target, dict) and set(target) == {"url", "tenant", "category", "groupId", "groupName"})
+                require(all(isinstance(value, str) and value.strip() for value in target.values()))
+                self.target = target
             self.plan, self.total = plan, total
         elif stage == "complete":
             require(self.pending is None and self.completed == self.total)
@@ -58,6 +64,9 @@ class Progress:
                 require(self.pending is None and isinstance(name, str) and name.strip())
                 require(action in ("create", "append"))
                 self.pending = dict(index=index, name=name, action=action, stage=stage)
+                if "kind" in event:
+                    require(event["kind"] in ("schema", "enum"))
+                    self.pending["kind"] = event["kind"]
             else:
                 require(self.pending and isinstance(event.get("id"), str) and event["id"].strip())
                 self.completed += 1
@@ -65,8 +74,12 @@ class Progress:
         else:
             require(stage != "start" and self.pending is not None)
             self.pending["stage"] = stage
-            if isinstance(event.get("id"), str):
-                self.pending["id"] = event["id"]
+            for key in ("id", "etag"):
+                if key in event:
+                    require(isinstance(event[key], str) and event[key].strip())
+                    if key == "id":
+                        require(self.pending.get(key, event[key]) == event[key])
+                    self.pending[key] = event[key]
         self.count += 1
 
     def report(self):
@@ -77,22 +90,24 @@ class Progress:
             guidance = "步骤结果未确认。先核对目标草稿、发布记录和当前定义，处理未决状态后重新预览，勿直接重放。"
         else:
             guidance = "回执尚未完结。核对已完成步骤和目标当前定义，重新预览剩余差异并使用新的回执路径。"
-        return dict(sha256=self.plan, total=self.total, completed=self.completed,
+        return dict(sha256=self.plan, target=self.target, total=self.total, completed=self.completed,
                     complete=self.complete, pending=self.pending, guidance=guidance)
 
 
 class Receipt:
-    def __init__(self, path, checksum, total):
+    def __init__(self, path, checksum, total, *, target=None):
         self.path = Path(path)
         self.plan = checksum
         self.total = total
+        self.target = target
         self.previous = ""
         self.progress = Progress()
 
     def __enter__(self):
         self.stream = self.path.open("xb")
         try:
-            self.record(stage="start", sha256=self.plan, total=self.total)
+            self.record(stage="start", sha256=self.plan, total=self.total,
+                        **({"target": self.target} if self.target is not None else {}))
         except BaseException:
             self.stream.close()
             raise
@@ -125,7 +140,7 @@ def inspect_receipt(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="离线核对枚举迁移回执，不连接目标或重放写入")
+    parser = argparse.ArgumentParser(description="离线核对定义迁移回执，不连接目标或重放写入")
     parser.add_argument("path", type=Path)
     try:
         result = inspect_receipt(parser.parse_args(argv).path)

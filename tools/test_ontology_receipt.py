@@ -49,7 +49,8 @@ class ReceiptTests(unittest.TestCase):
         self.assertFalse(report["complete"])
         self.assertEqual(report["completed"], 0)
         self.assertEqual(report["pending"], {"stage": "publishing", "id": "e1", "name": "颜色",
-                                             "index": 1, "action": "append"})
+                                             "index": 1, "action": "append", "etag": "old"})
+        self.assertIsNone(report["target"])
         self.assertNotIn(b"secret", self.path.read_bytes())
 
     def test_rejects_invalid_transitions(self):

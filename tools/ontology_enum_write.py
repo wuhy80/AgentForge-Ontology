@@ -53,7 +53,12 @@ def enum_payload(tenant, category, group, item, current):
 
 def publish_enum(client, tenant, category, group, item, current, record):
     payload = enum_payload(tenant, category, group, item, current)
-    title = item["name"]
+    return publish_definition(client, tenant, payload, current, record, lambda statements: not statements)
+
+
+def publish_definition(client, tenant, payload, current, record, accept_statements):
+    """Save exactly one reviewed payload and guard publication with the draft ETag."""
+    title = payload["name"]
     if current is None:
         record(stage="creating", name=title)
         draft = client.request("POST", ROOT, payload)
@@ -67,18 +72,19 @@ def publish_enum(client, tenant, category, group, item, current, record):
     if (not isinstance(identity, str) or not identity.strip() or not isinstance(etag, str) or not etag.strip()
             or draft["status"] != "draft" or draft["definition"] != expected
             or current is not None and etag == current["etag"]):
-        raise ImportFailure("枚举草稿与计划不一致，未发起发布")
+        raise ImportFailure("定义草稿与计划不一致，未发起发布")
     record(stage="draft", name=title, id=identity, etag=etag)
     path = ROOT + "/" + quote(identity, safe="")
     preview = client.request("POST", path + "/preview")
-    if preview["status"] != "preview" or preview.get("statements") or preview.get("fieldRetirement"):
-        raise ImportFailure("枚举预览结果异常，未发起发布")
+    if (preview["status"] != "preview" or preview.get("fieldRetirement")
+            or not accept_statements(preview.get("statements", []))):
+        raise ImportFailure("定义预览结果异常，未发起发布")
     record(stage="publishing", name=title, id=identity, etag=etag)
     result = client.request("POST", path + "/publish", etag=etag)
     if result["status"] != "succeeded" or result["tenantId"] != tenant or result["definitionId"] != identity:
-        raise ImportFailure("枚举发布未确认，请核对回执")
+        raise ImportFailure("定义发布未确认，请核对回执")
     active = client.request("GET", path)
     if active["status"] != "active" or active["etag"] != etag or active["definition"] != expected:
-        raise ImportFailure("发布后枚举与草稿不一致，请核对回执")
+        raise ImportFailure("发布后定义与草稿不一致，请核对回执")
     record(stage="active", name=title, id=identity, etag=etag)
     return active
