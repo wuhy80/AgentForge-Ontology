@@ -126,6 +126,7 @@ def main(argv=None):
     parser.add_argument("source", type=Path, help="来源定义图")
     parser.add_argument("target", type=Path, help="目标定义图")
     parser.add_argument("--fail-on-change", action="store_true", help="有差异时返回退出码 3")
+    parser.add_argument("--plan", action="store_true", help="附加只读增量迁移预览，按依赖排序并标记冲突")
     args = parser.parse_args(argv)
     catalogs = []
     for side, path in (("来源", args.source), ("目标", args.target)):
@@ -137,6 +138,13 @@ def main(argv=None):
             return 1
     source, target = catalogs
     report = compare(source, target)
+    if args.plan:
+        from tools.ontology_plan import preview
+        try:
+            report["plan"] = preview(source, target)
+        except ImportFailure as error:
+            print(f"无法生成增量预览：{error}", file=sys.stderr)
+            return 1
     print(json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2))
     return 3 if args.fail_on_change and report["unchanged"] != len(source.keys() | target.keys()) else 0
 
