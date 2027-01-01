@@ -3,8 +3,9 @@ package contracts
 const MaxNeighborhoodLinks = 4
 
 type LinkNeighborhoodNode struct {
-	ID    string `json:"id"`
-	Depth int    `json:"depth"`
+	SchemaID string `json:"schemaId,omitempty"`
+	ID       string `json:"id"`
+	Depth    int    `json:"depth"`
 }
 
 type LinkNeighborhoodEdge struct {

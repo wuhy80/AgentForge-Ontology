@@ -26,7 +26,7 @@ async function fixture(page: Page, hierarchy = false, contextSchemaId?: string) 
     } } },
   ]
   const links: SchemaLink[] = [
-    { linkRef: { id: 'note-tags' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'tags', name: '标记标签', cardinality: 'N:M' },
+    { linkRef: { id: 'note-tags' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'tags', name: '标记标签', cardinality: 'N:M', hasStorageBinding: true, storageMode: 'managed' },
     { linkRef: { id: 'collection-notes' }, direction: 'in', sourceSchemaId: 'notes', targetSchemaId: 'collections', name: '所属集合', cardinality: 'N:1' },
     { linkRef: { id: 'unbound' }, direction: 'out', sourceSchemaId: 'notes', targetSchemaId: 'tags', name: '推荐标签', cardinality: 'N:M' },
   ]
@@ -89,6 +89,76 @@ async function fixture(page: Page, hierarchy = false, contextSchemaId?: string) 
   })
   return { queries, writes, unhandled }
 }
+
+for (const width of [1440, 390]) test(`跨模型最短路径在 ${width}px 支持扩展和收起`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 860 })
+  const { unhandled, writes } = await fixture(page)
+  const target = '11111111-1111-4111-8111-111111111111'
+  let denied = false
+  await page.route('**/api/metadata/schemas/tags/links', route => route.fulfill({ json: { data: [{
+    linkRef: { id: 'tag-collection' }, direction: 'out', sourceSchemaId: 'tags', targetSchemaId: 'collections',
+    name: '归入集合', cardinality: 'N:1', hasStorageBinding: true, storageMode: 'managed',
+  }] } }))
+  await page.route('**/api/metadata/schemas/collections/links', route => route.fulfill({ json: { data: [] } }))
+  await page.route('**/api/data/links/note-tags/instance-path?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(Object.fromEntries(params)).toEqual({
+      schemaId: 'notes', instanceId: 'note-1', direction: 'out', targetSchemaId: 'collections',
+      targetInstanceId: target, depth: '3', additionalLinkId: 'tag-collection',
+    })
+    if (denied) return route.fulfill({ status: 403, json: { code: 'forbidden', message: '当前无权读取关系' } })
+    return route.fulfill({ json: {
+      pathStatus: 'found', truncated: false,
+      nodes: [{ schemaId: 'notes', id: 'note-1', depth: 0 }, { schemaId: 'tags', id: target, depth: 1 }, { schemaId: 'collections', id: target, depth: 2 }],
+      edges: [{ linkId: 'note-tags', sourceId: 'note-1', targetId: target }, { linkId: 'tag-collection', sourceId: target, targetId: target }],
+    } })
+  })
+  await page.goto('/#models/notes')
+  await page.getByRole('tab', { name: '数据预览', exact: true }).click()
+  await page.getByRole('button', { name: '预览记录 note-1', exact: true }).click()
+  const summary = page.getByText('跨模型最短路径', { exact: true })
+  await summary.focus()
+  await expect(summary).toBeFocused()
+  await summary.press('Enter')
+  const search = page.getByRole('region', { name: '跨模型路径查询' })
+  const choose = search.getByRole('combobox', { name: '加入关系' })
+  await choose.selectOption('note-tags')
+  await choose.selectOption('tag-collection')
+  await search.getByRole('combobox', { name: '遍历层数' }).selectOption('3')
+  const field = search.getByRole('textbox', { name: '目标记录 ID' })
+  const run = search.getByRole('button', { name: '查找最短路径' })
+  await field.fill('invalid')
+  await expect(run).toBeDisabled()
+  await field.fill(target)
+  const list = search.getByRole('list')
+  for (const theme of ['精密白', '深空蓝']) {
+    await page.getByRole('group', { name: '界面主题' }).getByRole('button', { name: theme, exact: true }).click()
+    await run.scrollIntoViewIfNeeded()
+    await run.focus()
+    await expect(run).toBeFocused()
+    await run.press('Enter')
+    await expect(search.getByRole('status')).toContainText('可见最短路径 2 跳')
+    await expect(list.getByRole('listitem')).toHaveCount(3)
+    await expect(list.getByRole('listitem').last()).toContainText('归入集合 → 知识集合')
+    await expect(list.getByText(target, { exact: true })).toHaveCount(2)
+    await list.scrollIntoViewIfNeeded()
+    await expect(list).toBeInViewport()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(await search.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await search.screenshot({ path: `.cache/instance-path-${width}-${theme}.png` })
+  }
+  denied = true
+  await run.click()
+  await expect(search.getByRole('alert')).toContainText('当前无权读取关系')
+  await expect(list).toHaveCount(0)
+  await search.getByRole('button', { name: '撤回上一条' }).click()
+  await expect(field).toHaveValue('')
+  await expect(search.getByRole('combobox', { name: '目标模型' })).toHaveValue('tags')
+  await summary.click()
+  await expect(search).toHaveCount(0)
+  expect(writes).toEqual([])
+  expect(unhandled).toEqual([])
+})
 
 for (const width of [1440, 390]) test(`实例关系图在 ${width}px 可按层浏览`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 })

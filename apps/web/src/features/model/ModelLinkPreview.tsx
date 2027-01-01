@@ -5,6 +5,7 @@ import type { DefinitionRecord, Property, QueryResult, QuerySpec, SchemaLink } f
 import { errorMessage, propertyValueText } from '../query/query'
 import { LinkContextSelector } from '../query/LinkContextSelector'
 import { LinkNeighborhoodPreview } from './LinkNeighborhoodPreview'
+import { InstancePathPreview } from './InstancePathPreview'
 
 function previewFields(properties: Property[]) {
   const ordinary = properties.filter((property) => property.dataType !== 'longtext')
@@ -19,17 +20,17 @@ function failureText(cause: unknown) {
     : message
 }
 
-export function ModelLinkPreview({ api, schemaId, instanceId, active }: {
-  api: ApiClient; schemaId: string; instanceId?: string; active: boolean
+export function ModelLinkPreview({ api, schemaId, schemaName, instanceId, active }: {
+  api: ApiClient; schemaId: string; schemaName?: string; instanceId?: string; active: boolean
 }) {
   return <section className="model-preview-links" aria-label="关联 Link 数据预览">
     <div className="model-section-heading"><div><h3><Link2 size={17} />关联 Link 数据</h3><p className="muted">预览所选记录正向和反向关联的实际数据。</p></div></div>
     {!active ? null : !instanceId ? <p className="model-inline-empty">选择上方记录后，在这里预览它的关联数据。</p>
-      : <LinkPreviewScope key={`${schemaId}:${instanceId}`} api={api} schemaId={schemaId} instanceId={instanceId} />}
+      : <LinkPreviewScope key={`${schemaId}:${instanceId}`} api={api} schemaId={schemaId} schemaName={schemaName} instanceId={instanceId} />}
   </section>
 }
 
-function LinkPreviewScope({ api, schemaId, instanceId }: { api: ApiClient; schemaId: string; instanceId: string }) {
+function LinkPreviewScope({ api, schemaId, schemaName, instanceId }: { api: ApiClient; schemaId: string; schemaName?: string; instanceId: string }) {
   const [links, setLinks] = useState<SchemaLink[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -49,6 +50,7 @@ function LinkPreviewScope({ api, schemaId, instanceId }: { api: ApiClient; schem
     {loading && <p className="muted" role="status"><LoaderCircle size={15} className="model-spin" />正在读取关联关系…</p>}
     {error && <div className="notice notice-error" role="alert">{error}</div>}
     {!loading && !error && !links.length && <p className="model-inline-empty">当前对象没有可见的生效 Link。</p>}
+    {!loading && !error && <InstancePathPreview key={refresh} api={api} schemaId={schemaId} schemaName={schemaName ?? schemaId} instanceId={instanceId} links={links} />}
     {links.slice(0, visible).map((navigation) => <LinkPreviewCard key={`${navigation.linkRef.id}:${navigation.direction}:${refresh}`} api={api} schemaId={schemaId} navigation={navigation} instanceId={instanceId}
       hierarchies={links.filter(item => item.topology && item.contextSchemaId === navigation.contextSchemaId && item.targetSchemaId === schemaId && item.direction === 'out')} />)}
     {visible < links.length && <button type="button" className="button" onClick={() => setVisible((count) => count + 4)}>显示更多关系（剩余 {links.length - visible} 项）</button>}

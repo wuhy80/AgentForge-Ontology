@@ -421,6 +421,12 @@ export interface LinkNeighborhood {
   edges: { sourceId: string; targetId: string; linkId?: string }[]
   truncated: boolean
 }
+export interface InstancePath {
+  pathStatus: 'found' | 'unreachable' | 'depth_limit'
+  nodes: { schemaId: string; id: string; depth: number }[]
+  edges: { sourceId: string; targetId: string; linkId: string }[]
+  truncated: boolean
+}
 export interface LinkTraversal { contextId?: string; linkId: string; direction: 'out' | 'in'; instanceId: string }
 export interface Callable {
   input?: Property[]

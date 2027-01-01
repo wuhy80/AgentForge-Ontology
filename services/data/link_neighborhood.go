@@ -105,17 +105,16 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 		if err := firstPlan.checkContextRow(ctx, tx, p); err != nil {
 			return err
 		}
-		for _, filter := range []*c.Expression{read.RowFilter, query.RowFilter} {
-			if _, err := selectManagedFields(ctx, tx, schema, nil, p.TenantID, anchor, filter, false, firstPlan.postgres); err != nil {
-				return err
-			}
+		endpoint := topologyEndpoint{model, read, query}
+		if err := endpoint.checkAnchor(ctx, tx, anchor, firstPlan.postgres); err != nil {
+			return err
 		}
 		var edges []c.LinkNeighborhoodEdge
 		for _, current := range relations {
 			if err := h.gate(ctx, tx, p, current); err != nil {
 				return err
 			}
-			part, err := visibleTopologyEdges(ctx, tx, current.Definition, schema, read, query, maxTopologyEdges-len(edges), contextID, firstPlan.postgres)
+			part, err := visibleTopologyEdges(ctx, tx, current.Definition, endpoint, endpoint, maxTopologyEdges-len(edges), contextID, firstPlan.postgres)
 			if err != nil {
 				return err
 			}
@@ -147,20 +146,34 @@ func (h *handler) readLinkNeighborhood(r *http.Request) (c.LinkNeighborhood, err
 	return out, err
 }
 
-func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Definition, read, query c.Decision, remaining int, contextID string, postgres bool) ([]c.LinkNeighborhoodEdge, error) {
-	filters := []*c.Expression{read.RowFilter, query.RowFilter}
-	table := quote(tableName(schema.ID))
+type topologyEndpoint struct {
+	current     c.CurrentDefinition
+	read, query c.Decision
+}
+
+func (e topologyEndpoint) checkAnchor(ctx context.Context, tx *sql.Tx, id string, postgres bool) error {
+	d := e.current.Definition
+	for _, filter := range []*c.Expression{e.read.RowFilter, e.query.RowFilter} {
+		if _, err := selectManagedFields(ctx, tx, d, nil, d.TenantID, id, filter, false, postgres); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link c.Definition, source, target topologyEndpoint, remaining int, contextID string, postgres bool) ([]c.LinkNeighborhoodEdge, error) {
 	statement := "SELECT e.source_id,e.target_id FROM " + quote(linkTableName(link.ID)) +
-		" e JOIN " + table + " s ON s.tenant_id=e.tenant_id AND s.id=e.source_id JOIN " + table +
+		" e JOIN " + quote(tableName(source.current.Definition.ID)) + " s ON s.tenant_id=e.tenant_id AND s.id=e.source_id JOIN " + quote(tableName(target.current.Definition.ID)) +
 		" t ON t.tenant_id=e.tenant_id AND t.id=e.target_id WHERE e.tenant_id=?"
 	args := []any{link.TenantID}
 	if contextID != "" {
 		statement += " AND e.context_id=?"
 		args = append(args, contextID)
 	}
-	for _, alias := range []string{"s", "t"} {
-		for _, filter := range filters {
-			compiler := expressionCompiler{schema: schema.Schema, allowed: []string{"*"}, column: func(field c.Property) (string, error) {
+	for i, endpoint := range []topologyEndpoint{source, target} {
+		alias := []string{"s", "t"}[i]
+		for _, filter := range []*c.Expression{endpoint.read.RowFilter, endpoint.query.RowFilter} {
+			compiler := expressionCompiler{schema: endpoint.current.Definition.Schema, allowed: []string{"*"}, column: func(field c.Property) (string, error) {
 				return alias + "." + quote(columnName(field.ID)), nil
 			}}
 			predicate, values, err := compiler.compile(filter, 0)
@@ -192,40 +205,53 @@ func visibleTopologyEdges(ctx context.Context, tx *sql.Tx, link, schema c.Defini
 }
 
 func buildNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, direction string, depth, limit int) c.LinkNeighborhood {
-	return traverseNeighborhood(edges, anchor, "", direction, depth, limit)
+	return traverseNeighborhood(edges, nil, graphVertex{id: anchor}, graphVertex{}, direction, depth, limit)
 }
 
 // Only the authorized edge set is searched. A missing target and a hidden one
 // are indistinguishable. The display limit must never prune the BFS frontier.
 func shortestVisiblePath(edges []c.LinkNeighborhoodEdge, anchor, target, direction string, depth int) c.LinkNeighborhood {
-	return traverseNeighborhood(edges, anchor, target, direction, depth, maxTopologyEdges)
+	return traverseNeighborhood(edges, nil, graphVertex{id: anchor}, graphVertex{id: target}, direction, depth, maxTopologyEdges)
 }
 
-func traverseNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, goal, direction string, depth, limit int) c.LinkNeighborhood {
-	out := c.LinkNeighborhood{Nodes: []c.LinkNeighborhoodNode{{ID: anchor}}, Edges: []c.LinkNeighborhoodEdge{}}
-	adjacent := make(map[string][]c.LinkNeighborhoodEdge)
-	endpoints := func(edge c.LinkNeighborhoodEdge) (string, string) {
-		if direction == "in" {
-			return edge.TargetID, edge.SourceID
+// Instance IDs are unique within a Schema. Legacy single-model neighborhoods
+// leave the schema component empty so their wire format stays unchanged.
+type graphVertex struct{ schemaID, id string }
+
+func (v graphVertex) node(depth int) c.LinkNeighborhoodNode {
+	return c.LinkNeighborhoodNode{SchemaID: v.schemaID, ID: v.id, Depth: depth}
+}
+
+func traverseNeighborhood(edges []c.LinkNeighborhoodEdge, links map[string]*c.Link, anchor, goal graphVertex, direction string, depth, limit int) c.LinkNeighborhood {
+	out := c.LinkNeighborhood{Nodes: []c.LinkNeighborhoodNode{anchor.node(0)}, Edges: []c.LinkNeighborhoodEdge{}}
+	adjacent := make(map[graphVertex][]c.LinkNeighborhoodEdge)
+	endpoints := func(edge c.LinkNeighborhoodEdge) (graphVertex, graphVertex) {
+		from, to := graphVertex{id: edge.SourceID}, graphVertex{id: edge.TargetID}
+		if link := links[edge.LinkID]; link != nil {
+			from.schemaID, to.schemaID = link.SourceSchemaID, link.TargetSchemaID
 		}
-		return edge.SourceID, edge.TargetID
+		if direction == "in" {
+			return to, from
+		}
+		return from, to
 	}
 	for _, edge := range edges {
 		from, _ := endpoints(edge)
 		adjacent[from] = append(adjacent[from], edge)
 	}
-	seen := map[string]bool{anchor: true}
-	var parents map[string]c.LinkNeighborhoodEdge
-	if goal != "" {
-		parents = make(map[string]c.LinkNeighborhoodEdge)
+	seen := map[graphVertex]bool{anchor: true}
+	var parents map[graphVertex]c.LinkNeighborhoodEdge
+	if goal.id != "" {
+		parents = make(map[graphVertex]c.LinkNeighborhoodEdge)
 		out.PathStatus = "unreachable"
 	}
 	for i := 0; i < len(out.Nodes); i++ {
 		node := out.Nodes[i]
-		if goal != "" && node.ID == goal {
+		vertex := graphVertex{node.SchemaID, node.ID}
+		if vertex == goal {
 			path := c.LinkNeighborhood{PathStatus: "found", Nodes: make([]c.LinkNeighborhoodNode, node.Depth+1), Edges: make([]c.LinkNeighborhoodEdge, node.Depth)}
 			for step, id := node.Depth, goal; step > 0; step-- {
-				path.Nodes[step] = c.LinkNeighborhoodNode{ID: id, Depth: step}
+				path.Nodes[step] = id.node(step)
 				path.Edges[step-1] = parents[id]
 				id, _ = endpoints(parents[id])
 			}
@@ -233,8 +259,8 @@ func traverseNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, goal, directio
 			return path
 		}
 		if node.Depth >= depth {
-			if goal != "" {
-				for _, edge := range adjacent[node.ID] {
+			if goal.id != "" {
+				for _, edge := range adjacent[vertex] {
 					if _, next := endpoints(edge); !seen[next] {
 						out.PathStatus = "depth_limit"
 						break
@@ -243,7 +269,7 @@ func traverseNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, goal, directio
 			}
 			continue
 		}
-		for _, edge := range adjacent[node.ID] {
+		for _, edge := range adjacent[vertex] {
 			_, target := endpoints(edge)
 			if !seen[target] {
 				if len(out.Nodes)-1 >= limit {
@@ -251,17 +277,17 @@ func traverseNeighborhood(edges []c.LinkNeighborhoodEdge, anchor, goal, directio
 					continue
 				}
 				seen[target] = true
-				if goal != "" {
+				if goal.id != "" {
 					parents[target] = edge
 				}
-				out.Nodes = append(out.Nodes, c.LinkNeighborhoodNode{ID: target, Depth: node.Depth + 1})
+				out.Nodes = append(out.Nodes, target.node(node.Depth+1))
 			}
-			if goal == "" {
+			if goal.id == "" {
 				out.Edges = append(out.Edges, edge)
 			}
 		}
 	}
-	if goal != "" {
+	if goal.id != "" {
 		out.Nodes = out.Nodes[:1]
 	}
 	return out

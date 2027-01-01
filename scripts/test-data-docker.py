@@ -146,7 +146,7 @@ FULLTEXT += ["TestPostgreSQLFulltext"+case for case in (
     "PublicationSearchAndAuthorization", "TermsAndPagination", "LockConflict", "RebuildAndRollback", "Bigrams", "Discovery", "IndexDrift",
     "IndexDrift/missing", "IndexDrift/btree", "IndexDrift/wrong_field", "IndexDrift/wrong_expression")]
 
-RUNTIME_READS = ["TestPostgreSQL"+case for case in (
+RUNTIME_READS = ["TestInstancePathPlatforms", "TestMySQLManagedLinkNeighborhood"] + ["TestPostgreSQL"+case for case in (
     "InternalCurrentRecord",
     "InternalObjectValue",
     "NeighborhoodAuthorization",

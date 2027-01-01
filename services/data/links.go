@@ -21,6 +21,7 @@ func (h *handler) registerLinks(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /data/links/{linkId}/write-capabilities", h.linkWriteCapabilities)
 	mux.HandleFunc("GET /data/links/{linkId}/neighborhood", h.linkNeighborhood)
+	mux.HandleFunc("GET /data/links/{linkId}/instance-path", h.instancePath)
 	mux.HandleFunc("DELETE /data/links/{linkId}/instances/{edgeId}", h.changeLinkInstance)
 	mux.HandleFunc("PUT /data/links/{linkId}/instances/{edgeId}/values", h.changeLinkInstance)
 	mux.HandleFunc("PUT /data/links/{linkId}/instances/{edgeId}/validity", h.changeLinkValidity)

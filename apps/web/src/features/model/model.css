@@ -216,6 +216,16 @@
 .neighborhood-search .field { width: 100%; min-width: 0; min-height: 30px; padding: 6px 8px; font-size: 12px; }
 .neighborhood-summary { display: grid; gap: 5px; margin-block: 12px; font-size: 12px; line-height: 1.6; }
 .model-preview-link-card details li { overflow-wrap: anywhere; }
+.instance-path { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.instance-path p, .instance-path ol { margin: 0; }
+.instance-path ol { padding-left: 22px; }
+.instance-path .badge { white-space: normal; max-width: 100%; }
+.instance-path .neighborhood-search label { flex: 0 1 105px; }
+.instance-path .neighborhood-search label:first-child:nth-last-child(4) { flex: 1 1 210px; }
+.instance-path .neighborhood-search label:last-of-type { flex: 2 1 260px; max-width: none; }
+.instance-path li + li { margin-top: 6px; }
+.instance-path li code { display: inline-block; max-width: 100%; vertical-align: top; color: var(--muted); }
+.instance-path .field { max-width: 100%; }
 .model-data-preview-table table { min-width: 580px; }
 .model-data-preview-table th, .model-data-preview-table td, .model-preview-result-table th, .model-preview-result-table td { padding: 7px 10px; font-size: 11px; vertical-align: middle; }
 .model-data-preview-table tbody tr { cursor: pointer; }

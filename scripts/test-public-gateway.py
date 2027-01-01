@@ -294,6 +294,7 @@ func main() {
                 ('PUT', '/api/data/links/link/instances/edge/validity'),
                 ('PUT', '/api/ontoapp-ontology/data/links/link/instances/edge/validity'),
                 ('GET', '/api/data/links/link/write-capabilities'),
+                ('GET', '/api/data/links/link/instance-path'),
                 ('GET', '/api/data/links/link/order'),
                 ('POST', '/api/data/links/link/order'),
                 ('POST', '/api/data/search'),
@@ -340,6 +341,9 @@ func main() {
                 checks += 1
             for method, path in [('GET','/api/data/transactions'),('PUT','/api/data/transactions/status'),
                                  ('POST','/api/data/links/link/instances/edge/validity'),
+                                 ('POST','/api/data/links/link/instance-path'),
+                                 ('GET','/api/data/links/link/instance-path/extra'),
+                                 ('GET','/api/ontoapp-ontology/data/links/link/instance-path'),
                                  ('GET','/api/data/links/link/instances/edge/validity'),
                                  ('PUT','/api/data/links/link/instances/edge/validity/private'),
                                  ('PUT','/api/ontoapp-ontology/data/links/link/instances/edge/validity/extra'),

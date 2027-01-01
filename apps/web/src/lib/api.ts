@@ -5,7 +5,7 @@ import type {
   Organization, Page, Preview, Publication, SchemaFamilyPreview, SchemaFamilyPublication, QueryResult, QuerySpec, Values,
   AuditRecord, LoginRequest, PermissionPolicy, PolicyRecord, Role, RoleInput, Session, SimulationRequest, SimulationResult, User, UserInput, UserGroup, UserGroupInput,
   DataSource, MappingSource, DataSourceInput, SourceTableInfo, SourceTable, SourceTestResult, SourceQueryResult, SourceSQLToolResult, SchemaStorageMapping, SourceVersionOption, SourceOverview,
-  SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkValidity, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood,
+  SchemaLink, LinkOrderPage, LinkOrderChange, LinkOrderResult, LinkValues, LinkValidity, LinkWriteCapabilities, LinkInstance, LinkInstancePage, LinkNeighborhood, InstancePath,
   QueryContext, OntologySQLRequest, OntologySQLAnalysis, OntologySQLCompletions, OntologySQLFormat, OntologySQLResult,
   QueryPathsRequest, QueryPathsResult, QueryFieldInsertionRequest, QueryFieldInsertionResult,
   SavedQuery, SavedQueryInput, SavedQuerySummary, SavedQueryTemplate, SavedQuerySnapshot, DefinitionDependencyImpact, RecordLifecycle, CSVImportSummary, CSVImportRepair, CSVImportRow, CSVImportSkippedRow,
@@ -534,6 +534,15 @@ export class ApiClient {
     if (targetInstanceId) params.set('targetInstanceId', targetInstanceId)
     for (const id of additionalLinkIds) params.append('additionalLinkId', id)
     return this.request(`/api/data/links/${encodeURIComponent(linkId)}/neighborhood?${params}`, { signal })
+  }
+  instancePath(linkId: string, query: {
+    schemaId: string; instanceId: string; targetSchemaId: string; targetInstanceId: string
+    direction: 'out' | 'in'; depth: number; additionalLinkIds: string[]
+  }, signal?: AbortSignal): Promise<InstancePath> {
+    const { additionalLinkIds, depth, ...endpoints } = query
+    const params = new URLSearchParams({ ...endpoints, depth: String(depth) })
+    for (const id of additionalLinkIds) params.append('additionalLinkId', id)
+    return this.request(`/api/data/links/${encodeURIComponent(linkId)}/instance-path?${params}`, { signal })
   }
   replaceLinkValues(edge: LinkInstance, values: LinkValues, contextId?: string): Promise<LinkInstance> {
     const scope = contextId ? `?contextId=${encodeURIComponent(contextId)}` : ''

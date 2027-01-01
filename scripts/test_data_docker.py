@@ -617,6 +617,8 @@ class DataDrillTest(unittest.TestCase):
 
     def test_runtime_and_process_require_separate_backends(self):
         required, flag, pattern = drill.selection("data-runtime")
+        self.assertIn("TestInstancePathPlatforms", required)
+        self.assertIn("TestMySQLManagedLinkNeighborhood", required)
         self.assertEqual(flag, "-run")
         for name in ("InternalObjectValue", "InternalCurrentRecord", "NeighborhoodTraversal",
                      "RelationCalculationReads", "RelationCalculationMultiHop", "RuntimeFormGate",

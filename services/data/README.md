@@ -235,6 +235,8 @@ bulk正文为`{atomic?, items, conflictPolicy?, idempotencyKey}`，仅支持默�
 
 `GET /data/links/{linkId}/neighborhood` 返回受权的祖先或后代子图。同模型的托管拓扑关系可用重复的 `additionalLinkId` 一同遍历，包含路径中的主关系在内最多四条。多关系响应的每条边携带 `linkId`。指定 `targetInstanceId` 时查询一条有向最短路径，按 `pathStatus` 区分命中、达到深度上限与无可见路径。请求预算及状态语义见 [Link](../../docs/模块/Link.md#有界祖先和后代查询)。
 
+`GET /data/links/{linkId}/instance-path` 使用 `schemaId`、`instanceId`、`targetSchemaId`、`targetInstanceId` 指定起终点，必填 `direction=in|out`、`depth=1..8`。可重复传入 `additionalLinkId`。路径中的关系和附加关系合计 1 至 4 条，均为无上下文、无有效时间的托管关系。起终点模型必须属于所选关系的端点。所有关系共用方向，关系选择顺序不限定路径顺序。逐条复核关系查询权和各模型的读取、查询权，合计超过 4096 条可见边返回 422。沿用邻域的三种路径状态，每个节点同时返回 `schemaId` 和 `id`，每条边都返回 `linkId` 并保留原始方向。同一模型内的记录 ID 才可直接比较。
+
 ## 计算属性
 
 默认托管单表的实例详情和单模型 QuerySpec 可投影虚拟 decimal。读取时复核计算字段和输入字段的列权限。虚拟字段不进入建表、存储映射或写入计划。字段声明与支持范围见 [Schema](../../docs/模块/Schema.md#首批虚拟计算属性)。

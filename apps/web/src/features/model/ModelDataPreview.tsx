@@ -124,6 +124,6 @@ function CurrentDataPreview({ api, schemaId, active, draft }: {
       <div className="model-data-preview-toolbar"><button type="button" className="button" disabled={!!loading || !page.index} onClick={() => { if (current) void run(current, page.fields, page.limit, page.index - 1, page.cursors.slice(0, page.index)) }}><ArrowLeft size={14} />预览上一页</button><button type="button" className="button" disabled={!!loading || !page.result.hasMore || !page.result.nextCursor} onClick={() => { if (current && page.result.nextCursor) void run(current, page.fields, page.limit, page.index + 1, [...page.cursors, page.result.nextCursor]) }}>预览下一页<ArrowRight size={14} /></button></div>
       {selected && <section className="model-data-preview-record" aria-label="选中记录预览"><div className="model-section-heading"><div><h3>当前记录</h3><p className="muted"><code>{selected.id}</code></p></div></div><dl>{page.result.fields.map((field) => <div key={field.id}><dt>{field.name}</dt><dd><pre>{propertyValueText(field, selected.values[field.id])}</pre></dd></div>)}</dl></section>}
     </>}
-    <ModelLinkPreview api={api} schemaId={schemaId} instanceId={selected?.id} active={active} />
+    <ModelLinkPreview api={api} schemaId={schemaId} schemaName={current?.definition.name} instanceId={selected?.id} active={active} />
   </>
 }
