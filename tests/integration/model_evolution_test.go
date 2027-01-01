@@ -437,6 +437,15 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		client.t = t
 		verifyOntologyImport(t, ctx, accounts, &client, metaServer, tenant, password, publish, python)
 	})
+	t.Run("OntologyPreflight", func(t *testing.T) {
+		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+		if python == "" {
+			t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+		}
+		client := *admin
+		client.t = t
+		verifyOntologyPreflight(t, ctx, accounts, &client, metaServer, tenant, password, publish, python)
+	})
 	t.Run("OntologyExport", func(t *testing.T) {
 		python := os.Getenv("ONTOLOGY_TEST_EXPORT_PYTHON")
 		if python == "" {

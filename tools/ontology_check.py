@@ -26,6 +26,10 @@ MAX_DEFINITIONS = 1000
 def read_graph(path):
     with path.open("rb") as source:
         content = source.read(MAX_GRAPH_BYTES + 1)
+    return parse_graph(content)
+
+
+def parse_graph(content):
     if len(content) > MAX_GRAPH_BYTES:
         raise ImportFailure("N-Triples 文件超过 8 MiB")
     graph = Graph().parse(data=content, format="nt")

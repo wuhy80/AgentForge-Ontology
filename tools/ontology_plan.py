@@ -51,9 +51,11 @@ def compositions(catalog):
             for key, value in catalog.items() if value.get("composition") == "true"}
 
 
-def preview(source, target):
+def preview(source, target, *, blockers=None):
     """Order candidates deterministically, including dependencies already in the target."""
     issues = check_additions(source, target)
+    for key, reasons in (blockers or {}).items():
+        issues.setdefault(key, []).extend(reasons)
     refs = {key: dependencies(item) for key, item in source.items()}
     if any(not required <= source.keys() for required in refs.values()):
         raise ImportFailure("来源定义引用不完整")
