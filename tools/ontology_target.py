@@ -14,8 +14,11 @@ def _text(value):
 
 
 def _directory(client, tenant, category=None, view=None):
-    path = "/api/metadata/definitions" if view else "/api/metadata/categories"
-    filters = {"categoryId": category, "view": view} if view else {}
+    resource = "definitions" if view else ("groups" if category is not None else "categories")
+    path = "/api/metadata/" + resource
+    filters = {"categoryId": category} if category is not None else {}
+    if view:
+        filters["view"] = view
     statuses = ("draft",) if view == "draft" else ("active", "disabled")
     records = {}
     after = ""
@@ -40,8 +43,8 @@ def _directory(client, tenant, category=None, view=None):
                         or kind not in KINDS or not isinstance(item.get(kind), dict)
                         or record.get("status") not in statuses or not _text(record.get("etag"))):
                     raise ImportFailure("目标定义不完整或不属于指定分类和视图")
-            elif item.get("categoryId", "") != "":
-                raise ImportFailure("目标分类目录混入分组")
+            elif item.get("categoryId", "") != (category or ""):
+                raise ImportFailure("目标分类或分组不属于指定目录")
             after = item["id"]
             records[after] = record
             if len(records) > MAX_ITEMS:
@@ -50,6 +53,13 @@ def _directory(client, tenant, category=None, view=None):
             raise ImportFailure("目标目录续页游标异常")
         if not page["hasMore"]:
             return records
+
+
+def read_group(client, tenant, category, group):
+    result = _directory(client, tenant, category).get(group)
+    if result is None:
+        raise ImportFailure("目标分组不存在或不可见")
+    return result
 
 
 def read_target(client, tenant, category):

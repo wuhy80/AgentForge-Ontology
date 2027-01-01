@@ -61,9 +61,7 @@ def conflicts(source, target, catalog):
     return issues
 
 
-def review(args, client):
-    if args.confirm is not None and not re.fullmatch("[0-9a-f]{64}", args.confirm):
-        raise ImportFailure("确认值须为 64 位小写 SHA-256 摘要")
+def inspect_target(args, client):
     with args.source.open("rb") as stream:
         content = stream.read(MAX_GRAPH_BYTES + 1)
     source = definitions(parse_graph(content))
@@ -80,12 +78,19 @@ def review(args, client):
               "diff": compare(source, target), "plan": plan}
     checksum = digest({"report": report, "userId": user["id"], "catalog": catalog,
                        "projection": hashlib.sha256(graph).hexdigest()})
+    return dict(report, sha256=checksum), source, catalog
+
+
+def review(args, client):
+    if args.confirm is not None and not re.fullmatch("[0-9a-f]{64}", args.confirm):
+        raise ImportFailure("确认值须为 64 位小写 SHA-256 摘要")
+    report, _, _ = inspect_target(args, client)
     if args.confirm is not None:
-        if args.confirm != checksum:
+        if args.confirm != report["sha256"]:
             raise ImportFailure("计划摘要与确认值不同，请重新核对预览")
-        if plan["blocked"]:
+        if report["plan"]["blocked"]:
             raise ImportFailure("存在冲突或待复核步骤，无法确认")
-    return dict(report, sha256=checksum, confirmed=args.confirm is not None)
+    return dict(report, confirmed=args.confirm is not None)
 
 
 def main(argv=None):
