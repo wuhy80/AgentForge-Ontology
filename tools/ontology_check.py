@@ -14,7 +14,7 @@ from tools.ontology_composition import composition_cardinality, composition_dept
 from tools.ontology_export import TYPES, namespace
 from tools.ontology_order import ordered_cardinality
 from tools.ontology_properties import PROPERTY_TYPES, property_types
-from tools.ontology_temporal import temporal_cardinality
+from tools.ontology_temporal import CARDINALITIES, temporal_cardinality
 from tools.ontology_topology import topology_cardinality
 
 
@@ -52,6 +52,7 @@ def check_graph(graph):
     code, forward, reverse, context = (annotation(name) for name in ("code", "forwardLabel", "reverseLabel", "context"))
     enum_type, option_type = annotation("Enum"), annotation("EnumValue")
     temporal, cardinality = annotation("temporal"), annotation("temporalCardinality")
+    plain_card = annotation("cardinality")
     ordered, ordered_card = annotation("ordered"), annotation("orderedCardinality")
     topology, topology_card = annotation("topology"), annotation("topologyCardinality")
     composition, composition_card = annotation("composition"), annotation("compositionCardinality")
@@ -63,7 +64,7 @@ def check_graph(graph):
     temporal_terms = {temporal, cardinality}
     property_terms = {prop, count, prop_card}
     features = (topology_terms, composition_terms, ordered_terms, temporal_terms)
-    link_terms = {forward, reverse, context}.union(property_terms, *features)
+    link_terms = {forward, reverse, context, plain_card}.union(property_terms, *features)
     annotations = {field_ref, enum_ref, option_ref, code, index} | link_terms
     types = {
         OWL.Ontology: ("", set()),
@@ -136,6 +137,7 @@ def check_graph(graph):
     has_topology = False
     has_ordered = False
     has_temporal = False
+    has_plain_card = False
     compositions = []
     for node in sorted(node_types[OWL.ObjectProperty]):
         source, = references(node, RDFS.domain, classes, required=True)
@@ -147,6 +149,12 @@ def check_graph(graph):
         reverse_name = literal(node, reverse, required=True)
         predicates = set(graph.predicates(node))
         active_features = [terms for terms in features if predicates & terms]
+        if plain_card in predicates:
+            if (contexts or active_features or predicates & property_terms
+                    or plain_card not in node_types[OWL.AnnotationProperty]
+                    or literal(node, plain_card, True) not in CARDINALITIES):
+                raise ImportFailure("普通关系基数声明无效或与其他关系注解混用")
+            has_plain_card = True
         if len(active_features) > 1:
             raise ImportFailure("拓扑、组合归属、有序成员和时间关系不能混用")
         # Legacy context-only annotations are still displayable.
@@ -213,6 +221,8 @@ def check_graph(graph):
             if set(declared) != set(map(str, range(len(owned)))):
                 raise ImportFailure("关系属性序号不连续")
             property_types(dict(relation, properties=list(declared.values()), cardinality=property_card))
+    if not has_plain_card and plain_card in node_types[OWL.AnnotationProperty]:
+        raise ImportFailure("普通关系基数注解缺少所属 Link")
     if not has_temporal and temporal_terms & node_types[OWL.AnnotationProperty]:
         raise ImportFailure("时间关系注解缺少所属 Link")
     if not used_edge_fields and (property_terms | {index}) & node_types[OWL.AnnotationProperty]:

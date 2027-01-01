@@ -66,6 +66,51 @@ class ImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportFailure, "继承字段"):
             self.plan()
 
+    def test_plain_cardinality_roundtrip_and_legacy_projection(self):
+        from rdflib import Graph
+        from tools.ontology_diff import compare, definitions
+
+        def project():
+            return definitions(Graph().parse(data=export_graph(self.records, BASE), format="nt"))
+
+        legacy = project()
+        self.assertNotIn("cardinality", legacy["l"])
+        for card in ("1:1", "1:N", "N:1", "N:M"):
+            self.records["l"]["definition"]["link"]["cardinality"] = card
+            current = project()
+            self.assertEqual(current["l"]["cardinality"], card)
+            self.assertEqual(self.plan()["definitions"][-1]["link"]["cardinality"], card)
+            self.assertEqual(compare(current, legacy)["changed"][0]["changes"],
+                             [dict(path=["cardinality"], source=card, target=None)])
+        self.records["l"]["definition"]["link"]["cardinality"] = "1:M"
+        with self.assertRaisesRegex(ImportFailure, "基数"):
+            self.plan()
+
+    def test_plain_cardinality_requires_one_declared_plain_value(self):
+        from rdflib import Graph, Literal, URIRef
+        from rdflib.namespace import OWL, RDF
+        from tools.ontology_check import check_graph
+
+        self.records["l"]["definition"]["link"]["cardinality"] = "1:N"
+        graph = Graph().parse(data=export_graph(self.records, BASE), format="nt")
+        link, card = URIRef(BASE + "link/l"), URIRef(BASE + "vocab/cardinality")
+        declaration = (card, RDF.type, OWL.AnnotationProperty)
+        for invalid in (Literal("1:M"), Literal(""), Literal("1:N", lang="en"), URIRef(BASE)):
+            graph.set((link, card, invalid))
+            with self.assertRaises(ImportFailure):
+                check_graph(graph)
+        graph.set((link, card, Literal("1:N")))
+        graph.add((link, card, Literal("N:M")))
+        with self.assertRaises(ImportFailure):
+            check_graph(graph)
+        graph.remove((link, card, None))
+        with self.assertRaisesRegex(ImportFailure, "缺少所属"):
+            check_graph(graph)
+        graph.remove(declaration)
+        graph.add((link, card, Literal("1:N")))
+        with self.assertRaisesRegex(ImportFailure, "基数"):
+            check_graph(graph)
+
     def test_rejects_oversize_families_before_writing(self):
         for number in range(31):
             key = f"extra-{number}"

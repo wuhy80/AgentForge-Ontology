@@ -11,7 +11,7 @@ from tools.knowledge_base.client import Client, ImportFailure
 from tools.ontology_composition import composition_depths, composition_terms
 from tools.ontology_order import ordered_cardinality
 from tools.ontology_properties import check_property_access, property_types
-from tools.ontology_temporal import temporal_cardinality
+from tools.ontology_temporal import CARDINALITIES, temporal_cardinality
 from tools.ontology_topology import context_schema_id, topology_cardinality
 
 
@@ -188,6 +188,12 @@ def export_graph(records, base, client=None):
                 literal(subject, af + "topology", relation["topology"])
                 literal(subject, af + "topologyCardinality", topology_card)
             properties = property_types(relation)
+            if ("cardinality" in relation and not any((context, ordered_card, composition,
+                                                       topology_card, temporal_card, properties))):
+                if relation["cardinality"] not in CARDINALITIES:
+                    raise ImportFailure("普通关系基数不合法")
+                link(af + "cardinality", RDF + "type", OWL + "AnnotationProperty")
+                literal(subject, af + "cardinality", relation["cardinality"])
             if properties:
                 if client is not None:
                     check_property_access(client, key, properties, ordered=ordered_card is not None,

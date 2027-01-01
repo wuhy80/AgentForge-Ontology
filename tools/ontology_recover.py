@@ -29,7 +29,7 @@ def classify(pending, catalog, group):
         return "unknown"
     row = draft or current
     item = row["definition"]
-    if (item["name"] != pending["name"] or item["kind"] not in ("schema", "enum")
+    if (item["name"] != pending["name"] or item["kind"] not in ("schema", "enum", "link")
             or item["kind"] != pending.get("kind", item["kind"])
             or (pending["action"] == "create" and item["groupId"] != group)
             or row["etag"] != etag or (current and current["status"] != "active")):

@@ -29,7 +29,7 @@ class MigrationTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "receipt.jsonl"
-        self.args = SimpleNamespace(tenant="t", category="c", group="g", receipt=None, apply=None)
+        self.args = SimpleNamespace(tenant="t", category="c", group="g", receipt=None, apply=None, managed_link=[])
         self.catalog = {"category": category(), "current": {}, "drafts": {}}
         self.group = dict(category("g"), categoryId="c")
         self.source = {key: dict(name=key, kind="enum", description="",
@@ -224,3 +224,56 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("pending:", str(preview))
         inherited, = preview["steps"][2]["parentBinding"]["inheritedFields"]
         self.assertEqual(inherited["enum"], "a")
+
+    def ordinary_link(self):
+        self.hierarchy()
+        self.plan["steps"] = self.plan["steps"][:1]
+        self.source = {"base": self.source["base"]}
+        self.source["edge"] = dict(name="Edge", kind="link", description="", source="base",
+                                   target="existing", properties={}, forwardLabel="拥有",
+                                   reverseLabel="属于", cardinality="1:N")
+        self.plan["steps"].append(dict(name="Edge", kind="link", action="create"))
+        model = dict(mode="schema_2_db", storageLayout="single", properties=[])
+        existing = dict(id="target", name="existing", kind="schema", tenantId="t",
+                        categoryId="c", groupId="original", schema=model)
+        self.catalog["current"]["target"] = dict(status="active", etag="etag", definition=existing)
+        self.args.managed_link = ["Edge"]
+
+    def test_link_requires_explicit_unique_selection_before_any_writes(self):
+        self.ordinary_link()
+        for selection in ([], ["Edge", "edge"], ["missing"], ["base"]):
+            self.args.managed_link = selection
+            with self.assertRaisesRegex(ImportFailure, "managed-link"):
+                self.run_cli()
+        self.assertFalse(self.path.exists())
+        self.write.assert_not_called()
+
+    def test_link_endpoint_plan_and_execution(self):
+        self.ordinary_link()
+        preview = self.run_cli()
+        link = preview["steps"][1]["link"]
+        self.assertEqual(link["source"], dict(name="base", createStep=1))
+        self.assertEqual(link["target"], dict(name="existing", schemaId="target"))
+        self.assertEqual(link["cardinality"], "1:N")
+        self.assertNotIn("pending:", str(preview))
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        current = self.catalog["current"]
+        active = deepcopy(current["target"])
+        active["definition"].update(name="base", id="published")
+        self.read.side_effect = [deepcopy(self.catalog), dict(self.catalog, current=dict(current, published=active))]
+        with patch.object(self.cli, "publish_schema", return_value=active), \
+                patch.object(self.cli, "publish_link", return_value={"definition": {"id": "link"}}) as publish:
+            self.assertEqual(self.run_cli()["completed"], 2)
+        self.assertEqual(publish.call_args.args[5], {"base": active, "existing": current["target"]})
+        self.assertTrue(inspect_receipt(self.path)["complete"])
+
+    def test_repreview_keeps_matching_managed_link_only(self):
+        self.ordinary_link()
+        self.plan["steps"].pop()
+        relation = dict(storageBinding={"mode": "managed"})
+        self.catalog["current"]["edge"] = dict(status="active", etag="etag", definition=dict(
+            name="Edge", kind="link", link=relation))
+        self.assertEqual(len(self.run_cli()["steps"]), 1)
+        relation.clear()
+        with self.assertRaisesRegex(ImportFailure, "转换"):
+            self.run_cli()

@@ -1,4 +1,4 @@
-"""Preview or explicitly apply enum and managed schema additions."""
+"""Preview or explicitly apply enum, managed schema and ordinary link additions."""
 import argparse
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ from rdflib.exceptions import ParserError
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_enum_write import enum_payload, publish_enum
 from tools.ontology_import import digest, name
+from tools.ontology_link_write import link_payload, publish_link
 from tools.ontology_preflight import inspect_target
 from tools.ontology_receipt import Receipt
 from tools.ontology_schema_write import publish_schema, schema_payload
@@ -73,10 +74,39 @@ def parent_binding(parent, created, enums):
     return result
 
 
-def candidates(plan, source, catalog, group):
+def managed_selection(requested, source, current):
+    selected = set()
+    for title in requested:
+        key = name(title).casefold()
+        if key in selected or source.get(key, {}).get("kind") != "link":
+            raise ImportFailure("--managed-link 须指定来源图中不重复的关系业务名")
+        old = current.get(key)
+        if old:
+            relation = old["definition"].get("link", {})
+            if (relation.get("storageBinding") or {}).get("mode") != "managed":
+                raise ImportFailure("已有关系未使用托管存储，不能原地转换")
+        selected.add(key)
+    return selected
+
+
+def link_step(payload, item, created):
+    relation = dict(payload["link"])
+    for side in ("source", "target"):
+        title = item[side]
+        identity = relation.pop(side + "SchemaId")
+        step = created.get(title.casefold())
+        relation[side] = ({"name": title, "createStep": step} if step else
+                          {"name": title, "schemaId": identity})
+    return {"name": item["name"], "kind": "link", "action": "create", "id": None,
+            "description": item["description"], "groupId": payload["groupId"], "link": relation,
+            "storageEffect": "在默认平台库创建托管关系表，不迁移关系事实"}
+
+
+def candidates(plan, source, catalog, group, managed_links=()):
     if plan["blocked"]:
         raise ImportFailure("计划含冲突或待复核步骤，请先运行 ontology_preflight")
     current = {name(row["definition"]["name"]).casefold(): row for row in catalog["current"].values()}
+    selected = managed_selection(managed_links, source, current)
     parents = {(row["definition"]["schema"].get("baseSchemaRef") or {}).get("id")
                for view in ("current", "drafts") for row in catalog[view].values()
                if row["definition"]["kind"] == "schema"}
@@ -86,14 +116,20 @@ def candidates(plan, source, catalog, group):
     steps = []
     for step in plan["steps"]:
         kind = step["kind"]
-        if kind not in ("enum", "schema") or step["action"] not in ("create", "append"):
-            raise ImportFailure("仅支持枚举和平台单表模型创建与追加，发现其他变更，整批停止")
         key = step["name"].casefold()
         item = source[key]
         old = current.get(key)
+        directory = catalog["category"]
+        if kind == "link":
+            if old or key not in selected or step["action"] != "create":
+                raise ImportFailure("新增关系须用 --managed-link 逐项指定业务名，已有关系不能变更，整批停止")
+            payload = link_payload(directory["tenantId"], directory["id"], group, item, models)
+            steps.append(link_step(payload, item, created))
+            continue
+        if kind not in ("enum", "schema") or step["action"] not in ("create", "append"):
+            raise ImportFailure("发现不支持的定义变更，整批停止")
         if (old is None) != (step["action"] == "create"):
             raise ImportFailure("定义与当前状态不一致")
-        directory = catalog["category"]
         if kind == "schema" and old and old["definition"]["id"] in parents:
             raise ImportFailure("目标模型有可见子模型或子模型草稿，暂不支持继承族追加")
         args = (directory["tenantId"], directory["id"], group, item, old)
@@ -141,7 +177,7 @@ def migrate(args, client):
         raise ImportFailure("执行摘要格式错误")
     report, source, catalog = inspect_target(args, client)
     group = read_group(client, args.tenant, args.category, args.group)
-    steps = candidates(report["plan"], source, catalog, args.group)
+    steps = candidates(report["plan"], source, catalog, args.group, args.managed_link)
     plan = {"target": dict(report["target"], groupId=args.group, groupName=group["name"]),
             "sourceSha256": report["sourceSha256"], "steps": steps}
     checksum = digest({"operation": "definition-migration", "preflight": report["sha256"],
@@ -161,6 +197,14 @@ def migrate(args, client):
             params = (client, args.tenant, args.category, args.group, item, catalog["current"].get(step["id"]), record)
             if step["kind"] == "enum":
                 active = publish_enum(*params)
+            elif step["kind"] == "link":
+                models = {}
+                for side in ("source", "target"):
+                    binding = step["link"][side]
+                    endpoint = (published[binding["createStep"]] if "createStep" in binding
+                                else binding["schemaId"])
+                    models[binding["name"].casefold()] = catalog["current"][endpoint]
+                active = publish_link(client, args.tenant, args.category, args.group, item, models, record)
             else:
                 options = {"enums": active_enums(catalog)}
                 if "parentBinding" in step:
@@ -180,11 +224,13 @@ def migrate(args, client):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="预览枚举和平台单表模型迁移，显式提供摘要和新回执路径后执行")
+    parser = argparse.ArgumentParser(description="预览枚举、托管单表和普通关系迁移，显式提供摘要和新回执路径后执行")
     parser.add_argument("source", type=Path)
     for option in ("url", "tenant", "username", "category", "group"):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--apply")
+    parser.add_argument("--managed-link", action="append", default=[], metavar="业务名",
+                        help="显式选择新建托管普通关系，可重复指定不同关系")
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args(argv)
     try:

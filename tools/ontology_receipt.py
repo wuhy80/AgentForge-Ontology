@@ -65,7 +65,8 @@ class Progress:
                 require(action in ("create", "append"))
                 self.pending = dict(index=index, name=name, action=action, stage=stage)
                 if "kind" in event:
-                    require(event["kind"] in ("schema", "enum"))
+                    require(event["kind"] in ("schema", "enum", "link"))
+                    require(event["kind"] != "link" or action == "create")
                     self.pending["kind"] = event["kind"]
             else:
                 require(self.pending and isinstance(event.get("id"), str) and event["id"].strip())

@@ -74,10 +74,18 @@ class TopologyDefinitionTests(unittest.TestCase):
         plan = self.plan(graph, ("l", "time", "props"))
         links = {item["name"]: item["link"] for item in plan["definitions"] if "link" in item}
         self.assertEqual({key: link["cardinality"] for key, link in links.items()},
-                         {"l": "1:N", "plain": "N:M", "time": "N:1", "props": "1:1"})
+                         {"l": "1:N", "plain": "1:N", "time": "N:1", "props": "1:1"})
         self.assertNotIn("storageBinding", links["plain"])
         self.assertTrue(links["time"]["temporal"])
         self.assertEqual(links["props"]["properties"][0]["name"], prop["name"])
+        plain_card = URIRef(BASE + "vocab/cardinality")
+        for key in ("l", "time", "props"):
+            node = URIRef(BASE + "link/" + key)
+            self.assertIsNone(graph.value(node, plain_card))
+            graph.add((node, plain_card, graph.value(URIRef(BASE + "link/plain"), plain_card)))
+            with self.assertRaisesRegex(ImportFailure, "普通关系基数"):
+                check_graph(graph)
+            graph.remove((node, plain_card, None))
         for key in ("time", "props"):
             node = URIRef(BASE + "link/" + key)
             for term in (self.marker, self.card):

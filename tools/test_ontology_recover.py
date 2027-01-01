@@ -79,6 +79,14 @@ class RecoverTests(unittest.TestCase):
             self.api.login.assert_not_called()
             self.api.request.assert_not_called()
 
+    def test_pending_link_matches_active(self):
+        self.item["definition"]["kind"] = "link"
+        self.item["definition"]["link"] = self.item["definition"].pop("schema")
+        with Receipt(self.path, "a" * 64, 1, target=self.target) as record:
+            record(stage="step", index=1, action="create", kind="link", name="目标")
+            record(stage="publishing", id="d", etag="d")
+        self.assertEqual(self.invoke()["state"], "active_match")
+
     def test_tenant_and_group(self):
         self.receipt(self.target)
         self.api.login.return_value["user"]["tenantId"] = "other"

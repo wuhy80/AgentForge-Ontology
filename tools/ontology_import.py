@@ -136,7 +136,8 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
             link.setdefault("cardinality", str(graph.value(node, vocab("propertyCardinality"))))
             link["properties"] = [dict(iri=str(p), name=label(p), dataType=TYPES[graph.value(p, RDFS.range)])
                                   for p in props]
-        link.setdefault("cardinality", "N:M")
+        # Older ordinary links had no cardinality annotation.
+        link.setdefault("cardinality", str(graph.value(node, vocab("cardinality")) or "N:M"))
         if str(node) in managed:
             managed.remove(str(node))
             link["storageBinding"] = {"mode": "managed"}

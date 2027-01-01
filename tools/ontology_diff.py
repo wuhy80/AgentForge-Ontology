@@ -83,7 +83,7 @@ def definitions(graph):
         context = graph.value(node, vocab("context"))
         if context is not None:
             link["context"] = title(context)
-        for term in ("forwardLabel", "reverseLabel", "topology", "topologyCardinality",
+        for term in ("forwardLabel", "reverseLabel", "cardinality", "topology", "topologyCardinality",
                      "temporal", "temporalCardinality", "ordered", "orderedCardinality",
                      "composition", "compositionCardinality", "requiredOwner",
                      "cascadeDeleteParts", "propertyCardinality"):

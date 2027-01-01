@@ -43,7 +43,7 @@ func enumMigrationFixture(source, sourceGroup, target, originalGroup string,
 
 func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity.Store, admin *publicSecurityHTTP,
 	meta *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string,
-	expected int, fixture migrationFixture) {
+	expected int, fixture migrationFixture, options ...string) {
 	group := func(category, name string) string {
 		var g c.Organization
 		admin.request("POST", meta.URL+"/metadata/groups", map[string]string{"name": name, "categoryId": category}, nil, 201, &g)
@@ -74,7 +74,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 	}
 	preview := func() string {
 		t.Helper()
-		output, err := run()
+		output, err := run(options...)
 		var result struct{ SHA256 string }
 		if err != nil || json.Unmarshal([]byte(output), &result) != nil || len(result.SHA256) != 64 {
 			t.Fatalf("migration preview failed: %s", output)
@@ -92,11 +92,19 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		return byName
 	}
 	initial := list(target, "current")
+	if len(options) > 0 {
+		if _, err := run(); err == nil {
+			t.Fatal("migration preview accepted missing explicit options")
+		}
+	}
 	stale := preview()
 	preserved := publish(c.Definition{CategoryID: target, GroupID: originalGroup, Kind: c.KindEnum, Name: "目标独有",
 		Enum: &c.Enum{Values: []c.EnumValue{{Code: "ok", Label: "有效"}}}})
 	receipt := filepath.Join(folder, "migration.jsonl")
-	if output, err := run("--apply", stale, "--receipt", receipt); err == nil || !strings.Contains(output, "摘要") {
+	apply := func(digest string) (string, error) {
+		return run(append(options, "--apply", digest, "--receipt", receipt)...)
+	}
+	if output, err := apply(stale); err == nil || !strings.Contains(output, "摘要") {
 		t.Fatalf("expected stale migration digest rejection: %s", output)
 	}
 	before := list(target, "current")
@@ -109,7 +117,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		}
 	}
 	digest := preview()
-	output, err := run("--apply", digest, "--receipt", receipt)
+	output, err := apply(digest)
 	var result struct{ Completed int }
 	if err != nil || json.Unmarshal([]byte(output), &result) != nil || result.Completed != expected {
 		t.Fatalf("expected %d completed migration steps: %s", expected, output)
