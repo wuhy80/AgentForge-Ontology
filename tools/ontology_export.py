@@ -114,6 +114,11 @@ def export_graph(records, base, client=None):
         if kind == "schema":
             describe(subject, definition, OWL + "Class")
             schema = definition["schema"]
+            if not isinstance(schema.get("abstract", False), bool):
+                raise ImportFailure("模型抽象标记须为布尔值")
+            if schema.get("abstract"):
+                link(af + "abstract", RDF + "type", OWL + "AnnotationProperty")
+                literal(subject, af + "abstract", "true")
             parent = (schema.get("baseSchemaRef") or {}).get("id")
             if parent in schemas:
                 link(subject, RDFS + "subClassOf", entity("schema", parent))

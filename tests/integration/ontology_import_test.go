@@ -25,8 +25,11 @@ func verifyOntologyImport(t *testing.T, ctx context.Context, accounts *identity.
 		return publish(d).Definition.ID
 	}
 	enum := create(c.Definition{Kind: c.KindEnum, Name: "状态类别", Enum: &c.Enum{Values: []c.EnumValue{{Code: "ok", Label: "有效"}}}})
+	baseID := create(c.Definition{Kind: c.KindSchema, Name: "抽象单据", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single",
+		Abstract: true, Properties: []c.Property{}}})
 	parent := create(c.Definition{Kind: c.KindSchema, Name: "原始单据", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single",
-		Properties: []c.Property{{Name: "状态", DataType: "string", EnumID: enum, Nullable: true}}}})
+		BaseSchemaRef: &c.SchemaReference{ID: baseID},
+		Properties:    []c.Property{{Name: "状态", DataType: "string", EnumID: enum, Nullable: true}}}})
 	child := create(c.Definition{Kind: c.KindSchema, Name: "明细单据", Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single",
 		BaseSchemaRef: &c.SchemaReference{ID: parent}, Properties: []c.Property{{Name: "数量", DataType: "int64", Nullable: true}}}})
 	link := create(c.Definition{Kind: c.KindLink, Name: "归档", Link: &c.Link{SourceSchemaID: child, TargetSchemaID: parent,
@@ -58,7 +61,7 @@ func verifyOntologyImport(t *testing.T, ctx context.Context, accounts *identity.
 		CategoryID, GroupID string
 		IDs                 map[string]string
 	}
-	if err != nil || json.Unmarshal([]byte(output), &result) != nil || len(result.IDs) != 4 || result.CategoryID == category.ID {
+	if err != nil || json.Unmarshal([]byte(output), &result) != nil || len(result.IDs) != 5 || result.CategoryID == category.ID {
 		t.Fatalf("import command failed: %s", output)
 	}
 	get := func(kind, old string) c.Definition {
@@ -75,12 +78,14 @@ func verifyOntologyImport(t *testing.T, ctx context.Context, accounts *identity.
 		return d
 	}
 	e, p, s, l := get("enum", enum), get("schema", parent), get("schema", child), get("link", link)
-	if e.Enum.Values[0].Code != "ok" || p.Schema.Properties[0].EnumID != e.ID || s.Schema.BaseSchemaRef.ID != p.ID ||
+	root := get("schema", baseID)
+	if !root.Schema.Abstract || p.Schema.Abstract || s.Schema.Abstract || p.Schema.BaseSchemaRef.ID != root.ID ||
+		len(root.Schema.Properties) != 0 || e.Enum.Values[0].Code != "ok" || p.Schema.Properties[0].EnumID != e.ID || s.Schema.BaseSchemaRef.ID != p.ID ||
 		len(s.Schema.Properties) != 2 || s.Schema.Properties[0].InheritedFrom != p.ID ||
 		l.Link.SourceSchemaID != s.ID || l.Link.TargetSchemaID != p.ID || l.Link.StorageBinding != nil {
 		t.Fatal("imported graph did not resolve new identities")
 	}
-	if content, err := os.ReadFile(receipt); err != nil || strings.Count(string(content), `"stage": "active"`) != 4 {
+	if content, err := os.ReadFile(receipt); err != nil || strings.Count(string(content), `"stage": "active"`) != 5 {
 		t.Fatal("publication receipt incomplete")
 	}
 	if output, err := run("--apply", preview.SHA256, "--receipt", receipt+".new"); err == nil || !strings.Contains(output, "HTTP 409") {

@@ -165,11 +165,11 @@ func inheritedAppendFixture(admin *publicSecurityHTTP, dataURL string, tc inheri
 	}
 }
 
-func inheritanceMigrationFixture(admin *publicSecurityHTTP, dataURL string) migrationFixture {
+func inheritanceMigrationFixture(admin *publicSecurityHTTP, dataURL string, abstract bool) migrationFixture {
 	return func(source, sourceGroup, target, originalGroup string,
 		publish func(c.Definition) c.CurrentDefinition) (c.CurrentDefinition, migrationCheck) {
-		create := func(category, group, name, parent, field string) c.CurrentDefinition {
-			model := &c.Schema{Mode: "schema_2_db", StorageLayout: "single"}
+		create := func(category, group, name, parent, field string, isAbstract bool) c.CurrentDefinition {
+			model := &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Abstract: isAbstract}
 			if parent != "" {
 				model.BaseSchemaRef = &c.SchemaReference{ID: parent}
 			}
@@ -178,12 +178,12 @@ func inheritanceMigrationFixture(admin *publicSecurityHTTP, dataURL string) migr
 			}
 			return publish(c.Definition{CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: name, Schema: model})
 		}
-		base := create(source, sourceGroup, "资料", "", "标题")
-		create(source, sourceGroup, "笔记", base.Definition.ID, "内容")
-		root := create(source, sourceGroup, "馆藏", "", "名称")
-		middle := create(source, sourceGroup, "图书", root.Definition.ID, "作者")
-		create(source, sourceGroup, "电子书", middle.Definition.ID, "")
-		existing := create(target, originalGroup, "资料", "", "标题")
+		base := create(source, sourceGroup, "资料", "", "标题", abstract)
+		create(source, sourceGroup, "笔记", base.Definition.ID, "内容", false)
+		root := create(source, sourceGroup, "馆藏", "", "名称", abstract)
+		middle := create(source, sourceGroup, "图书", root.Definition.ID, "作者", abstract)
+		create(source, sourceGroup, "电子书", middle.Definition.ID, "", false)
+		existing := create(target, originalGroup, "资料", "", "标题", abstract)
 		// Source and target have unrelated stable identities despite identical business names.
 		return existing, func(t *testing.T, current map[string]c.CurrentDefinition, newGroup string) {
 			reused := current["资料"]
@@ -193,10 +193,20 @@ func inheritanceMigrationFixture(admin *publicSecurityHTTP, dataURL string) migr
 			}
 			for _, pair := range [][2]string{{"资料", "笔记"}, {"馆藏", "图书"}, {"图书", "电子书"}} {
 				parent, child := current[pair[0]].Definition, current[pair[1]].Definition
-				if parent.Schema == nil || child.Schema == nil || child.GroupID != newGroup ||
+				if parent.Schema == nil || parent.Schema.Abstract != abstract || child.Schema == nil || child.GroupID != newGroup ||
 					child.Schema.BaseSchemaRef == nil || child.Schema.BaseSchemaRef.ID != parent.ID ||
 					!slices.Contains(child.Schema.AncestorIDs, parent.ID) {
 					t.Fatal("child does not reference the target parent")
+				}
+				if abstract {
+					var rejected c.Error
+					admin.request("POST", dataURL+"/data/schemas/"+parent.ID+"/instances",
+						c.WriteRequest{IdempotencyKey: c.NewID(), Values: map[string]json.RawMessage{
+							parent.Schema.Properties[0].ID: raw("甲"),
+						}}, nil, 422, &rejected)
+					if rejected.Code != "abstract_schema" {
+						t.Fatal("migrated abstract parent must reject direct instance creation")
+					}
 				}
 				for _, field := range parent.Schema.Properties {
 					origin := field.InheritedFrom
@@ -215,7 +225,7 @@ func inheritanceMigrationFixture(admin *publicSecurityHTTP, dataURL string) migr
 			}
 			for _, name := range []string{"笔记", "电子书"} {
 				child := current[name].Definition
-				if len(child.Schema.Properties) != 2 {
+				if child.Schema.Abstract || len(child.Schema.Properties) != 2 {
 					t.Fatal("unexpected effective field count")
 				}
 				left, right := child.Schema.Properties[0].ID, child.Schema.Properties[1].ID

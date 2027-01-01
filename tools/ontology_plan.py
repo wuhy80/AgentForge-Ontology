@@ -23,6 +23,8 @@ def classify(item, old):
         return "create", []
     if item["kind"] != old["kind"]:
         return "blocked", ["目标已有同名的其他类型定义。"]
+    if item["kind"] == "schema" and item.get("abstract", False) != old.get("abstract", False):
+        return "review", ["来源与目标抽象性质不同，请核对旧图是否缺少抽象标记。"]
     if item == old:
         return None, []
     # Only a strict superset with identical existing members qualifies.

@@ -84,9 +84,10 @@ def check_additions(source, target):
                         if key in new_models or field in additions[owner]:
                             errors[owner].add(f"模型「{item['name']}」有效属性「{field}」重名")
                 effective.update(fields)
-            if not 1 <= len(effective) <= 128:
+            minimum = 0 if item.get("abstract") else 1
+            if not minimum <= len(effective) <= 128:
                 for owner in owners:
-                    errors[owner].add(f"模型「{item['name']}」合并后须有 1 至 128 个有效属性")
+                    errors[owner].add(f"模型「{item['name']}」合并后须有 {minimum} 至 128 个有效属性")
 
     for root, members in families.items():
         if len(members) > 32:

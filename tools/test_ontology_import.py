@@ -53,6 +53,40 @@ class ImportTests(unittest.TestCase):
         child["schema"]["properties"][-1]["scale"] = 2
         self.assertNotEqual(digest(plan), digest(self.plan()))
 
+    def test_abstract_import_binds_flag_without_inheriting_it(self):
+        from tools.ontology_import import digest, resolve, verify_bindings
+
+        del self.records["l"]
+        legacy = self.plan()
+        self.assertNotIn("abstract", legacy["definitions"][1]["schema"])
+        self.records["p"]["definition"]["schema"]["abstract"] = True
+        plan = self.plan()
+        self.assertNotEqual(digest(plan), digest(legacy))
+        enum, parent, child = plan["definitions"]
+        ids = {enum["iri"]: "status", parent["iri"]: "base"}
+        payload = resolve(parent, ids, "category", "group", {parent["schema"]["properties"][0]["iri"]: "field"})
+        self.assertTrue(payload["schema"]["abstract"])
+        self.assertNotIn("abstract", child["schema"])
+        self.assertEqual(resolve(child, ids, "category", "group")["schema"]["baseSchemaRef"], {"id": "base"})
+        verify_bindings(payload, payload)
+        for changed in (False, "true", 1):
+            with self.assertRaisesRegex(ImportFailure, "抽象"):
+                verify_bindings({"schema": dict(payload["schema"], abstract=changed)}, payload)
+
+    def test_only_abstract_import_may_lack_fields(self):
+        self.records = {"p": record("p", "schema", {"properties": [], "abstract": True})}
+        self.assertEqual(self.plan()["definitions"][0]["schema"]["properties"], [])
+        del self.records["p"]["definition"]["schema"]["abstract"]
+        with self.assertRaisesRegex(ImportFailure, "具体类"):
+            self.plan()
+
+    def test_abstract_import_rejects_link_endpoints_before_publish(self):
+        for key in ("p", "c"):
+            self.records[key]["definition"]["schema"]["abstract"] = True
+            with self.assertRaisesRegex(ImportFailure, "抽象"):
+                self.plan()
+            del self.records[key]["definition"]["schema"]["abstract"]
+
     def test_rejects_ambiguous_inheritance_name_and_unsupported_context(self):
         self.records["l"]["definition"]["link"]["contextSchemaId"] = "p"
         with self.assertRaisesRegex(ImportFailure, "上下文"):

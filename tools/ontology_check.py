@@ -65,10 +65,11 @@ def check_graph(graph):
     property_terms = {prop, count, prop_card}
     features = (topology_terms, composition_terms, ordered_terms, temporal_terms)
     link_terms = {forward, reverse, context, plain_card}.union(property_terms, *features)
-    annotations = {field_ref, enum_ref, option_ref, code, index} | link_terms
+    abstract = annotation("abstract")
+    annotations = {field_ref, enum_ref, option_ref, code, index, abstract} | link_terms
     types = {
         OWL.Ontology: ("", set()),
-        OWL.Class: ("schema/", {RDFS.subClassOf, field_ref}),
+        OWL.Class: ("schema/", {RDFS.subClassOf, field_ref, abstract}),
         OWL.DatatypeProperty: ("field/", {RDFS.range, enum_ref, index}),
         OWL.ObjectProperty: ("link/", {RDFS.domain, RDFS.range} | link_terms),
         enum_type: ("enum/", {option_ref}),
@@ -117,6 +118,13 @@ def check_graph(graph):
         return items
 
     classes, fields = node_types[OWL.Class], node_types[OWL.DatatypeProperty]
+    abstract_classes = set(graph.subjects(abstract))
+    if bool(abstract_classes) != (abstract in node_types[OWL.AnnotationProperty]):
+        raise ImportFailure("抽象标记须同时声明注解属性和所属模型")
+    for node in abstract_classes:
+        if literal(node, abstract, required=True) != "true":
+            raise ImportFailure("抽象标记须为纯文本 true")
+    concrete_classes = classes - abstract_classes
     edge_fields = {node for node in fields if str(node).startswith(base + "linkProperty/")}
     fields = fields - edge_fields
     enums, options = node_types[enum_type], node_types[option_type]
@@ -142,7 +150,7 @@ def check_graph(graph):
     for node in sorted(node_types[OWL.ObjectProperty]):
         source, = references(node, RDFS.domain, classes, required=True)
         target, = references(node, RDFS.range, classes, required=True)
-        contexts = references(node, context, classes)
+        contexts = references(node, context, concrete_classes)
         if contexts and context not in node_types[OWL.AnnotationProperty]:
             raise ImportFailure("上下文缺少注解属性声明")
         forward_name = literal(node, forward, required=True)
@@ -269,7 +277,8 @@ def check_graph(graph):
             depth += 1
             depths[ancestor] = depth
     report = [{"iri": str(node), "parent": str(parents[node]) if parents[node] else None,
-               "ancestorCount": depths[node], "fieldCount": field_counts[node]} for node in sorted(classes)]
+               "ancestorCount": depths[node], "fieldCount": field_counts[node],
+               **({"abstract": True} if node in abstract_classes else {})} for node in sorted(classes)]
     result = {"namespace": base, "triples": len(graph), "schemas": report, "fields": len(fields),
               "enums": len(enums), "links": len(node_types[OWL.ObjectProperty]), "linkProperties": len(edge_fields)}
     if compositions:

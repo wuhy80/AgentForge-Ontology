@@ -171,12 +171,14 @@ class MigrationTests(unittest.TestCase):
         preview = self.run_cli()
         for key in ("root", "child"):
             self.catalog["current"][key]["definition"]["schema"]["abstract"] = True
+            self.source[key]["abstract"] = True
         updated = self.run_cli()
         self.assertNotEqual(preview["sha256"], updated["sha256"])
         self.assertEqual([m["abstract"] for m in updated["steps"][0]["familyMembers"]], [True, True, False])
         self.middle_family()
         for key in ("root", "child"):
             self.catalog["current"][key]["definition"]["schema"]["abstract"] = True
+            self.source[key]["abstract"] = True
         step, = self.run_cli()["steps"]
         self.assertTrue(step["familyAncestors"][0]["abstract"])
         self.assertEqual([m["abstract"] for m in step["familyMembers"]], [True, False])
@@ -287,6 +289,41 @@ class MigrationTests(unittest.TestCase):
             fields = {} if key == "leaf" else {key: dict(name=key, range="string", description="")}
             self.source[key] = dict(name=key, kind="schema", description="", parent=parent, fields=fields)
             self.plan["steps"].append(dict(name=key, kind="schema", action="create"))
+
+    def test_abstract_creation_binds_review_and_does_not_propagate(self):
+        self.hierarchy()
+        concrete = self.run_cli()
+        self.source["base"]["abstract"] = True
+        plan = self.run_cli()
+        self.assertNotEqual(concrete["sha256"], plan["sha256"])
+        root, child, leaf = plan["steps"]
+        self.assertTrue(root["abstract"])
+        self.assertIn("禁止直接创建实例", root["storageEffect"])
+        self.assertNotIn("abstract", child)
+        self.assertNotIn("abstract", leaf)
+
+    def test_empty_abstract_chain_requires_fields_only_on_concrete_leaf(self):
+        from tools.ontology_plan import preview
+        self.hierarchy()
+        for key in ("base", "middle"):
+            self.source[key].update(abstract=True, fields={})
+        self.assertTrue(preview(self.source, {})["blocked"])
+        self.source["leaf"]["fields"]["title"] = dict(name="title", range="string")
+        self.assertFalse(preview(self.source, {})["blocked"])
+        root, middle, leaf = self.run_cli()["steps"]
+        self.assertEqual(root["properties"], [])
+        self.assertEqual(middle["properties"], [])
+        self.assertEqual(leaf["properties"][0]["name"], "title")
+
+    def test_abstract_drift_blocks_append_and_dependents(self):
+        from tools.ontology_plan import preview
+        self.hierarchy()
+        old = deepcopy(self.source["base"])
+        self.source["base"]["abstract"] = True
+        for source, target in ((self.source, {"base": old}), ({"base": old}, self.source)):
+            report = preview(source, target)
+            self.assertTrue(report["blocked"])
+            self.assertIn("抽象", report["steps"][0]["reasons"][0])
 
     def test_three_level_preview_keeps_declarations_separate(self):
         self.hierarchy()

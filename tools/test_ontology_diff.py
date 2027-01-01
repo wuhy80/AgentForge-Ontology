@@ -45,6 +45,26 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(source["馆藏"]["fields"]["状态"]["enum"], "借阅状态")
         self.assertEqual(source["系列"]["context"], "馆藏")
 
+    def test_abstract_declaration_is_local_and_distinct_from_legacy_graph(self):
+        from tools.ontology_diff import compare
+        records = catalog()
+        _, root, child, link = records
+        del records[link]
+        old = self.project(records)
+        model = records[root]["definition"]["schema"]
+        model["abstract"] = False
+        self.assertEqual(self.project(records), old)
+        self.assertNotIn("abstract", old["馆藏"])
+        model["abstract"] = True
+        source = self.project(records)
+        self.assertIs(source["馆藏"]["abstract"], True)
+        self.assertNotIn("abstract", source["图书"])
+        self.assertEqual(compare(source, old)["changed"], [
+            dict(name="馆藏", kind="schema", changes=[dict(path=["abstract"], source=True, target=None)])])
+        model["abstract"] = "true"
+        with self.assertRaises(ImportFailure):
+            self.project(records)
+
     def test_identity_conflicts_and_property_order(self):
         from tools.ontology_diff import compare
         records = catalog()

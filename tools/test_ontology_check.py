@@ -41,6 +41,35 @@ class CheckTests(unittest.TestCase):
             {"iri": BASE + "schema/root", "parent": None, "ancestorCount": 0, "fieldCount": 1},
         ])
 
+    def test_abstract_requires_declared_true_on_model_only(self):
+        from rdflib import Literal, URIRef
+        from rdflib.namespace import OWL, RDF, XSD
+        from tools.ontology_check import check_graph
+
+        root = URIRef(BASE + "schema/root")
+        marker = URIRef(BASE + "vocab/abstract")
+        declaration = (marker, RDF.type, OWL.AnnotationProperty)
+        self.graph.add(declaration)
+        with self.assertRaises(ImportFailure):
+            check_graph(self.graph)
+        for value in (Literal("false"), Literal(""), Literal("true", lang="en"),
+                      Literal("true", datatype=XSD.boolean), root):
+            self.graph.set((root, marker, value))
+            with self.subTest(value=value), self.assertRaises(ImportFailure):
+                check_graph(self.graph)
+        self.graph.set((root, marker, Literal("true")))
+        self.assertTrue(check_graph(self.graph)["schemas"][-1]["abstract"])
+        link = URIRef(BASE + "link/link")
+        for extra in ((link, marker, Literal("true")), (root, marker, Literal("false")),
+                      (link, URIRef(BASE + "vocab/context"), root)):
+            self.graph.add(extra)
+            with self.subTest(extra=extra), self.assertRaises(ImportFailure):
+                check_graph(self.graph)
+            self.graph.remove(extra)
+        self.graph.remove(declaration)
+        with self.assertRaises(ImportFailure):
+            check_graph(self.graph)
+
     def test_rejects_dangling_links_and_cycles(self):
         from rdflib import URIRef
         from rdflib.namespace import RDFS

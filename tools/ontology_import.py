@@ -66,6 +66,7 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
 
     declared, effective = set(), {}
     roots, family_sizes = {}, {}
+    abstract_models = {item["iri"] for item in report["schemas"] if item.get("abstract")}
     for item in sorted(report["schemas"], key=lambda s: (s["ancestorCount"], s["iri"])):
         node, parent = URIRef(item["iri"]), item["parent"]
         root = roots[item["iri"]] = roots[parent] if parent else item["iri"]
@@ -76,8 +77,9 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
         inherited = effective.get(parent, set())
         if not inherited <= fields or (fields - inherited) & declared:
             raise ImportFailure("继承字段缺失，或同一字段由多个类声明")
-        if not 1 <= len(fields) <= 128 or len({label(f).casefold() for f in fields}) != len(fields):
-            raise ImportFailure("具体类须有 1 至 128 个名称互异的有效字段")
+        minimum = 0 if item["iri"] in abstract_models else 1
+        if not minimum <= len(fields) <= 128 or len({label(f).casefold() for f in fields}) != len(fields):
+            raise ImportFailure("模型最多有 128 个名称互异的有效字段，具体类至少须有一个字段")
         properties = []
         for field in sorted(fields - inherited):
             datatype = TYPES[graph.value(field, RDFS.range)]
@@ -89,6 +91,8 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
                 prop["enumId"] = str(enum)
             properties.append(prop)
         schema = {"mode": "schema_2_db", "storageLayout": "single", "properties": properties}
+        if item["iri"] in abstract_models:
+            schema["abstract"] = True
         if parent:
             schema["baseSchemaRef"] = {"id": parent}
         add(node, "schema", schema)
@@ -112,6 +116,8 @@ def plan_import(graph, url, tenant, username, category, group, managed_links=())
                 "forwardName": label(node, vocab("forwardLabel")),
                 "reverseName": label(node, vocab("reverseLabel")),
                 "onDelete": "restrict"}
+        if link["sourceSchemaId"] in abstract_models or link["targetSchemaId"] in abstract_models:
+            raise ImportFailure("导入关系的两端须为具体模型，不能引用抽象模型")
         if graph.value(node, vocab("ordered")) is not None:
             link.update(ordered=True, cardinality=str(graph.value(node, vocab("orderedCardinality"))))
         if graph.value(node, vocab("composition")) is not None:
@@ -217,6 +223,8 @@ def receipt_header(plan):
 def verify_bindings(definition, payload, *, effective=False):
     if "schema" in payload:
         schema = definition["schema"]
+        if schema.get("abstract", False) is not payload["schema"].get("abstract", False):
+            raise ImportFailure("模型抽象性质与计划不符")
         actual = [p for p in schema["properties"] if effective or not p.get("inheritedFrom")]
         expected = {p["id"]: p for p in payload["schema"]["properties"]}
         if (schema.get("baseSchemaRef") != payload["schema"].get("baseSchemaRef")

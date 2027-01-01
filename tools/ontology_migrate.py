@@ -172,6 +172,8 @@ def candidates(plan, source, catalog, group, managed_links=()):
                       "groupId": payload["groupId"], "id": payload.get("id"),
                       collection: [dict(member) for member in payload[kind][collection][offset:]]})
         if kind == "schema":
+            if payload["schema"].get("abstract"):
+                steps[-1]["abstract"] = True
             if parent:
                 steps[-1]["parentBinding"] = parent_binding(parent, created, enums)
                 steps[-1]["properties"] = [p for p in steps[-1]["properties"] if not p.get("inheritedFrom")]
@@ -181,6 +183,8 @@ def candidates(plan, source, catalog, group, managed_links=()):
                     if prop.get("enumId", "").startswith("pending:"):
                         del prop["enumId"]
             steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
+            if not old and steps[-1].get("abstract"):
+                steps[-1]["storageEffect"] = "创建抽象模型的托管空表，禁止直接创建实例"
             if family:
                 expected, ancestors = family_projection(catalog, payload, enums)
                 if ancestors:

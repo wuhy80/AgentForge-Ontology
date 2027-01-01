@@ -74,7 +74,7 @@ def definitions(graph):
             raise ImportFailure("模型内的有效属性名称重复")
         declared.update(own)
         add(node, "schema", parent=title(parent) if parent is not None else None,
-            fields=properties(own))
+            fields=properties(own), **({"abstract": True} if schema.get("abstract") else {}))
 
     for node in graph.subjects(RDF.type, OWL.ObjectProperty):
         link = {"source": title(graph.value(node, RDFS.domain)),
