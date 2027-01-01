@@ -28,6 +28,61 @@ class SchemaWriteTests(unittest.TestCase):
     def payload(self, current):
         return schema_payload("t", "c", GROUP, self.item, current)
 
+    def test_create_multiple_generations_preserves_declaration_and_index(self):
+        prop = self.existing["schema"]["properties"][0]
+        prop.update(enumId="target", enumEtag="v2", enumValues=self.choice["enum"]["values"],
+                    backfillFromFieldId="old")
+        snapshot = deepcopy(self.current)
+        item = dict(self.item, name="子订单", parent="订单", fields={"价格": self.item["fields"]["价格"]})
+        child = schema_payload("t", "c", GROUP, item, None, self.enums, self.current)
+        self.assertEqual(self.current, snapshot)
+        model = child["schema"]
+        self.assertEqual(model["baseSchemaRef"], {"id": "key"})
+        self.assertEqual(model["ancestorIds"], ["key"])
+        self.assertNotIn("tags", model)
+        inherited, local = model["properties"]
+        self.assertEqual(inherited, dict(name="编号", id="p", dataType="string", required=True, default="A",
+                                         inheritedFrom="key", enumId="target"))
+        self.assertNotIn("inheritedFrom", local)
+        self.assertEqual(model["indexes"], [dict(self.existing["schema"]["indexes"][0], inheritedFrom="key")])
+        current = dict(definition=dict(child, id="child", tenantId="t"), etag="new", status="active")
+        leaf = dict(item, name="明细", parent="子订单", fields={})
+        result = schema_payload("t", "c", GROUP, leaf, None, self.enums, current)["schema"]
+        self.assertEqual(result["ancestorIds"], ["key", "child"])
+        self.assertEqual(result["properties"], [inherited, dict(local, inheritedFrom="child")])
+        self.assertEqual(result["indexes"], model["indexes"])
+
+    def test_reject_unsafe_parent_and_overrides(self):
+        item = dict(self.item, name="子订单", parent="订单", fields={})
+        for changes in [dict(name="其他"), dict(categoryId="other"), dict(tenantId="other"), dict(kind="enum")]:
+            with self.assertRaises(ImportFailure):
+                schema_payload("t", "c", GROUP, item, None, parent=dict(
+                    self.current, definition=dict(self.existing, **changes)))
+        for changes in [dict(storageBinding={"table": "T"}), dict(droppedFieldIds=["gone"]),
+                        dict(ancestorIds=["x"]), dict(baseSchemaRef={"id": "x"}, ancestorIds=["x"] * 8)]:
+            parent = deepcopy(self.current)
+            parent["definition"]["schema"].update(changes)
+            with self.assertRaises(ImportFailure):
+                schema_payload("t", "c", GROUP, item, None, parent=parent)
+        for parent in (None, dict(self.current, status="disabled")):
+            with self.assertRaises(ImportFailure):
+                schema_payload("t", "c", GROUP, item, None, parent=parent)
+        with self.assertRaises(ImportFailure):
+            schema_payload("t", "c", GROUP, item, self.current, parent=self.current)
+        with self.assertRaises(ImportFailure):
+            schema_payload("t", "c", GROUP, dict(item, fields=self.item["fields"]), None, parent=self.current)
+
+    def test_reject_draft_with_changed_inherited_field_before_publication(self):
+        item = dict(self.item, name="子订单", parent="订单", fields={})
+        child = schema_payload("t", "c", GROUP, item, None, parent=self.current)
+        child["schema"]["properties"][0]["id"] = "different"
+        client = Mock()
+        client.request.return_value = dict(definition=dict(child, id="child", tenantId="t"),
+                                           status="draft", etag="new")
+        with self.assertRaisesRegex(ImportFailure, "草稿"):
+            publish_schema(client, "t", "c", GROUP, item, None, Mock(), parent=self.current)
+        client.request.assert_called_once()
+
     def test_create_supported_types_and_repeatable_ids(self):
         for field in ("long", "boolean", "dateTime"):
             self.item["fields"][field.lower()] = dict(name=field, range=field)

@@ -172,3 +172,55 @@ class MigrationTests(unittest.TestCase):
         self.plan["steps"].pop(0)
         with self.assertRaisesRegex(ImportFailure, "枚举"):
             self.run_cli()
+
+    def hierarchy(self):
+        self.args.group = self.group["id"] = "11111111-2222-4333-8444-555555555555"
+        self.source = {}
+        self.plan["steps"] = []
+        for key, parent in [("base", None), ("middle", "base"), ("leaf", "middle")]:
+            fields = {} if key == "leaf" else {key: dict(name=key, range="string", description="")}
+            self.source[key] = dict(name=key, kind="schema", description="", parent=parent, fields=fields)
+            self.plan["steps"].append(dict(name=key, kind="schema", action="create"))
+
+    def test_three_level_preview_keeps_declarations_separate(self):
+        self.hierarchy()
+        preview = self.run_cli()
+        self.assertEqual(preview, self.run_cli())
+        self.assertNotIn("pending:", str(preview))
+        root, child, leaf = preview["steps"]
+        self.assertEqual(child["parentBinding"]["createStep"], 1)
+        self.assertEqual(leaf["parentBinding"]["createStep"], 2)
+        self.assertEqual(leaf["properties"], [])
+        self.assertEqual([p["id"] for p in leaf["parentBinding"]["inheritedFields"]],
+                         [root["properties"][0]["id"], child["properties"][0]["id"]])
+
+    def test_existing_parent_reports_target_constraints_without_default_value(self):
+        self.hierarchy()
+        self.plan["steps"].pop(0)
+        prop = dict(name="base", id="existing", dataType="string", required=True, default="private-value")
+        index = dict(name="index", id="idx", unique=True, fieldIds=["existing"])
+        model = dict(mode="schema_2_db", storageLayout="single", properties=[prop], indexes=[index])
+        definition = dict(id="target-id", name="base", tenantId="t", categoryId="c", kind="schema", schema=model)
+        self.catalog["current"]["target-id"] = dict(status="active", etag="etag", definition=definition)
+        preview = self.run_cli()
+        self.assertNotIn("private-value", str(preview))
+        binding = preview["steps"][0]["parentBinding"]
+        self.assertEqual(binding["schemaId"], "target-id")
+        self.assertTrue(binding["inheritedFields"][0]["hasDefault"])
+        self.assertEqual(binding["inheritedIndexes"], [index])
+
+    def test_missing_parent_blocks_batch(self):
+        self.hierarchy()
+        self.plan["steps"].pop(0)
+        with self.assertRaisesRegex(ImportFailure, "父模型"):
+            self.run_cli()
+        self.write.assert_not_called()
+
+    def test_new_enum_survives_inherited_preview(self):
+        self.enum_model()
+        self.source["child"] = dict(name="child", kind="schema", description="", parent="b", fields={})
+        self.plan["steps"].append(dict(name="child", kind="schema", action="create"))
+        preview = self.run_cli()
+        self.assertNotIn("pending:", str(preview))
+        inherited, = preview["steps"][2]["parentBinding"]["inheritedFields"]
+        self.assertEqual(inherited["enum"], "a")

@@ -1,4 +1,4 @@
-"""Preview or explicitly apply enum and flat managed schema additions."""
+"""Preview or explicitly apply enum and managed schema additions."""
 import argparse
 import json
 from pathlib import Path
@@ -40,6 +40,39 @@ def bindings(item, enums, created):
     return result
 
 
+def parent_record(item, models):
+    if not item.get("parent"):
+        return None
+    parent = models.get(item["parent"].casefold())
+    if not parent or parent["status"] != "active" or parent["definition"]["kind"] != "schema":
+        raise ImportFailure("父模型尚未在目标分类生效或缺少前置创建步骤")
+    return parent
+
+
+def parent_binding(parent, created, enums):
+    definition = parent["definition"]
+    key = name(definition["name"]).casefold()
+    model = definition["schema"]
+    inherited = []
+    by_id = {row["definition"]["id"]: row["definition"]["name"] for row in enums.values()}
+    for field in model["properties"]:
+        detail = {k: field[k] for k in ("id", "name", "dataType", "nullable", "required", "readOnly",
+                                        "precision", "scale") if k in field}
+        if "default" in field:
+            detail["hasDefault"] = True
+        if field.get("enumId"):
+            detail["enum"] = by_id[field["enumId"]]
+        inherited.append(detail)
+    result = {"name": definition["name"], "inheritedFields": inherited,
+              "inheritedIndexes": [{k: idx[k] for k in ("name", "id", "type", "unique", "fieldIds") if k in idx}
+                                   for idx in model.get("indexes", [])]}
+    if key in created:
+        result["createStep"] = created[key]
+    else:
+        result["schemaId"] = definition["id"]
+    return result
+
+
 def candidates(plan, source, catalog, group):
     if plan["blocked"]:
         raise ImportFailure("计划含冲突或待复核步骤，请先运行 ontology_preflight")
@@ -48,6 +81,7 @@ def candidates(plan, source, catalog, group):
                for view in ("current", "drafts") for row in catalog[view].values()
                if row["definition"]["kind"] == "schema"}
     enums = active_enums(catalog)
+    models = {key: row for key, row in current.items() if row["definition"]["kind"] == "schema"}
     created = {}
     steps = []
     for step in plan["steps"]:
@@ -63,28 +97,32 @@ def candidates(plan, source, catalog, group):
         if kind == "schema" and old and old["definition"]["id"] in parents:
             raise ImportFailure("目标模型有可见子模型或子模型草稿，暂不支持继承族追加")
         args = (directory["tenantId"], directory["id"], group, item, old)
+        parent = None
         if kind == "enum":
             collection = "values"
             payload = enum_payload(*args)
-            projected = payload
-            if not old:
-                # These references exist only in the local validation pass. Execution
-                # rebuilds the map exclusively from active, server-assigned IDs.
-                created[key] = len(steps) + 1
-                projected = dict(payload, tenantId=directory["tenantId"], id=f"pending:{created[key]:028d}")
-            # Use the final option set, including appended and retired values,
-            # with the same ID and digest byte lengths as the published metadata.
-            enums[key] = dict(status="active", etag="0" * 64, definition=projected)
         else:
             collection = "properties"
             refs = bindings(item, enums, created)
-            payload = schema_payload(*args, enums=enums)
+            parent = parent_record(item, models)
+            payload = schema_payload(*args, enums=enums, parent=parent)
+        # Materialize each planned definition locally for later steps. Synthetic
+        # IDs match server ID lengths for budgets and never enter write requests.
+        projected = payload
+        if not old:
+            created[key] = len(steps) + 1
+            projected = dict(payload, tenantId=directory["tenantId"], id=f"pending:{created[key]:028d}")
+        records = enums if kind == "enum" else models
+        records[key] = dict(status="active", etag="0" * 64, definition=projected)
         offset = len(old["definition"][kind][collection]) if old else 0
         steps.append({"name": item["name"], "kind": kind, "action": step["action"],
                       "description": item["description"],
                       "groupId": payload["groupId"], "id": payload.get("id"),
-                      collection: payload[kind][collection][offset:]})
+                      collection: [dict(member) for member in payload[kind][collection][offset:]]})
         if kind == "schema":
+            if parent:
+                steps[-1]["parentBinding"] = parent_binding(parent, created, enums)
+                steps[-1]["properties"] = [p for p in steps[-1]["properties"] if not p.get("inheritedFrom")]
             if refs:
                 steps[-1]["enumBindings"] = refs
                 for prop in steps[-1]["properties"]:
@@ -113,6 +151,7 @@ def migrate(args, client):
     if args.apply != checksum:
         raise ImportFailure("执行摘要不一致，请重新预览")
     with Receipt(args.receipt, checksum, len(steps), target=plan["target"]) as record:
+        published = {}
         for index, step in enumerate(steps, 1):
             if (group != read_group(client, args.tenant, args.category, args.group)
                     or catalog != read_target(client, args.tenant, args.category)):
@@ -123,11 +162,18 @@ def migrate(args, client):
             if step["kind"] == "enum":
                 active = publish_enum(*params)
             else:
-                active = publish_schema(*params, enums=active_enums(catalog))
+                options = {"enums": active_enums(catalog)}
+                if "parentBinding" in step:
+                    binding = step["parentBinding"]
+                    parent_id = (published[binding["createStep"]] if "createStep" in binding
+                                 else binding["schemaId"])
+                    options["parent"] = catalog["current"][parent_id]
+                active = publish_schema(*params, **options)
             identity = active["definition"]["id"]
             if identity != step["id"] and (step["id"] or identity in catalog["current"]):
                 raise ImportFailure("发布后的定义标识与预期不符")
             catalog["current"][identity] = active
+            published[index] = identity
             record(stage="done", index=index, id=identity)
         record(stage="complete")
     return {"sha256": checksum, "completed": len(steps), "previewOnly": False}

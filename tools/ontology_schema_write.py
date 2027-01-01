@@ -1,4 +1,4 @@
-"""Create flat managed schemas or append nullable physical fields."""
+"""Create managed schemas, including children, or append nullable physical fields."""
 from copy import deepcopy
 import json
 import re
@@ -43,7 +43,12 @@ def _resolved_schema(payload, enums):
         identity = prop.get("enumId")
         if identity is None:
             continue
-        row = by_id[identity]
+        row = by_id.get(identity)
+        if (not row or row["status"] != "active" or not row["etag"]
+                or row["definition"]["tenantId"] != payload["tenantId"]
+                or row["definition"]["categoryId"] != payload["categoryId"]
+                or row["definition"]["kind"] != "enum" or prop["dataType"] != "string"):
+            raise ImportFailure("有效模型引用的枚举不在可见目录中")
         seen.add(identity)
         prop.update(enumValues=row["definition"]["enum"]["values"], enumEtag=row["etag"])
         size += _encoded_size(prop["enumValues"]) + len(identity.encode()) + len(row["etag"].encode())
@@ -54,9 +59,48 @@ def _resolved_schema(payload, enums):
     return result
 
 
-def schema_payload(tenant, category, group, item, current, enums=None):
-    if item["kind"] != "schema" or item.get("parent"):
-        raise ImportFailure("只支持无父模型的单表对象")
+def _inherit(schema, parent, tenant, category, item):
+    """Mirror CompileSchemaInheritance for the supported managed subset."""
+    base = parent["definition"]
+    if (parent["status"] != "active" or not parent["etag"] or not base["id"]
+            or base["kind"] != "schema" or base["tenantId"] != tenant
+            or base["categoryId"] != category or base["name"] != item["parent"]
+            or base["name"].casefold() == item["name"].casefold()):
+        raise ImportFailure("父模型与目标分类或迁移计划不一致")
+    model = base["schema"]
+    if (model["mode"] != "schema_2_db" or model["storageLayout"] != "single"
+            or any(model.get(key) for key in ("storageBinding", "droppedFieldIds",
+                                               "inheritedDroppedFields", "retainedDeclarations"))):
+        raise ImportFailure("父模型须为不含移除记录和保留声明的平台托管单表")
+    previous = model.get("ancestorIds", [])
+    ancestors = [*previous, base["id"]]
+    if (len(ancestors) > 8 or len(set(ancestors)) != len(ancestors) or not all(ancestors)
+            or model.get("baseSchemaRef") != ({"id": previous[-1]} if previous else None)):
+        raise ImportFailure("父模型祖先链不完整、重复或超过八层")
+    schema.update(baseSchemaRef={"id": base["id"]}, ancestorIds=ancestors)
+    for collection in ("properties", "indexes"):
+        inherited = deepcopy(model.get(collection, []))
+        for member in inherited:
+            if not member["id"] or ("inheritedFrom" in member and member["inheritedFrom"] not in previous):
+                raise ImportFailure("继承声明的来源不属于父模型祖先链")
+            member.setdefault("inheritedFrom", base["id"])
+            if collection == "properties":
+                if any(member.get(k) for k in ("deprecated", "fileKind", "mapping", "calculation")):
+                    raise ImportFailure("暂不支持继承退役、文件、映射或计算字段")
+                for key in ("backfillFromFieldId", "enumValues", "enumEtag"):
+                    member.pop(key, None)
+        if inherited:
+            schema[collection] = inherited + schema.get(collection, [])
+    fields = schema["properties"]
+    if (not 1 <= len(fields) <= 128 or len({p["id"] for p in fields}) != len(fields)
+            or len({p["name"].strip().casefold() for p in fields}) != len(fields)):
+        raise ImportFailure("继承后字段冲突或有效字段数不在 1 至 128 之间")
+
+
+def schema_payload(tenant, category, group, item, current, enums=None, parent=None):
+    if (item["kind"] != "schema" or bool(item.get("parent")) != (parent is not None)
+            or (current is not None and parent is not None)):
+        raise ImportFailure("创建子模型须解析已生效父模型，暂不支持已有子模型追加或更换父模型")
     if current is None:
         payload = dict(kind="schema", categoryId=category, groupId=group, name=item["name"],
                        schema=dict(mode="schema_2_db", storageLayout="single", properties=[]))
@@ -97,7 +141,7 @@ def schema_payload(tenant, category, group, item, current, enums=None):
     if any(field.get("description") for field in fields.values()):
         raise ImportFailure("不支持带字段说明的对象迁移")
     added = fields.keys() - retained
-    if not added or len(fields) > 128:
+    if (not added and parent is None) or len(fields) > 128:
         raise ImportFailure("缺少新增属性或合并后超过 128 个属性")
     namespace = UUID(payload["groupId"])
     for key in sorted(added):
@@ -115,13 +159,15 @@ def schema_payload(tenant, category, group, item, current, enums=None):
             prop.update(precision=38, scale=10)
         props.append(prop)
         occupied.add(identity)
+    if parent is not None:
+        _inherit(schema, parent, tenant, category, item)
     # Creation gains the server's UUID and tenant in the read response.
     _resolved_schema(payload if current else dict(payload, id="0" * 36, tenantId=tenant), enums)
     return payload
 
 
-def publish_schema(client, tenant, category, group, item, current, record, enums=None):
-    payload = schema_payload(tenant, category, group, item, current, enums)
+def publish_schema(client, tenant, category, group, item, current, record, enums=None, parent=None):
+    payload = schema_payload(tenant, category, group, item, current, enums, parent)
 
     def expected(statements):
         if not isinstance(statements, list) or any(not isinstance(s, str) or ";" in s for s in statements):

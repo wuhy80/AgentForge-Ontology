@@ -42,7 +42,8 @@ func enumMigrationFixture(source, sourceGroup, target, originalGroup string,
 }
 
 func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity.Store, admin *publicSecurityHTTP,
-	meta *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string, fixture migrationFixture) {
+	meta *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string,
+	expected int, fixture migrationFixture) {
 	group := func(category, name string) string {
 		var g c.Organization
 		admin.request("POST", meta.URL+"/metadata/groups", map[string]string{"name": name, "categoryId": category}, nil, 201, &g)
@@ -80,17 +81,17 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		}
 		return result.SHA256
 	}
-	list := func(view string) map[string]c.CurrentDefinition {
+	list := func(category, view string) map[string]c.CurrentDefinition {
 		t.Helper()
 		var page struct{ Data []c.CurrentDefinition }
-		admin.request("GET", meta.URL+"/metadata/definitions?categoryId="+target+"&view="+view, nil, nil, 200, &page)
+		admin.request("GET", meta.URL+"/metadata/definitions?categoryId="+category+"&view="+view, nil, nil, 200, &page)
 		byName := make(map[string]c.CurrentDefinition)
 		for _, item := range page.Data {
 			byName[item.Definition.Name] = item
 		}
 		return byName
 	}
-	initial := list("current")
+	initial := list(target, "current")
 	stale := preview()
 	preserved := publish(c.Definition{CategoryID: target, GroupID: originalGroup, Kind: c.KindEnum, Name: "目标独有",
 		Enum: &c.Enum{Values: []c.EnumValue{{Code: "ok", Label: "有效"}}}})
@@ -98,8 +99,8 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 	if output, err := run("--apply", stale, "--receipt", receipt); err == nil || !strings.Contains(output, "摘要") {
 		t.Fatalf("expected stale migration digest rejection: %s", output)
 	}
-	before := list("current")
-	if len(before) != len(initial)+1 || before[existing.Definition.Name].ETag != existing.ETag || len(list("draft")) != 0 {
+	before := list(target, "current")
+	if len(before) != len(initial)+1 || before[existing.Definition.Name].ETag != existing.ETag || len(list(target, "draft")) != 0 {
 		t.Fatal("preview or stale migration changed the destination")
 	}
 	for key, row := range initial {
@@ -107,8 +108,6 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 			t.Fatal("stale migration changed an existing definition")
 		}
 	}
-	// Each fixture appends to each existing definition and creates one counterpart.
-	expected := 2 * len(initial)
 	digest := preview()
 	output, err := run("--apply", digest, "--receipt", receipt)
 	var result struct{ Completed int }
@@ -156,8 +155,8 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 	if err != nil || json.Unmarshal([]byte(output), &remaining) != nil || remaining.Steps == nil || len(remaining.Steps) != 0 {
 		t.Fatal("expected no remaining changes after successful migration")
 	}
-	current := list("current")
-	if len(current) != expected+1 || current["目标独有"].ETag != preserved.ETag || len(list("draft")) != 0 {
+	current := list(target, "current")
+	if len(current) != len(list(source, "current"))+1 || current["目标独有"].ETag != preserved.ETag || len(list(target, "draft")) != 0 {
 		t.Fatal("migration changed unrelated definitions or left drafts")
 	}
 	check(t, current, newGroup)
