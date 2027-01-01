@@ -8,11 +8,28 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
+
+// Metadata hydrates enum options on GET. The manifest binds the stored schema,
+// including EnumID, but excludes those response-only values and revisions.
+func familyDefinitionDigest(d c.Definition) string {
+	if d.Schema != nil {
+		s := *d.Schema
+		s.Properties = slices.Clone(s.Properties)
+		for i := range s.Properties {
+			if s.Properties[i].EnumID != "" {
+				s.Properties[i].EnumValues, s.Properties[i].EnumETag = nil, ""
+			}
+		}
+		d.Schema = &s
+	}
+	return digest(d)
+}
 
 // Reservation checks run after taking the member's gate lock. Consequently a
 // normal publication cannot race the atomic reservation-and-closure transaction.
@@ -473,7 +490,7 @@ func (h *handler) checkFamilyActivation(ctx context.Context, tx *sql.Tx, m c.Sch
 	if activate {
 		for _, ancestor := range m.Context {
 			current, err := h.current(ctx, ancestor.Definition.TenantID, ancestor.Definition.ID)
-			if err != nil || current.Status != "active" || current.ETag != ancestor.ETag || digest(current.Definition) != ancestor.ETag {
+			if err != nil || current.Status != "active" || current.ETag != ancestor.ETag || familyDefinitionDigest(current.Definition) != ancestor.ETag {
 				return problem(409, "schema_family_context_changed", "新旧祖先权威定义与原计划不一致")
 			}
 		}
@@ -504,7 +521,7 @@ func (h *handler) checkFamilyActivation(ctx context.Context, tx *sql.Tx, m c.Sch
 		if err != nil {
 			return fmt.Errorf("verify family activation current: %w", err)
 		}
-		if current.Status != "active" || current.ETag != item.Digest || digest(current.Definition) != item.Digest {
+		if current.Status != "active" || current.ETag != item.Digest || familyDefinitionDigest(current.Definition) != item.Digest {
 			return problem(409, "schema_family_conflict", "继承族权威定义尚未完整切换")
 		}
 	}

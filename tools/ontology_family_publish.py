@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 from tools.knowledge_base.client import ImportFailure
 from tools.ontology_enum_write import ROOT
+from tools.ontology_schema_write import _resolved_schema
 
 
 def _physical(prefix, identity):
@@ -65,10 +66,23 @@ def _members(response, current, expected, draft, status):
     return tags
 
 
-def publish_family(client, tenant, current, expected, record):
+def _plan_etag(tenant, root, draft, current, tags, ancestors):
+    # Metadata's schemaFamilyPlanETag binds external ancestors in chain order.
+    # Only reparenting (never an addition) also exposes them in the response.
+    stamp = ["schema-family-addition-v1", tenant, root, draft]
+    stamp.extend([key, current[key]["etag"], current[key]["status"], tags[key]] for key in sorted(tags))
+    stamp.extend([row["definition"]["id"], row["etag"], row["status"]] for row in ancestors)
+    return hashlib.sha256(json.dumps(stamp, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def publish_family(client, tenant, current, expected, record, *, ancestors=(), enums=None):
     """The first expected definition owns the draft and the single step receipt."""
     root = next(iter(expected))
     payload = expected[root]
+    if ([row["definition"]["id"] for row in ancestors] != payload["schema"].get("ancestorIds", [])
+            or any(row["status"] != "active" or not row["etag"] for row in ancestors)):
+        raise ImportFailure("继承族外部祖先与计划不一致")
+    resolved = {key: _resolved_schema(definition, enums) for key, definition in expected.items()}
     title = payload["name"]
     path = ROOT + "/" + quote(root, safe="")
     old = current[root]["etag"]
@@ -84,6 +98,8 @@ def publish_family(client, tenant, current, expected, record):
     if not _digest(plan):
         raise ImportFailure("继承族预览缺少有效摘要")
     tags = _members(preview, current, expected, tag, "preview")
+    if plan != _plan_etag(tenant, root, tag, current, tags, ancestors):
+        raise ImportFailure("继承族预览摘要与成员或外部祖先修订不一致")
     record(stage="publishing", name=title, id=root, etag=tag, familyETags=tags, planETag=plan)
     result = client.request("POST", path + "/family-publish", {"planETag": plan}, etag=tag)
     if (result.get("status") != "succeeded" or result.get("tenantId") != tenant
@@ -94,8 +110,8 @@ def publish_family(client, tenant, current, expected, record):
     for identity, definition in expected.items():
         active = client.request("GET", ROOT + "/" + quote(identity, safe=""))
         if (active.get("status") != "active" or active.get("etag") != tags[identity]
-                or active.get("definition") != definition):
+                or active.get("definition") != resolved[identity]):
             raise ImportFailure("继承族发布后成员与计划不一致，请核对回执")
-        rows[identity] = active
+        rows[identity] = dict(active, definition=definition)
     record(stage="active", name=title, id=root, etag=tag)
     return rows

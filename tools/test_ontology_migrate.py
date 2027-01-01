@@ -53,14 +53,20 @@ class MigrationTests(unittest.TestCase):
         self.args.apply, self.args.receipt = result["sha256"], self.path
 
     def test_orphan_failure_reports_recovery_without_server_details(self):
-        failure = self.cli.ApiFailure(422, "composition_orphans", "内部详情")
+        self.check_recovery(422, "composition_orphans", "回执和草稿")
+
+    def test_family_activation_pending_requires_original_plan(self):
+        self.check_recovery(503, "schema_family_activation_pending", "按原发布计划恢复")
+
+    def check_recovery(self, http_status, code, message):
+        failure = self.cli.ApiFailure(http_status, code, "内部详情")
         with patch.object(self.cli, "Client") as client_factory, patch.object(
                 self.cli, "migrate", side_effect=failure), patch("sys.stderr", new_callable=StringIO) as errors:
             status = self.cli.main(["source.nt", "--url", "https://example.test", "--tenant", "t",
                                     "--username", "user", "--category", "c", "--group", "g"])
         self.assertEqual(status, 1)
         client_factory.return_value.logout.assert_called_once_with()
-        self.assertIn("回执和草稿", errors.getvalue())
+        self.assertIn(message, errors.getvalue())
         self.assertNotIn("内部详情", errors.getvalue())
 
     def test_group_and_operation_bound_to_digest(self):
@@ -129,6 +135,36 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual([p["name"] for p in step["properties"]], ["new"])
         self.catalog["current"]["leaf"]["etag"] = "changed"
         self.assertNotEqual(preview["sha256"], self.run_cli()["sha256"])
+
+    def middle_family(self):
+        self.family()
+        self.source["child"]["fields"]["new"] = self.source["root"]["fields"].pop("new")
+        self.plan["steps"][0]["name"] = "child"
+
+    def test_middle_family_separates_ancestors_and_new_enum(self):
+        self.middle_family()
+        self.source["child"]["fields"]["new"]["enum"] = "state"
+        self.source["state"] = dict(kind="enum", name="state", description="",
+                                    options={"ok": dict(name="有效", description="")})
+        self.plan["steps"].insert(0, dict(kind="enum", name="state", action="create"))
+        preview = self.run_cli()
+        step = preview["steps"][1]
+        self.assertEqual(step["familyAncestors"], [dict(id="root", name="root", etag="root")])
+        self.assertEqual([m["id"] for m in step["familyMembers"]], ["child", "leaf"])
+        self.assertEqual(step["enumBindings"], [dict(field="new", enum="state", createStep=1)])
+        self.assertNotIn("pending:", str(preview))
+        self.catalog["current"]["root"]["etag"] = "updated"
+        self.assertNotEqual(preview["sha256"], self.run_cli()["sha256"])
+
+    def test_middle_family_rejects_unresolved_context(self):
+        self.middle_family()
+        self.catalog["drafts"]["root"] = self.catalog["current"]["root"]
+        with self.assertRaisesRegex(ImportFailure, "祖先"):
+            self.run_cli()
+        self.catalog["drafts"].clear()
+        self.catalog["current"]["leaf"]["definition"]["schema"]["properties"][-1]["enumId"] = "missing"
+        with self.assertRaisesRegex(ImportFailure, "枚举"):
+            self.run_cli()
 
     def test_family_blocks_conflict_draft_disabled_or_mixed_change(self):
         for case in ("conflict", "draft", "disabled", "mixed", "abstract"):

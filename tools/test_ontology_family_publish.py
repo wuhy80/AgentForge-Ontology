@@ -7,6 +7,10 @@ from tools.ontology_enum_write import ROOT
 from tools.ontology_family_publish import publish_family
 
 
+PLAN = "c68cc44610ce64c3b8953be2cb10cdf262adbb37aa5f2e2be7574f9a716547d0"
+MIDDLE_PLAN = "ae87d3ed9ceff1be96220292f277248b70c09436f363d12cfa9e9e4a9ea13506"
+
+
 class FamilyPublishTests(unittest.TestCase):
     def responses(self, pg=False):
         self.client, self.record = Mock(), Mock()
@@ -34,14 +38,14 @@ class FamilyPublishTests(unittest.TestCase):
             members.append(dict(definitionId=key, name=key, etag=tag, previousETag="c" * 64,
                                 status="preview", statements=statements))
         draft = dict(rows[0], status="draft")
-        preview = dict(rootId="root", etag="d" * 64, members=members)
-        published = dict(id="operation", rootId="root", tenantId="t", status="succeeded", planETag="d" * 64,
+        preview = dict(rootId="root", etag=PLAN, members=members)
+        published = dict(id="operation", rootId="root", tenantId="t", status="succeeded", planETag=PLAN,
                          members=[dict(m, status="succeeded", statements=[]) for m in reversed(members)])
         return deepcopy([draft, preview, published, *rows])
 
-    def run_publish(self, responses):
+    def run_publish(self, responses, **options):
         self.client.request.side_effect = responses
-        return publish_family(self.client, "t", self.current, self.expected, self.record)
+        return publish_family(self.client, "t", self.current, self.expected, self.record, **options)
 
     def test_binds_plan_to_root_draft_and_reads_entire_family(self):
         for pg in (False, True):
@@ -51,10 +55,50 @@ class FamilyPublishTests(unittest.TestCase):
             self.assertEqual(self.client.request.call_args_list, [
                 call("PUT", path + "/draft", self.expected["root"], etag="c" * 64),
                 call("POST", path + "/family-preview", etag="a" * 64),
-                call("POST", path + "/family-publish", {"planETag": "d" * 64}, etag="a" * 64),
+                call("POST", path + "/family-publish", {"planETag": PLAN}, etag="a" * 64),
                 call("GET", path), call("GET", ROOT + "/leaf")])
             self.assertEqual([c.kwargs["stage"] for c in self.record.call_args_list],
                              ["updating", "draft", "publishing", "active"])
+
+    def test_middle_addition_binds_ancestor_revision_without_writing_ancestor(self):
+        for revision in ("e", "f"):
+            replies = self.responses()
+            ancestor = dict(definition=dict(id="top"), status="active", etag=revision * 64)
+            self.expected["root"]["schema"]["ancestorIds"] = ["top"]
+            replies[0]["definition"]["schema"]["ancestorIds"] = ["top"]
+            replies[1]["etag"] = replies[2]["planETag"] = MIDDLE_PLAN
+            if revision == "e":
+                rows = self.run_publish(replies, ancestors=[ancestor])
+                self.assertEqual(set(rows), {"root", "leaf"})
+                self.assertEqual(self.client.request.call_count, 5)
+            else:
+                with self.assertRaisesRegex(ImportFailure, "预览摘要"):
+                    self.run_publish(replies, ancestors=[ancestor])
+                self.assertEqual(self.client.request.call_count, 2)
+
+    def test_enum_readback_requires_expansion_and_returns_stored_definitions(self):
+        values = [dict(code="A", label="有效")]
+        choice = dict(id="target", tenantId="t", categoryId="c", kind="enum", enum=dict(values=values))
+        enums = {"status": dict(definition=choice, status="active", etag="version")}
+        for stale in (False, True):
+            replies = self.responses()
+            for definition in self.expected.values():
+                definition["categoryId"] = "c"
+                definition["schema"]["properties"][-1].update(dataType="string", enumId="target")
+            replies[0]["definition"] = self.expected["root"]
+            for member in replies[1]["members"]:
+                sql = member["statements"]
+                sql[0] = sql[0].replace("bigint", "varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
+            for row in replies[3:]:
+                row["definition"] = deepcopy(self.expected[row["definition"]["id"]])
+                row["definition"]["schema"]["properties"][-1].update(enumValues=values, enumEtag="version")
+            if stale:
+                replies[4]["definition"]["schema"]["properties"][-1]["enumEtag"] = "stale"
+                with self.assertRaisesRegex(ImportFailure, "发布后成员"):
+                    self.run_publish(replies, enums=enums)
+            else:
+                rows = self.run_publish(replies, enums=enums)
+                self.assertEqual({key: row["definition"] for key, row in rows.items()}, self.expected)
 
     def test_preview_drift_stops_before_publish(self):
         for change in (lambda p: p.update(changeKind="metadata-v1"), lambda p: p.update(etag=""),

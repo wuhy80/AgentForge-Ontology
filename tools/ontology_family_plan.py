@@ -10,10 +10,33 @@ def parent_id(row):
     return (model.get("baseSchemaRef") or {}).get("id")
 
 
-def family_projection(catalog, payload):
+def _ancestors(catalog, payload, enums):
+    chain = payload["schema"].get("ancestorIds", [])
+    if (len(chain) > 8 or len(set(chain)) != len(chain) or payload["id"] in chain
+            or parent_id({"definition": payload}) != (chain[-1] if chain else None)):
+        raise ImportFailure("整族追加的外部祖先链无效")
+    result = []
+    for depth, key in enumerate(chain):
+        row = catalog["current"].get(key)
+        if not row or row["status"] != "active" or not row["etag"] or key in catalog["drafts"]:
+            raise ImportFailure("整族追加的外部祖先不可见、未生效或存在草稿")
+        definition = row["definition"]
+        if (definition["id"] != key or definition["kind"] != "schema"
+                or definition["tenantId"] != payload["tenantId"]
+                or definition["categoryId"] != payload["categoryId"]
+                or definition["schema"].get("ancestorIds", []) != chain[:depth]
+                or parent_id(row) != (chain[depth - 1] if depth else None)):
+            raise ImportFailure("整族追加的外部祖先与目标父链不一致")
+        _resolved_schema(definition, enums)
+        result.append(row)
+    return result
+
+
+def family_projection(catalog, payload, enums):
     root = payload["id"]
     tenant, category = payload["tenantId"], payload["categoryId"]
     rows = catalog["current"]
+    ancestors = _ancestors(catalog, payload, enums)
     children = {}
     for identity, row in sorted(rows.items()):
         children.setdefault(parent_id(row), []).append(identity)
@@ -29,21 +52,18 @@ def family_projection(catalog, payload):
                 or any(model.get(k) for k in ("abstract", "storageBinding", "droppedFieldIds",
                                               "inheritedDroppedFields", "retainedDeclarations"))
                 or any(p.get(k) for p in model["properties"] for k in
-                       ("enumId", "deprecated", "fileKind", "mapping", "calculation", "backfillFromFieldId"))):
-            raise ImportFailure("整族追加仅支持同分类生效的具体托管单表和普通标量字段")
+                       ("deprecated", "fileKind", "mapping", "calculation", "backfillFromFieldId"))):
+            raise ImportFailure("整族追加仅支持同分类生效的具体托管单表和标量或枚举字段")
         parent = parent_id(row)
-        if identity == root:
-            if parent or model.get("ancestorIds"):
-                raise ImportFailure("整族追加须从无父模型的根开始")
-        else:
+        if identity != root:
             item = dict(name=definition["name"], parent=expected[parent]["name"])
             _local_declarations(model, rows[parent], tenant, category, item)
             _inherit(model, dict(rows[parent], definition=expected[parent]), tenant, category, item)
-        _resolved_schema(definition, {})
+        _resolved_schema(definition, enums)
         expected[identity] = definition
         queue.extend(children.get(identity, []))
         if len(queue) > 32:
             raise ImportFailure("整族追加超过 32 个模型")
     if any(key in expected or parent_id(row) in expected for key, row in catalog["drafts"].items()):
         raise ImportFailure("继承族含未处理的根或子模型草稿")
-    return expected
+    return expected, ancestors

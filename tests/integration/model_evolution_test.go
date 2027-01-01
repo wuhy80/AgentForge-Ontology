@@ -503,10 +503,13 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 4,
 			inheritanceMigrationFixture(&client, dataServer.URL))
 	})
-	for _, tc := range []struct {
-		name           string
-		appendToParent bool
-	}{{"OntologyLeafMigrate", false}, {"OntologyFamilyMigrate", true}} {
+	for _, tc := range []inheritedAppendCase{
+		{name: "OntologyLeafMigrate", leaf: true},
+		{name: "OntologyFamilyMigrate"},
+		{name: "OntologyMiddleMigrate", middle: true},
+		{name: "OntologyFamilyEnumMigrate", enum: true},
+		{name: "OntologyMiddleNewEnumMigrate", middle: true, enum: true, newEnum: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
 			if python == "" {
@@ -515,8 +518,12 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 			client := *admin
 			client.t = t
 			paceMigration()
-			verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 1,
-				inheritedAppendFixture(&client, dataServer.URL, tc.appendToParent))
+			steps := 1
+			if tc.newEnum {
+				steps++
+			}
+			verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, steps,
+				inheritedAppendFixture(&client, dataServer.URL, tc))
 		})
 	}
 	for _, tc := range []struct {

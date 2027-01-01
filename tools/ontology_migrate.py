@@ -181,7 +181,11 @@ def candidates(plan, source, catalog, group, managed_links=()):
                         del prop["enumId"]
             steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
             if old and payload["id"] in parents:
-                expected = family_projection(catalog, payload)
+                expected, ancestors = family_projection(catalog, payload, enums)
+                if ancestors:
+                    steps[-1]["familyAncestors"] = [
+                        dict(id=row["definition"]["id"], name=row["definition"]["name"], etag=row["etag"])
+                        for row in ancestors]
                 members = []
                 for identity, definition in expected.items():
                     title = name(definition["name"]).casefold()
@@ -253,9 +257,10 @@ def migrate(args, client):
                     options["parent"] = catalog["current"][parent_id]
                 if "familyMembers" in step:
                     payload = schema_payload(*params[1:6], **options)
-                    expected = family_projection(catalog, payload)
+                    expected, ancestors = family_projection(catalog, payload, options["enums"])
                     current = {key: catalog["current"][key] for key in expected}
-                    updated = publish_family(client, args.tenant, current, expected, record)
+                    updated = publish_family(client, args.tenant, current, expected, record,
+                                             ancestors=ancestors, enums=options["enums"])
                     catalog["current"].update(updated)
                     active = updated[step["id"]]
                 else:
@@ -289,7 +294,9 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))
         return 0
     except ApiFailure as error:
-        if error.status == 422 and error.code == "composition_orphans":
+        if error.status == 503 and error.code == "schema_family_activation_pending":
+            print("继承族定义已提交，但尚未确认全部激活。请核对回执，按原发布计划恢复，勿重新迁移。", file=sys.stderr)
+        elif error.status == 422 and error.code == "composition_orphans":
             print("存量部件缺少组合归属，未确认发布。请核对回执和草稿，先处理部件归属。", file=sys.stderr)
         else:
             print(f"目标 API 请求失败（HTTP {error.status}），请核对回执", file=sys.stderr)

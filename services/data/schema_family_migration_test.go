@@ -12,6 +12,27 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func TestFamilyDefinitionDigestPreservesEnumBinding(t *testing.T) {
+	d := c.Definition{Schema: &c.Schema{Properties: []c.Property{
+		{ID: "field", DataType: "string", EnumID: "state", InheritedFrom: "parent"},
+	}}}
+	stored := digest(d)
+	prop := &d.Schema.Properties[0]
+	prop.EnumValues = []c.EnumValue{{Code: "ok", Label: "有效"}}
+	prop.EnumETag = "revision"
+	if familyDefinitionDigest(d) != stored || prop.EnumETag == "" || len(prop.EnumValues) != 1 {
+		t.Fatal("hydration must not affect the stored digest or mutate the current definition")
+	}
+	prop.EnumID = "other"
+	if familyDefinitionDigest(d) == stored {
+		t.Fatal("changed enum binding matched the original schema")
+	}
+	prop.EnumID, prop.InheritedFrom = "state", "other"
+	if familyDefinitionDigest(d) == stored {
+		t.Fatal("changed field provenance matched the original schema")
+	}
+}
+
 func familyTestManifest(t *testing.T, f *subtypeFixture, indexes ...c.Index) (c.SchemaFamilyMigration, c.Property) {
 	t.Helper()
 	field := c.Property{ID: c.NewID(), Name: "族新增字段", DataType: "string", Default: raw("统一默认")}
