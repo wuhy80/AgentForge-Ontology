@@ -97,10 +97,30 @@ def _inherit(schema, parent, tenant, category, item):
         raise ImportFailure("继承后字段冲突或有效字段数不在 1 至 128 之间")
 
 
+def _local_declarations(schema, parent, tenant, category, item):
+    """Verify the target's compiled inheritance before editing local declarations."""
+    expected = {"properties": []}
+    _inherit(expected, parent, tenant, category, item)
+    for key in ("baseSchemaRef", "ancestorIds"):
+        if schema.get(key) != expected[key]:
+            raise ImportFailure("已有子模型的父模型或祖先链与目标不一致")
+    for key in ("properties", "indexes"):
+        members = schema.get(key, [])
+        inherited = expected.get(key, [])
+        for member in members[:len(inherited)]:
+            if key == "properties":
+                member.pop("enumEtag", None)
+                member.pop("enumValues", None)
+        if members[:len(inherited)] != inherited or any(
+                m.get("inheritedFrom") for m in members[len(inherited):]):
+            raise ImportFailure("已有子模型的继承字段或索引与父模型不一致")
+        if inherited:
+            schema[key] = members[len(inherited):]
+
+
 def schema_payload(tenant, category, group, item, current, enums=None, parent=None):
-    if (item["kind"] != "schema" or bool(item.get("parent")) != (parent is not None)
-            or (current is not None and parent is not None)):
-        raise ImportFailure("创建子模型须解析已生效父模型，暂不支持已有子模型追加或更换父模型")
+    if item["kind"] != "schema" or bool(item.get("parent")) != (parent is not None):
+        raise ImportFailure("子模型须解析已生效父模型")
     if current is None:
         payload = dict(kind="schema", categoryId=category, groupId=group, name=item["name"],
                        schema=dict(mode="schema_2_db", storageLayout="single", properties=[]))
@@ -116,9 +136,13 @@ def schema_payload(tenant, category, group, item, current, enums=None, parent=No
             raise ImportFailure("追加对象的当前定义与计划不一致")
     schema = payload["schema"]
     if (schema["mode"] != "schema_2_db" or schema["storageLayout"] != "single"
-            or any(schema.get(key) for key in ("baseSchemaRef", "abstract", "storageBinding", "ancestorIds",
+            or any(schema.get(key) for key in ("abstract", "storageBinding",
                                                "inheritedDroppedFields", "retainedDeclarations"))):
-        raise ImportFailure("只支持默认平台无继承的具体单表对象")
+        raise ImportFailure("只支持默认平台具体单表对象")
+    if current is not None and parent is not None:
+        _local_declarations(schema, parent, tenant, category, item)
+    elif schema.get("baseSchemaRef") or schema.get("ancestorIds"):
+        raise ImportFailure("已有子模型不能移除父模型")
     fields = item["fields"]
     props = schema["properties"]
     occupied = set(schema.get("droppedFieldIds", []))
@@ -141,7 +165,7 @@ def schema_payload(tenant, category, group, item, current, enums=None, parent=No
     if any(field.get("description") for field in fields.values()):
         raise ImportFailure("不支持带字段说明的对象迁移")
     added = fields.keys() - retained
-    if (not added and parent is None) or len(fields) > 128:
+    if (not added and (current is not None or parent is None)) or len(fields) > 128:
         raise ImportFailure("缺少新增属性或合并后超过 128 个属性")
     namespace = UUID(payload["groupId"])
     for key in sorted(added):

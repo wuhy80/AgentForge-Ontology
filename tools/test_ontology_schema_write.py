@@ -52,6 +52,37 @@ class SchemaWriteTests(unittest.TestCase):
         self.assertEqual(result["properties"], [inherited, dict(local, inheritedFrom="child")])
         self.assertEqual(result["indexes"], model["indexes"])
 
+    def test_append_leaf_preserves_target_declarations_and_group(self):
+        item = dict(self.item, name="明细", parent="订单", fields={"价格": self.item["fields"]["价格"]})
+        model = schema_payload("t", "c", ORIGINAL, item, None, parent=self.current)
+        child = dict(self.current, definition=dict(model, id="child", tenantId="t"))
+        before = deepcopy(child)
+        updated = dict(item, fields=dict(item["fields"], 数量=dict(name="数量", range="long")))
+        result = schema_payload("t", "c", GROUP, updated, child, parent=self.current)
+        self.assertEqual(child, before)
+        added = result["schema"]["properties"].pop()
+        self.assertEqual(result, before["definition"])
+        self.assertTrue(added["nullable"])
+        self.assertEqual(added["name"], "数量")
+        self.assertEqual(added["dataType"], "int64")
+        self.assertNotIn("inheritedFrom", added)
+
+    def test_leaf_rejects_inheritance_drift_and_noop(self):
+        item = dict(self.item, name="明细", parent="订单", fields={})
+        model = schema_payload("t", "c", ORIGINAL, item, None, parent=self.current)
+        child = dict(self.current, definition=dict(model, id="child", tenantId="t"))
+        with self.assertRaises(ImportFailure):
+            schema_payload("t", "c", GROUP, item, child, parent=self.current)
+        added = dict(item, fields={"价格": self.item["fields"]["价格"]})
+        for patch in ({"baseSchemaRef": {"id": "other"}}, {"ancestorIds": []}, {"indexes": []},
+                      {"properties": [dict(model["schema"]["properties"][0], required=False)]}):
+            changed = deepcopy(child)
+            changed["definition"]["schema"].update(patch)
+            with self.assertRaises(ImportFailure):
+                schema_payload("t", "c", GROUP, added, changed, parent=self.current)
+        with self.assertRaises(ImportFailure):
+            schema_payload("t", "c", GROUP, dict(added, parent=None), child)
+
     def test_reject_unsafe_parent_and_overrides(self):
         item = dict(self.item, name="子订单", parent="订单", fields={})
         for changes in [dict(name="其他"), dict(categoryId="other"), dict(tenantId="other"), dict(kind="enum")]:

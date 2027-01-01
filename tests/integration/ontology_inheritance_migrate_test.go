@@ -8,6 +8,62 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
+func leafMigrationFixture(admin *publicSecurityHTTP, dataURL string) migrationFixture {
+	return func(source, sourceGroup, target, originalGroup string,
+		publish func(c.Definition) c.CurrentDefinition) (c.CurrentDefinition, migrationCheck) {
+		field := func(name string) c.Property {
+			return c.Property{ID: c.NewID(), Name: name, DataType: "string", Nullable: true}
+		}
+		family := func(category, group string, fields ...c.Property) (c.CurrentDefinition, c.CurrentDefinition) {
+			parent := publish(c.Definition{CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "资料",
+				Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: []c.Property{field("标题")}}})
+			child := publish(c.Definition{CategoryID: category, GroupID: group, Kind: c.KindSchema, Name: "笔记",
+				Schema: &c.Schema{Mode: "schema_2_db", StorageLayout: "single", Properties: fields,
+					BaseSchemaRef: &c.SchemaReference{ID: parent.Definition.ID}}})
+			return parent, child
+		}
+		comment, body := field("备注"), field("内容")
+		family(source, sourceGroup, field("内容"), comment)
+		parent, leaf := family(target, originalGroup, body)
+		title := parent.Definition.Schema.Properties[0].ID
+		url := dataURL + "/data/schemas/" + leaf.Definition.ID + "/instances"
+		var original c.Instance
+		admin.request("POST", url, c.WriteRequest{IdempotencyKey: c.NewID(),
+			Values: map[string]json.RawMessage{title: raw("甲"), body.ID: raw("乙")}}, nil, 201, &original)
+		return leaf, func(t *testing.T, current map[string]c.CurrentDefinition, _ string) {
+			updated := current["笔记"].Definition
+			if current["资料"].ETag != parent.ETag || current["资料"].Definition.ID != parent.Definition.ID ||
+				updated.ID != leaf.Definition.ID || updated.GroupID != originalGroup || updated.Schema == nil ||
+				updated.Schema.BaseSchemaRef == nil || updated.Schema.BaseSchemaRef.ID != parent.Definition.ID ||
+				!slices.Equal(updated.Schema.AncestorIDs, leaf.Definition.Schema.AncestorIDs) || len(updated.Schema.Properties) != 3 {
+				t.Fatal("leaf append changed the parent, model identity, group or ancestor chain")
+			}
+			fields := updated.Schema.Properties
+			inherited, inheritedOK := findInheritedField(fields, title)
+			local, localOK := findInheritedField(fields, body.ID)
+			i := slices.IndexFunc(fields, func(p c.Property) bool { return p.Name == comment.Name })
+			if !inheritedOK || inherited.InheritedFrom != parent.Definition.ID || inherited.Name != "标题" ||
+				!localOK || local.InheritedFrom != "" || local.Name != body.Name || i < 0 ||
+				fields[i].ID == "" || fields[i].ID == comment.ID || fields[i].InheritedFrom != "" || !fields[i].Nullable {
+				t.Fatal("existing declarations changed or the new field was not bound locally")
+			}
+			added := fields[i].ID
+			path := url + "/" + original.ID
+			var row, reread c.Instance
+			admin.request("GET", path, nil, nil, 200, &row)
+			if string(row.Values[title]) != `"甲"` || string(row.Values[body.ID]) != `"乙"` || string(row.Values[added]) != "null" {
+				t.Fatal("leaf append lost existing values or failed to initialize the added field to null")
+			}
+			admin.request("PATCH", path, c.WriteRequest{Values: map[string]json.RawMessage{added: raw("丙")}},
+				map[string]string{"If-Match": `"` + row.ETag + `"`}, 200, nil)
+			admin.request("GET", path, nil, nil, 200, &reread)
+			if string(reread.Values[title]) != `"甲"` || string(reread.Values[body.ID]) != `"乙"` || string(reread.Values[added]) != `"丙"` {
+				t.Fatal("leaf field update failed to preserve inherited and local values")
+			}
+		}
+	}
+}
+
 func inheritanceMigrationFixture(admin *publicSecurityHTTP, dataURL string) migrationFixture {
 	return func(source, sourceGroup, target, originalGroup string,
 		publish func(c.Definition) c.CurrentDefinition) (c.CurrentDefinition, migrationCheck) {
