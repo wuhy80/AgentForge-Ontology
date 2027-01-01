@@ -4,6 +4,7 @@ import json
 import re
 
 from tools.knowledge_base.client import ImportFailure
+from tools.ontology_composition import composition_cardinality
 from tools.ontology_temporal import CARDINALITIES
 from tools.ontology_topology import topology_cardinality
 
@@ -26,7 +27,7 @@ def _indexes(cardinality, temporal, ordered, scoped):
         yield False, ("target_id",)
 
 
-def _topology_keys(create, link, quote, pg):
+def _endpoint_keys(create, link, quote, pg):
     # Match Data's tableName() for the actual destination schema IDs.
     for side in ("source", "target", "context"):
         identity = link.get(side + "SchemaId")
@@ -49,6 +50,7 @@ def creation_preview(statements, link):
     create = statements[0]
     try:
         topology = topology_cardinality(link) is not None
+        composition = composition_cardinality(link) is not None
     except ImportFailure:
         return False
     scoped = "contextSchemaId" in link
@@ -63,7 +65,9 @@ def creation_preview(statements, link):
         return False
 
     quote = '"' if pg else "`"
-    if topology and not _topology_keys(create, link, quote, pg):
+    # Composition cascade is an application-level operation. Both physical
+    # foreign keys still use RESTRICT even when cascadeDeleteParts is enabled.
+    if (topology or composition) and not _endpoint_keys(create, link, quote, pg):
         return False
     time_type = "timestamp(6) with time zone" if pg else "datetime(6)"
     columns = (
@@ -81,7 +85,7 @@ def creation_preview(statements, link):
                 or not enabled and marker in create):
             return False
 
-    if not pg and not (ordered or temporal or topology):
+    if not pg and not (ordered or temporal or topology or composition):
         return True
     expected = list(_indexes(link["cardinality"], temporal, ordered, scoped))
     if pg:

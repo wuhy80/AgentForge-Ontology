@@ -544,6 +544,17 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 				topologyMigrationFixture(&client, dataServer.URL, tc.spec), "--managed-link", tc.spec.name)
 		})
 	}
+	t.Run("OntologyCompositionMigrate", func(t *testing.T) {
+		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+		if python == "" {
+			t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+		}
+		client := *admin
+		client.t = t
+		paceMigration()
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 2,
+			compositionMigrationFixture(&client, dataServer), "--managed-link", migrationCompositionName)
+	})
 	t.Run("OntologyExport", func(t *testing.T) {
 		python := os.Getenv("ONTOLOGY_TEST_EXPORT_PYTHON")
 		if python == "" {

@@ -2,6 +2,7 @@
 import unicodedata
 
 from tools.knowledge_base.client import ImportFailure
+from tools.ontology_composition import composition_cardinality
 from tools.ontology_enum_write import publish_definition
 from tools.ontology_link_preview import creation_preview
 from tools.ontology_order import ordered_cardinality
@@ -13,7 +14,8 @@ from tools.ontology_topology import topology_cardinality
 LINK_KEYS = {"name", "kind", "description", "source", "target", "properties",
              "forwardLabel", "reverseLabel", "cardinality", "propertyCardinality",
              "ordered", "orderedCardinality", "temporal", "temporalCardinality",
-             "topology", "topologyCardinality", "context"}
+             "topology", "topologyCardinality", "context",
+             "composition", "compositionCardinality", "requiredOwner", "cascadeDeleteParts"}
 
 
 def model_roles(item):
@@ -21,9 +23,10 @@ def model_roles(item):
 
 
 def _constraints(item):
-    features = [key for key in ("ordered", "temporal", "topology") if key in item or key + "Cardinality" in item]
+    features = [key for key in ("ordered", "temporal", "topology", "composition")
+                if key in item or key + "Cardinality" in item]
     if len(features) > 1 or any(item.get(key) != "true" for key in features if key != "topology"):
-        raise ImportFailure("有序、时间和拓扑关系须使用单一有效标记")
+        raise ImportFailure("有序、时间、拓扑和组合归属关系须使用单一有效标记")
     if "topology" in features and item.get("topology") not in ("tree", "dag"):
         raise ImportFailure("关系拓扑须为树或 DAG")
     keys = {key + "Cardinality" for key in features}
@@ -37,7 +40,19 @@ def _constraints(item):
     cardinality = item[next(iter(keys))]
     if cardinality not in CARDINALITIES or any(item[key] != cardinality for key in keys):
         raise ImportFailure("关系基数无效或与属性基数不一致")
-    return {"cardinality": cardinality, **{key: item[key] if key == "topology" else True for key in features}}
+    constraints = {"cardinality": cardinality}
+    for key in features:
+        constraints[key] = item[key] if key == "topology" else True
+    for key in ("requiredOwner", "cascadeDeleteParts"):
+        if "composition" in features:
+            if item.get(key) not in ("true", "false"):
+                raise ImportFailure("组合关系须显式声明强制归属和级联删除开关")
+            # The API omits false booleans from the stored definition and ETag.
+            if item[key] == "true":
+                constraints[key] = True
+        elif key in item:
+            raise ImportFailure("非组合关系不能声明强制归属或级联删除")
+    return constraints
 
 
 def _endpoint(tenant, category, title, models):
@@ -57,7 +72,7 @@ def _endpoint(tenant, category, title, models):
 
 def link_payload(tenant, category, group, item, models):
     if item.get("kind") != "link" or item.keys() - LINK_KEYS or not isinstance(item.get("properties"), dict):
-        raise ImportFailure("仅支持新建普通、有序、时间、树或 DAG 托管关系")
+        raise ImportFailure("关系含不支持的约束或属性声明")
     constraints = _constraints(item)
     for key in ("name", *model_roles(item), "forwardLabel", "reverseLabel"):
         value = item.get(key)
@@ -70,6 +85,7 @@ def link_payload(tenant, category, group, item, models):
     for role in model_roles(item):
         link[role + "SchemaId"] = _endpoint(tenant, category, item[role], models)
     topology_cardinality(link)
+    composition_cardinality(link)
     ordered_cardinality(link)
     temporal_cardinality(link)
     if item["properties"]:

@@ -188,3 +188,41 @@ class LinkWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportFailure, "预览标识"):
             publish_link(self.client, "t", "c", GROUP, dict(tree, context="Shelf"), self.models, self.record)
         self.client.request.assert_not_called()
+
+    def test_composition_switches_and_attributes(self):
+        del self.item["cardinality"]
+        for card in ("1:1", "1:N"):
+            for owner in ("true", "false"):
+                for cascade in ("true", "false"):
+                    item = dict(self.item, composition="true", compositionCardinality=card,
+                                requiredOwner=owner, cascadeDeleteParts=cascade)
+                    for props in (False, True):
+                        if props:
+                            item.update(projection(), propertyCardinality=card)
+                        link = link_payload("t", "c", GROUP, item, self.models)["link"]
+                        self.assertIs(link["composition"], True)
+                        self.assertEqual(link["cardinality"], card)
+                        self.assertEqual(link["onDelete"], "restrict")
+                        self.assertEqual("properties" in link, props)
+                        for key in ("requiredOwner", "cascadeDeleteParts"):
+                            if item[key] == "true":
+                                self.assertIs(link[key], True)
+                            else:
+                                self.assertNotIn(key, link)
+
+    def test_composition_rejects_missing_or_incompatible_switches(self):
+        item = dict(self.item, composition="true", compositionCardinality="1:N",
+                    requiredOwner="true", cascadeDeleteParts="false")
+        del item["cardinality"]
+        invalid = [{k: v for k, v in item.items() if k != missing}
+                   for missing in ("composition", "compositionCardinality", "requiredOwner", "cascadeDeleteParts")]
+        invalid.extend([dict(self.item, requiredOwner="false"), dict(self.item, cascadeDeleteParts="true"),
+                        dict(item, requiredOwner=True), dict(item, cascadeDeleteParts="yes"),
+                        dict(item, compositionCardinality="N:M"), dict(item, compositionCardinality="N:1"),
+                        dict(item, context="Shelf"), dict(item, topology="tree", topologyCardinality="1:N"),
+                        dict(item, ordered="true", orderedCardinality="1:N"),
+                        dict(item, temporal="true", temporalCardinality="1:N")])
+        for bad in invalid:
+            with self.subTest(bad=bad), self.assertRaises(ImportFailure):
+                publish_link(self.client, "t", "c", GROUP, bad, self.models, self.record)
+        self.client.request.assert_not_called()

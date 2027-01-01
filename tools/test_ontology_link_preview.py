@@ -35,18 +35,22 @@ def preview(pg, temporal, properties):
     return [f"CREATE TABLE {target} ({','.join(parts)}){suffix}", *indexes]
 
 
-def topology_preview(pg, scoped, tree):
+def static_preview(pg, scoped, cardinality, composition=False, properties=True):
     table = "af_l_" + "a" * 32
     q = '"' if pg else "`"
     prefix = "public." if pg else ""
     target = prefix + q + table + q
-    fields = ["id int", '"edge_values" jsonb' if pg else "`edge_values` json NULL"]
+    fields = ["id int"]
+    if properties:
+        fields.append('"edge_values" jsonb' if pg else "`edge_values` json NULL")
     if scoped:
         fields.append('"context_id" character varying(36) COLLATE "C" NOT NULL' if pg
                       else "`context_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL")
     scope = "tenant_id,context_id," if scoped else "tenant_id,"
     keys = [("pair", True, scope + "source_id,target_id"), ("reverse", False, scope + "target_id,source_id")]
-    if tree:
+    if cardinality == "1:1":
+        keys.append(("source", True, scope + "source_id"))
+    if cardinality in ("1:N", "1:1"):
         keys.append(("target", True, scope + "target_id"))
     if scoped:
         keys.extend([("source_fk", False, "tenant_id,source_id"), ("target_fk", False, "tenant_id,target_id")])
@@ -59,14 +63,42 @@ def topology_preview(pg, scoped, tree):
         else:
             fields.append(f"{kind}KEY `edge_{name}` ({cols})")
     for side in (["source", "target", "context"] if scoped else ["source", "target"]):
-        key = "2e543a502d97d3080df6611378d8c52c" if side == "context" else "0f61677887e8c665271ec70d4b9e1881"
+        other = side == "context" or composition and side == "target"
+        key = "2e543a502d97d3080df6611378d8c52c" if other else "0f61677887e8c665271ec70d4b9e1881"
         fields.append(f"FOREIGN KEY ({q}tenant_id{q},{q}{side}_id{q}) REFERENCES {prefix}{q}af_s_{key}{q} "
                       f"({q}tenant_id{q},{q}id{q}) ON DELETE RESTRICT ON UPDATE RESTRICT")
     suffix = "" if pg else " ENGINE=InnoDB ROW_FORMAT=DYNAMIC"
     return [f"CREATE TABLE {target} ({','.join(fields)}){suffix}", *indexes]
 
 
+def topology_preview(pg, scoped, tree):
+    return static_preview(pg, scoped, "1:N" if tree else "N:M")
+
+
 class LinkPreviewTests(unittest.TestCase):
+    def test_composition_keeps_restrict_and_owner_uniqueness(self):
+        for pg in (True, False):
+            for card in ("1:N", "1:1"):
+                for props in (True, False):
+                    link = dict(composition=True, cardinality=card, sourceSchemaId="node", targetSchemaId="scope",
+                                onDelete="restrict", storageBinding={"mode": "managed"},
+                                properties=[{"name": "备注"}] if props else [])
+                    sql = static_preview(pg, False, card, composition=True, properties=props)
+                    for required in (True, False):
+                        for cascade in (True, False):
+                            link.update(requiredOwner=required, cascadeDeleteParts=cascade)
+                            self.assertTrue(creation_preview(sql, link))
+                    self.assertFalse(creation_preview([s.replace("ON DELETE RESTRICT", "ON DELETE CASCADE")
+                                                       for s in sql], link))
+                    self.assertFalse(creation_preview([s.replace("UNIQUE ", "") for s in sql], link))
+                    self.assertFalse(creation_preview(static_preview(pg, False, card, True, not props), link))
+                    for change in (dict(targetSchemaId="node"), dict(sourceSchemaId="scope"), dict(ordered=True),
+                                   dict(cascadeDeleteParts="true"), dict(requiredOwner=1),
+                                   dict(composition=False, requiredOwner=True),
+                                   dict(cardinality="N:M"), dict(cardinality="1:1" if card == "1:N" else "1:N")):
+                        with self.subTest(change=change, pg=pg, card=card):
+                            self.assertFalse(creation_preview(sql, dict(link, **change)))
+
     def test_topology_indexes_and_foreign_keys(self):
         for pg in (True, False):
             for tree in (True, False):

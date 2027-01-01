@@ -102,6 +102,10 @@ def link_step(payload, item, created):
         storage = "时间关系表"
     elif relation.get("ordered"):
         storage = "有序成员关系表"
+    elif relation.get("composition"):
+        storage = "组合归属关系表"
+        relation.setdefault("requiredOwner", False)
+        relation.setdefault("cascadeDeleteParts", False)
     elif relation.get("topology"):
         storage = "树关系表" if relation["topology"] == "tree" else "DAG 关系表"
         if "context" in relation:
@@ -189,6 +193,18 @@ def migrate(args, client):
     steps = candidates(report["plan"], source, catalog, args.group, args.managed_link)
     plan = {"target": dict(report["target"], groupId=args.group, groupName=group["name"]),
             "sourceSha256": report["sourceSha256"], "steps": steps}
+    warnings = []
+    for step in steps:
+        link = step.get("link", {})
+        if link.get("requiredOwner"):
+            warnings.append({"name": step["name"], "option": "requiredOwner",
+                             "message": f"启用强制归属，模型「{link['target']['name']}」的所有部件都须有整体。"
+                                        "执行时服务端将检查存量部件，未归属的部件会阻止发布。"})
+        if link.get("cascadeDeleteParts"):
+            warnings.append({"name": step["name"], "option": "cascadeDeleteParts",
+                             "message": "允许后续显式级联删除部件，此开关发布后不能更改。本次迁移不会删除记录。"})
+    if warnings:
+        plan["warnings"] = warnings
     checksum = digest({"operation": "definition-migration", "preflight": report["sha256"],
                        "group": group, "plan": plan})
     if args.apply is None:
@@ -239,7 +255,7 @@ def main(argv=None):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--apply")
     parser.add_argument("--managed-link", action="append", default=[], metavar="业务名",
-                        help="显式选择新建普通、时间、有序、树或 DAG 托管关系，可重复指定不同关系")
+                        help="显式选择新建托管关系，可重复指定不同关系")
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -251,7 +267,10 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))
         return 0
     except ApiFailure as error:
-        print(f"目标 API 请求失败（HTTP {error.status}），请核对回执", file=sys.stderr)
+        if error.status == 422 and error.code == "composition_orphans":
+            print("存量部件缺少组合归属，未确认发布。请核对回执和草稿，先处理部件归属。", file=sys.stderr)
+        else:
+            print(f"目标 API 请求失败（HTTP {error.status}），请核对回执", file=sys.stderr)
     except ImportFailure as error:
         print(error, file=sys.stderr)
     except FileExistsError:

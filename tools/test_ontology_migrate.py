@@ -1,5 +1,6 @@
 from copy import deepcopy
 import importlib.util
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -50,6 +51,17 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(result["previewOnly"])
         self.write.assert_not_called()
         self.args.apply, self.args.receipt = result["sha256"], self.path
+
+    def test_orphan_failure_reports_recovery_without_server_details(self):
+        failure = self.cli.ApiFailure(422, "composition_orphans", "内部详情")
+        with patch.object(self.cli, "Client") as client_factory, patch.object(
+                self.cli, "migrate", side_effect=failure), patch("sys.stderr", new_callable=StringIO) as errors:
+            status = self.cli.main(["source.nt", "--url", "https://example.test", "--tenant", "t",
+                                    "--username", "user", "--category", "c", "--group", "g"])
+        self.assertEqual(status, 1)
+        client_factory.return_value.logout.assert_called_once_with()
+        self.assertIn("回执和草稿", errors.getvalue())
+        self.assertNotIn("内部详情", errors.getvalue())
 
     def test_group_and_operation_bound_to_digest(self):
         self.approve()
@@ -362,3 +374,26 @@ class MigrationTests(unittest.TestCase):
                 self.run_cli()
             del edge[key]
         self.assertFalse(self.path.exists())
+
+    def test_composition_warnings_and_approval_cover_both_switches(self):
+        self.ordinary_link()
+        edge = self.source["edge"]
+        edge.update(composition="true", compositionCardinality=edge.pop("cardinality"),
+                    requiredOwner="true", cascadeDeleteParts="true")
+        preview = self.run_cli()
+        self.assertEqual([w["option"] for w in preview["warnings"]], ["requiredOwner", "cascadeDeleteParts"])
+        self.assertIn("existing", preview["warnings"][0]["message"])
+        self.assertIn("组合归属", preview["steps"][1]["storageEffect"])
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        for key in ("requiredOwner", "cascadeDeleteParts"):
+            edge[key] = "false"
+            with self.assertRaisesRegex(ImportFailure, "摘要"):
+                self.run_cli()
+            edge[key] = "true"
+        self.assertFalse(self.path.exists())
+        self.args.apply = self.args.receipt = None
+        edge.update(requiredOwner="false", cascadeDeleteParts="false")
+        disabled = self.run_cli()
+        self.assertNotIn("warnings", disabled)
+        self.assertIs(disabled["steps"][1]["link"]["requiredOwner"], False)
+        self.assertIs(disabled["steps"][1]["link"]["cascadeDeleteParts"], False)
