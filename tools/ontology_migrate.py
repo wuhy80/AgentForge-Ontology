@@ -9,6 +9,8 @@ from rdflib.exceptions import ParserError
 
 from tools.knowledge_base.client import ApiFailure, Client, ImportFailure
 from tools.ontology_enum_write import enum_payload, publish_enum
+from tools.ontology_family_plan import family_projection, parent_id
+from tools.ontology_family_publish import publish_family
 from tools.ontology_import import digest, name
 from tools.ontology_link_write import link_payload, model_roles, publish_link
 from tools.ontology_preflight import inspect_target
@@ -120,9 +122,9 @@ def candidates(plan, source, catalog, group, managed_links=()):
         raise ImportFailure("计划含冲突或待复核步骤，请先运行 ontology_preflight")
     current = {name(row["definition"]["name"]).casefold(): row for row in catalog["current"].values()}
     selected = managed_selection(managed_links, source, current)
-    parents = {(row["definition"]["schema"].get("baseSchemaRef") or {}).get("id")
-               for view in ("current", "drafts") for row in catalog[view].values()
-               if row["definition"]["kind"] == "schema"}
+    parents = {parent_id(row) for row in catalog["current"].values()}
+    draft_parents = {parent_id(row) for row in catalog["drafts"].values()}
+    changing = {s["name"].casefold() for s in plan["steps"]}
     enums = active_enums(catalog)
     models = {key: row for key, row in current.items() if row["definition"]["kind"] == "schema"}
     created = {}
@@ -143,8 +145,8 @@ def candidates(plan, source, catalog, group, managed_links=()):
             raise ImportFailure("发现不支持的定义变更，整批停止")
         if (old is None) != (step["action"] == "create"):
             raise ImportFailure("定义与当前状态不一致")
-        if kind == "schema" and old and old["definition"]["id"] in parents:
-            raise ImportFailure("目标模型有可见子模型或子模型草稿，暂不支持继承族追加")
+        if kind == "schema" and old and old["definition"]["id"] in draft_parents:
+            raise ImportFailure("目标模型有未处理的子模型草稿")
         args = (directory["tenantId"], directory["id"], group, item, old)
         parent = None
         if kind == "enum":
@@ -178,6 +180,18 @@ def candidates(plan, source, catalog, group, managed_links=()):
                     if prop.get("enumId", "").startswith("pending:"):
                         del prop["enumId"]
             steps[-1]["storageEffect"] = ("追加可空列并刷新存量记录 ETag" if old else "在默认平台库创建托管单表")
+            if old and payload["id"] in parents:
+                expected = family_projection(catalog, payload)
+                members = []
+                for identity, definition in expected.items():
+                    title = name(definition["name"]).casefold()
+                    if identity != payload["id"] and title in changing:
+                        raise ImportFailure("整族追加不能同时修改后代的本地声明")
+                    models[title] = dict(status="active", etag="0" * 64, definition=definition)
+                    members.append(dict(id=identity, name=definition["name"],
+                                        etag=catalog["current"][identity]["etag"]))
+                steps[-1].update(familyMembers=members,
+                                 storageEffect="整族暂停读写，逐表追加可空列并刷新存量记录 ETag，统一激活")
     if len(catalog["current"]) + sum(s["id"] is None for s in steps) > MAX_ITEMS:
         raise ImportFailure("创建后超过目标目录复核预算")
     return steps
@@ -237,7 +251,15 @@ def migrate(args, client):
                     parent_id = (published[binding["createStep"]] if "createStep" in binding
                                  else binding["schemaId"])
                     options["parent"] = catalog["current"][parent_id]
-                active = publish_schema(*params, **options)
+                if "familyMembers" in step:
+                    payload = schema_payload(*params[1:6], **options)
+                    expected = family_projection(catalog, payload)
+                    current = {key: catalog["current"][key] for key in expected}
+                    updated = publish_family(client, args.tenant, current, expected, record)
+                    catalog["current"].update(updated)
+                    active = updated[step["id"]]
+                else:
+                    active = publish_schema(*params, **options)
             identity = active["definition"]["id"]
             if identity != step["id"] and (step["id"] or identity in catalog["current"]):
                 raise ImportFailure("发布后的定义标识与预期不符")

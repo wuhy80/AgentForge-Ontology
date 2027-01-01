@@ -503,17 +503,22 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 4,
 			inheritanceMigrationFixture(&client, dataServer.URL))
 	})
-	t.Run("OntologyLeafMigrate", func(t *testing.T) {
-		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
-		if python == "" {
-			t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
-		}
-		client := *admin
-		client.t = t
-		paceMigration()
-		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 1,
-			leafMigrationFixture(&client, dataServer.URL))
-	})
+	for _, tc := range []struct {
+		name           string
+		appendToParent bool
+	}{{"OntologyLeafMigrate", false}, {"OntologyFamilyMigrate", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+			if python == "" {
+				t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+			}
+			client := *admin
+			client.t = t
+			paceMigration()
+			verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 1,
+				inheritedAppendFixture(&client, dataServer.URL, tc.appendToParent))
+		})
+	}
 	for _, tc := range []struct {
 		name string
 		link c.Link

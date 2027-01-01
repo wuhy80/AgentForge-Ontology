@@ -105,6 +105,49 @@ class MigrationTests(unittest.TestCase):
             self.run_cli()
         self.write.assert_not_called()
 
+    def family(self):
+        from tools.ontology_schema_write import schema_payload
+        group = self.args.group = self.group["id"] = "11111111-2222-4333-8444-555555555555"
+        parent = None
+        self.source = {}
+        for key in ("root", "child", "leaf"):
+            item = dict(name=key, kind="schema", description="", parent=parent and parent["definition"]["name"],
+                        fields={key: dict(name=key, range="string")})
+            definition = schema_payload("t", "c", group, item, None, parent=parent)
+            parent = dict(status="active", etag=key, definition=dict(definition, tenantId="t", id=key))
+            self.catalog["current"][key] = parent
+            self.source[key] = item
+        self.source["root"]["fields"]["new"] = dict(name="new", range="string")
+        self.plan["steps"] = [dict(kind="schema", name="root", action="append")]
+
+    def test_family_preview_binds_target_only_descendants(self):
+        self.family()
+        del self.source["leaf"]
+        preview = self.run_cli()
+        step, = preview["steps"]
+        self.assertEqual([m["id"] for m in step["familyMembers"]], ["root", "child", "leaf"])
+        self.assertEqual([p["name"] for p in step["properties"]], ["new"])
+        self.catalog["current"]["leaf"]["etag"] = "changed"
+        self.assertNotEqual(preview["sha256"], self.run_cli()["sha256"])
+
+    def test_family_blocks_conflict_draft_disabled_or_mixed_change(self):
+        for case in ("conflict", "draft", "disabled", "mixed", "abstract"):
+            self.family()
+            leaf = self.catalog["current"]["leaf"]
+            if case == "conflict":
+                leaf["definition"]["schema"]["properties"][-1]["name"] = "new"
+            elif case == "disabled":
+                leaf["status"] = "disabled"
+            elif case == "mixed":
+                self.plan["steps"].append(dict(kind="schema", name="child", action="append"))
+            elif case == "abstract":
+                leaf["definition"]["schema"]["abstract"] = True
+            else:
+                self.catalog["drafts"]["leaf"] = leaf
+            with self.subTest(case=case), self.assertRaises(ImportFailure):
+                self.run_cli()
+            self.catalog["drafts"].clear()
+
     def test_mixed_preview_and_interruption(self):
         self.args.group = self.group["id"] = "11111111-2222-4333-8444-555555555555"
         self.plan["steps"][0]["kind"] = "schema"

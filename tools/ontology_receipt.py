@@ -81,6 +81,15 @@ class Progress:
                     if key == "id":
                         require(self.pending.get(key, event[key]) == event[key])
                     self.pending[key] = event[key]
+            if "familyETags" in event:
+                tags, plan = event["familyETags"], event.get("planETag")
+                require(stage == "publishing" and self.pending.get("kind") == "schema"
+                        and self.pending["action"] == "append" and isinstance(tags, dict)
+                        and 2 <= len(tags) <= 32 and tags.get(event.get("id")) == event.get("etag")
+                        and all(isinstance(k, str) and k.strip() for k in tags)
+                        and all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+                                for v in [plan, *tags.values()]))
+                self.pending.update(familyETags=tags, planETag=plan)
         self.count += 1
 
     def report(self):

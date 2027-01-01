@@ -34,6 +34,14 @@ def classify(pending, catalog, group):
             or (pending["action"] == "create" and item["groupId"] != group)
             or row["etag"] != etag or (current and current["status"] != "active")):
         return "changed"
+    if not draft:
+        for key, tag in pending.get("familyETags", {}).items():
+            member = catalog["current"].get(key)
+            if not member:
+                return "unknown"
+            if (member["status"] != "active" or member["etag"] != tag
+                    or member["definition"]["kind"] != "schema" or key in catalog["drafts"]):
+                return "changed"
     return "draft_match" if draft else "active_match"
 
 

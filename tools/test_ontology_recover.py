@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.knowledge_base.client import ApiFailure
-from tools.ontology_receipt import Receipt
+from tools.ontology_receipt import Receipt, inspect_receipt
 from tools.ontology_recover import classify, main
 from tools.test_ontology_target import category, client, definition, page
 
@@ -31,6 +31,21 @@ class RecoverTests(unittest.TestCase):
                 record(stage="step", index=1, action="create", kind="schema", name="目标")
                 record(stage="draft", id="d", etag="d")
                 record(stage="publishing", id="d", etag="d")
+
+    def test_family_requires_all_published_members(self):
+        tags = {"d": "d" * 64, "c": "c" * 64}
+        with Receipt(self.path, "a" * 64, 1, target=self.target) as record:
+            record(stage="step", index=1, action="append", kind="schema", name=self.item["definition"]["name"])
+            record(stage="publishing", id="d", etag=tags["d"], familyETags=tags, planETag="b" * 64)
+        pending = inspect_receipt(self.path)["pending"]
+        catalog = {"current": {"d": dict(self.item, etag=tags["d"])}, "drafts": {}}
+        self.assertEqual(classify(pending, catalog, "g"), "unknown")
+        catalog["current"]["c"] = definition("c")
+        self.assertEqual(classify(pending, catalog, "g"), "changed")
+        catalog["current"]["c"]["etag"] = tags["c"]
+        self.assertEqual(classify(pending, catalog, "g"), "active_match")
+        catalog["drafts"]["c"] = definition("c")
+        self.assertEqual(classify(pending, catalog, "g"), "changed")
 
     def invoke(self, fail=False):
         before = self.path.read_bytes()
