@@ -4,6 +4,7 @@ from unittest.mock import Mock, call
 from tools.knowledge_base.client import ImportFailure
 from tools.ontology_enum_write import ROOT
 from tools.ontology_link_write import link_payload, publish_link
+from tools.test_ontology_property_write import GROUP, projection
 
 
 def model(title):
@@ -29,16 +30,16 @@ class LinkWriteTests(unittest.TestCase):
                    f'CREATE UNIQUE INDEX "target" ON public."{self.table}" ("tenant_id","target_id")']
 
     def payload(self):
-        return link_payload("t", "c", "g", self.item, self.models)
+        return link_payload("t", "c", GROUP, self.item, self.models)
 
     def publish(self):
-        return publish_link(self.client, "t", "c", "g", self.item, self.models, self.record)
+        return publish_link(self.client, "t", "c", GROUP, self.item, self.models, self.record)
 
     def test_plain_link(self):
         for card in ("1:1", "1:N", "N:1", "N:M"):
             self.item["cardinality"] = card
             self.assertEqual(self.payload(), dict(name="存放关系", kind="link", description="说明",
-                categoryId="c", groupId="g", link=dict(sourceSchemaId="Shelf-id", targetSchemaId="Book-id",
+                categoryId="c", groupId=GROUP, link=dict(sourceSchemaId="Shelf-id", targetSchemaId="Book-id",
                 forwardName="存放", reverseName="所在书架", cardinality=card, onDelete="restrict",
                 storageBinding={"mode": "managed"})))
 
@@ -101,3 +102,32 @@ class LinkWriteTests(unittest.TestCase):
         self.client.request.side_effect = responses
         with self.assertRaises(ImportFailure):
             self.publish()
+
+    def test_property_storage_and_order(self):
+        self.item.update(projection())
+        with self.assertRaisesRegex(ImportFailure, "基数"):
+            self.payload()
+        del self.item["cardinality"]
+        my = [self.my[0].replace(" (", " (id int,`edge_values` json NULL,", 1)]
+        pg = [self.pg[0].replace(" (", ' (id int,"edge_values" jsonb,', 1), *self.pg[1:]]
+        for statements in (my, pg):
+            self.client.request.side_effect = self.responses(statements)
+            active = self.publish()
+            fields = active["definition"]["link"]["properties"]
+            self.assertEqual([p["name"] for p in fields], ["P0", "P1", "P2", "P3"])
+        for statements in (self.my, self.pg, [my[0].replace("json NULL", "text NULL")]):
+            self.client.reset_mock()
+            self.client.request.side_effect = self.responses(statements)
+            with self.assertRaisesRegex(ImportFailure, "预览"):
+                self.publish()
+            self.assertEqual(self.client.request.call_count, 2)
+
+    def test_property_draft_must_match_plan(self):
+        self.item.update(projection())
+        del self.item["cardinality"]
+        responses = self.responses(self.my)
+        responses[0]["definition"]["link"]["properties"].reverse()
+        self.client.request.side_effect = responses
+        with self.assertRaisesRegex(ImportFailure, "草稿"):
+            self.publish()
+        self.assertEqual(self.client.request.call_count, 1)

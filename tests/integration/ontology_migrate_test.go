@@ -42,7 +42,7 @@ func enumMigrationFixture(source, sourceGroup, target, originalGroup string,
 }
 
 func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity.Store, admin *publicSecurityHTTP,
-	meta *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string,
+	meta, data *httptest.Server, tenant, password string, publish func(c.Definition) c.CurrentDefinition, python string,
 	expected int, fixture migrationFixture, options ...string) {
 	group := func(category, name string) string {
 		var g c.Organization
@@ -59,7 +59,7 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 	newGroup := group(target, "新增分组")
 	existing, check := fixture(source, sourceGroup, target, originalGroup, publish)
 
-	gateway := startPythonCLIGateway(t, accounts, meta, nil)
+	gateway := startPythonCLIGateway(t, accounts, meta, data)
 	folder := t.TempDir()
 	certificate := savePythonCLICertificate(t, folder, gateway)
 	path := filepath.Join(folder, "source.nt")
@@ -72,12 +72,25 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 		args := append(common, path, "--category", target, "--group", newGroup)
 		return runPythonCLI(ctx, python, "tools.ontology_migrate", certificate, password, append(args, extra...)...)
 	}
+	var plannedLinks map[string][]c.LinkProperty
 	preview := func() string {
 		t.Helper()
 		output, err := run(options...)
-		var result struct{ SHA256 string }
+		var result struct {
+			SHA256 string
+			Steps  []struct {
+				Name, Kind string
+				Link       struct{ Properties []c.LinkProperty }
+			}
+		}
 		if err != nil || json.Unmarshal([]byte(output), &result) != nil || len(result.SHA256) != 64 {
 			t.Fatalf("migration preview failed: %s", output)
+		}
+		plannedLinks = map[string][]c.LinkProperty{}
+		for _, step := range result.Steps {
+			if step.Kind == "link" {
+				plannedLinks[step.Name] = step.Link.Properties
+			}
 		}
 		return result.SHA256
 	}
@@ -166,6 +179,12 @@ func verifyOntologyMigrate(t *testing.T, ctx context.Context, accounts *identity
 	current := list(target, "current")
 	if len(current) != len(list(source, "current"))+1 || current["目标独有"].ETag != preserved.ETag || len(list(target, "draft")) != 0 {
 		t.Fatal("migration changed unrelated definitions or left drafts")
+	}
+	for name, properties := range plannedLinks {
+		link := current[name].Definition.Link
+		if link == nil || !slices.Equal(link.Properties, properties) {
+			t.Fatal("published Link properties differ from the approved preview")
+		}
 	}
 	check(t, current, newGroup)
 }

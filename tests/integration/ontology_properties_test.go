@@ -13,15 +13,19 @@ import (
 	c "github.com/wuhy80/AgentForge-Ontology/contracts"
 )
 
-func seedOntologyProperties(t *testing.T, site graphSite, create func(c.Definition) string, a, b, first, second string) (string, []c.LinkProperty, string) {
-	t.Helper()
-	props := []c.LinkProperty{
+func ontologyEdgeProperties() []c.LinkProperty {
+	return []c.LinkProperty{
 		{ID: c.NewID(), Name: "金额", DataType: "decimal"},
 		{ID: c.NewID(), Name: "数量", DataType: "int64"},
 		{ID: c.NewID(), Name: "标志", DataType: "boolean"},
 		{ID: c.NewID(), Name: "备注", DataType: "string"},
 		{ID: c.NewID(), Name: "未填写", DataType: "string"},
 	}
+}
+
+func seedOntologyProperties(t *testing.T, site graphSite, create func(c.Definition) string, a, b, first, second string) (string, []c.LinkProperty, string) {
+	t.Helper()
+	props := ontologyEdgeProperties()
 	link := create(c.Definition{Kind: c.KindLink, Name: "映射附加信息", Link: &c.Link{SourceSchemaID: a, TargetSchemaID: b,
 		ForwardName: "信息指向", ReverseName: "信息来源", Cardinality: "1:N", OnDelete: "restrict",
 		StorageBinding: &c.LinkStorageBinding{Mode: "managed"}, Properties: props}})

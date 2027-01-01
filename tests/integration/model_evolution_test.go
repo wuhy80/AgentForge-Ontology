@@ -453,7 +453,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		client := *admin
 		client.t = t
-		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, tenant, password, publish, python, 2, enumMigrationFixture)
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 2, enumMigrationFixture)
 	})
 	t.Run("OntologySchemaMigrate", func(t *testing.T) {
 		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
@@ -462,7 +462,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		client := *admin
 		client.t = t
-		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, tenant, password, publish, python, 2,
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 2,
 			schemaMigrationFixture(&client, dataServer.URL))
 	})
 	t.Run("OntologyEnumBindingMigrate", func(t *testing.T) {
@@ -472,7 +472,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		client := *admin
 		client.t = t
-		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, tenant, password, publish, python, 4,
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 4,
 			enumBindingMigrationFixture(&client, dataServer.URL))
 	})
 	t.Run("OntologyInheritanceMigrate", func(t *testing.T) {
@@ -482,7 +482,7 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		client := *admin
 		client.t = t
-		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, tenant, password, publish, python, 4,
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 4,
 			inheritanceMigrationFixture(&client, dataServer.URL))
 	})
 	t.Run("OntologyLinkMigrate", func(t *testing.T) {
@@ -492,8 +492,18 @@ func TestModelEvolutionSessionsAndOPAEndToEnd(t *testing.T) {
 		}
 		client := *admin
 		client.t = t
-		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, tenant, password, publish, python, 2,
-			linkMigrationFixture(&client, dataServer.URL), "--managed-link", migrationLinkName)
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 2,
+			linkMigrationFixture(&client, dataServer, nil), "--managed-link", migrationLinkName)
+	})
+	t.Run("OntologyPropertyLinkMigrate", func(t *testing.T) {
+		python := os.Getenv("ONTOLOGY_TEST_IMPORT_PYTHON")
+		if python == "" {
+			t.Skip("set ONTOLOGY_TEST_IMPORT_PYTHON to Python 3.11+ with RDFLib")
+		}
+		client := *admin
+		client.t = t
+		verifyOntologyMigrate(t, ctx, accounts, &client, metaServer, dataServer, tenant, password, publish, python, 2,
+			linkMigrationFixture(&client, dataServer, ontologyEdgeProperties()), "--managed-link", migrationLinkName)
 	})
 	t.Run("OntologyExport", func(t *testing.T) {
 		python := os.Getenv("ONTOLOGY_TEST_EXPORT_PYTHON")

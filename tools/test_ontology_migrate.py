@@ -277,3 +277,33 @@ class MigrationTests(unittest.TestCase):
         relation.clear()
         with self.assertRaisesRegex(ImportFailure, "转换"):
             self.run_cli()
+
+    def test_property_link_preview_binds_order_and_rejects_stale_approval(self):
+        self.ordinary_link()
+        edge = self.source["edge"]
+        edge["propertyCardinality"] = edge.pop("cardinality")
+        edge["properties"] = {"a": dict(name="A", range="decimal", index=1, description=""),
+                              "z": dict(name="Z", range="long", index=0, description="")}
+        preview = self.run_cli()
+        self.assertEqual(preview, self.run_cli())
+        link = preview["steps"][1]["link"]
+        self.assertEqual(link["cardinality"], "1:N")
+        self.assertEqual([(p["name"], p["dataType"]) for p in link["properties"]],
+                         [("Z", "int64"), ("A", "decimal")])
+        self.args.apply, self.args.receipt = preview["sha256"], self.path
+        edge["properties"]["a"]["index"], edge["properties"]["z"]["index"] = 0, 1
+        with self.assertRaisesRegex(ImportFailure, "摘要"):
+            self.run_cli()
+        self.assertFalse(self.path.exists())
+
+    def test_property_link_rejects_special_features_before_writing(self):
+        self.ordinary_link()
+        edge = self.source["edge"]
+        edge["propertyCardinality"] = edge.pop("cardinality")
+        edge["properties"] = {"a": dict(name="A", range="string", index=0, description="")}
+        for key in ("ordered", "temporal", "composition", "topology", "context"):
+            edge[key] = "true"
+            with self.assertRaises(ImportFailure):
+                self.run_cli()
+            del edge[key]
+        self.assertFalse(self.path.exists())
