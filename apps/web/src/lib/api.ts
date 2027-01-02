@@ -383,6 +383,9 @@ export class ApiClient {
   getSchemaFamilyPublication(id: string, signal?: AbortSignal): Promise<SchemaFamilyPublication> {
     return this.request(`/api/metadata/schema-family-publications/${encodeURIComponent(id)}`, { signal, schemaFamily: true })
   }
+  lookupSchemaFamilyPublication(id: string, planETag: string, signal?: AbortSignal): Promise<SchemaFamilyPublication> {
+    return this.request(`/api/metadata/definitions/${encodeURIComponent(id)}/family-publication?planETag=${encodeURIComponent(planETag)}`, { signal, schemaFamily: true })
+  }
   resumeSchemaFamilyPublication(id: string, planETag: string): Promise<SchemaFamilyPublication> {
     return this.request(`/api/metadata/schema-family-publications/${encodeURIComponent(id)}/resume`, { method: 'POST', etag: planETag, schemaFamily: true })
   }

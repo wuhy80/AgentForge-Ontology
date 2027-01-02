@@ -23,6 +23,30 @@ it('继承族独立协议固定草稿和计划凭证，并独立读取失败恢�
   expect(fetcher.mock.calls[0][1].body).toBeUndefined()
   expect(fetcher.mock.calls[3][1].body).toBeUndefined()
 })
+it('按根模型和计划摘要只读定位原操作，保留同源会话并允许取消', async () => {
+  const publication = { id: 'operation', rootId: 'root/id', planETag: 'plan&test', status: 'activation_pending' }
+  const fetcher = vi.fn().mockResolvedValue(json(publication))
+  vi.stubGlobal('fetch', fetcher)
+  const api = new ApiClient()
+  api.setCSRFToken('csrf')
+  const { signal } = new AbortController()
+  await expect(api.lookupSchemaFamilyPublication('root/id', 'plan&test', signal)).resolves.toEqual(publication)
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  const [url, options] = fetcher.mock.calls[0]
+  expect(url).toBe('/api/metadata/definitions/root%2Fid/family-publication?planETag=plan%26test')
+  expect(options).toMatchObject({ method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal })
+  expect(options.headers).toEqual({ Accept: 'application/json' })
+  expect(options.body).toBeUndefined()
+})
+it.each([404, 409])('定位原操作失败时保留继承族错误且不重发发布请求 %s', async status => {
+  const code = status === 409 ? 'schema_family_ambiguous' : 'not_found'
+  const fetcher = vi.fn().mockResolvedValue(json({ error: { code, message: '未唯一匹配' } }, status))
+  vi.stubGlobal('fetch', fetcher)
+  const lookup = new ApiClient().lookupSchemaFamilyPublication('root', 'a'.repeat(64))
+  await expect(lookup).rejects.toBeInstanceOf(SchemaFamilyApiError)
+  await expect(lookup).rejects.toMatchObject({ status, code, familyPublication: undefined })
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
 it('继承族错误不接纳普通单模型发布回执', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ error: { code: 'failed', message: '失败' }, publication: { id: 'ordinary', definitionId: 'root' } }, 503)))
   await expect(new ApiClient().publishSchemaFamily('root', 'draft', 'plan')).rejects.toMatchObject({ familyPublication: undefined, publication: undefined })
