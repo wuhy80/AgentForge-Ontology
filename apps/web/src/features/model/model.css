@@ -397,3 +397,12 @@
   .model-lifecycle-row > label:not(.model-lifecycle-initial) { grid-column: 1 / -1; }
   .model-lifecycle-transition > label { grid-column: 1 / -1; }
 }
+
+.migration-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; overflow-wrap: anywhere; line-height: 1.6; }
+.migration-report label { display: grid; gap: 6px; min-width: 0; }
+.migration-report input { width: 100%; min-width: 0; height: auto; }
+.migration-report section { border-top: 1px solid var(--line); padding-top: 14px; }
+.migration-report h3 { margin: 0 0 8px; font-size: 16px; }
+.migration-report ol { margin: 0; padding-left: 28px; }
+.migration-report li { padding: 10px 0; border-top: 1px solid var(--line); }
+.migration-report li::marker { color: var(--primary); font-weight: 600; }
